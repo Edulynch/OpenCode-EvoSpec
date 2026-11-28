@@ -94,6 +94,7 @@ from .domain import (
     ContinuityInputScope,
     ContinuityMandate,
     ContinuityMandateReference,
+    ContinuityMandateTaskReference,
     ContinuityReopen,
     ContinuityReviewDecision,
     ContinuityStateData,
@@ -114,6 +115,7 @@ from .lifecycle import (
     continuity_close_blockers,
     continuity_current_checks,
     continuity_objective_coverage,
+    continuity_task_status,
     continuity_task_reports,
     continuity_task_eligible,
     continuity_task_status,
@@ -346,18 +348,7 @@ def _continuity_feature_view(
                 _mandate_scope_matches(mandate, feature)
                 and (
                     tasks is None
-                    or all(
-                        (
-                            task["increment_id"] is None
-                            or task["increment_id"] in {
-                                item["id"] for item in mandate["increments"]
-                            }
-                        )
-                        and set(task["criteria_ids"]) <= {
-                            item["id"] for item in mandate["criteria"]
-                        }
-                        for task in tasks
-                    )
+                    or _mandate_task_scope_matches(mandate, tasks)
                 )
             )
         )
@@ -468,7 +459,10 @@ def _acceptance_basis(
             or not isinstance(task_id, str)
             or not isinstance(task_digest, str)
             or not isinstance(reported_by, str)
-            or check.get("mandate_id") != mandate_id
+            or (
+                check.get("mandate_id") != mandate_id
+                and check.get("reused_from_prior_mandate") is not True
+            )
         ):
             raise ContinuityError(
                 "ACCEPTANCE_BLOCKED",
@@ -925,6 +919,8 @@ def _mutate(
             "criteria_ids", "depends_on", "mandate_id", "task_event",
             "task_id", "reason", "evidence_ref",
         })
+        if "task_title" not in data and "task_event" not in data:
+            return _project(store, state, session_id)
         mandate = _validate_mandate_request(
             candidate, feature_id, data, feature, tasks,
         )
@@ -1011,14 +1007,26 @@ def _mutate(
                     "MANDATE_SCOPE",
                     "new Task must use only criteria and Increments bound to the active mandate",
                 )
+            if mandate is not None and any(
+                not _mandate_allows_task(
+                    mandate, _by_id(tasks, dependency, "T", "depends_on"),
+                )
+                for dependency in depends_on
+            ):
+                raise ContinuityError(
+                    "MANDATE_SCOPE",
+                    "new Task dependencies must remain inside the active mandate",
+                )
             tasks.append(task)
+            _record_mandate_task(mandate, task)
             candidate["task_states"][task["id"]] = {"attempts": 0}
             writes.update(_render_task_write(root, candidate, feature_id, tasks, feature))
 
     elif operation == "implement":
         _keys(data, {
             "feature_id", "task_id", "phase", "report", "result", "mandate_id",
-            "mode", "close_feature", "replace_mandate_id",
+            "mode", "close_feature", "replace_mandate_id", "task_ids",
+            "increment_ids",
         })
         task_id = data.get("task_id")
         phase = data.get("phase", "queue")
@@ -1027,13 +1035,162 @@ def _mutate(
                 raise ContinuityError(
                     "FEATURE_REQUIRED", "implement start requires the exact Feature ID",
                 )
-            if task_id is not None or data.get("mode") != "ALL":
+            if task_id is not None:
                 raise ContinuityError(
-                    "INVALID_REQUEST", "implement start requires mode ALL and no task_id",
+                    "INVALID_REQUEST", "implement start does not accept task_id",
+                )
+            current_mandate = _feature_mandate(candidate, feature_id)
+            mode = data.get(
+                "mode",
+                "PARTIAL" if (
+                    current_mandate is not None
+                    and current_mandate["mode"] == "PARTIAL"
+                    and "task_ids" not in data
+                    and "increment_ids" not in data
+                ) else "ALL",
+            )
+            if mode not in ("ALL", "PARTIAL"):
+                raise ContinuityError(
+                    "INVALID_REQUEST", "implement start mode must be ALL or PARTIAL",
                 )
             close_feature = data.get("close_feature", False)
             if type(close_feature) is not bool:
                 raise ContinuityError("INVALID_REQUEST", "close_feature must be a boolean")
+            if mode == "ALL":
+                if "task_ids" in data or "increment_ids" in data:
+                    raise ContinuityError(
+                        "INVALID_REQUEST", "ALL mode cannot include partial task or Increment bounds",
+                    )
+                bound_task_ids: list[str] = []
+                bound_increment_ids: list[str] = []
+                selected_tasks = tasks
+                criteria_scope = feature["criteria"]
+                increment_scope = feature["increments"]
+                task_scope: list[ContinuityMandateTaskReference] = []
+            else:
+                continuing_partial = (
+                    current_mandate is not None
+                    and current_mandate["mode"] == "PARTIAL"
+                    and mode == "PARTIAL"
+                    and "task_ids" not in data
+                    and "increment_ids" not in data
+                )
+                inherited_task_ids = (
+                    current_mandate.get("task_ids", [])
+                    if continuing_partial and current_mandate is not None else []
+                )
+                inherited_increment_ids = (
+                    current_mandate.get("increment_ids", [])
+                    if continuing_partial and current_mandate is not None else []
+                )
+                if close_feature:
+                    raise ContinuityError(
+                        "INVALID_REQUEST", "a partial mandate cannot request whole-Feature closure",
+                    )
+                bound_task_ids = _id_list(
+                    data.get("task_ids", inherited_task_ids),
+                    "task_ids", "T",
+                    {item["id"] for item in tasks},
+                )
+                bound_increment_ids = _id_list(
+                    data.get("increment_ids", inherited_increment_ids),
+                    "increment_ids", "S",
+                    {item["id"] for item in feature["increments"]},
+                )
+                empty_increment_ids = [
+                    identity for identity in bound_increment_ids
+                    if not any(
+                        task["increment_id"] == identity for task in tasks
+                    )
+                ]
+                if empty_increment_ids:
+                    raise ContinuityError(
+                        "PARTIAL_INCREMENT_REQUIRES_TASK",
+                        "selected Increment(s) have no admitted Task: "
+                        f"{', '.join(empty_increment_ids)}; plan and add a Task "
+                        "under each exact Increment before starting a partial mandate",
+                    )
+                if (
+                    "task_ids" in data and not bound_task_ids
+                    or "increment_ids" in data and not bound_increment_ids
+                    or not bound_task_ids and not bound_increment_ids
+                ):
+                    raise ContinuityError(
+                        "INVALID_REQUEST", "PARTIAL mode requires nonempty task_ids and/or increment_ids",
+                    )
+                selected_task_ids = set(bound_task_ids)
+                selected_increment_ids = set(bound_increment_ids)
+                selected_tasks = [
+                    task for task in tasks
+                    if task["id"] in selected_task_ids
+                    or task["increment_id"] in selected_increment_ids
+                ]
+                selected_task_ids = {task["id"] for task in selected_tasks}
+                task_by_id = {task["id"]: task for task in tasks}
+                covered_dependencies: set[str] = set()
+                pending_dependencies = [
+                    dependency
+                    for task in selected_tasks
+                    for dependency in task["depends_on"]
+                ]
+                try:
+                    dependency_snapshot = _continuity_input_scope(
+                        root, candidate,
+                    )
+                except ContinuityError:
+                    dependency_snapshot = None
+                dependency_state = _continuity_state_view(
+                    candidate, dependency_snapshot,
+                )
+                dependency_feature = _continuity_feature_view(
+                    feature, candidate, tasks,
+                )
+                dependency_task_views = tuple(
+                    _continuity_task_view(item) for item in tasks
+                )
+                while pending_dependencies:
+                    dependency = pending_dependencies.pop()
+                    if dependency not in selected_task_ids:
+                        dependency_task = task_by_id[dependency]
+                        if continuity_task_status(
+                            dependency_state,
+                            dependency_feature,
+                            _continuity_task_view(dependency_task),
+                            dependency_task_views,
+                        ) == "COMPLETED":
+                            continue
+                        raise ContinuityError(
+                            "MANDATE_DEPENDENCY_SCOPE",
+                            "partial bounds must include every transitive Task dependency "
+                            "unless it is already COMPLETED",
+                        )
+                    if dependency not in covered_dependencies:
+                        covered_dependencies.add(dependency)
+                        pending_dependencies.extend(
+                            task_by_id[dependency]["depends_on"]
+                        )
+                selected_criteria_ids = {
+                    criterion_id for task in selected_tasks
+                    for criterion_id in task["criteria_ids"]
+                }
+                if not selected_tasks:
+                    selected_criteria_ids = _criterion_ids(feature)
+                criteria_scope = [
+                    item for item in feature["criteria"]
+                    if item["id"] in selected_criteria_ids
+                ]
+                selected_snapshot_increment_ids = selected_increment_ids | {
+                    task["increment_id"] for task in selected_tasks
+                    if task["increment_id"] is not None
+                }
+                increment_scope = [
+                    item for item in feature["increments"]
+                    if item["id"] in selected_snapshot_increment_ids
+                ]
+                task_scope = [
+                    {"id": task["id"], "digest": _digest(task)}
+                    for task in selected_tasks
+                ]
             if candidate["execution"] is not None:
                 raise ContinuityError(
                     "EXECUTION_BUSY", "reconcile the checkpointed Task before starting a mandate",
@@ -1042,13 +1199,19 @@ def _mutate(
                 raise ContinuityError(
                     "FEATURE_PAUSED", "resume the selected Feature before starting a mandate",
                 )
-            current_mandate = _feature_mandate(candidate, feature_id)
             replace_id = data.get("replace_mandate_id")
             if current_mandate is not None:
+                same_bounds = (
+                    current_mandate["mode"] == mode
+                    and current_mandate.get("task_ids", []) == bound_task_ids
+                    and current_mandate.get("increment_ids", []) == bound_increment_ids
+                )
                 if (
                     current_mandate["feature_id"] == feature_id
                     and _mandate_scope_matches(current_mandate, feature)
+                    and _mandate_task_scope_matches(current_mandate, tasks)
                     and current_mandate["close_feature"] == close_feature
+                    and same_bounds
                 ):
                     if replace_id not in (None, current_mandate["id"]):
                         raise ContinuityError(
@@ -1065,6 +1228,11 @@ def _mutate(
                     raise ContinuityError(
                         "FEATURE_MISMATCH", "a mandate can only be replaced for its bound Feature",
                     )
+                if _pending_detour(candidate, feature_id) is not None:
+                    raise ContinuityError(
+                        "MANDATE_ACTIVE",
+                        "resolve the pending detour before replacing its implementation mandate",
+                    )
                 try:
                     old_snapshot = _continuity_input_scope(root, state)
                 except ContinuityError:
@@ -1072,10 +1240,12 @@ def _mutate(
                 old_status = _implementation_projection(
                     state, current_mandate, feature, tasks, old_snapshot,
                 )["status"]
-                if old_status not in ("FINISHED", "STALE_SCOPE"):
+                if old_status not in (
+                    "FINISHED", "STALE_SCOPE", "PENDING", "REPORTED",
+                ):
                     raise ContinuityError(
                         "MANDATE_ACTIVE",
-                        "finish the current mandate or reconcile its changed scope before replacing it",
+                        "replace only at a no-execution, unpaused boundary with no latest failure",
                     )
             elif replace_id is not None:
                 raise ContinuityError(
@@ -1084,10 +1254,10 @@ def _mutate(
             current_mandates = _mutable_mandates(candidate)
             mandate_id = _new_id("D", candidate)
             new_mandate: ContinuityMandate = {
-                "id": mandate_id, "feature_id": feature_id, "mode": "ALL",
+                "id": mandate_id, "feature_id": feature_id, "mode": mode,
                 "criteria": [
                     {"id": item["id"], "digest": _digest(item)}
-                    for item in feature["criteria"]
+                    for item in criteria_scope
                 ],
                 "increments": [
                     {
@@ -1096,13 +1266,17 @@ def _mutate(
                             "id": item["id"], "outcome": item["outcome"],
                         }),
                     }
-                    for item in feature["increments"]
+                    for item in increment_scope
                 ],
                 "source_revision": state["revision"],
                 "recorded_revision": state["revision"] + 1,
                 "session_id": session_id, "close_feature": close_feature,
                 "outcome_digest": _digest(feature["outcome"]),
             }
+            if mode == "PARTIAL":
+                new_mandate["task_ids"] = bound_task_ids
+                new_mandate["increment_ids"] = bound_increment_ids
+                new_mandate["task_scope"] = task_scope
             if current_mandate is not None:
                 candidate.setdefault("mandate_history", []).append(current_mandate)
             current_mandates[feature_id] = new_mandate
@@ -1421,6 +1595,11 @@ def _mutate(
         mandate = _validate_mandate_request(
             candidate, feature_id, data, feature, tasks,
         )
+        if mandate is not None and mandate["mode"] == "PARTIAL":
+            raise ContinuityError(
+                "PARTIAL_MANDATE_CANNOT_ACCEPT",
+                "partial work cannot accept the whole Feature; start or restore an ALL mandate",
+            )
         try:
             input_snapshot = _continuity_input_scope(root, state)
         except ContinuityError as error:
@@ -1611,6 +1790,11 @@ def _mutate(
         mandate = _validate_mandate_request(
             candidate, feature_id, data, feature, tasks,
         )
+        if mandate is not None and mandate["mode"] == "PARTIAL":
+            raise ContinuityError(
+                "PARTIAL_MANDATE_CANNOT_CLOSE",
+                "partial work cannot close the whole Feature",
+            )
         feature_state = candidate["features"][feature_id]
         if feature_state["status"] == "CLOSED":
             raise ContinuityError("ALREADY_CLOSED", "Feature is already closed in this cycle")
@@ -1785,6 +1969,7 @@ def _mutate(
         if len(tasks) >= _MAX_TASKS:
             raise ContinuityError("LIMIT_EXCEEDED", "Feature Task limit is exceeded")
         tasks.append(task)
+        _record_mandate_task(mandate, task)
         candidate["task_states"][task["id"]] = {"attempts": 0}
         writes.update(_render_spec_write(root, candidate, feature_id, changed))
         writes.update(_render_task_write(root, candidate, feature_id, tasks, changed))
@@ -2124,6 +2309,59 @@ def _mutable_mandates(
     return current
 
 
+def _mandate_task_ids(
+    mandate: ContinuityMandate,
+    tasks: list[ContinuityTaskDocument],
+) -> list[str]:
+    if mandate["mode"] != "PARTIAL":
+        return [task["id"] for task in tasks]
+    explicit_task_ids = set(mandate.get("task_ids", []))
+    increment_ids = set(mandate.get("increment_ids", []))
+    return [
+        task["id"] for task in tasks
+        if task["id"] in explicit_task_ids
+        or task["increment_id"] in increment_ids
+    ]
+
+
+def _mandate_task_scope_matches(
+    mandate: ContinuityMandate,
+    tasks: list[ContinuityTaskDocument],
+) -> bool:
+    criteria = {item["id"] for item in mandate["criteria"]}
+    increments = {item["id"] for item in mandate["increments"]}
+    if mandate["mode"] != "PARTIAL":
+        return all(
+            (
+                task["increment_id"] is None
+                or task["increment_id"] in increments
+            )
+            and set(task["criteria_ids"]) <= criteria
+            for task in tasks
+        )
+    task_scope = mandate.get("task_scope")
+    if task_scope is None:
+        return False
+    scoped_tasks = {
+        task["id"]: task for task in tasks
+        if task["id"] in _mandate_task_ids(mandate, tasks)
+    }
+    references = {item["id"]: item["digest"] for item in task_scope}
+    return (
+        set(scoped_tasks) == set(references)
+        and set(mandate.get("task_ids", [])) <= set(scoped_tasks)
+        and all(
+            references[identity] == _digest(task)
+            and set(task["criteria_ids"]) <= criteria
+            and (
+                task["increment_id"] is None
+                or task["increment_id"] in increments
+            )
+            for identity, task in scoped_tasks.items()
+        )
+    )
+
+
 def _validate_mandate_request(
     state: ContinuityStateData, feature_id: str, data: dict[str, object],
     feature: ContinuityFeatureDocument, tasks: list[ContinuityTaskDocument],
@@ -2155,18 +2393,10 @@ def _validate_mandate_request(
                 "MANDATE_STALE_SCOPE",
                 "accepted Feature Outcome, criterion, or Increment outcome changed; explicitly reconcile and start a new mandate",
             )
-        increment_ids = {item["id"] for item in mandate["increments"]}
-        criterion_ids = {item["id"] for item in mandate["criteria"]}
-        if any(
-            (
-                task["increment_id"] is not None
-                and task["increment_id"] not in increment_ids
-            )
-            or not set(task["criteria_ids"]) <= criterion_ids
-            for task in tasks
-        ):
+        if not _mandate_task_scope_matches(mandate, tasks):
             raise ContinuityError(
-                "MANDATE_STALE_SCOPE", "a current Task falls outside the bound Increment and criterion IDs",
+                "MANDATE_STALE_SCOPE",
+                "a scoped Task definition or dependency scope changed",
             )
     return mandate
 
@@ -2208,10 +2438,27 @@ def _mandate_allows_task(
     mandate: ContinuityMandate, task: ContinuityTaskDocument,
 ) -> bool:
     criteria = {item["id"] for item in mandate["criteria"]}
+    if mandate["mode"] == "PARTIAL":
+        return (
+            task["id"] in set(mandate.get("task_ids", []))
+            or task["increment_id"] in set(mandate.get("increment_ids", []))
+        ) and set(task["criteria_ids"]) <= criteria
     increments = {item["id"] for item in mandate["increments"]}
     return (
         task["increment_id"] is None or task["increment_id"] in increments
     ) and set(task["criteria_ids"]) <= criteria
+
+
+def _record_mandate_task(
+    mandate: ContinuityMandate | None, task: ContinuityTaskDocument,
+) -> None:
+    if mandate is not None and mandate["mode"] == "PARTIAL":
+        references = mandate.get("task_scope")
+        if references is None:
+            raise ContinuityError(
+                "CORRUPT_CONTINUITY", "partial mandate Task scope is missing",
+            )
+        references.append({"id": task["id"], "digest": _digest(task)})
 
 
 def _resolve_pending_publication(
@@ -2634,21 +2881,27 @@ def _file_digest(path: Path) -> str | None:
 def _mandate_scope_matches(
     mandate: ContinuityMandate, feature: ContinuityFeatureDocument,
 ) -> bool:
-    return (
-        feature["id"] == mandate["feature_id"]
-        and mandate.get("outcome_digest") == _digest(feature["outcome"])
-        and mandate["criteria"] == [
-            {"id": item["id"], "digest": _digest(item)}
-            for item in feature["criteria"]
-        ]
-        and mandate["increments"] == [
-            {
-                "id": item["id"],
-                "digest": _digest({"id": item["id"], "outcome": item["outcome"]}),
-            }
-            for item in feature["increments"]
-        ]
-    )
+    if (
+        feature["id"] != mandate["feature_id"]
+        or mandate.get("outcome_digest") != _digest(feature["outcome"])
+    ):
+        return False
+    criterion_ids = {item["id"] for item in mandate["criteria"]}
+    increment_ids = {item["id"] for item in mandate["increments"]}
+    criteria_match = [
+        {"id": item["id"], "digest": _digest(item)}
+        for item in feature["criteria"]
+        if mandate["mode"] == "ALL" or item["id"] in criterion_ids
+    ]
+    increments_match = [
+        {
+            "id": item["id"],
+            "digest": _digest({"id": item["id"], "outcome": item["outcome"]}),
+        }
+        for item in feature["increments"]
+        if mandate["mode"] == "ALL" or item["id"] in increment_ids
+    ]
+    return mandate["criteria"] == criteria_match and mandate["increments"] == increments_match
 
 
 def _implementation_projection(
@@ -2669,17 +2922,28 @@ def _implementation_projection(
         "criteria_scope": mandate["criteria"],
         "increments_scope": mandate["increments"],
         "criterion_ids": [item["id"] for item in mandate["criteria"]],
-        "increment_ids": [item["id"] for item in mandate["increments"]],
+        "increment_ids": (
+            list(mandate.get("increment_ids", []))
+            if mandate["mode"] == "PARTIAL"
+            else [item["id"] for item in mandate["increments"]]
+        ),
         "next_task": None,
     }
+    if mandate["mode"] == "PARTIAL":
+        view["task_ids"] = list(mandate.get("task_ids", []))
+    stale_reason: str | None = None
     if feature is None or tasks is None or not _mandate_scope_matches(mandate, feature):
+        stale_reason = (
+            "legacy mandate has no normative Feature Outcome binding"
+            if "outcome_digest" not in mandate
+            else "accepted Outcome, criterion, or Increment definition is unavailable or changed"
+        )
+    elif not _mandate_task_scope_matches(mandate, tasks):
+        stale_reason = "a scoped Task definition or dependency scope changed"
+    if stale_reason is not None:
         view.update({
             "status": "STALE_SCOPE",
-            "stale_reason": (
-                "legacy mandate has no normative Feature Outcome binding"
-                if "outcome_digest" not in mandate
-                else "accepted Outcome, criterion, or Increment definition is unavailable or changed"
-            ),
+            "stale_reason": stale_reason,
             "coverage": {
                 "criteria_total": len(mandate["criteria"]), "criteria_passing": 0,
                 "tasks_total": 0, "tasks_completed": 0,
@@ -2694,25 +2958,14 @@ def _implementation_projection(
         })
         return view
 
+    assert feature is not None and tasks is not None
     criterion_ids = {item["id"] for item in mandate["criteria"]}
-    increment_ids = {item["id"] for item in mandate["increments"]}
-    if any(
-        (
-            task["increment_id"] is not None
-            and task["increment_id"] not in increment_ids
-        )
-        or not set(task["criteria_ids"]) <= criterion_ids
-        for task in tasks
-    ):
-        view.update({
-            "status": "STALE_SCOPE",
-            "stale_reason": "a Task is not within the bound Increment and criterion IDs",
-        })
-        return view
-
+    scoped_task_ids = set(_mandate_task_ids(mandate, tasks))
+    scoped_tasks = [task for task in tasks if task["id"] in scoped_task_ids]
     current_state = _continuity_state_view(state, input_snapshot)
     current_feature = _continuity_feature_view(feature, state, tasks)
-    task_views = tuple(_continuity_task_view(item) for item in tasks)
+    all_task_views = tuple(_continuity_task_view(item) for item in tasks)
+    task_views = tuple(_continuity_task_view(item) for item in scoped_tasks)
     checks = continuity_current_checks(
         current_state, current_feature, tasks=task_views,
     )
@@ -2720,8 +2973,12 @@ def _implementation_projection(
         current_state, current_feature, task_views,
     )
     current_coverage = (
-        continuity_objective_coverage(current_state, current_feature, task_views)
-        if objective_coverage is None else objective_coverage
+        continuity_objective_coverage(
+            current_state, current_feature,
+            all_task_views if mandate["mode"] == "PARTIAL" else task_views,
+        )
+        if mandate["mode"] == "PARTIAL" or objective_coverage is None
+        else objective_coverage
     )
     task_statuses = current_coverage["task_statuses"]
     task_eligibility = current_coverage["task_eligibility"]
@@ -2731,7 +2988,7 @@ def _implementation_projection(
     task_projection: list[dict[str, object]] = []
     by_increment: dict[str | None, list[dict[str, object]]] = {}
     linked_tasks: dict[str, list[str]] = {identity: [] for identity in criterion_ids}
-    for task in tasks:
+    for task in scoped_tasks:
         status = task_statuses[task["id"]]
         projection: dict[str, object] = {
             "id": task["id"], "increment_id": task["increment_id"],
@@ -2777,7 +3034,14 @@ def _implementation_projection(
             **({"historical_evidence": historical} if historical is not None else {}),
         })
     increments: list[dict[str, object]] = []
+    selected_increment_ids = (
+        set(mandate.get("increment_ids", []))
+        if mandate["mode"] == "PARTIAL"
+        else {item["id"] for item in mandate["increments"]}
+    )
     for reference in mandate["increments"]:
+        if reference["id"] not in selected_increment_ids:
+            continue
         covered = coverage_by_increment[reference["id"]]
         increments.append({
             "id": reference["id"],
@@ -2787,9 +3051,11 @@ def _implementation_projection(
 
     missing_increment_tasks = [
         identity for identity in current_coverage["missing_increment_task_ids"]
-        if identity in {item["id"] for item in increments}
+        if identity in selected_increment_ids
     ]
-    if mandate["increments"]:
+    if mandate["mode"] == "PARTIAL":
+        ordered_groups = [task_projection]
+    elif mandate["increments"]:
         ordered_groups = (
             ([by_increment[None]] if by_increment.get(None) else [])
             + [by_increment.get(item["id"], []) for item in mandate["increments"]]
@@ -2797,15 +3063,27 @@ def _implementation_projection(
     else:
         ordered_groups = [by_increment.get(None, [])]
     next_task: str | None = None
-    for group in ordered_groups:
-        if not group:
-            break
-        incomplete = next((item for item in group if item["status"] != "COMPLETED"), None)
-        if incomplete is None:
-            continue
-        if incomplete["status"] == "READY" and incomplete["eligible"]:
+    if mandate["mode"] == "PARTIAL":
+        incomplete = next(
+            (item for item in task_projection if item["status"] != "COMPLETED"),
+            None,
+        )
+        if (
+            incomplete is not None
+            and incomplete["status"] == "READY"
+            and incomplete["eligible"]
+        ):
             next_task = cast(str, incomplete["id"])
-        break
+    else:
+        for group in ordered_groups:
+            if not group:
+                break
+            incomplete = next((item for item in group if item["status"] != "COMPLETED"), None)
+            if incomplete is None:
+                continue
+            if incomplete["status"] == "READY" and incomplete["eligible"]:
+                next_task = cast(str, incomplete["id"])
+            break
 
     unassigned_criteria = [
         identity for identity, linked in linked_tasks.items() if not linked
@@ -2863,7 +3141,7 @@ def _implementation_projection(
             "tasks_completed": sum(
                 item["status"] == "COMPLETED" for item in task_projection
             ),
-            "increments_total": len(mandate["increments"]),
+            "increments_total": len(increments),
             "increments_finished": sum(item["status"] == "FINISHED" for item in increments),
         },
     })
@@ -3394,17 +3672,9 @@ def _continuity_historical_check(
         or current_mandate is not None
         and (
             not _mandate_scope_matches(current_mandate, feature)
-            or any(
-                (
-                    task["increment_id"] is not None
-                    and task["increment_id"] not in {
-                        item["id"] for item in current_mandate["increments"]
-                    }
-                )
-                or not set(task["criteria_ids"]) <= {
-                    item["id"] for item in current_mandate["criteria"]
-                }
-                for task in tasks
+            or not _mandate_task_scope_matches(
+                current_mandate,
+                cast(list[ContinuityTaskDocument], list(tasks)),
             )
         )
     ):

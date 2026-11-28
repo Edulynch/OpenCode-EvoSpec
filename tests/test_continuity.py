@@ -61,9 +61,11 @@ class _CheckView(TypedDict):
     method: NotRequired[str]
     descriptor: NotRequired[str]
     evidence_ref: NotRequired[str]
+    recorded_revision: NotRequired[int]
     historical_passed: NotRequired[bool]
     stale_reason: NotRequired[str]
     mandate_id: NotRequired[str]
+    reused_from_prior_mandate: NotRequired[bool]
 
 
 class _CriterionView(TypedDict):
@@ -502,6 +504,27 @@ def _mandate(result: _ContinuityView) -> dict[str, object]:
     return value
 
 
+def _mandate_criterion_ids(result: _ContinuityView) -> list[str]:
+    value = _mandate(result).get("criterion_ids")
+    if not _text_list(value):
+        raise AssertionError("expected typed mandate criterion IDs")
+    return value
+
+
+def _mandate_increment_ids(result: _ContinuityView) -> list[str]:
+    value = _mandate(result).get("increment_ids")
+    if not _text_list(value):
+        raise AssertionError("expected typed mandate Increment IDs")
+    return value
+
+
+def _mandate_criteria(result: _ContinuityView) -> list[dict[str, object]]:
+    value = _mandate(result).get("criteria")
+    if not _record_views(value):
+        raise AssertionError("expected typed mandate criteria")
+    return value
+
+
 def _mandate_id(result: _ContinuityView) -> str:
     mandate_id = _mandate(result).get("id")
     if not _text(mandate_id):
@@ -514,6 +537,19 @@ def _mandate_increments(result: _ContinuityView) -> list[_MandateIncrementView]:
     if not _mandate_increment_views(increments):
         raise AssertionError("expected typed mandate increments")
     return increments
+
+
+def _mandate_task_projection_ids(result: _ContinuityView) -> list[str]:
+    tasks = _mandate(result).get("tasks")
+    if not _record_views(tasks):
+        raise AssertionError("expected typed mandate Task projection")
+    identities: list[str] = []
+    for task in tasks:
+        identity = task.get("id")
+        if not _text(identity):
+            raise AssertionError("expected a mandate Task ID")
+        identities.append(identity)
+    return identities
 
 
 def _stable_feature_ids(feature: _FeatureView) -> tuple[str, ...]:
@@ -754,6 +790,7 @@ class ContinuityTests(unittest.TestCase):
         self, root: Path, revision: int, task: _TaskView,
         criterion: _CriterionView, *, mandate_id: str | None = None,
         session: str = "ses_ac0_primary_123", feature_id: str | None = None,
+        exit_code: int = 0,
     ) -> _ContinuityView:
         before = self.input_snapshot(root, revision, session)
         after = self.input_snapshot(root, revision, session)
@@ -762,7 +799,7 @@ class ContinuityTests(unittest.TestCase):
             "criterion_id": criterion["id"],
             "check_kind": criterion["check_kind"],
             "check_target": criterion["check_target"],
-            "exit_code": 0,
+            "exit_code": exit_code,
             "output_sha256": sha256(b"passing check").hexdigest(),
             "task_id": task["id"],
             "input_snapshot_before": before,
@@ -2555,6 +2592,1018 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, "MANDATE_MISMATCH")
             self.assertEqual(self.call(root, "status", None)["revision"], added["revision"])
 
+    def test_implement_start_defaults_to_all_and_keeps_explicit_all_alias(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data=spec_request())
+            feature = _selected_feature(created)
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+            })
+            mandate_id = _mandate_id(started)
+            self.assertEqual(_mandate(started)["mode"], "ALL")
+            self.assertEqual(
+                _mandate(started)["increment_ids"],
+                [item["id"] for item in feature["increments"]],
+            )
+            persisted = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )
+            stored = persisted["mandates"][feature["id"]]
+            self.assertEqual(stored["mode"], "ALL")
+            self.assertNotIn("task_ids", stored)
+            self.assertNotIn("increment_ids", stored)
+
+            repeated = self.call(root, "implement", started["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+            })
+            self.assertEqual(repeated["revision"], started["revision"])
+            self.assertEqual(_mandate_id(repeated), mandate_id)
+
+    def test_partial_bounds_stay_exact(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data=spec_request())
+            feature = _selected_feature(created)
+            task, other_task = feature["tasks"][:2]
+            for data in (
+                {"feature_id": feature["id"], "phase": "start", "mode": "PARTIAL"},
+                {
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "PARTIAL", "task_ids": [],
+                },
+                {
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "PARTIAL", "increment_ids": [],
+                },
+                {
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "ALL", "task_ids": [task["id"]],
+                },
+                {
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "ALL", "increment_ids": [feature["increments"][0]["id"]],
+                },
+                {
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "PARTIAL", "task_ids": ["T-" + "f" * 32],
+                },
+                {
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "PARTIAL", "increment_ids": ["S-" + "f" * 32],
+                },
+                {
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "PARTIAL", "task_ids": [task["id"]],
+                    "close_feature": True,
+                },
+            ):
+                with self.subTest(data=data), self.assertRaises(ContinuityError) as raised:
+                    self.call(root, "implement", created["revision"], data=data)
+                self.assertEqual(raised.exception.code, "INVALID_REQUEST")
+
+            partial = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "task_ids": [task["id"]],
+            })
+            mandate_id = _mandate_id(partial)
+            mandate = _mandate(partial)
+            self.assertEqual(mandate["mode"], "PARTIAL")
+            self.assertEqual(mandate["task_ids"], [task["id"]])
+            self.assertEqual(mandate["increment_ids"], [])
+            self.assertEqual(_mandate_task_projection_ids(partial), [task["id"]])
+            self.assertEqual(mandate["increments"], [])
+
+            repeated = self.call(root, "implement", partial["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "task_ids": [task["id"]],
+            })
+            self.assertEqual(repeated["revision"], partial["revision"])
+            self.assertEqual(_mandate_id(repeated), mandate_id)
+            continued = self.call(root, "implement", partial["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+            })
+            self.assertEqual(continued["revision"], partial["revision"])
+            self.assertEqual(_mandate_id(continued), mandate_id)
+            self.assertEqual(_mandate(continued)["mode"], "PARTIAL")
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", partial["revision"], data={
+                    "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_ACTIVE")
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", partial["revision"], data={
+                    "feature_id": feature["id"], "task_id": other_task["id"],
+                    "phase": "begin", "mandate_id": mandate_id,
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_SCOPE")
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "verify", partial["revision"], data={
+                    "feature_id": feature["id"],
+                    "criterion_id": feature["criteria"][0]["id"],
+                    "check_kind": feature["criteria"][0]["check_kind"],
+                    "check_target": feature["criteria"][0]["check_target"],
+                    "task_id": other_task["id"], "mandate_id": mandate_id,
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_SCOPE")
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "tasks", partial["revision"], data={
+                    "feature_id": feature["id"], "mandate_id": mandate_id,
+                    "task_id": other_task["id"], "task_event": "BLOCKED",
+                    "reason": "Out of scope.", "evidence_ref": "test:out-of-scope",
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_SCOPE")
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "tasks", partial["revision"], data={
+                    "feature_id": feature["id"], "mandate_id": mandate_id,
+                    "task_title": "Unbounded dynamic task",
+                    "criteria_ids": [feature["criteria"][0]["id"]],
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_SCOPE")
+
+            persisted = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )
+            stored = persisted["mandates"][feature["id"]]
+            self.assertEqual(stored["task_ids"], [task["id"]])
+            self.assertEqual(stored["increment_ids"], [])
+            self.assertEqual(stored["task_scope"][0]["id"], task["id"])
+            self.assertEqual(
+                stored["task_scope"][0]["digest"],
+                persisted["identity_metadata"][task["id"]]["digest"],
+            )
+
+    def test_sequential_partial_mandates_preserve_proven_work_through_closure(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            request = spec_request("Sequential partial continuity")
+            increments = request.get("increments")
+            tasks = request.get("tasks")
+            if not _record_views(increments) or not _record_views(tasks):
+                self.fail("expected the standard Increment and Task fixtures")
+            request["increments"] = increments[:3]
+            request["tasks"] = tasks[:3]
+            created = self.call(root, "specify", 0, data=request)
+            feature = _selected_feature(created)
+            first, second, remaining = feature["tasks"]
+            criterion = feature["criteria"][0]
+
+            partial_a = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "task_ids": [first["id"]],
+            })
+            mandate_a = _mandate_id(partial_a)
+            completed_a = self.report_success(
+                root, partial_a, first, mandate_id=mandate_a,
+            )
+            completed_a = self.record_check(
+                root, completed_a["revision"], first, criterion,
+                mandate_id=mandate_a, feature_id=feature["id"],
+            )
+            first_check_ref = _criterion_check(
+                _selected_feature(completed_a)["criteria"][0],
+            ).get("evidence_ref")
+            if not _text(first_check_ref):
+                self.fail("expected the first Task's check evidence reference")
+            self.assertEqual(_mandate(completed_a)["status"], "FINISHED")
+            task_document = (
+                root / "specs" / feature["directory"] / "tasks.md"
+            ).read_text(encoding="utf-8")
+            self.assertIn(f"- [x] `{first['id']}` — COMPLETED", task_document)
+            self.assertIn(f"- [ ] `{second['id']}` — READY", task_document)
+
+            partial_b = self.call(root, "implement", completed_a["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "task_ids": [second["id"]],
+                "replace_mandate_id": mandate_a,
+            })
+            mandate_b = _mandate_id(partial_b)
+            completed_b = self.report_success(
+                root, partial_b, second, mandate_id=mandate_b,
+            )
+            completed_b = self.record_check(
+                root, completed_b["revision"], second, criterion,
+                mandate_id=mandate_b, feature_id=feature["id"],
+            )
+            second_check_ref = _criterion_check(
+                _selected_feature(completed_b)["criteria"][0],
+            ).get("evidence_ref")
+            if not _text(second_check_ref):
+                self.fail("expected the second Task's check evidence reference")
+            self.assertEqual(_mandate(completed_b)["status"], "FINISHED")
+            task_document = (
+                root / "specs" / feature["directory"] / "tasks.md"
+            ).read_text(encoding="utf-8")
+            self.assertIn(f"- [x] `{first['id']}` — COMPLETED", task_document)
+            self.assertIn(f"- [x] `{second['id']}` — COMPLETED", task_document)
+            self.assertIn(f"- [ ] `{remaining['id']}` — READY", task_document)
+
+            all_started = self.call(root, "implement", completed_b["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                "replace_mandate_id": mandate_b,
+            })
+            mandate_all = _mandate_id(all_started)
+            current = _selected_feature(all_started)
+            self.assertEqual(
+                [item["status"] for item in current["tasks"]],
+                ["COMPLETED", "COMPLETED", "READY"],
+            )
+            self.assertEqual(_mandate(all_started)["next_task"], remaining["id"])
+            self.assertEqual(current["tasks"][0]["attempts"], 1)
+            self.assertEqual(current["tasks"][1]["attempts"], 1)
+            for task_view, check_ref in zip(
+                current["tasks"][:2], (first_check_ref, second_check_ref), strict=True,
+            ):
+                completion = task_view.get("completion_evidence")
+                self.assertTrue(_record(completion))
+                if not _record(completion):
+                    self.fail("expected prior completion evidence to remain attributable")
+                implementation = completion.get("implementation_attempt")
+                self.assertTrue(_record(implementation))
+                if not _record(implementation):
+                    self.fail("expected the original implementation attempt link")
+                self.assertTrue(implementation.get("reused_from_prior_mandate"))
+                self.assertEqual(completion.get("check_refs"), [check_ref])
+
+            attempts_before_remaining = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )["attempts"]
+            checks_before_remaining = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )["checks"]
+            completed_remaining = self.report_success(
+                root, all_started, remaining, mandate_id=mandate_all,
+            )
+            completed_remaining = self.record_check(
+                root, completed_remaining["revision"], remaining,
+                _selected_feature(completed_remaining)["criteria"][0],
+                mandate_id=mandate_all, feature_id=feature["id"],
+            )
+            self.assertEqual(_mandate(completed_remaining)["status"], "FINISHED")
+            accepted = self.accept_feature(
+                root, completed_remaining, mandate_id=mandate_all,
+            )
+            closed = self.close_accepted(root, accepted, mandate_id=mandate_all)
+            self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+
+            saved = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )
+            self.assertEqual(
+                [item["id"] for item in saved["mandate_history"]],
+                [mandate_a, mandate_b],
+            )
+            self.assertEqual(
+                saved["mandates"][feature["id"]]["id"], mandate_all,
+            )
+            self.assertEqual(saved["attempts"][:2], attempts_before_remaining)
+            self.assertEqual(saved["checks"][:2], checks_before_remaining)
+            self.assertEqual(
+                [item["mandate_id"] for item in saved["attempts"]],
+                [mandate_a, mandate_b, mandate_all],
+            )
+            self.assertEqual(
+                [item["evidence_ref"] for item in saved["checks"][:2]],
+                [first_check_ref, second_check_ref],
+            )
+            self.assertEqual(len(saved["checks"]), 3)
+            acceptance = _selected_feature(closed).get("acceptance")
+            self.assertTrue(_record(acceptance))
+            if not _record(acceptance):
+                self.fail("expected an explicit whole-Feature acceptance")
+            accepted_tasks = acceptance.get("tasks")
+            self.assertTrue(_record_views(accepted_tasks))
+            if not _record_views(accepted_tasks):
+                self.fail("expected all three current Task receipts")
+            self.assertEqual(
+                [item["attempt"] for item in accepted_tasks], [1, 1, 1],
+            )
+            self.assertEqual(
+                [item["attempt_mandate_id"] for item in accepted_tasks],
+                [mandate_a, mandate_b, mandate_all],
+            )
+
+    def test_completed_dependency_is_prerequisite_without_expanding_partial_scope(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            input_path = root / "src" / "dependency-input.txt"
+            input_path.parent.mkdir(parents=True)
+            input_path.write_text("stable dependency input\n", encoding="utf-8")
+            request = spec_request("Completed external dependency")
+            task_requests = request.get("tasks")
+            if not _record_views(task_requests) or len(task_requests) < 2:
+                self.fail("expected at least two Task fixtures")
+            task_requests[1]["depends_on"] = [0]
+            created = self.call(root, "specify", 0, data=request)
+            feature = _selected_feature(created)
+            prerequisite, selected = feature["tasks"][:2]
+            criterion = feature["criteria"][0]
+            state_path = root / ".evospec" / "continuity.json"
+            initial_state = state_path.read_bytes()
+
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", created["revision"], data={
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "PARTIAL", "task_ids": [selected["id"]],
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_DEPENDENCY_SCOPE")
+            self.assertEqual(state_path.read_bytes(), initial_state)
+
+            all_started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+            })
+            mandate_all = _mandate_id(all_started)
+            completed_prerequisite = self.report_success(
+                root, all_started, prerequisite, mandate_id=mandate_all,
+            )
+            completed_prerequisite = self.record_check(
+                root, completed_prerequisite["revision"], prerequisite, criterion,
+                mandate_id=mandate_all, feature_id=feature["id"],
+            )
+
+            input_path.write_text("changed dependency input\n", encoding="utf-8")
+            before_rejected_replacement = state_path.read_bytes()
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", completed_prerequisite["revision"], data={
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "PARTIAL", "task_ids": [selected["id"]],
+                    "replace_mandate_id": mandate_all,
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_DEPENDENCY_SCOPE")
+            self.assertEqual(state_path.read_bytes(), before_rejected_replacement)
+            input_path.write_text("stable dependency input\n", encoding="utf-8")
+
+            partial = self.call(root, "implement", completed_prerequisite["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "task_ids": [selected["id"]],
+                "replace_mandate_id": mandate_all,
+            })
+            mandate_partial = _mandate_id(partial)
+            self.assertEqual(_mandate_task_projection_ids(partial), [selected["id"]])
+            self.assertEqual(_mandate(partial)["next_task"], selected["id"])
+            feature_view = _selected_feature(partial)
+            self.assertEqual(feature_view["tasks"][0]["status"], "COMPLETED")
+            self.assertEqual(feature_view["tasks"][1]["status"], "READY")
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", partial["revision"], data={
+                    "feature_id": feature["id"], "task_id": prerequisite["id"],
+                    "phase": "begin", "mandate_id": mandate_partial,
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_SCOPE")
+
+            completed_selected = self.report_success(
+                root, partial, selected, mandate_id=mandate_partial,
+            )
+            completed_selected = self.record_check(
+                root, completed_selected["revision"], selected, criterion,
+                mandate_id=mandate_partial, feature_id=feature["id"],
+            )
+            self.assertEqual(_mandate(completed_selected)["status"], "FINISHED")
+
+    def test_unfinished_all_can_be_narrowed_and_explicitly_restored_at_safe_boundary(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            request = spec_request("Explicit temporary narrowing")
+            increments = request.get("increments")
+            tasks = request.get("tasks")
+            if not _record_views(increments) or not _record_views(tasks):
+                self.fail("expected the standard Increment and Task fixtures")
+            request["increments"] = increments[:2]
+            request["tasks"] = tasks[:2]
+            created = self.call(root, "specify", 0, data=request)
+            feature = _selected_feature(created)
+            all_started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+            })
+            original_all = _mandate_id(all_started)
+            task = feature["tasks"][0]
+
+            narrowed = self.call(root, "implement", all_started["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "task_ids": [task["id"]],
+                "replace_mandate_id": original_all,
+            })
+            narrowed_id = _mandate_id(narrowed)
+            self.assertNotEqual(narrowed_id, original_all)
+            self.assertEqual(_mandate(narrowed)["task_ids"], [task["id"]])
+            before_missing_id = (
+                root / ".evospec" / "continuity.json"
+            ).read_bytes()
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", narrowed["revision"], data={
+                    "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_ACTIVE")
+            self.assertEqual(
+                (root / ".evospec" / "continuity.json").read_bytes(),
+                before_missing_id,
+            )
+
+            paused = self.call(root, "pause", narrowed["revision"], data={
+                "feature_id": feature["id"], "mandate_id": narrowed_id,
+                "reason": "Hold the exact narrowed scope.",
+            })
+            paused_state = (root / ".evospec" / "continuity.json").read_bytes()
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", paused["revision"], data={
+                    "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                    "replace_mandate_id": narrowed_id,
+                })
+            self.assertEqual(raised.exception.code, "FEATURE_PAUSED")
+            self.assertEqual(
+                (root / ".evospec" / "continuity.json").read_bytes(),
+                paused_state,
+            )
+            resumed = self.call(root, "resume", paused["revision"], data={
+                "feature_id": feature["id"], "mandate_id": narrowed_id,
+            })
+            restored = self.call(root, "implement", resumed["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                "replace_mandate_id": narrowed_id,
+            })
+            restored_id = _mandate_id(restored)
+            self.assertNotIn(restored_id, (original_all, narrowed_id))
+            self.assertEqual(_mandate(restored)["mode"], "ALL")
+            self.assertEqual(_mandate_task_projection_ids(restored), [
+                item["id"] for item in feature["tasks"]
+            ])
+            saved = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )
+            self.assertEqual(
+                [item["id"] for item in saved["mandate_history"]],
+                [original_all, narrowed_id],
+            )
+            self.assertEqual(
+                saved["mandates"][feature["id"]]["id"], restored_id,
+            )
+            self.assertEqual(saved["attempts"], [])
+
+    def test_partial_task_bounds_require_transitive_dependencies(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            request = spec_request("Transitive partial scope")
+            task_requests = request.get("tasks")
+            if not _record_views(task_requests) or len(task_requests) < 3:
+                self.fail("expected three Task fixtures")
+            task_requests[1]["depends_on"] = [0]
+            task_requests[2]["depends_on"] = [1]
+            created = self.call(root, "specify", 0, data=request)
+            feature = _selected_feature(created)
+            first, second, third = feature["tasks"]
+            for bound_ids in ([third["id"]], [second["id"], third["id"]]):
+                with self.subTest(bound_ids=bound_ids), self.assertRaises(ContinuityError) as raised:
+                    self.call(root, "implement", created["revision"], data={
+                        "feature_id": feature["id"], "phase": "start",
+                        "mode": "PARTIAL", "task_ids": bound_ids,
+                    })
+                self.assertEqual(raised.exception.code, "MANDATE_DEPENDENCY_SCOPE")
+
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL",
+                "task_ids": [third["id"], first["id"], second["id"]],
+            })
+            self.assertEqual(_mandate(started)["task_ids"], [
+                third["id"], first["id"], second["id"],
+            ])
+            self.assertEqual(
+                _mandate_task_projection_ids(started),
+                [first["id"], second["id"], third["id"]],
+            )
+            self.assertEqual(_mandate(started)["next_task"], first["id"])
+
+    def test_partial_empty_increment_requires_a_scoped_task_before_start(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data={
+                "title": "Empty Increment partial scope",
+                "outcome": "Deliver the selected Increment without widening the mandate.",
+                "criteria": [
+                    {
+                        "description": "The selected Increment check passes.",
+                        "check_kind": "python-unittest",
+                        "check_target": "tests.test_continuity",
+                    },
+                    {
+                        "description": "The unrelated Increment check passes.",
+                        "check_kind": "python-unittest",
+                        "check_target": "tests.test_continuity",
+                    },
+                ],
+                "increments": [
+                    {"title": "Initially empty", "outcome": "Complete the selected work."},
+                    {"title": "Unrelated", "outcome": "Complete separate work."},
+                ],
+                "tasks": [{
+                    "title": "Unrelated task",
+                    "description": "Stay outside the selected partial scope.",
+                    "increment_index": 1,
+                    "criteria": [1],
+                    "depends_on": [],
+                }],
+            })
+            feature = _selected_feature(created)
+            empty_increment, unrelated_increment = feature["increments"]
+            selected_criterion, unrelated_criterion = feature["criteria"]
+            unrelated_task = feature["tasks"][0]
+            state_path = root / ".evospec" / "continuity.json"
+            state_before = state_path.read_bytes()
+
+            for data in (
+                {
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "PARTIAL", "increment_ids": [empty_increment["id"]],
+                },
+                {
+                    "feature_id": feature["id"], "phase": "start",
+                    "mode": "PARTIAL", "task_ids": [unrelated_task["id"]],
+                    "increment_ids": [empty_increment["id"]],
+                },
+            ):
+                with self.subTest(data=data), self.assertRaises(ContinuityError) as raised:
+                    self.call(root, "implement", created["revision"], data=data)
+                self.assertEqual(
+                    raised.exception.code, "PARTIAL_INCREMENT_REQUIRES_TASK",
+                )
+                self.assertIn(empty_increment["id"], str(raised.exception))
+                self.assertIn("add a Task", str(raised.exception))
+                self.assertEqual(state_path.read_bytes(), state_before)
+                persisted = json.loads(state_before)
+                self.assertEqual(persisted["revision"], created["revision"])
+
+            added = self.call(root, "tasks", created["revision"], data={
+                "feature_id": feature["id"],
+                "task_title": "Implement the selected Increment",
+                "task_description": "Stay linked to the selected Increment and criterion.",
+                "increment_id": empty_increment["id"],
+                "criteria_ids": [selected_criterion["id"]],
+                "depends_on": [],
+            })
+            scoped_task = _selected_feature(added)["tasks"][-1]
+            self.assertEqual(scoped_task["increment_id"], empty_increment["id"])
+            self.assertEqual(scoped_task["criteria_ids"], [selected_criterion["id"]])
+
+            started = self.call(root, "implement", added["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "PARTIAL",
+                "increment_ids": [empty_increment["id"]],
+            })
+            mandate_id = _mandate_id(started)
+            self.assertEqual(_mandate(started)["criterion_ids"], [selected_criterion["id"]])
+            self.assertEqual(_mandate(started)["increment_ids"], [empty_increment["id"]])
+            self.assertEqual(
+                _mandate_task_projection_ids(started), [scoped_task["id"]],
+            )
+            self.assertNotIn(
+                unrelated_criterion["id"], _mandate_criterion_ids(started),
+            )
+            self.assertNotIn(
+                unrelated_increment["id"], _mandate_increment_ids(started),
+            )
+
+            completed = self.report_success(
+                root, started, scoped_task, mandate_id=mandate_id,
+            )
+            completed = self.record_check(
+                root, completed["revision"], scoped_task,
+                _selected_feature(completed)["criteria"][0],
+                mandate_id=mandate_id, feature_id=feature["id"],
+            )
+            self.assertEqual(_mandate(completed)["status"], "FINISHED")
+            self.assertEqual(
+                _mandate(completed)["criterion_ids"], [selected_criterion["id"]],
+            )
+            unrelated_after = next(
+                task for task in _selected_feature(completed)["tasks"]
+                if task["id"] == unrelated_task["id"]
+            )
+            self.assertEqual(unrelated_after["attempts"], 0)
+            self.assertEqual(
+                next(
+                    item for item in _mandate_criteria(completed)
+                    if item.get("id") == selected_criterion["id"]
+                )["status"],
+                "PASSING",
+            )
+
+    def test_partial_increment_replacement_revalidates_inherited_task_coverage(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data={
+                "title": "Inherited Increment replacement",
+                "outcome": "Replace stale bounded work without widening scope.",
+                "criteria": [{
+                    "description": "The selected Increment check passes.",
+                    "check_kind": "python-unittest",
+                    "check_target": "tests.test_continuity",
+                }],
+                "increments": [
+                    {"title": "Selected Increment", "outcome": "Complete selected work."},
+                    {"title": "Unrelated Increment", "outcome": "Keep unrelated work separate."},
+                ],
+                "tasks": [
+                    {
+                        "title": "Selected task",
+                        "description": "This is the selected Increment's only Task.",
+                        "increment_index": 0,
+                        "criteria": [0],
+                        "depends_on": [],
+                    },
+                    {
+                        "title": "Unrelated task",
+                        "description": "This Task remains outside the selected Increment.",
+                        "increment_index": 1,
+                        "criteria": [0],
+                        "depends_on": [],
+                    },
+                ],
+            })
+            feature = _selected_feature(created)
+            selected_increment = feature["increments"][0]
+            selected_task = feature["tasks"][0]
+            selected_criterion = feature["criteria"][0]
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL",
+                "increment_ids": [selected_increment["id"]],
+            })
+            mandate_id = _mandate_id(started)
+            self.assertEqual(_mandate_task_projection_ids(started), [selected_task["id"]])
+
+            tasks_path = root / "specs" / feature["directory"] / "tasks.md"
+            task_document = tasks_path.read_text(encoding="utf-8")
+            task_heading = (
+                f"### `{selected_task['id']}` — {selected_task['title']}"
+            )
+            task_start = task_document.index(task_heading)
+            next_task_start = task_document.index("\n### `", task_start)
+            tasks_path.write_text(
+                task_document[:task_start] + task_document[next_task_start:],
+                encoding="utf-8",
+            )
+            proposed = self.call(root, "status", None)
+            reconciled = self.call(root, "reconcile", proposed["revision"], data={
+                "feature_id": feature["id"],
+                "mandate_id": mandate_id,
+                "retire_ids": [selected_task["id"]],
+            })
+            self.assertEqual(_mandate(reconciled)["status"], "STALE_SCOPE")
+
+            state_path = root / ".evospec" / "continuity.json"
+            state_before = state_path.read_bytes()
+            state_before_value = json.loads(state_before)
+            self.assertEqual(state_before_value["revision"], reconciled["revision"])
+            self.assertEqual(
+                state_before_value["mandates"][feature["id"]]["id"], mandate_id,
+            )
+            replacement_requests: list[tuple[dict[str, object], str]] = [
+                (
+                    {
+                        "feature_id": feature["id"], "phase": "start",
+                        "replace_mandate_id": mandate_id,
+                    },
+                    "PARTIAL_INCREMENT_REQUIRES_TASK",
+                ),
+                (
+                    {
+                        "feature_id": feature["id"], "phase": "start",
+                        "mode": "PARTIAL",
+                        "increment_ids": [selected_increment["id"]],
+                        "replace_mandate_id": mandate_id,
+                    },
+                    "PARTIAL_INCREMENT_REQUIRES_TASK",
+                ),
+                (
+                    {
+                        "feature_id": feature["id"], "phase": "start",
+                        "mode": "ALL",
+                        "increment_ids": [selected_increment["id"]],
+                        "replace_mandate_id": mandate_id,
+                    },
+                    "INVALID_REQUEST",
+                ),
+                (
+                    {
+                        "feature_id": feature["id"], "phase": "start",
+                        "mode": "PARTIAL",
+                        "increment_ids": ["S-" + "0" * 32],
+                        "replace_mandate_id": mandate_id,
+                    },
+                    "INVALID_REQUEST",
+                ),
+            ]
+            for data, expected_code in replacement_requests:
+                with self.subTest(data=data), self.assertRaises(ContinuityError) as raised:
+                    self.call(root, "implement", reconciled["revision"], data=data)
+                self.assertEqual(raised.exception.code, expected_code)
+                if expected_code == "PARTIAL_INCREMENT_REQUIRES_TASK":
+                    self.assertIn("plan and add a Task", str(raised.exception))
+                    self.assertIn(selected_increment["id"], str(raised.exception))
+                self.assertEqual(state_path.read_bytes(), state_before)
+                self.assertEqual(json.loads(state_path.read_bytes()), state_before_value)
+                self.assertEqual(
+                    _mandate_id(reconciled), state_before_value["mandates"][feature["id"]]["id"],
+                )
+
+            task_alias = "T-restored-scope"
+            replacement_task_definition = (
+                f"### `{task_alias}` — Restore the selected Increment Task\n"
+                f"- Increment: `{selected_increment['id']}`\n"
+                f"- Criteria: `{selected_criterion['id']}`\n"
+                "- Depends on: none\n"
+                "- Description:\n"
+                "  Keep the admitted replacement inside the selected Increment.\n\n"
+            )
+            task_document = tasks_path.read_text(encoding="utf-8")
+            generated_start = "<!-- evospec-generated:start -->"
+            self.assertIn(generated_start, task_document)
+            tasks_path.write_text(
+                task_document.replace(
+                    generated_start, replacement_task_definition + generated_start, 1,
+                ),
+                encoding="utf-8",
+            )
+            proposed = self.call(root, "status", None)
+            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+            admitted = self.call(root, "reconcile", proposed["revision"], data={
+                "feature_id": feature["id"],
+                "mandate_id": mandate_id,
+            })
+            replacement_task = next(
+                task for task in _selected_feature(admitted)["tasks"]
+                if task["title"] == "Restore the selected Increment Task"
+            )
+            self.assertNotEqual(replacement_task["id"], selected_task["id"])
+            self.assertEqual(replacement_task["increment_id"], selected_increment["id"])
+            self.assertEqual(replacement_task["criteria_ids"], [selected_criterion["id"]])
+
+            replacement = self.call(root, "implement", admitted["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "replace_mandate_id": mandate_id,
+            })
+            self.assertNotEqual(_mandate_id(replacement), mandate_id)
+            self.assertEqual(_mandate(replacement)["mode"], "PARTIAL")
+            self.assertEqual(
+                _mandate_increment_ids(replacement), [selected_increment["id"]],
+            )
+            self.assertEqual(
+                _mandate_criterion_ids(replacement), [selected_criterion["id"]],
+            )
+            self.assertEqual(
+                _mandate_task_projection_ids(replacement), [replacement_task["id"]],
+            )
+
+    def test_partial_increment_scope_queues_only_its_tasks_and_allows_scoped_growth(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data=spec_request())
+            feature = _selected_feature(created)
+            first_increment, other_increment = feature["increments"][:2]
+            first_task = feature["tasks"][0]
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "increment_ids": [first_increment["id"]],
+            })
+            mandate_id = _mandate_id(started)
+            self.assertEqual(_mandate(started)["task_ids"], [])
+            self.assertEqual(_mandate(started)["increment_ids"], [first_increment["id"]])
+            self.assertEqual(
+                _mandate_task_projection_ids(started),
+                [first_task["id"]],
+            )
+
+            added = self.call(root, "tasks", started["revision"], data={
+                "feature_id": feature["id"], "mandate_id": mandate_id,
+                "task_title": "Extend the selected Increment",
+                "increment_id": first_increment["id"],
+                "criteria_ids": [feature["criteria"][0]["id"]],
+                "depends_on": [first_task["id"]],
+            })
+            dynamic_task = _selected_feature(added)["tasks"][-1]
+            self.assertEqual(
+                _mandate_task_projection_ids(added),
+                [first_task["id"], dynamic_task["id"]],
+            )
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "tasks", added["revision"], data={
+                    "feature_id": feature["id"], "mandate_id": mandate_id,
+                    "task_title": "Escape the selected Increment",
+                    "increment_id": other_increment["id"],
+                    "criteria_ids": [feature["criteria"][0]["id"]],
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_SCOPE")
+
+            completed = self.report_success(
+                root, added, first_task, mandate_id=mandate_id,
+            )
+            completed = self.record_check(
+                root, completed["revision"], first_task,
+                _selected_feature(completed)["criteria"][0],
+                mandate_id=mandate_id, feature_id=feature["id"],
+            )
+            completed = self.report_success(
+                root, completed, dynamic_task, mandate_id=mandate_id,
+            )
+            completed = self.record_check(
+                root, completed["revision"], dynamic_task,
+                _selected_feature(completed)["criteria"][0],
+                mandate_id=mandate_id, feature_id=feature["id"],
+            )
+            mandate = _mandate(completed)
+            self.assertEqual(mandate["status"], "FINISHED")
+            self.assertEqual(
+                [item["id"] for item in _mandate_increments(completed)],
+                [first_increment["id"]],
+            )
+            self.assertEqual(_selected_feature(completed)["status"], "OPEN")
+            with self.assertRaises(ContinuityError) as raised:
+                self.accept_feature(root, completed, mandate_id=mandate_id)
+            self.assertEqual(raised.exception.code, "PARTIAL_MANDATE_CANNOT_ACCEPT")
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "close", completed["revision"], data={
+                    "feature_id": feature["id"], "mandate_id": mandate_id,
+                    "acceptance_id": "D-" + "f" * 32,
+                })
+            self.assertEqual(raised.exception.code, "PARTIAL_MANDATE_CANNOT_CLOSE")
+            close_readiness = _selected_feature(completed)["close_readiness"]
+            if not _record(close_readiness):
+                self.fail("expected typed Feature close readiness")
+            blockers = close_readiness.get("blockers")
+            if not _text_list(blockers):
+                self.fail("expected typed Feature close blockers")
+            self.assertIn(
+                "a partial implementation mandate cannot authorize whole-Feature closure",
+                blockers,
+            )
+
+            continued = self.call(root, "implement", completed["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+            })
+            self.assertEqual(continued["revision"], completed["revision"])
+            self.assertEqual(_mandate_id(continued), mandate_id)
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", completed["revision"], data={
+                    "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_ACTIVE")
+            all_started = self.call(root, "implement", completed["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                "replace_mandate_id": mandate_id,
+            })
+            self.assertEqual(_mandate(all_started)["mode"], "ALL")
+            self.assertEqual(
+                _mandate(all_started)["increment_ids"],
+                [item["id"] for item in feature["increments"]],
+            )
+
+    def test_partial_scope_ignores_unselected_drift_and_fences_selected_task_drift(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data=spec_request())
+            feature = _selected_feature(created)
+            first_increment, second_increment = feature["increments"][:2]
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "increment_ids": [first_increment["id"]],
+            })
+            mandate_id = _mandate_id(started)
+            spec_path = root / "specs" / feature["directory"] / "spec.md"
+            original = spec_path.read_text(encoding="utf-8")
+            spec_path.write_text(
+                original.replace(
+                    second_increment["outcome"],
+                    "An unrelated Increment outcome changed.",
+                ),
+                encoding="utf-8",
+            )
+            proposed = self.call(root, "status", None)
+            reconciled = self.call(root, "reconcile", proposed["revision"], data={
+                "feature_id": feature["id"], "mandate_id": mandate_id,
+            })
+            self.assertEqual(_mandate(reconciled)["id"], mandate_id)
+            self.assertEqual(_mandate(reconciled)["status"], "PENDING")
+
+            spec_path.write_text(
+                spec_path.read_text(encoding="utf-8").replace(
+                    first_increment["outcome"],
+                    "The selected Increment outcome changed.",
+                ),
+                encoding="utf-8",
+            )
+            proposed = self.call(root, "status", None)
+            reconciled = self.call(root, "reconcile", proposed["revision"], data={
+                "feature_id": feature["id"], "mandate_id": mandate_id,
+            })
+            self.assertEqual(_mandate(reconciled)["status"], "STALE_SCOPE")
+            replacement = self.call(root, "implement", reconciled["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "increment_ids": [first_increment["id"]],
+                "replace_mandate_id": mandate_id,
+            })
+            mandate_id = _mandate_id(replacement)
+
+            tasks_path = root / "specs" / feature["directory"] / "tasks.md"
+            tasks_path.write_text(
+                tasks_path.read_text(encoding="utf-8").replace(
+                    "Keep the recorded outcome distinct from its checks.",
+                    "A selected Task definition has changed.",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            proposed = self.call(root, "status", None)
+            reconciled = self.call(root, "reconcile", proposed["revision"], data={
+                "feature_id": feature["id"], "mandate_id": mandate_id,
+            })
+            self.assertEqual(_mandate(reconciled)["status"], "STALE_SCOPE")
+            replacement = self.call(root, "implement", reconciled["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "increment_ids": [first_increment["id"]],
+                "replace_mandate_id": mandate_id,
+            })
+            self.assertNotEqual(_mandate_id(replacement), mandate_id)
+            self.assertEqual(_mandate(replacement)["status"], "PENDING")
+
+    def test_partial_pause_recovery_and_read_queries_do_not_widen_or_write(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data=spec_request())
+            feature = _selected_feature(created)
+            task, other_task = feature["tasks"][:2]
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+                "mode": "PARTIAL", "task_ids": [task["id"]],
+            })
+            mandate_id = _mandate_id(started)
+
+            before_reads = {
+                path.relative_to(root): path.read_bytes()
+                for path in root.rglob("*") if path.is_file()
+            }
+            for operation in ("status", "tasks", "use"):
+                self.call(root, operation, None)
+            self.assertEqual(before_reads, {
+                path.relative_to(root): path.read_bytes()
+                for path in root.rglob("*") if path.is_file()
+            })
+
+            paused = self.call(root, "pause", started["revision"], data={
+                "feature_id": feature["id"], "mandate_id": mandate_id,
+                "reason": "Pause the exact bounded work.",
+            })
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", paused["revision"], data={
+                    "feature_id": feature["id"], "task_id": task["id"],
+                    "phase": "begin", "mandate_id": mandate_id,
+                })
+            self.assertEqual(raised.exception.code, "FEATURE_PAUSED")
+            resumed = self.call(root, "resume", paused["revision"], data={
+                "feature_id": feature["id"], "mandate_id": mandate_id,
+            })
+            checkpointed = self.call(root, "implement", resumed["revision"], data={
+                "feature_id": feature["id"], "task_id": task["id"],
+                "phase": "begin", "mandate_id": mandate_id,
+            })
+            unknown = self.call(root, "implement", checkpointed["revision"], data={
+                "feature_id": feature["id"], "task_id": task["id"],
+                "phase": "report", "result": "UNKNOWN",
+                "report": "The exact attempt outcome remains unknown.",
+                "mandate_id": mandate_id,
+            })
+            unknown_bytes = {
+                path.relative_to(root): path.read_bytes()
+                for path in root.rglob("*") if path.is_file()
+            }
+            for operation in ("status", "tasks", "use"):
+                self.call(root, operation, None)
+            self.assertEqual(unknown_bytes, {
+                path.relative_to(root): path.read_bytes()
+                for path in root.rglob("*") if path.is_file()
+            })
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", unknown["revision"], data={
+                    "feature_id": feature["id"], "task_id": other_task["id"],
+                    "phase": "begin", "mandate_id": mandate_id,
+                })
+            self.assertEqual(raised.exception.code, "MANDATE_SCOPE")
+
+            reconciled = self.call(root, "resume", unknown["revision"], data={
+                "feature_id": feature["id"], "task_id": task["id"],
+                "reconcile": "INCOMPLETE",
+                "evidence_ref": "review:partial-attempt-remains-incomplete",
+                "mandate_id": mandate_id,
+            })
+            self.assertIsNone(reconciled["execution"])
+            self.assertEqual(_mandate(reconciled)["task_ids"], [task["id"]])
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "implement", reconciled["revision"], data={
+                    "feature_id": feature["id"], "task_id": task["id"],
+                    "phase": "report", "result": "SUCCEEDED",
+                    "report": "A replay must not be accepted.",
+                    "mandate_id": mandate_id,
+                })
+            self.assertEqual(raised.exception.code, "NO_ACTIVE_ATTEMPT")
+
     def test_reconciled_scope_change_stales_mandate_until_exact_replacement(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -3941,6 +4990,90 @@ class ContinuityTests(unittest.TestCase):
             )["checks"])
             self.assertEqual(receipt_count, 1)
 
+    def test_latest_check_revision_wins_when_history_is_reordered(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data={
+                **spec_request("Check revision ordering"),
+                "increments": [],
+                "tasks": [{"title": "Implement the correction", "criteria": [0]}],
+            })
+            feature = _selected_feature(created)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            reported = self.report_success(root, created, task)
+            passed = self.record_check(root, reported["revision"], task, criterion)
+            failed = self.record_check(
+                root, passed["revision"], task, criterion, exit_code=1,
+            )
+            state_path = root / ".evospec" / "continuity.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            older_revision, newer_revision = (
+                check["recorded_revision"] for check in state["checks"]
+            )
+            self.assertLess(older_revision, newer_revision)
+
+            state["checks"].reverse()
+            state_path.write_text(
+                json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            current = self.call(root, "status", None)
+            current_feature = _selected_feature(current)
+            current_check = _criterion_check(current_feature["criteria"][0])
+            self.assertEqual(current_check.get("status"), "FAILED")
+            self.assertFalse(current_check["passed"])
+            self.assertEqual(current_check.get("recorded_revision"), newer_revision)
+            self.assertEqual(current_feature["tasks"][0]["status"], "REPORTED")
+            with self.assertRaises(ContinuityError) as raised:
+                self.accept_feature(root, current)
+            self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
+
+            later_pass = self.record_check(
+                root, failed["revision"], task, criterion,
+            )
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state["checks"].sort(
+                key=lambda check: check["recorded_revision"], reverse=True,
+            )
+            state_path.write_text(
+                json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            recovered = self.call(root, "status", None)
+            recovered_feature = _selected_feature(recovered)
+            recovered_check = _criterion_check(recovered_feature["criteria"][0])
+            self.assertEqual(recovered_check.get("status"), "VERIFIED")
+            self.assertTrue(recovered_check["passed"])
+            self.assertEqual(
+                recovered_check.get("recorded_revision"),
+                max(check["recorded_revision"] for check in state["checks"]),
+            )
+            self.assertEqual(recovered_feature["tasks"][0]["status"], "COMPLETED")
+            self.assertEqual(recovered["revision"], later_pass["revision"])
+
+    def test_duplicate_check_recorded_revisions_are_rejected(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data={
+                **spec_request("Ambiguous check revision"),
+                "increments": [],
+                "tasks": [{"title": "Implement the correction", "criteria": [0]}],
+            })
+            feature = _selected_feature(created)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            checked = self.record_check(root, created["revision"], task, criterion)
+            state_path = root / ".evospec" / "continuity.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state["checks"].append(dict(state["checks"][0]))
+            state_path.write_text(
+                json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ContinuityError) as raised:
+                ContinuityPersistence(root).load()
+            self.assertEqual(raised.exception.code, "CORRUPT_CONTINUITY")
+            self.assertEqual(checked["revision"], state["revision"])
+
     def test_artifact_presence_is_core_observed_exact_and_freshness_bound(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -4322,7 +5455,7 @@ class ContinuityTests(unittest.TestCase):
             closed = self.close_accepted(root, accepted, mandate_id=mandate_id)
             self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
 
-    def test_exact_mandate_replacement_can_reduce_increment_scope_without_carrying_pass(self) -> None:
+    def test_exact_mandate_replacement_reuses_only_proven_retained_work(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             request = spec_request("Reduce agreed Increment scope")
@@ -4373,54 +5506,163 @@ class ContinuityTests(unittest.TestCase):
             })
             new_mandate_id = _mandate_id(replacement)
             current = _selected_feature(replacement)
+            retained_increment = feature["increments"][0]
             self.assertEqual([item["id"] for item in current["increments"]], [
-                feature["increments"][0]["id"],
+                retained_increment["id"],
             ])
-            self.assertEqual(current["tasks"][0]["status"], "READY")
-            self.assertEqual(_mandate(replacement)["status"], "PENDING")
-            stale_check = _criterion_check(current["criteria"][0])
-            self.assertFalse(stale_check["fresh"])
-            self.assertFalse(stale_check["passed"])
-            self.assertEqual(stale_check.get("status"), "STALE")
-            self.assertTrue(stale_check.get("historical_passed"))
-            self.assertEqual(stale_check.get("stale_reason"), "mandate_changed")
-            self.assertEqual(stale_check.get("mandate_id"), old_mandate_id)
+            self.assertEqual([item["id"] for item in current["tasks"]], [task["id"]])
+            self.assertEqual(
+                current["tasks"][0]["increment_id"], retained_increment["id"],
+            )
+            self.assertEqual(current["tasks"][0]["status"], "COMPLETED")
+            self.assertEqual(current["tasks"][0]["attempts"], 1)
+            self.assertEqual(_mandate(replacement)["status"], "FINISHED")
+            current_check = _criterion_check(current["criteria"][0])
+            self.assertTrue(current_check["fresh"])
+            self.assertTrue(current_check["passed"])
+            self.assertEqual(current_check.get("status"), "VERIFIED")
+            self.assertTrue(current_check.get("reused_from_prior_mandate"))
+            self.assertEqual(current_check.get("mandate_id"), old_mandate_id)
             self.assertEqual(
                 [item["id"] for item in _mandate_increments(replacement)],
-                [feature["increments"][0]["id"]],
+                [retained_increment["id"]],
             )
             self.assertEqual(len(current["acceptance_history"]), 0)
 
             persisted = json.loads(
                 (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
             )
+            self.assertEqual(len(persisted["attempts"]), 1)
+            self.assertEqual(len(persisted["checks"]), 1)
+            prior_attempt = persisted["attempts"][0]
+            prior_check = persisted["checks"][0]
+            self.assertEqual(prior_attempt["task_id"], task["id"])
+            self.assertEqual(prior_attempt["feature_id"], feature["id"])
+            self.assertEqual(prior_attempt["mandate_id"], old_mandate_id)
+            self.assertEqual(
+                prior_attempt["reported_input_scope"],
+                prior_check["observed_input_scope"],
+            )
+            self.assertEqual(prior_check["task_id"], task["id"])
+            self.assertEqual(prior_check["feature_id"], feature["id"])
+            self.assertEqual(prior_check["mandate_id"], old_mandate_id)
+            self.assertEqual(prior_check["evidence_status"], "VERIFIED")
+            self.assertEqual(current_check.get("evidence_ref"), prior_check["evidence_ref"])
+            completion = current["tasks"][0].get("completion_evidence")
+            self.assertTrue(_record(completion))
+            if not _record(completion):
+                self.fail("expected retained completion evidence")
+            implementation = completion.get("implementation_attempt")
+            self.assertTrue(_record(implementation))
+            if not _record(implementation):
+                self.fail("expected the original implementation attempt link")
+            self.assertEqual(
+                implementation.get("evidence_ref"), prior_attempt["evidence_ref"],
+            )
+            self.assertEqual(implementation.get("mandate_id"), old_mandate_id)
+            self.assertTrue(implementation.get("reused_from_prior_mandate"))
+            self.assertEqual(
+                completion.get("check_refs"), [prior_check["evidence_ref"]],
+            )
             self.assertEqual(
                 [item["id"] for item in persisted["mandate_history"]],
                 [old_mandate_id],
             )
             self.assertEqual(
-                stale_check.get("evidence_ref"), persisted["checks"][0]["evidence_ref"],
+                prior_check["evidence_ref"], persisted["checks"][0]["evidence_ref"],
             )
             self.assertFalse(
                 persisted["identity_metadata"][retired_increment["id"]]["active"],
             )
-            self.assertEqual(persisted["checks"][0]["mandate_id"], old_mandate_id)
-            self.assertEqual(persisted["checks"][0]["evidence_status"], "VERIFIED")
-
-            completed = self.report_success(
-                root, replacement, current["tasks"][0], mandate_id=new_mandate_id,
-            )
-            completed = self.record_check(
-                root, completed["revision"],
-                _selected_feature(completed)["tasks"][0],
-                _selected_feature(completed)["criteria"][0],
-                mandate_id=new_mandate_id, feature_id=feature["id"],
-            )
-            self.assertEqual(_mandate(completed)["status"], "FINISHED")
-            accepted = self.accept_feature(root, completed, mandate_id=new_mandate_id)
+            accepted = self.accept_feature(root, replacement, mandate_id=new_mandate_id)
             closed = self.close_accepted(root, accepted, mandate_id=new_mandate_id)
             self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
             self.assertEqual(len(_selected_feature(closed)["closure_history"]), 1)
+            closed_state = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )
+            self.assertEqual(closed_state["attempts"], persisted["attempts"])
+            self.assertEqual(closed_state["checks"], persisted["checks"])
+
+    def test_newer_legacy_failure_invalidates_reused_acceptance_evidence(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            request = spec_request("Legacy failure supersedes reused evidence")
+            increments = request.get("increments")
+            tasks = request.get("tasks")
+            if not _record_views(increments) or len(increments) < 2:
+                self.fail("expected at least two Increment fixtures")
+            if not _record_views(tasks) or not tasks:
+                self.fail("expected a Task fixture")
+            request["increments"] = increments[:2]
+            request["tasks"] = tasks[:1]
+            created = self.call(root, "specify", 0, data=request)
+            feature = _selected_feature(created)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            retired_increment = feature["increments"][1]
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+            })
+            old_mandate_id = _mandate_id(started)
+            reported = self.report_success(
+                root, started, task, mandate_id=old_mandate_id,
+            )
+            checked = self.record_check(
+                root, reported["revision"], task, criterion,
+                mandate_id=old_mandate_id, feature_id=feature["id"],
+            )
+            spec_path = root / "specs" / feature["directory"] / "spec.md"
+            increment_block = (
+                f"- `{retired_increment['id']}` — **{retired_increment['title']}**\n"
+                f"  Outcome: {retired_increment['outcome']}"
+            )
+            spec_path.write_text(
+                spec_path.read_text(encoding="utf-8").replace(increment_block, ""),
+                encoding="utf-8",
+            )
+            proposed = self.call(root, "status", None)
+            reconciled = self.call(root, "reconcile", proposed["revision"], data={
+                "feature_id": feature["id"], "mandate_id": old_mandate_id,
+                "retire_ids": [retired_increment["id"]],
+            })
+            replacement = self.call(root, "implement", reconciled["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                "replace_mandate_id": old_mandate_id,
+            })
+            new_mandate_id = _mandate_id(replacement)
+            accepted = self.accept_feature(
+                root, replacement, mandate_id=new_mandate_id,
+            )
+            state_path = root / ".evospec" / "continuity.json"
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            latest_revision = state["revision"] + 1
+            newer_legacy_failure = dict(state["checks"][0])
+            newer_legacy_failure.update({
+                "recorded_revision": latest_revision,
+                "mandate_id": new_mandate_id,
+                "exit_code": 1,
+            })
+            for key in (
+                "feature_id", "feature_cycle", "purpose", "evidence_status",
+                "source", "evidence_ref", "input_snapshot_before",
+                "input_snapshot_after",
+            ):
+                newer_legacy_failure.pop(key, None)
+            state["checks"].append(newer_legacy_failure)
+            state["revision"] = latest_revision
+            state_path.write_text(
+                json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                encoding="utf-8",
+            )
+
+            with self.assertRaises(ContinuityError) as raised:
+                ContinuityPersistence(root).load()
+            self.assertEqual(raised.exception.code, "CORRUPT_CONTINUITY")
+            self.assertEqual(
+                str(raised.exception),
+                "Feature acceptance criterion does not identify its exact evidence",
+            )
+            self.assertEqual(accepted["revision"] + 1, state["revision"])
 
     def test_criterion_only_replacement_reuses_only_attributable_successful_attempt(self) -> None:
         with self._temp() as temporary:

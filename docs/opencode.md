@@ -10,7 +10,8 @@ The integration writes only these EvoSpec-owned resources:
 
 - `.opencode/plugins/evospec/index.ts`
 - `.opencode/commands/evospec.*.md` (nineteen commands)
-- `.opencode/skills/evospec/SKILL.md`
+- `.opencode/skills/evospec/SKILL.md` and its `IMPLEMENTATION.md` and
+  `LEGACY.md` companion guides
 - `.evospec/opencode-resources.json` (ownership and SHA-256 manifest)
 - `.evospec/integrations.json` (the shared provider registry)
 
@@ -64,7 +65,7 @@ For a human-authorized schema-17 Slice, `evospec_criterion_test_r3b` records one
 
 The `permission.asked` and `permission.replied` events in OpenCode v2.3.2 are **ephemeral**, not durable session records. EvoSpec test receipts and later diagnostic logs alone do not reconstruct every human `Allow once` decision. Record consent during the native session and distinguish the human's account from the model's tool output.
 
-The V2 plugin has no runtime import from `@opencode/plugin`; OpenCode loads the local TypeScript module without project dependencies. At startup it verifies that all typed tools were registered. The skill is auto-discovered from `.opencode/skills/evospec/SKILL.md`. Commands remain ordinary V2 Markdown commands under `.opencode/commands/`.
+The V2 plugin has no runtime import from `@opencode/plugin`; OpenCode loads the local TypeScript module without project dependencies. At startup it verifies that all typed tools were registered. The skill is auto-discovered from `.opencode/skills/evospec/SKILL.md`; its two sibling guides are packaged and installed by the same manifest-owned resource map, not registered as additional skills. Commands remain ordinary V2 Markdown commands under `.opencode/commands/`.
 
 The source integration packages twelve composed continuity commands:
 
@@ -72,7 +73,7 @@ The source integration packages twelve composed continuity commands:
 2. `/evospec.clarify` — record a decision against the current Feature revision.
 3. `/evospec.plan` — record the current implementation plan.
 4. `/evospec.tasks` — read Tasks or add an incrementally discovered Task.
-5. `/evospec.implement` — query the queue, checkpoint before effects, and report afterward.
+5. `/evospec.implement` — implement all agreed eligible work by default; a natural target narrows scope, and `--all` is compatibility-only.
 6. `/evospec.use` — inspect or select a Feature for this session or the worktree default.
 7. `/evospec.change` — record a correction or amend a Feature, preserving closure history.
 8. `/evospec.status` — show composed status read-only, with a legacy read-only fallback.
@@ -82,6 +83,27 @@ The source integration packages twelve composed continuity commands:
 12. `/evospec.close` — request closure only when current checks and Tasks satisfy Core guards.
 
 Seven legacy commands remain: `/evospec.init`, `/evospec.start`, `/evospec.continue`, `/evospec.review`, `/evospec.converge`, `/evospec.context`, and `/evospec.doctor`. Composed and legacy authority are disjoint. `/evospec.status` and `/evospec.clarify` route only from Core's reported mode; they never migrate, initialize, or combine the stores. See the [composed MVP contract](ac0-consolidated-mvp.md) for schema, persistence, task/evidence distinctions, and limitations.
+
+### Progressive skill guidance
+
+The shared `SKILL.md` contains the short common interaction contract. It first
+uses canonical status/context to identify the actual mode, then points to
+`IMPLEMENTATION.md` only for composed operations or `LEGACY.md` only for legacy
+operations. These are on-demand Markdown companions under the existing
+`evospec` skill directory; they are installed through the explicit resource
+map and manifest, not exposed as new skills or commands. The packaging glob in
+`pyproject.toml` already includes them.
+
+Empty `/evospec.status`, `/evospec.tasks`, and `/evospec.use` calls remain
+read-only. Explicit use selection is a mutation. Targets are resolved against
+the current Core projection to exact IDs; displayed names or one-based choices
+may identify a unique item, otherwise ask which one. Never select the newest
+item or resume work from a status query. Natural-language implementation
+defaults to all currently agreed eligible work; a precise current Task or
+Increment target narrows scope. `--all` is a compatibility spelling only.
+`continúa` preserves current authority and does not authorize a detour,
+permission, closure, or scope expansion. No new selector flags or lifecycle
+semantics are introduced by this packaging change.
 
 Composed status/tasks are read-only projections. Status distinguishes semantic
 Markdown edits, formatting/notes drift, generated checklist drift, and
@@ -95,22 +117,26 @@ clean-legacy `upgrade_markdown` transition through the same host write
 permission and provider-neutral Core protocol. Neither a tool call nor a
 permission result proves that a native prompt appeared or was approved.
 
-### Continuous `--all` implementation
+### Default implementation and continuous mandates
 
-An explicit `/evospec.implement --all` begins with one revision-bound Core
-`implement` call using `phase: "start"`, the exact Feature ID, and `mode: "ALL"`.
-Core persists one current mandate per Feature, binding its normative Feature
-Outcome, criterion definitions, and Increment IDs and Outcomes; replaced
-mandates remain in history. Session-local Feature selection chooses the
-selected mandate, while status retains each Feature's mandate. This does not
-allow parallel execution: one unresolved Task checkpoint remains global to the
-worktree and blocks another start or semantic document reconciliation. A
-mandate on Feature A alone does not redirect or replace Feature B's mandate.
-`close_feature` defaults to false. Queue, checkpoint, report, verification,
-scoped Task addition, detour, and recovery calls carry the exact Feature and
-that Feature's mandate ID. Re-read status after each result and follow Core's
-next-Task projection; an empty queue is not completion, and the fourth or a
-later accepted Increment can receive a Task under the existing mandate.
+The ordinary `/evospec.implement` experience defaults to all currently agreed
+eligible work in the selected Feature; a specific natural-language Task or
+Increment target narrows that request to the exact current item. The existing
+`--all` spelling is compatibility-only, not the required path or a new source
+of authority. The default path is intended to start one revision-bound
+Core mandate for the exact Feature in `ALL` mode. Core persists one current
+mandate per Feature, binding its normative Feature Outcome, criterion
+definitions, and Increment IDs and Outcomes; replaced mandates remain in
+history. Session-local Feature selection chooses the selected mandate, while
+status retains each Feature's mandate. This does not allow parallel execution:
+one unresolved Task checkpoint remains global to the worktree and blocks
+another start or semantic document reconciliation. A mandate on Feature A
+alone does not redirect or replace Feature B's mandate. `close_feature`
+defaults to false. Queue, checkpoint, report, verification, scoped Task
+addition, detour, and recovery calls carry the exact Feature and that Feature's
+mandate ID. Re-read status after each result and follow Core's next-Task
+projection; an empty queue is not completion, and the fourth or a later
+accepted Increment can receive a Task under the existing mandate.
 Display titles, notes, formatting, and technical plan refinements do not stale
 a mandate; a plan refinement can be tied to its stable Increment ID but cannot
 expand its normative Outcome. A changed Feature Outcome, criterion definition,
@@ -119,8 +145,8 @@ the Markdown, then explicitly replace by naming the exact stale mandate ID;
 prior attempt/check attribution remains in history. A legacy mandate without
 the normative Outcome binding is stale for new effects, but an already
 checkpointed Task may be reported/reconciled only against its exact Feature,
-mandate, Task, and evidence before explicit replacement. `/evospec.implement
---all` never closes the Feature.
+mandate, Task, and evidence before explicit replacement. Default
+implementation never closes the Feature.
 
 Core checkpoints a Task before effects. A fresh session may inspect the
 checkpoint but cannot report or replay the originating attempt; it must
@@ -136,8 +162,22 @@ an exact-ID technical plan refinement through the actual packaged adapter,
 provider-neutral protocol, and Core against a temporary app root. It simulates
 OpenCode sessions and permission callbacks and uses Node VM tests for app
 behavior; it does not run a live model, OpenCode session, native permission
-dialog, or browser. See the AC1 contract and fixture limits in
-[the consolidated continuity document](ac0-consolidated-mvp.md).
+dialog, or browser.
+
+The separate AC3 partial fixture also installs the packaged resources into its
+isolated root. It completes exact partial Task/Increment work, reconciles one
+real implementation effects, then explicitly replaces the finished PARTIAL
+mandate with ALL using the exact old mandate ID. With unchanged repository
+inputs, it checks that prior Task attempts and current linked check references
+remain attributable, runs and verifies the remaining functional cross-module
+test, and reconciles that test Task's unknown outcome in a fresh session without
+replay. Separate acceptance and close writes finish the scenario. Its scripted
+router reads the manifest-hashed installed `IMPLEMENTATION.md` for
+canonical `implement` operations in PARTIAL and ALL mode, and does not read a
+companion for `status`; measured bytes are fixture reads, not evidence of a
+live agent or host loading a guide. These adapter/Core fixtures simulate host
+sessions and permission callbacks; they do not establish native permission
+display or approval. See the [AC1/AC3 fixture limits](ac0-consolidated-mvp.md).
 
 ### AC2: status, evidence, and explicit Feature closure
 
@@ -173,7 +213,7 @@ acceptance. See the [coverage, revalidation, and close-journal contract](ac0-con
 Neither completed Tasks, passing checks, `close_feature: true`, nor `accept`
 closes a Feature implicitly.
 
-There are two valid intent paths: (A) `implement --all` starts with
+There are two valid intent paths: (A) ordinary implementation starts with
 `close_feature: false`; if the user later explicitly requests closure, perform
 the same reasoned `accept`, then explicit `close` sequence when status shows
 the evidence is current. (B) If the user clearly requests closure at mandate
@@ -189,6 +229,41 @@ status or change request.
 
 See the [AC2 evidence and state contract](ac0-consolidated-mvp.md) for fixture
 execution status and the simulated/native, browser, and LLM evidence limits.
+
+### AC3 owner-native dogfood checklist (not yet executed)
+
+The packaged guidance and command text do not qualify a live host workflow.
+Before claiming native behavior, an owner should run this small checklist in an
+isolated, explicitly authorized fixture:
+
+1. Pin the official [OpenCode v2.4.2 release](https://github.com/anomalyco/opencode/releases/tag/v2.4.2)
+   as the baseline and record the exact host version and commit actually
+   running. In the real owner session, directly confirm that the packaged
+   `evospec_continuity` tool, skill and both sibling guides are loaded, and
+   record the model identity shown by the host. Use the already selected model;
+   do not switch, benchmark, probe, or fall back to another model/provider.
+2. Use a disposable fixture with current, explicitly authorized Feature,
+   Increment and Task state; do not use a real user workflow or production
+   state. Exercise plain `/evospec.implement` with multiple pending items and
+   verify the default full agreed scope, dynamic next-Task behavior and no
+   implicit close. Exercise one explicit natural-language exact Task or
+   Increment target and verify it narrows work without selecting another item.
+   `--all` is compatibility-only; no other selector flags are part of this UX.
+3. In the fixture, exercise recovery from an unresolved/unknown checkpoint:
+   confirm the exact attempt is inspected and reconciled with evidence before
+   any retry. Exercise a related or external pause with the exact return Task;
+   confirm the pause is durable, the detour result is observed, and resume
+   returns to that same Task without treating pause as cancellation.
+4. Do not change credentials, accounts, model settings, host permissions or
+   authentication, and do not run API/permission probes. Let native permission
+   behavior occur normally. Record only prompts and decisions the owner directly
+   observes; distinguish unobserved from observed absence. A successful tool
+   result alone does not prove that an ask appeared or was approved.
+5. Preserve the exact user inputs, loaded tool/model observations, fixture
+   identity, Core results/revisions, and directly observed permission outcomes.
+   Separate completed, skipped, blocked and unverified steps. Do not describe
+   this checklist or automated fixtures as a native pass until the actual
+   owner-session observations exist.
 
 ### R2-C2: detect host delegation contract candidates, fail closed
 

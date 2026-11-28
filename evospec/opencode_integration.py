@@ -23,6 +23,8 @@ PLUGIN = ".opencode/plugins/evospec/index.ts"
 CONTINUATION = ".opencode/plugins/evospec/continuation.mjs"
 MANIFEST = ".evospec/opencode-resources.json"
 SKILL = ".opencode/skills/evospec/SKILL.md"
+IMPLEMENTATION_GUIDE = ".opencode/skills/evospec/IMPLEMENTATION.md"
+LEGACY_GUIDE = ".opencode/skills/evospec/LEGACY.md"
 COMMANDS = (
     "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md",
     "evospec.tasks.md", "evospec.implement.md", "evospec.use.md",
@@ -221,6 +223,8 @@ def _resource_templates() -> dict[str, str]:
         PLUGIN: "plugins/evospec/index.ts",
         CONTINUATION: "plugins/evospec/continuation.mjs",
         SKILL: "skills/evospec/SKILL.md",
+        IMPLEMENTATION_GUIDE: "skills/evospec/IMPLEMENTATION.md",
+        LEGACY_GUIDE: "skills/evospec/LEGACY.md",
     }
     paths.update({f".opencode/commands/{name}": f"commands/{name}" for name in COMMANDS})
     return {target: source.joinpath(template).read_text(encoding="utf-8") for target, template in paths.items()}

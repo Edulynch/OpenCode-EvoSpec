@@ -1060,6 +1060,7 @@ def _generated_checklist(
     tasks: Sequence[ContinuityTaskDocument],
 ) -> str:
     input_snapshot = cast(ContinuityInputScope | None, state.get("input_snapshot"))
+    legacy_mandate = state.get("mandate")
     view_state = cast(ContinuityStateView, cast(object, {
         "checks": tuple(_continuity_check_view(check) for check in state["checks"]),
         "attempts": tuple(state["attempts"]),
@@ -1067,6 +1068,10 @@ def _generated_checklist(
         "paused_features": tuple(state["paused_features"]),
         "task_events": tuple(state.get("task_events", ())),
         "review_decisions": tuple(state.get("review_decisions", ())),
+        "mandates": tuple(state.get("mandates", {}).values())
+        if state.get("mandates") is not None
+        else (() if legacy_mandate is None else (legacy_mandate,)),
+        "mandate_history": tuple(state.get("mandate_history", ())),
         "input_snapshot": None if input_snapshot is None else {
             "policy_id": input_snapshot["policy_id"],
             "policy_digest": input_snapshot["policy_digest"],
@@ -1074,6 +1079,7 @@ def _generated_checklist(
         },
     }))
     criteria = cast(list[ContinuityCriterionDocument], feature["criteria"])
+    increments = cast(list[ContinuityIncrementDocument], feature["increments"])
     mandate = cast(
         dict[str, object] | None,
         state.get("mandates", {}).get(feature_id, state.get("mandate")),
@@ -1082,6 +1088,7 @@ def _generated_checklist(
         mandate = None
     view_feature = cast(ContinuityFeatureView, cast(object, {
         "criteria": tuple(criteria),
+        "increments": tuple(increments),
         "id": feature_id,
         "cycle": state["features"][feature_id]["cycle"],
         "mandate_id": None if mandate is None else cast(str, mandate["id"]),
@@ -1131,24 +1138,85 @@ def _mandate_scope_current(
             value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
         ).encode("utf-8")).hexdigest()
 
-    criterion_ids = {item["id"] for item in cast(list[dict[str, object]], mandate["criteria"])}
-    increment_ids = {item["id"] for item in cast(list[dict[str, object]], mandate["increments"])}
-    return (
-        mandate.get("outcome_digest") == digest(feature["outcome"])
-        and mandate.get("criteria") == [
+    mandate_criteria = cast(
+        list[dict[str, object]], mandate.get("criteria", []),
+    )
+    mandate_increments = cast(
+        list[dict[str, object]], mandate.get("increments", []),
+    )
+    criterion_ids = {item.get("id") for item in mandate_criteria}
+    increment_ids = {item.get("id") for item in mandate_increments}
+    if mandate.get("outcome_digest") != digest(feature["outcome"]):
+        return False
+    if mandate.get("mode") == "ALL":
+        if mandate_criteria != [
             {"id": item["id"], "digest": digest(item)} for item in criteria
-        ]
-        and mandate.get("increments") == [
+        ] or mandate_increments != [
             {
                 "id": item["id"],
                 "digest": digest({"id": item["id"], "outcome": item["outcome"]}),
             }
             for item in increments
-        ]
-        and all(
+        ]:
+            return False
+        return all(
             (task["increment_id"] is None or task["increment_id"] in increment_ids)
             and set(task["criteria_ids"]) <= criterion_ids
             for task in tasks
+        )
+    if mandate.get("mode") != "PARTIAL":
+        return False
+    current_criteria = {item["id"]: item for item in criteria}
+    current_increments = {item["id"]: item for item in increments}
+    if mandate_criteria != [
+        {
+            "id": identity,
+            "digest": digest(current_criteria[identity]),
+        }
+        for identity in current_criteria
+        if identity in criterion_ids
+    ]:
+        return False
+    if mandate_increments != [
+        {
+            "id": identity,
+            "digest": digest({
+                "id": identity,
+                "outcome": current_increments[identity]["outcome"],
+            }),
+        }
+        for identity in current_increments
+        if identity in increment_ids
+    ]:
+        return False
+    task_ids = mandate.get("task_ids")
+    selected_increment_ids = mandate.get("increment_ids")
+    task_scope = mandate.get("task_scope")
+    if (
+        type(task_ids) is not list or type(selected_increment_ids) is not list
+        or type(task_scope) is not list
+    ):
+        return False
+    scoped_tasks = [
+        task for task in tasks
+        if task["id"] in task_ids or task["increment_id"] in selected_increment_ids
+    ]
+    task_references = {
+        item.get("id"): item.get("digest")
+        for item in task_scope if type(item) is dict
+    }
+    return (
+        len(task_references) == len(task_scope)
+        and set(task_references) == {task["id"] for task in scoped_tasks}
+        and set(task_ids) <= set(task_references)
+        and all(
+            task_references[task["id"]] == digest(task)
+            and set(task["criteria_ids"]) <= criterion_ids
+            and (
+                task["increment_id"] is None
+                or task["increment_id"] in increment_ids
+            )
+            for task in scoped_tasks
         )
     )
 

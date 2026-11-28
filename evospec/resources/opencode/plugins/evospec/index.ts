@@ -2113,7 +2113,9 @@ function sameRequester(context, requester) {
   return ["sessionID", "agent", "messageID", "id"].every((key) => context?.[key] === requester[key])
 }
 
-async function authorizeContinuityWrite(runtime, context, root, operation, data, action) {
+async function authorizeContinuityWrite(
+  runtime, context, root, operation, data, action, implementationStartScope = null,
+) {
   if (typeof runtime?.permission?.assert !== "function") {
     throw new Error("OpenCode V2 permission API is unavailable")
   }
@@ -2139,6 +2141,7 @@ async function authorizeContinuityWrite(runtime, context, root, operation, data,
       criterion_id: data.criterion_id ?? null,
       mandate_id: data.mandate_id ?? data.replace_mandate_id ?? null,
       task_event: data.task_event ?? null,
+      ...(implementationStartScope === null ? {} : implementationStartScope),
       ...(data.acceptance_id !== undefined ? { acceptance_id: data.acceptance_id } : {}),
       ...(data.evidence_ref !== undefined ? { evidence_ref: data.evidence_ref } : {}),
       ...(data.decision !== undefined ? { decision: data.decision } : {}),
@@ -2150,6 +2153,68 @@ async function authorizeContinuityWrite(runtime, context, root, operation, data,
     throw new Error("OpenCode continuity requester or repository changed while permission was pending")
   }
   return requester
+}
+
+function implementationStartBinding(snapshot, data, expectedRevision) {
+  if (snapshot.revision !== expectedRevision) {
+    throw new Error("STALE_REVISION: reread continuity status before starting implementation")
+  }
+  const feature = snapshot.features?.find((item) => item.id === data.feature_id)
+  if (!feature) {
+    throw new Error("IMPLEMENTATION_FEATURE_UNAVAILABLE: select an exact current Feature from continuity status")
+  }
+  const mandate = feature.mandate ?? (
+    snapshot.mandate?.feature_id === feature.id ? snapshot.mandate : null
+  )
+  const hasTaskBounds = Object.hasOwn(data, "task_ids")
+  const hasIncrementBounds = Object.hasOwn(data, "increment_ids")
+  const inheritPartial = mandate?.mode === "PARTIAL"
+    && !hasTaskBounds && !hasIncrementBounds
+  const mode = Object.hasOwn(data, "mode")
+    ? data.mode
+    : inheritPartial ? "PARTIAL" : "ALL"
+  const taskIDs = hasTaskBounds
+    ? data.task_ids
+    : inheritPartial ? mandate.task_ids : []
+  const incrementIDs = hasIncrementBounds
+    ? data.increment_ids
+    : inheritPartial ? mandate.increment_ids : []
+  const mandateIdentity = mandate === null ? null : {
+    id: mandate.id,
+    mode: mandate.mode,
+    task_ids: mandate.task_ids ?? [],
+    increment_ids: mandate.increment_ids ?? [],
+    close_feature: mandate.close_feature,
+    status: mandate.status,
+    outcome_digest: mandate.outcome_digest,
+  }
+  const featureIdentity = {
+    id: feature.id,
+    status: feature.status,
+    outcome: feature.outcome,
+    criteria: feature.criteria?.map((item) => [
+      item.id, item.digest, item.description, item.check_kind, item.check_target,
+    ]),
+    increments: feature.increments?.map((item) => [item.id, item.title, item.outcome]),
+    tasks: feature.tasks?.map((item) => [
+      item.id, item.increment_id, item.criteria_ids, item.depends_on,
+    ]),
+  }
+  return {
+    identity: {
+      revision: snapshot.revision, status: snapshot.status ?? null,
+      feature: featureIdentity, mandate: mandateIdentity,
+    },
+    permission: {
+      expected_revision: expectedRevision,
+      mode,
+      task_ids: taskIDs,
+      increment_ids: incrementIDs,
+      close_feature: Object.hasOwn(data, "close_feature") ? data.close_feature : false,
+      current_mandate_id: mandate?.id ?? null,
+      replace_mandate_id: data.replace_mandate_id ?? null,
+    },
+  }
 }
 
 async function executeContinuity(runtime, args, context) {
@@ -2167,7 +2232,38 @@ async function executeContinuity(runtime, args, context) {
     const write = continuityWrites(operation, data)
     if (write) {
       const action = operation === "close" ? "evospec_continuity_close" : "evospec_continuity_write"
-      await authorizeContinuityWrite(runtime, context, root, operation, data, action)
+      let startBinding = null
+      if (operation === "implement" && data.phase === "start") {
+        const before = continuityValue(await rawExecuteRequest(
+          runtime,
+          continuityRequest("status", null, context.sessionID),
+          context,
+          root,
+        ))
+        startBinding = implementationStartBinding(
+          before, data, args.expected_revision,
+        )
+        const requester = await authorizeContinuityWrite(
+          runtime, context, root, operation, data, action, startBinding.permission,
+        )
+        const fresh = continuityValue(await rawExecuteRequest(
+          runtime,
+          continuityRequest("status", null, context.sessionID),
+          context,
+          root,
+        ))
+        const freshBinding = implementationStartBinding(
+          fresh, data, args.expected_revision,
+        )
+        if (JSON.stringify(freshBinding.identity) !== JSON.stringify(startBinding.identity)
+            || JSON.stringify(freshBinding.permission) !== JSON.stringify(startBinding.permission)
+            || !sameRequester(context, requester)
+            || resolve(await sessionRoot(runtime, context)) !== resolve(root)) {
+          throw new Error("STALE_REVISION: implementation Feature or mandate changed while permission was pending")
+        }
+      } else {
+        await authorizeContinuityWrite(runtime, context, root, operation, data, action)
+      }
     }
     return rawExecuteRequest(
       runtime,
@@ -2369,7 +2465,9 @@ const continuityData = object({
   depends_on: stringArray,
   task_id: string,
   phase: { type: "string", enum: ["start", "queue", "begin", "report"] },
-  mode: { type: "string", enum: ["ALL"] },
+  mode: { type: "string", enum: ["ALL", "PARTIAL"] },
+  task_ids: stringArray,
+  increment_ids: stringArray,
   close_feature: boolean,
   replace_mandate_id: string,
   mandate_id: string,
@@ -2824,14 +2922,7 @@ export default {
     await runtime.session.hook("context", (event) => {
       event.system.push({
         type: "text",
-        text: "For a canonical request_scoped_objective with kind PERSONAL_TASKS_WEB, use Core's ordered criteria as the complete product boundary: create and consult are the baseline operations; include complete only when Core lists it with provenance EXPLICIT_REQUEST. Layout, appearance, and persistence implementation details are discretionary. Do not write unless the exact admitted SESSION_REQUEST source is current, Core reports only REQUEST_OBJECTIVE_ARTIFACT_MISSING and REQUEST_OBJECTIVE_ARTIFACT_HASH_UNAVAILABLE, index.html is absent, no material decision is pending, and the current Core scope and operation budget still allow editing only index.html. Then create only index.html with a visible text entry [data-evo-action=\"task-input\"], a visible native add button [data-evo-action=\"add-task\"], and one visible [data-evo-task] row per actual task with its exact title; add a native [data-evo-action=\"complete-task\"] checkbox only for an explicitly requested complete operation. Add no other files, requirements, external dependencies, or network behavior. Use normal host file permission and keep the existing session/source/root/revision/fingerprint checks; do not add a permission gate or suggest TTY acceptance. Reread context after the file creation, call evospec_request_scoped_objective only for the same-source PENDING state, and make a separate fresh-revision call only after VERIFIED; stop at COMPLETE. For read-only, material, unsupported requests outside the exact guarded INCREMENTAL continuation below, or out-of-scope requests, do not write or suggest terminal recovery: report Core's exact blocker and give only safe ordinary-workflow guidance.",
-      })
-      event.system.push({
-        type: "text",
-          text: "For natural-language questions about where work stands or where to resume (¿dónde seguimos?, ¿en qué quedamos?, where were we?), load the evospec skill and call only read operations: first evospec_continuity status for the executing session/worktree; if it reports no composed mode or legacy MIXED_AUTHORITY, call only evospec_context for the legacy projection. Report composed Features, optional increments, Tasks, criterion checks, pauses, unknown outcomes, and next eligible Task only from canonical continuity; in legacy mode report the known Feature, Slice, Task, and checkpoint, distinguishing task_progress (REPORTED_UNVERIFIED). Never treat a checkbox/report/check as acceptance or closure. Corrupt or diverged state is a stop. Read-only questions never initialize, continue, reaccept, select, or mutate. For an explicit request to adopt human edits in composed Markdown, call status first, then use the current revision and exact Feature ID with `reconcile`; map only explicit typed aliases, supply exact retire_ids for removals, and reopen a closed Feature only with its exact reopen_feature_id. Reconciliation and `upgrade_markdown` are permissioned writes; never run them for a status query. Run `upgrade_markdown` only when the user explicitly requests upgrading clean JSON-in-Markdown state; it refuses dirty or mixed sources. " +
-          "If evospec_context is unavailable or fails, report that the authoritative context cannot be verified and stop; never replace it with Engram memories, previous session messages, other repositories, or guessed work. " +
-          "For a clear low-risk single-file web application in a freshly initialized empty E1 repository, call evospec_session_first_slice with the current revision instead of a TTY acceptance. It obtains the admitted user message from the current session itself and asks the host for the session-intake tool permission; Core records source SESSION_REQUEST (not authenticated human approval) and grants ONLY a fresh index.html with finite reversible budget. Never invent or widen scope from model-generated prose; follow Core and host denials. No ACEPTO or AUTHORIZE is required for that exact bounded initial file if Core and host both allow it. Do not create legacy active work first. If the current Core envelope still excludes a requested edit, do NOT silently self-grant it; use evospec_propose_file_edit only for other explicitly accepted work. Session intake alone does not register formal Slice criteria or complete a Feature; the separate request_scoped_objective route may create formal verification and Slice-outcome receipts only for the exact supported static-page scope, never broader Feature requirements. For other explicit EvoSpec lifecycle work, load the evospec skill and call evospec_context before repository inspection, tests, or lifecycle mutations. Then use evospec_continuation and follow its deterministic adapter directive: SAFE_AUTOMATIC_OPERATION and in-envelope BOUNDED_DELEGATION continue; EXTERNAL_WAIT waits; HUMAN_MATERIAL_DECISION asks exactly Core's decision; STRUCTURAL_DEFECT fails closed; terminal with outcome null completes. Re-read context after every Core mutation, reevaluate STALE_REVISION before any retry, and never edit .evospec manually. " +
-          "Treat request_scoped_objective as a dedicated one-shot branch except for the exact guarded incremental case. For a canonical PERSONAL_TASKS_WEB objective, preserve its existing one-shot lifecycle phase: BLOCKED does not call evospec_request_scoped_objective; only when Core provides a valid non-empty heading, index.html is absent, no material decision is pending, and blockers contain exactly REQUEST_OBJECTIVE_ARTIFACT_MISSING and REQUEST_OBJECTIVE_ARTIFACT_HASH_UNAVAILABLE (in any order, no duplicates or other blockers), create only index.html within the current SESSION_REQUEST Core scope using the skill's inert HTML template and ordinary OpenCode edit/write permission. Re-read context after editing; proceed only if the same objective/source is now PENDING. Repair incorrect existing content only if current Core scope explicitly permits that exact edit; never expand scope. For PENDING, call the dedicated tool with only the current revision when the file is ready under current scope and no material decision is pending; reread context, and call it again at the fresh revision only when the same source is VERIFIED and no material decision is pending; reread after closure and stop at COMPLETE. Never invent criteria or results. The sole incremental exception is a Core objective with status exactly BLOCKED, mode exactly INCREMENTAL, and exactly one blocker: REQUEST_OBJECTIVE_UNSUPPORTED_REQUEST. For that case, call evospec_continuation and continue only if its fresh source, executing-session, repository-root, revision, input-fingerprint, and scope checks return mode INCREMENTAL with a current ordinary Core-authorized next_action. Follow only that action through the ordinary Task workflow under the active Core envelope and normal OpenCode file permissions; the marker grants no file/objective permission, criteria, proof, D4 activation, or D5 adoption. Never call evospec_request_scoped_objective for this branch. Any other, additional, or unknown blocker, missing/unknown mode, or failed guard remains blocked at Core's exact blocker. Material decisions are handled before mode routing by evospec_continuation; ask exactly Core's decision and never route around it. Stale refresh, external wait, structural defect, and terminal outcomes retain their existing deterministic directives. For every other non-null objective, preserve the current one-shot lifecycle phase and do not use generic lifecycle mutations to advance it. The objective adapter scans the full returned transcript: top-level typed synthetic records after the canonical source are opaque non-user events only, never trusted/authenticated or consent, permission, authority, or evidence; every actual objective call still requires native permission. Real later users are allowed only as attachment-free same-session continue or continúa; malformed/unknown events, missing sources, and substantive follow-ups block. Initial session intake still rejects synthetic events between the original request and its tool. The transcript is only an observed snapshot, with no atomic guarantee for unseen prompts arriving after the final host read. Never skip substantive prompts or infer the original request from them. The host permission policy remains authoritative; do not force an ask or claim it proves human approval.",
+        text: "Before EvoSpec repository inspection or lifecycle action, read `evospec_continuity` status; if there is no composed mode or it reports `MIXED_AUTHORITY`, read `evospec_context`. Use only current canonical context to choose mode. Load the installed evospec skill and only the relevant packaged guide when needed: `IMPLEMENTATION.md` for composed procedures; `LEGACY.md` only for canonical legacy procedures. Direct read-only status, tasks, and use queries need no unrelated guide. Missing, corrupt, or ambiguous context is a stop. Never initialize, repair, resume, select, or mutate implicitly; follow current Core legality and host permissions.",
       })
     })
   },

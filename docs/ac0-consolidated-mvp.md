@@ -44,7 +44,9 @@ does not establish that every user journey has passed in a live OpenCode host.
 
 - The packaged integration provides the `/evospec.*` commands and skill; both
   guide requests through the composed Core operations. The intended user
-  experience does not require a fixed command sequence.
+  experience does not require a fixed command sequence. The skill keeps common
+  guidance short and packages separate on-demand composed and legacy guides;
+  actual Core mode selects which companion applies.
 - `status`, `tasks`, and `use` without an argument are reads. The Core fixture
   [`test_specify_writes_stable_composed_markdown_and_reads_without_writing`](../tests/test_continuity.py)
   confirms that these reads leave fixture files byte-identical.
@@ -52,18 +54,20 @@ does not establish that every user journey has passed in a live OpenCode host.
   host behavior. Selecting a Feature with `use <id>` is a mutation, not a
   read-only status request.
 
-### M2 — Three successive Increments under dynamic `implement --all`
+### M2 — Three successive Increments under default implementation
 
-- The acceptance scenario is one `--all` request that advances through three
+- The intended ordinary `/evospec.implement` request, without a narrowing
+  target, advances through all currently agreed eligible work, including three
   successive Increments, asks Core for the next eligible Task after each
-  checkpoint/result, and does not duplicate attempts. There is no fixed
-  three-Task/list cap, and `--all` does not imply closure.
+  checkpoint/result, and does not duplicate attempts. `--all` is retained only
+  as a compatibility spelling; it does not imply closure. There is no fixed
+  three-Task/list cap.
 - The packaged command and skill describe that loop. The deterministic Core
   fixture [`test_more_than_three_dynamic_tasks_and_worktree_session_selection`](../tests/test_continuity.py)
   creates three Increments and grows the Task list to seven; it does **not**
-  execute three successive Increments through the packaged `--all` loop.
-  Seven Tasks are not evidence of three completed Increments, and live
-  `--all` behavior is not demonstrated.
+  execute three successive Increments through the default packaged loop.
+  Seven Tasks are not evidence of three completed Increments, and live default
+  or compatibility `--all` behavior is not demonstrated.
 
 ### M3 — In-work related visual request, bounded external detour, and affected evidence
 
@@ -138,11 +142,15 @@ does not establish that every user journey has passed in a live OpenCode host.
 
 AC1 extends the existing schema-1 continuity writer; it does not add a second
 workflow engine, writer, scheduler, permission store, or per-increment schema.
-An explicit `implement --all` starts one revision-bound Core mandate for the
-exact Feature, with a stable ID, mode `ALL`, the normative Feature Outcome
-digest, each criterion ID and definition digest, each Increment ID and
-normative Outcome digest, source/recorded revisions, originating session, and
-an explicit `close_feature` flag (default `false`). Schema 1 stores one current
+The accepted user-facing default is that an ordinary `/evospec.implement`
+request without a narrowing target handles all currently agreed eligible work.
+A conforming Core route starts one revision-bound mandate for the exact
+Feature, with a stable ID, mode `ALL`, the normative Feature Outcome digest,
+each criterion ID and definition digest, each Increment ID and normative
+Outcome digest, source/recorded revisions, originating session, and an explicit
+`close_feature` flag (default `false`). `--all` is retained only as a
+compatibility spelling. Native qualification of the no-selector entry is
+pending the owner checklist in [`opencode.md`](opencode.md). Schema 1 stores one current
 mandate per Feature and retains replaced mandates in history; it uses the
 existing transaction/journal and adds no second writer or scheduler. Session-
 local Feature selection chooses which mandate appears as the selected
@@ -172,8 +180,8 @@ criterion definition, or Increment Outcome makes the old mandate
 reconciliation may a new mandate replace it by naming the exact old ID.
 Replacement retains prior attempt/check attribution and mandate history. A
 missing Task in an already-bound fourth (or later) Increment can be added using
-the same mandate ID. `close_feature` defaults false; `--all` never closes
-automatically, and `/evospec.close` remains a separate explicit Core operation
+the same mandate ID. `close_feature` defaults false; default implementation
+never closes automatically, and `/evospec.close` remains a separate explicit Core operation
 subject to current checks.
 
 Task refinements/additions continue through the existing Core task operation
@@ -186,7 +194,7 @@ checkpoint must be explicitly reconciled before a Task lifecycle transition;
 a new session cannot retarget or report the original attempt.
 
 The packaged `/evospec.implement`, `/evospec.tasks`, `/evospec.resume`, and
-skill instructions describe the same loop and mandate ID propagation. Related
+on-demand composed guide describe the same loop and mandate ID propagation. Related
 and external detours continue to use existing pause/resume records: one
 outstanding detour at a time, exact return Task, an observed result, and no
 automatic host-cancellation inference. Criterion receipts remain bound to
@@ -202,7 +210,7 @@ fresh-session unknown-outcome recovery without replay. The related-mandate regre
 [`test_related_mandate_detour_pauses_before_effect_and_returns_exact_task`](../tests/test_continuity.py)
 checks the durable pre-effect pause, blocked begin, result recording, affected
 check refresh, unchanged accepted scope, and exact return Task. The packaged
-integration fixture simulates one `--all` entry through the real packaged
+integration fixture simulates one compatibility `--all` entry through the real packaged
 adapter, provider-neutral protocol, and Core against temporary application
 files; simulated host permission/session APIs and Node VM tests exercise
 create/list, persistence, completion, filtering, an exact-ID technical
@@ -213,6 +221,24 @@ fixture checks app store functions and button source, not browser rendering.
 This is composed application and adapter evidence only. It does not prove a
 live OpenCode session, native permission dialog, human approval, browser
 rendering, or authenticated identity.
+
+The separate packaged partial fixture
+[`test_composed_partial_plugin_binds_exact_task_increment_and_recovery_scope`](../tests/test_opencode_integration.py)
+starts with exact Task-plus-Increment `PARTIAL` bounds, makes real persistence
+and completion implementation effects, and records linked `node-test` checks
+through the adapter/Core. It explicitly replaces the finished partial mandate
+with `ALL` using its exact mandate ID. At the unchanged repository-input
+snapshot, the fixture asserts that Core carries the original Task attempts and
+current check references into the new mandate. Its remaining Task runs a real
+cross-module functional check; a fresh session reconciles that Task's unknown
+outcome without replay. It then records separate explicit acceptance and
+closure and checks retained mandate, attempt, check, and closure history. This fixture installs the packaged
+resources in its temporary root and reads the manifest-hashed installed
+`IMPLEMENTATION.md` only for scripted `implement` routes in canonical `PARTIAL`
+and `ALL` modes; its scripted `status` route reads no companion guide. The
+reported guide bytes are bytes actually read in this fixture, not a host or
+agent-runtime read. These deterministic simulated-host results do not qualify
+live OpenCode behavior or permission display/approval.
 
 ## AC2 — Evidence-backed Feature decisions and explicit closure
 
@@ -245,7 +271,7 @@ opaque ID or digest into a question for the user.
   If checks, Tasks, mandate, or repository inputs change after acceptance, the
   acceptance is stale; refresh status, address the reported blocker, and make a
   new explicit acceptance before closing.
-- `close_feature: false` (the default for `implement --all`) means there is no
+- `close_feature: false` (the default for ordinary implementation) means there is no
   close intent in the mandate. If the user later explicitly requests closure,
   the path is still `accept`, then `close`, once current evidence is grounded.
   `close_feature: true` records that intent from the start; it does not accept
@@ -398,9 +424,9 @@ The packaged OpenCode V2 integration exposes the dedicated
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
 | `/evospec.clarify` | `clarify` | Record a question and its decision. |
 | `/evospec.plan` | `plan` | Record the selected Feature's plan. |
-| `/evospec.tasks` | `tasks` | Read the queue or add a Task linked to current IDs. |
-| `/evospec.implement` | `implement` | Queue or start a revision-bound `ALL` mandate, checkpoint before effects, report afterward, and re-query scoped Tasks dynamically. |
-| `/evospec.use` | `use` | Read or change session/worktree Feature selection. |
+| `/evospec.tasks` | `tasks` | Read the queue (empty request) or add a Task linked to current IDs. |
+| `/evospec.implement` | `implement` | Default to all agreed eligible work; a natural target narrows scope. Checkpoint before effects, report afterward, and re-query scoped Tasks dynamically. |
+| `/evospec.use` | `use` | Read selection (empty request) or explicitly change session/worktree Feature selection. |
 | `/evospec.change` | `change` | Amend a Feature or create a correction. |
 | `/evospec.status` | `status` | Read the composed projection; legacy fallback stays read-only. |
 | `/evospec.verify` | `verify` | Run and record one criterion's supported check. |

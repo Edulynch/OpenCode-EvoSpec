@@ -1,0 +1,203 @@
+# Composed continuity: implementation and recovery
+
+<!-- EvoSpec-managed: opencode-v2 -->
+
+Load this companion only when current `evospec_continuity` status identifies
+composed mode. It is documentation for the existing `evospec` skill, not a
+separate skill or command. Use [LEGACY.md](LEGACY.md) only when canonical
+context identifies the legacy workflow.
+
+## Authority and command use
+
+Composed continuity is an explicit opt-in for a fresh root, stored in
+`.evospec/continuity.json`; it is not migrated from or combined with legacy
+`.evospec/state.json`. Canonical Feature, criterion, Increment, Task, plan and
+decision definitions live as ordinary Markdown under `specs/README.md` and
+`specs/NNN-<slug>/{spec,tasks}.md`, with `plan.md` and `decisions.md` only
+when useful. JSON-in-Markdown is legacy input and requires an explicit,
+permissioned upgrade. The continuity index stores operational history,
+selection, stable IDs, mandates, digests and recovery journal—not duplicate
+Feature definitions. The dedicated `evospec_continuity` tool is the writer
+route. Core owns validation, expected revisions, state and publication; the
+adapter supplies the current host session and applies ordinary host permission.
+Never edit `.evospec` directly or initialize, combine or switch modes
+automatically.
+
+The twelve composed commands map to the same Core operations:
+
+| Command | Operation | Use |
+| --- | --- | --- |
+| `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
+| `/evospec.clarify` | `clarify` | Record a decision against the current Feature revision. |
+| `/evospec.plan` | `plan` | Record the selected Feature's plan. |
+| `/evospec.tasks` | `tasks` | Read Tasks or add a Task linked to current IDs. |
+| `/evospec.implement` | `implement` | Checkpoint, implement and report eligible Tasks. |
+| `/evospec.use` | `use` | Read or change session/worktree Feature selection. |
+| `/evospec.change` | `change` | Record a correction or amend a Feature. |
+| `/evospec.status` | `status` | Read the composed projection; legacy fallback is read-only. |
+| `/evospec.verify` | `verify` | Run one supported criterion check and record its result. |
+| `/evospec.pause` | `pause` | Persist a pause and optional related/external detour. |
+| `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Resume/recover or explicitly adopt/upgrade Markdown. |
+| `/evospec.close` | `close` | Request closure when current Core guards pass. |
+
+Empty `status`, `tasks`, and `use` calls are read-only. Selecting a Feature with
+`use` is a mutation. A selection is session-local by default; change the
+worktree default only when explicitly requested. Use exact current Core IDs;
+resolve a displayed name or one-based choice against the current projection,
+and ask one concise question if it is ambiguous. Never choose the newest
+Feature. One unresolved Task checkpoint blocks another Task start, mandate
+start, or semantic document reconciliation across the worktree.
+
+## Default implementation and mandates
+
+An ordinary `/evospec.implement` request without an explicit narrowing target
+means all currently agreed, eligible work in the selected Feature, continuing
+through its covered Increments and dynamically projected Tasks until Core
+reports completion, a blocker, or no eligible work. `/evospec.implement --all`
+is retained only as a compatibility spelling for that same behavior; do not
+introduce or suggest other selector flags. A natural-language Task or Increment
+target narrows the work to that exact current Core item. If the target cannot
+be resolved uniquely from current context, ask which item; do not choose the
+newest or widen the request. `continúa` and explicit resume continue within
+the same current authority and bounds; they do not expand scope.
+
+Starting the full agreed work records one revision-bound mandate for the exact
+Feature. Core binds its normative Feature Outcome, criterion definitions, and
+Increment IDs and Outcomes. There is one current mandate per Feature, but one
+unresolved Task checkpoint remains global to the worktree. Carry the exact
+Feature and its mandate through queue, begin, report, verify, scoped Task
+addition, detour and recovery calls. Never bypass an active mandate with an
+unbound call. The default close intent is false: `--all` never closes a
+Feature, and full implementation never closes it implicitly. Closure remains a
+separate explicit operation after current evidence and Core's checks pass.
+
+Before an effect, persist the current Task's `begin`; do only work inside the
+active scope and ordinary host permission; report the observed result
+afterward; verify criteria separately with their current linked Task; then
+re-query Core before continuing. There is no three-Task cap. If an agreed
+Increment has no Task, add a technically necessary Task under the same mandate.
+Preserve stable IDs and dependencies. A technical plan refinement may guide a
+Task only within an already-bound Increment; it cannot expand the normative
+Outcome.
+
+Before starting a PARTIAL mandate with an Increment bound, every explicitly
+selected Increment must already have an admitted Task. If one is empty, use the
+existing `tasks` operation to plan and add a Task under that exact Increment
+first; selecting it alongside other IDs does not bypass this guard. The legacy
+`--all` spelling never widens or replaces a current PARTIAL mandate.
+
+A clear request to handle an exact priority first and then continue the remaining
+agreed work is a two-stage scope: start `PARTIAL` with the exact current Task or
+Increment IDs, and do not begin the remainder yet. After fresh status reports
+that mandate `FINISHED`, with no unresolved execution or detour, continue the
+same Feature by explicitly starting `ALL` and setting `replace_mandate_id` to
+the exact current PARTIAL mandate ID. This is a scope transition, not a retry:
+do not begin or report completed Tasks again. A target-only request stays
+narrowed, and `--all` never widens it. Before switching, refresh only linked
+checks that Core reports stale or missing; carry prior attempts and check refs
+forward only when Core still projects them as attributable and current for the
+same Feature cycle, Task definitions, and repository inputs. If the exact
+transition is not legal from current Core status, stop at its blocker.
+
+Display-title, notes, formatting and technical plan-only changes do not stale a
+mandate. A changed Feature Outcome, criterion definition or Increment Outcome
+does. Explicitly reconcile human Markdown first, then replace only by naming
+that Feature's exact stale mandate ID; prior attempt/check attribution remains
+in history. A legacy mandate without a normative Outcome binding is stale for
+new effects: recover only its exact checkpoint with the exact Feature,
+mandate, Task, session and evidence, then replace it before new effects.
+
+Record `BLOCKED`, `CANCELED` or `REOPENED` against the same Task ID with a
+nonblank reason and evidence reference. Cancellation is not success.
+Reopening preserves the Task ID but requires a new checkpointed attempt and a
+fresh linked check before completion. Never repeat an unresolved attempt
+blindly: a fresh session must inspect the exact checkpoint and reconcile the
+same Task as `COMPLETE` or `INCOMPLETE` with evidence before any retry. A
+different session cannot report or retarget the originating attempt.
+
+For a newly requested related change between Tasks, persist a `RELATED` pause
+before its effects, with the exact next Task as return. Reconcile any
+unresolved attempt first, do not begin main work while paused, record the
+observed detour result, resume with the same mandate, and refresh affected
+checks. Do not silently add a detour to accepted Feature scope. Related and
+external detours are single-depth; preserve unrelated changes. A durable pause
+is bookkeeping, not host cancellation.
+
+## Markdown, publication and recovery
+
+Task definitions and dependencies remain in canonical Markdown and are adopted
+only by explicit revision-bound `reconcile`. Preserve stable IDs and valid
+acyclic relations; use typed aliases for new IDs, provide exact retirements for
+removals, and never reuse IDs. Reconciliation under a mandate names the exact
+Feature and cannot run while any Task checkpoint is unresolved. Semantic edits
+to a closed Feature require explicit reopening with that exact Feature ID.
+Generated checkboxes are projections, not progress.
+
+For pending publication, read status first. `publication_recovery` supplies an
+opaque current token, the full exact `conflict_paths`, and previews for at most
+eight paths (each capped at 4096 characters, with truncation/omission counts).
+Never calculate or guess a token, infer missing paths, or edit
+`.evospec/continuity.json`. Plain `resume` recovers only destinations matching
+their journaled old or intended bytes and fails closed on a third version. If
+the user explicitly chooses to retain current human bytes, call permissioned
+`resume` at the exact status revision with `data.publication_resolution` set
+to the exact token and `data.preserve_current_paths` set to the full exact,
+unique conflict list (1–4001 paths). Core rechecks the token and refuses
+preservation that would lose queued IDs, links or decisions. If Core rejects
+the content, preserve the journal, merge queued canonical information into
+ordinary Markdown, then refresh status and ask again only if the user's choice
+is still needed. After recovery, refresh status. Preserving bytes or
+reconciling definitions is not acceptance, verification, Task completion or
+closure.
+
+For an explicit request to adopt human Markdown edits, first read status and
+report its semantic, formatting/notes, generated-checklist and
+identity/reference conflict categories. Then reconcile only at the current
+revision and exact Feature ID. Existing UUIDs remain fixed; use typed aliases
+for new criterion, Increment, Task or decision IDs, resolve all new links in
+that edit, and provide the exact `retire_ids` set for removals. IDs are never
+reused. Semantic edits to a closed Feature require `reopen_feature_id` equal to
+that exact Feature ID. Core may withhold Feature projections while semantic or
+identity conflicts remain. If the requested adoption is unclear, stop rather
+than inferring an ID or choice. Preserving bytes and reconciling definitions
+do not accept a Feature, verify a criterion, pass a Task or close work.
+
+Run `upgrade_markdown` only when explicitly requested to upgrade clean
+JSON-in-Markdown continuity. It refuses dirty or mixed sources and never
+migrates legacy `state.json`.
+
+## Verification and Feature decisions
+
+For `/evospec.verify`, use the current Feature, criterion and a Task linked to
+that criterion; include the active mandate when present. Do not supply input
+snapshots or a claimed executable result. The adapter obtains Core snapshots
+before and after the supported check; Core admits a fresh receipt only if
+snapshots, criterion, Task, mandate, cycle and repository inputs still match.
+`artifact-present` proves only that the exact target is a regular file.
+`review` records a nonblank report as `REPORTED`, not a functional pass. For a
+review decision, show the exact current report and obtain the explicit
+`ACCEPTED` or `REJECTED` choice and reason; then record that decision at the
+current revision. Descriptive `build`, `integration` and `functional` checks
+are not executable evidence routes.
+
+The `continuity-root-input-v1` freshness scope includes regular files and
+directory entries throughout the repository, including ignored and untracked
+inputs; it excludes root `.git`/`.evospec`, `specs/README.md`, managed
+documents, and their managed Feature-folder entries. The scanner is bounded
+and rejects unsafe or unstable inputs. This is trusted-local freshness
+evidence, not an OS sandbox or proof that test code has no hidden dependency.
+
+Use current status to report evidence as passing, failing, reported, stale or
+pending, plus any pending review decision, close blocker/readiness, Core reason
+and next eligible Task. Do not infer status from an opaque ID or digest.
+`accept` and `close` are separate explicit writes. When the user requests
+closure, accept only after objective blockers are clear, reread status, then
+close only with the exact current acceptance ID and Feature ID. Never close
+implicitly from completed work, passing checks, a mandate or host permission.
+Only a closed Feature can be reopened; reopening starts a new cycle and retains
+history, while old-cycle evidence is no longer current.
+
+The legacy `/evospec.init`, `/evospec.start`, `/evospec.continue`,
+`/evospec.review`, `/evospec.converge`, `/evospec.context` and
+`/evospec.doctor` commands remain separate. Composed and legacy authority never
+share state or silently authorize each other.
