@@ -257,11 +257,51 @@ opaque ID or digest into a question for the user.
   requires this explicit reopening; changed criteria or inputs need current
   evidence before another acceptance and closure.
 
-The AC2 scenario assertions are deterministic Core/adapter fixtures using
-simulated host permission/session behavior and temporary files; they were not
-run as part of this documentation task. Even when run, they are not a live
-OpenCode permission-dialog, browser-rendering, or LLM-judgment result, and no
-such native evidence is claimed here.
+### AC2 coverage, revalidation, and close journal
+
+- Acceptance covers every current criterion, every completed Task's attributable
+  implementation attempt and current linked check references, and every agreed
+  Increment with at least one linked Task. A Feature having other Tasks does not
+  cover an empty Increment. `close_readiness: BLOCKED` means an objective gate
+  remains (for example, missing Increment coverage, incomplete work, stale
+  mandate, pause, unresolved attempt, or missing current evidence); do not accept
+  or close. `ACCEPTANCE_REQUIRED` and `ACCEPTANCE_STALE` mean objective gates
+  are clear but a current explicit acceptance is absent or no longer matches.
+  With clear close intent, accept at the current revision, reread status, and
+  close only against the exact current acceptance when readiness is `READY`.
+  `CLOSED` records lifecycle history; it does not promise that evidence remains
+  current after later input drift.
+- A criterion-only definition change makes its prior check historical and the
+  old mandate stale. After exact Markdown reconciliation and explicit
+  replacement of that mandate, Core may retain an attributable prior successful
+  implementation report for the same unchanged Task when its observed input
+  scope is still available and current. This does not invent another attempt:
+  the Task becomes complete only with a fresh current check under the
+  replacement mandate, and acceptance binds the original attempt plus that new
+  check. Legacy attempts without the required observed input scope, or attempts
+  whose inputs changed, cannot be carried forward this way; reimplement as
+  needed. Historical checks lacking the current Task-definition binding are
+  likewise not fresh.
+- A `CORRECTION` Feature may have no Increments, so a bounded direct correction
+  does not need an artificial Slice or Increment to satisfy coverage.
+- Closure uses the existing publication journal. Once a closure candidate is
+  admitted to that journal, recovery completes that historical `CLOSED`
+  transition even if unmanaged application inputs drift afterward; the
+  recovered Feature can therefore be `CLOSED` while its check is stale and its
+  acceptance is consumed. The journal makes an admitted Core transaction
+  recoverable; it is not a universal compare-and-swap or global writer for
+  arbitrary editors. The Core lock coordinates cooperating continuity
+  transactions, while an editor can still race the final check/replace boundary.
+
+The focused composed packaged fixture
+[`test_composed_all_plugin_executes_one_mandate_through_protocol_and_core`](../tests/test_opencode_integration.py)
+exercises blocked acceptance for an uncovered agreed Increment and takes a
+criterion-only replacement through current revalidation, explicit acceptance,
+and closure without replaying its original attempt. These deterministic Core
+and adapter fixtures use temporary files and simulated host permission/session
+behavior; they do not establish a live OpenCode permission-dialog,
+browser-rendering, or LLM-judgment result, and no such native evidence is
+claimed here.
 
 ## Cross-cutting mode, document, and persistence contract
 

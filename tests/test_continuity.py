@@ -689,6 +689,23 @@ class TrackReplacements(FileOperations):
         super().replace(source, target)
 
 
+class DriftAfterJournalAdmission(FileOperations):
+    def __init__(self, input_path: Path) -> None:
+        self.input_path = input_path
+        self.journal_replacements = 0
+        self.document_replacements = 0
+
+    def replace(self, source: Path, target: Path) -> None:
+        if target.name == "continuity.json":
+            self.journal_replacements += 1
+            if self.journal_replacements == 2:
+                self.input_path.write_text("changed after journal admission\n", encoding="utf-8")
+                raise OSError("injected final-state publication failure")
+        else:
+            self.document_replacements += 1
+        super().replace(source, target)
+
+
 class ContinuityTests(unittest.TestCase):
     def _temp(self):
         return TemporaryDirectory(
@@ -760,15 +777,22 @@ class ContinuityTests(unittest.TestCase):
         )
 
     def report_success(
-        self, root: Path, result: _ContinuityView, task: _TaskView,
+        self, root: Path, result: _ContinuityView, task: _TaskView, *,
+        mandate_id: str | None = None,
     ) -> _ContinuityView:
-        started = self.call(root, "implement", result["revision"], data={
+        data: dict[str, object] = {
             "task_id": task["id"], "phase": "begin",
-        })
-        return self.call(root, "implement", started["revision"], data={
+        }
+        if mandate_id is not None:
+            data["mandate_id"] = mandate_id
+        started = self.call(root, "implement", result["revision"], data=data)
+        report_data: dict[str, object] = {
             "task_id": task["id"], "phase": "report",
             "result": "SUCCEEDED", "report": "Implementation is complete.",
-        })
+        }
+        if mandate_id is not None:
+            report_data["mandate_id"] = mandate_id
+        return self.call(root, "implement", started["revision"], data=report_data)
 
     def accept_feature(
         self, root: Path, result: _ContinuityView, *,
@@ -788,6 +812,7 @@ class ContinuityTests(unittest.TestCase):
         self, root: Path, accepted: _ContinuityView, *,
         mandate_id: str | None = None,
         session: str = "ses_ac0_primary_123",
+        operations: FileOperations | None = None,
     ) -> _ContinuityView:
         feature = _selected_feature(accepted)
         acceptance = feature.get("acceptance")
@@ -798,7 +823,73 @@ class ContinuityTests(unittest.TestCase):
         }
         if mandate_id is not None:
             data["mandate_id"] = mandate_id
-        return self.call(root, "close", accepted["revision"], session=session, data=data)
+        return self.call(
+            root, "close", accepted["revision"], session=session, data=data,
+            operations=operations,
+        )
+
+    def _criterion_only_replacement(
+        self, root: Path, *, remove_attempt_input_scope: bool = False,
+        change_input: bool = False,
+    ) -> tuple[_ContinuityView, dict[str, object], str, _TaskView, _CriterionView]:
+        input_path = root / "src" / "implementation-input.txt"
+        input_path.parent.mkdir(parents=True, exist_ok=True)
+        input_path.write_text("original implementation input\n", encoding="utf-8")
+        request = spec_request("Criterion-only mandate replacement")
+        increments = request.get("increments")
+        tasks = request.get("tasks")
+        if not _record_views(increments) or not increments:
+            self.fail("expected the standard Increment fixture")
+        if not _record_views(tasks) or not tasks:
+            self.fail("expected the standard Task fixture")
+        request["increments"] = increments[:1]
+        request["tasks"] = tasks[:1]
+        created = self.call(root, "specify", 0, data=request)
+        feature = _selected_feature(created)
+        task, criterion = feature["tasks"][0], feature["criteria"][0]
+        started = self.call(root, "implement", created["revision"], data={
+            "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+        })
+        old_mandate_id = _mandate_id(started)
+        reported = self.report_success(
+            root, started, task, mandate_id=old_mandate_id,
+        )
+        checked = self.record_check(
+            root, reported["revision"], task, criterion,
+            mandate_id=old_mandate_id, feature_id=feature["id"],
+        )
+        state_path = root / ".evospec" / "continuity.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        original_attempt = dict(state["attempts"][-1])
+        if remove_attempt_input_scope:
+            state["attempts"][-1].pop("reported_input_scope")
+            state_path.write_text(
+                json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                encoding="utf-8",
+            )
+        if change_input:
+            input_path.write_text("materially changed implementation input\n", encoding="utf-8")
+        spec_path = root / "specs" / feature["directory"] / "spec.md"
+        spec_path.write_text(
+            spec_path.read_text(encoding="utf-8").replace(
+                criterion["description"],
+                "The same implementation satisfies the revised criterion.",
+            ),
+            encoding="utf-8",
+        )
+        proposed = self.call(root, "status", None)
+        reconciled = self.call(root, "reconcile", proposed["revision"], data={
+            "feature_id": feature["id"], "mandate_id": old_mandate_id,
+        })
+        replacement = self.call(root, "implement", reconciled["revision"], data={
+            "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+            "replace_mandate_id": old_mandate_id,
+        })
+        return (
+            replacement, original_attempt, old_mandate_id,
+            _selected_feature(replacement)["tasks"][0],
+            _selected_feature(replacement)["criteria"][0],
+        )
 
     def test_specify_writes_stable_composed_markdown_and_reads_without_writing(self) -> None:
         with self._temp() as temporary:
@@ -3785,7 +3876,18 @@ class ContinuityTests(unittest.TestCase):
             })
             with self.assertRaises(ContinuityError) as raised:
                 self.call(root, "close", result["revision"])
-            self.assertEqual(raised.exception.code, "ACCEPTANCE_REQUIRED")
+            self.assertEqual(raised.exception.code, "CLOSE_BLOCKED")
+            after_close = _selected_feature(self.call(root, "status", None))
+            self.assertEqual(after_close["status"], "OPEN")
+            self.assertEqual(after_close["closure_history"], [])
+            blockers = after_close["close_readiness"]["blockers"]
+            if not _text_list(blockers):
+                self.fail("expected close-readiness blocker messages")
+            self.assertIn(
+                f"criteria lack current passing checks or explicit review decisions: {criterion['id']}",
+                blockers,
+            )
+            self.assertIn(f"Tasks are not complete: {task['id']}", blockers)
             with self.assertRaises(ContinuityError) as raised:
                 self.accept_feature(root, result)
             self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
@@ -4005,9 +4107,20 @@ class ContinuityTests(unittest.TestCase):
             self.assertNotIn("exit_code", check)
             with self.assertRaises(ContinuityError) as raised:
                 self.call(root, "close", reported["revision"])
-            self.assertEqual(raised.exception.code, "ACCEPTANCE_REQUIRED")
+            self.assertEqual(raised.exception.code, "CLOSE_BLOCKED")
+            after_close = _selected_feature(self.call(root, "status", None))
+            self.assertEqual(after_close["status"], "OPEN")
+            self.assertEqual(after_close["closure_history"], [])
+            blockers = after_close["close_readiness"]["blockers"]
+            if not _text_list(blockers):
+                self.fail("expected close-readiness blocker messages")
+            self.assertIn(
+                f"criteria lack current passing checks or explicit review decisions: {criterion['id']}",
+                blockers,
+            )
+            self.assertIn(f"Tasks are not complete: {task['id']}", blockers)
             self.assertTrue(
-                _selected_feature(reported)["pending_review_decisions"][0]["decision_required"],
+                after_close["pending_review_decisions"][0]["decision_required"],
             )
             with self.assertRaises(ContinuityError) as raised:
                 self.accept_feature(root, reported)
@@ -4137,6 +4250,353 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(closure["acceptance_id"], acceptance["id"])
                 self.assertEqual(closure["mandate_id"], mandate_id)
                 self.assertEqual(closure["basis_revision"], verified["revision"])
+
+    def test_uncovered_agreed_increment_blocks_acceptance_and_close_until_resolved(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            request = spec_request("Uncovered agreed Increment")
+            increments = request.get("increments")
+            tasks = request.get("tasks")
+            if not _record_views(increments) or len(increments) < 2:
+                self.fail("expected at least two Increment fixtures")
+            if not _record_views(tasks) or not tasks:
+                self.fail("expected a Task fixture")
+            request["increments"] = increments[:2]
+            request["tasks"] = tasks[:1]
+            created = self.call(root, "specify", 0, data=request)
+            feature = _selected_feature(created)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            uncovered = feature["increments"][1]["id"]
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+            })
+            mandate_id = _mandate_id(started)
+            completed = self.report_success(
+                root, started, task, mandate_id=mandate_id,
+            )
+            completed = self.record_check(
+                root, completed["revision"], task, criterion,
+                mandate_id=mandate_id, feature_id=feature["id"],
+            )
+            feature_view = _selected_feature(completed)
+            self.assertEqual(feature_view["tasks"][0]["status"], "COMPLETED")
+            self.assertEqual(_mandate(completed)["status"], "PENDING")
+            self.assertEqual(_mandate(completed)["missing_increment_task_ids"], [uncovered])
+            self.assertEqual(feature_view["close_readiness"]["status"], "BLOCKED")
+            blockers = feature_view["close_readiness"].get("blockers")
+            if not _text_list(blockers):
+                self.fail("expected close-readiness blocker messages")
+            self.assertTrue(any(
+                uncovered in blocker
+                for blocker in blockers
+            ))
+
+            with self.assertRaises(ContinuityError) as raised:
+                self.accept_feature(root, completed, mandate_id=mandate_id)
+            self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
+            self.assertIn(uncovered, str(raised.exception))
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "close", completed["revision"], data={
+                    "feature_id": feature["id"], "mandate_id": mandate_id,
+                })
+            self.assertEqual(raised.exception.code, "CLOSE_BLOCKED")
+            self.assertIn(uncovered, str(raised.exception))
+
+            added = self.call(root, "tasks", completed["revision"], data={
+                "feature_id": feature["id"], "mandate_id": mandate_id,
+                "task_title": "Complete the second Increment",
+                "increment_id": uncovered,
+                "criteria_ids": [criterion["id"]],
+            })
+            second_task = _selected_feature(added)["tasks"][-1]
+            completed = self.report_success(
+                root, added, second_task, mandate_id=mandate_id,
+            )
+            completed = self.record_check(
+                root, completed["revision"], second_task,
+                _selected_feature(completed)["criteria"][0],
+                mandate_id=mandate_id, feature_id=feature["id"],
+            )
+            self.assertEqual(_mandate(completed)["status"], "FINISHED")
+            accepted = self.accept_feature(root, completed, mandate_id=mandate_id)
+            closed = self.close_accepted(root, accepted, mandate_id=mandate_id)
+            self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+
+    def test_exact_mandate_replacement_can_reduce_increment_scope_without_carrying_pass(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            request = spec_request("Reduce agreed Increment scope")
+            increments = request.get("increments")
+            tasks = request.get("tasks")
+            if not _record_views(increments) or len(increments) < 2:
+                self.fail("expected at least two Increment fixtures")
+            if not _record_views(tasks) or not tasks:
+                self.fail("expected a Task fixture")
+            request["increments"] = increments[:2]
+            request["tasks"] = tasks[:1]
+            created = self.call(root, "specify", 0, data=request)
+            feature = _selected_feature(created)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            retired_increment = feature["increments"][1]
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+            })
+            old_mandate_id = _mandate_id(started)
+            reported = self.report_success(
+                root, started, task, mandate_id=old_mandate_id,
+            )
+            checked = self.record_check(
+                root, reported["revision"], task, criterion,
+                mandate_id=old_mandate_id, feature_id=feature["id"],
+            )
+            spec_path = root / "specs" / feature["directory"] / "spec.md"
+            increment_block = (
+                f"- `{retired_increment['id']}` — **{retired_increment['title']}**\n"
+                f"  Outcome: {retired_increment['outcome']}"
+            )
+            spec_path.write_text(
+                spec_path.read_text(encoding="utf-8").replace(increment_block, ""),
+                encoding="utf-8",
+            )
+            proposed = self.call(root, "status", None)
+            reconciled = self.call(root, "reconcile", proposed["revision"], data={
+                "feature_id": feature["id"],
+                "mandate_id": old_mandate_id,
+                "retire_ids": [retired_increment["id"]],
+            })
+            self.assertEqual(
+                _mandate(reconciled)["status"], "STALE_SCOPE",
+            )
+            replacement = self.call(root, "implement", reconciled["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                "replace_mandate_id": old_mandate_id,
+            })
+            new_mandate_id = _mandate_id(replacement)
+            current = _selected_feature(replacement)
+            self.assertEqual([item["id"] for item in current["increments"]], [
+                feature["increments"][0]["id"],
+            ])
+            self.assertEqual(current["tasks"][0]["status"], "READY")
+            self.assertEqual(_mandate(replacement)["status"], "PENDING")
+            stale_check = _criterion_check(current["criteria"][0])
+            self.assertFalse(stale_check["fresh"])
+            self.assertFalse(stale_check["passed"])
+            self.assertEqual(stale_check.get("status"), "STALE")
+            self.assertTrue(stale_check.get("historical_passed"))
+            self.assertEqual(stale_check.get("stale_reason"), "mandate_changed")
+            self.assertEqual(stale_check.get("mandate_id"), old_mandate_id)
+            self.assertEqual(
+                [item["id"] for item in _mandate_increments(replacement)],
+                [feature["increments"][0]["id"]],
+            )
+            self.assertEqual(len(current["acceptance_history"]), 0)
+
+            persisted = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )
+            self.assertEqual(
+                [item["id"] for item in persisted["mandate_history"]],
+                [old_mandate_id],
+            )
+            self.assertEqual(
+                stale_check.get("evidence_ref"), persisted["checks"][0]["evidence_ref"],
+            )
+            self.assertFalse(
+                persisted["identity_metadata"][retired_increment["id"]]["active"],
+            )
+            self.assertEqual(persisted["checks"][0]["mandate_id"], old_mandate_id)
+            self.assertEqual(persisted["checks"][0]["evidence_status"], "VERIFIED")
+
+            completed = self.report_success(
+                root, replacement, current["tasks"][0], mandate_id=new_mandate_id,
+            )
+            completed = self.record_check(
+                root, completed["revision"],
+                _selected_feature(completed)["tasks"][0],
+                _selected_feature(completed)["criteria"][0],
+                mandate_id=new_mandate_id, feature_id=feature["id"],
+            )
+            self.assertEqual(_mandate(completed)["status"], "FINISHED")
+            accepted = self.accept_feature(root, completed, mandate_id=new_mandate_id)
+            closed = self.close_accepted(root, accepted, mandate_id=new_mandate_id)
+            self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+            self.assertEqual(len(_selected_feature(closed)["closure_history"]), 1)
+
+    def test_criterion_only_replacement_reuses_only_attributable_successful_attempt(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            replacement, original_attempt, old_mandate_id, task, criterion = (
+                self._criterion_only_replacement(root)
+            )
+            mandate_id = _mandate_id(replacement)
+            self.assertNotEqual(mandate_id, old_mandate_id)
+            self.assertEqual(_selected_feature(replacement)["tasks"][0]["status"], "REPORTED")
+            self.assertEqual(_mandate(replacement)["status"], "REPORTED")
+
+            verified = self.record_check(
+                root, replacement["revision"], task, criterion,
+                mandate_id=mandate_id,
+                feature_id=_selected_feature(replacement)["id"],
+            )
+            feature = _selected_feature(verified)
+            self.assertEqual(feature["tasks"][0]["status"], "COMPLETED")
+            self.assertEqual(_mandate(verified)["status"], "FINISHED")
+            self.assertEqual(feature["tasks"][0]["attempts"], 1)
+            completion = feature["tasks"][0].get("completion_evidence")
+            self.assertTrue(_record(completion))
+            if not _record(completion):
+                self.fail("expected completion to link the original attempt and current check")
+            implementation = completion.get("implementation_attempt")
+            if not _record(implementation):
+                self.fail("expected completion's original implementation attempt link")
+            self.assertEqual(implementation.get("evidence_ref"), original_attempt["evidence_ref"])
+            self.assertEqual(implementation.get("mandate_id"), old_mandate_id)
+            self.assertTrue(implementation.get("reused_from_prior_mandate"))
+            current_check_refs = completion.get("check_refs")
+            self.assertEqual(
+                current_check_refs,
+                [_criterion_check(feature["criteria"][0]).get("evidence_ref")],
+            )
+
+            accepted = self.accept_feature(root, verified, mandate_id=mandate_id)
+            acceptance = _selected_feature(accepted)["acceptance"]
+            if not _record(acceptance):
+                self.fail("expected current acceptance evidence")
+            accepted_tasks = acceptance.get("tasks")
+            if not _record_views(accepted_tasks) or not accepted_tasks:
+                self.fail("expected an accepted Task basis")
+            self.assertEqual(accepted_tasks[0]["evidence_ref"], original_attempt["evidence_ref"])
+            self.assertEqual(accepted_tasks[0]["attempt_mandate_id"], old_mandate_id)
+            self.assertEqual(
+                accepted_tasks[0]["check_refs"], current_check_refs,
+            )
+            increment_coverage = acceptance.get("increment_coverage")
+            if not _record_views(increment_coverage) or not increment_coverage:
+                self.fail("expected accepted Increment coverage")
+            self.assertEqual(
+                increment_coverage[0].get("increment_id"),
+                _selected_feature(accepted)["increments"][0]["id"],
+            )
+            state = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )
+            self.assertEqual(state["attempts"][0], original_attempt)
+            closed = self.close_accepted(root, accepted, mandate_id=mandate_id)
+            self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+            self.assertEqual(len(_selected_feature(closed)["closure_history"]), 1)
+
+    def test_legacy_attempt_without_observed_inputs_does_not_carry_forward(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            replacement, original_attempt, old_mandate_id, task, criterion = (
+                self._criterion_only_replacement(
+                    root, remove_attempt_input_scope=True,
+                )
+            )
+            mandate_id = _mandate_id(replacement)
+            verified = self.record_check(
+                root, replacement["revision"], task, criterion,
+                mandate_id=mandate_id,
+                feature_id=_selected_feature(replacement)["id"],
+            )
+            feature = _selected_feature(verified)
+            self.assertNotEqual(feature["tasks"][0]["status"], "COMPLETED")
+            self.assertEqual(_mandate(verified)["status"], "PENDING")
+            with self.assertRaises(ContinuityError) as raised:
+                self.accept_feature(root, verified, mandate_id=mandate_id)
+            self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
+            persisted = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )
+            self.assertNotIn("reported_input_scope", persisted["attempts"][0])
+            self.assertEqual(persisted["attempts"][0]["evidence_ref"], original_attempt["evidence_ref"])
+            self.assertEqual(persisted["attempts"][0]["mandate_id"], old_mandate_id)
+
+    def test_changed_reported_inputs_do_not_carry_forward_prior_attempt(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            replacement, _original_attempt, old_mandate_id, task, criterion = (
+                self._criterion_only_replacement(root, change_input=True)
+            )
+            mandate_id = _mandate_id(replacement)
+            verified = self.record_check(
+                root, replacement["revision"], task, criterion,
+                mandate_id=mandate_id,
+                feature_id=_selected_feature(replacement)["id"],
+            )
+            feature = _selected_feature(verified)
+            self.assertNotEqual(feature["tasks"][0]["status"], "COMPLETED")
+            self.assertEqual(_mandate(verified)["status"], "PENDING")
+            self.assertNotEqual(mandate_id, old_mandate_id)
+
+    def test_close_journal_recovers_admitted_closure_after_unmanaged_input_drift(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            input_path = root / "src" / "journal-input.txt"
+            input_path.parent.mkdir(parents=True, exist_ok=True)
+            input_path.write_text("accepted before closure\n", encoding="utf-8")
+            created = self.call(root, "specify", 0, data={
+                **spec_request("Journaled closure decision"),
+                "increments": [],
+                "tasks": [{"title": "Complete the journaled Task", "criteria": [0]}],
+            })
+            feature = _selected_feature(created)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            reported = self.report_success(root, created, task)
+            verified = self.record_check(
+                root, reported["revision"], task, criterion,
+            )
+            accepted = self.accept_feature(root, verified)
+            acceptance = _selected_feature(accepted)["acceptance"]
+            if not _record(acceptance):
+                self.fail("expected the exact accepted decision")
+            operations = DriftAfterJournalAdmission(input_path)
+            with self.assertRaises(ContinuityError) as raised:
+                self.close_accepted(root, accepted, operations=operations)
+            self.assertEqual(raised.exception.code, "PUBLICATION_UNCERTAIN")
+            self.assertEqual(operations.journal_replacements, 2)
+            self.assertEqual(input_path.read_text(encoding="utf-8"), "changed after journal admission\n")
+
+            pending = self.call(root, "status", None)
+            self.assertEqual(pending["status"], "RECOVERY_REQUIRED")
+            marker = root / ".evospec" / "continuity.json"
+            journal = json.loads(marker.read_text(encoding="utf-8"))
+            admitted = journal["pending"]["next_state"]
+            self.assertEqual(
+                admitted["features"][feature["id"]]["status"], "CLOSED",
+            )
+            self.assertEqual(admitted["acceptances"][-1]["id"], acceptance["id"])
+            completed_document_replacements = operations.document_replacements
+
+            recovered = self.call(
+                root, "resume", accepted["revision"], operations=operations,
+            )
+            closed_feature = _selected_feature(recovered)
+            self.assertEqual(closed_feature["status"], "CLOSED")
+            self.assertEqual(
+                _criterion_check(closed_feature["criteria"][0]).get("status"),
+                "STALE",
+            )
+            closed_acceptance = closed_feature["acceptance"]
+            if not _record(closed_acceptance):
+                self.fail("expected consumed acceptance evidence")
+            self.assertEqual(closed_acceptance["status"], "CONSUMED")
+            self.assertEqual(len(closed_feature["acceptance_history"]), 1)
+            self.assertEqual(
+                closed_feature["acceptance_history"][0]["id"], acceptance["id"],
+            )
+            self.assertEqual(len(closed_feature["closure_history"]), 1)
+            self.assertEqual(
+                closed_feature["closure_history"][0]["acceptance_id"], acceptance["id"],
+            )
+            self.assertEqual(
+                operations.document_replacements, completed_document_replacements,
+                "recovery skips managed writes already applied before the final-state failure",
+            )
+            final_state = json.loads(marker.read_text(encoding="utf-8"))
+            self.assertIsNone(final_state["pending"])
+            self.assertEqual(final_state["closures"], admitted["closures"])
+            self.assertEqual(final_state["acceptances"], admitted["acceptances"])
 
     def test_acceptance_is_explicit_for_no_mandate_and_stales_after_new_evidence(self) -> None:
         with self._temp() as temporary:
@@ -4634,7 +5094,18 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(feature["tasks"][0]["status"], "REPORTED")
             with self.assertRaises(ContinuityError) as raised:
                 self.call(root, "close", current["revision"])
-            self.assertEqual(raised.exception.code, "ACCEPTANCE_REQUIRED")
+            self.assertEqual(raised.exception.code, "CLOSE_BLOCKED")
+            after_close = _selected_feature(self.call(root, "status", None))
+            self.assertEqual(after_close["status"], "OPEN")
+            self.assertEqual(after_close["closure_history"], [])
+            blockers = after_close["close_readiness"]["blockers"]
+            if not _text_list(blockers):
+                self.fail("expected close-readiness blocker messages")
+            self.assertIn(
+                f"criteria lack current passing checks or explicit review decisions: {criterion['id']}",
+                blockers,
+            )
+            self.assertIn(f"Tasks are not complete: {task['id']}", blockers)
             with self.assertRaises(ContinuityError) as raised:
                 self.accept_feature(root, current)
             self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")

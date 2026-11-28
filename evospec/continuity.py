@@ -78,6 +78,7 @@ from .domain import (
     ContinuityAttempt,
     ContinuityAcceptance,
     ContinuityAcceptanceCriterion,
+    ContinuityAcceptanceIncrement,
     ContinuityAcceptanceTask,
     ContinuityCheck,
     ContinuityClosure,
@@ -107,10 +108,12 @@ from .input_fingerprint import (
 )
 from .lifecycle import (
     ContinuityFeatureView,
+    ContinuityObjectiveCoverage,
     ContinuityStateView,
     ContinuityTaskView,
     continuity_close_blockers,
     continuity_current_checks,
+    continuity_objective_coverage,
     continuity_task_reports,
     continuity_task_eligible,
     continuity_task_status,
@@ -309,6 +312,8 @@ def _continuity_state_view(
     view["attempts"] = tuple(state["attempts"])
     view["task_events"] = tuple(state.get("task_events", ()))
     view["review_decisions"] = tuple(state.get("review_decisions", ()))
+    view["mandates"] = tuple(_current_mandates(state).values())
+    view["mandate_history"] = tuple(state.get("mandate_history", ()))
     view["input_snapshot"] = None if input_snapshot is None else {
         "policy_id": input_snapshot["policy_id"],
         "policy_digest": input_snapshot["policy_digest"],
@@ -324,7 +329,10 @@ def _continuity_feature_view(
 ) -> ContinuityFeatureView:
     view = cast(
         ContinuityFeatureView,
-        cast(object, {"criteria": tuple(feature["criteria"])}),
+        cast(object, {
+            "criteria": tuple(feature["criteria"]),
+            "increments": tuple(feature["increments"]),
+        }),
     )
     if state is not None:
         feature_id = feature["id"]
@@ -401,10 +409,27 @@ def _acceptance_basis(
     tasks: list[ContinuityTaskDocument],
     input_snapshot: ContinuityInputScope,
     mandate_id: str | None,
-) -> tuple[list[ContinuityAcceptanceCriterion], list[ContinuityAcceptanceTask]]:
+    coverage: ContinuityObjectiveCoverage | None = None,
+) -> tuple[
+    list[ContinuityAcceptanceCriterion],
+    list[ContinuityAcceptanceTask],
+    list[ContinuityAcceptanceIncrement],
+]:
     feature_view = _continuity_feature_view(feature, state, tasks)
     state_view = _continuity_state_view(state, input_snapshot)
     task_views = tuple(_continuity_task_view(task) for task in tasks)
+    objective_coverage = (
+        continuity_objective_coverage(state_view, feature_view, task_views)
+        if coverage is None
+        else coverage
+    )
+    missing_increment_task_ids = objective_coverage["missing_increment_task_ids"]
+    if missing_increment_task_ids:
+        raise ContinuityError(
+            "ACCEPTANCE_BLOCKED",
+            "Increments have no linked Tasks: "
+            + ", ".join(missing_increment_task_ids),
+        )
     checks = continuity_current_checks(state_view, feature_view, tasks=task_views)
     criteria: list[ContinuityAcceptanceCriterion] = []
     for criterion in feature["criteria"]:
@@ -464,38 +489,76 @@ def _acceptance_basis(
         })
 
     accepted_tasks: list[ContinuityAcceptanceTask] = []
+    task_statuses = objective_coverage["task_statuses"]
     for task, task_view in zip(tasks, task_views, strict=True):
-        if continuity_task_status(state_view, feature_view, task_view, task_views) != "COMPLETED":
+        if task_statuses.get(task["id"]) != "COMPLETED":
             raise ContinuityError(
                 "ACCEPTANCE_BLOCKED", f"Task {task['id']} is not complete",
             )
-        attempt = next(
-            (
-                item for item in reversed(state["attempts"])
-                if item["task_id"] == task["id"]
-                and item.get("feature_id") == feature_id
-                and item.get("feature_cycle") == state["features"][feature_id]["cycle"]
-                and item.get("task_digest") == _digest(task)
-                and item.get("mandate_id") == mandate_id
-            ),
-            None,
-        )
+        attempt = next((
+            item for item in reversed(state["attempts"])
+            if item["task_id"] == task["id"]
+        ), None)
         evidence_ref = None if attempt is None else attempt.get("evidence_ref")
         reported_revision = None if attempt is None else attempt.get("reported_revision")
         reported_by_session_id = (
             None if attempt is None else attempt.get("reported_by_session_id")
         )
+        attempt_mandate_id = None if attempt is None else attempt.get("mandate_id")
         if (
             attempt is None
+            or attempt.get("feature_id") != feature_id
+            or attempt.get("feature_cycle") != state["features"][feature_id]["cycle"]
+            or attempt.get("task_digest") != _digest(task)
             or attempt["status"] not in ("REPORTED", "RECONCILED_COMPLETE")
             or not isinstance(evidence_ref, str)
             or type(reported_revision) is not int
             or not isinstance(reported_by_session_id, str)
+            or (
+                attempt_mandate_id != mandate_id
+                and attempt["status"] != "REPORTED"
+            )
         ):
             raise ContinuityError(
                 "ACCEPTANCE_BLOCKED",
                 f"Task {task['id']} has no current attributable completed attempt",
             )
+        current_task_checks = continuity_current_checks(
+            state_view, feature_view, tasks=task_views, task_id=task["id"],
+        )
+        check_refs: list[str] = []
+        for criterion_id in task["criteria_ids"]:
+            check = current_task_checks.get(criterion_id)
+            review_decision = (
+                None if check is None else _current_review_decision(
+                    state, feature_id, state["features"][feature_id]["cycle"],
+                    next(
+                        item for item in feature["criteria"]
+                        if item["id"] == criterion_id
+                    ),
+                    check,
+                    mandate_id,
+                )
+            )
+            if check is None or not (
+                check.get("status") == "VERIFIED"
+                or (
+                    check.get("status") == "REPORTED"
+                    and review_decision is not None
+                    and review_decision["decision"] == "ACCEPTED"
+                )
+            ):
+                raise ContinuityError(
+                    "ACCEPTANCE_BLOCKED",
+                    f"Task {task['id']} criterion {criterion_id} has no current passing evidence",
+                )
+            check_ref = check.get("evidence_ref")
+            if not isinstance(check_ref, str):
+                raise ContinuityError(
+                    "ACCEPTANCE_BLOCKED",
+                    f"Task {task['id']} criterion {criterion_id} has no current evidence reference",
+                )
+            check_refs.append(check_ref)
         accepted_tasks.append({
             "task_id": task["id"],
             "task_digest": _digest(task),
@@ -504,8 +567,35 @@ def _acceptance_basis(
             "evidence_ref": evidence_ref,
             "reported_revision": reported_revision,
             "reported_by_session_id": reported_by_session_id,
+            "attempt_mandate_id": (
+                cast(str, attempt_mandate_id)
+                if isinstance(attempt_mandate_id, str) else None
+            ),
+            "check_refs": check_refs,
         })
-    return criteria, accepted_tasks
+    increment_coverage: list[ContinuityAcceptanceIncrement] = []
+    increments_by_id = {
+        item["id"]: item for item in feature["increments"]
+    }
+    task_by_id = {item["id"]: item for item in tasks}
+    for increment_projection in objective_coverage["increments"]:
+        increment_id = increment_projection["id"]
+        increment = increments_by_id[increment_id]
+        increment_task_ids = increment_projection["task_ids"]
+        increment_coverage.append({
+            "increment_id": increment_id,
+            "increment_digest": _digest({
+                "id": increment_id, "outcome": increment["outcome"],
+            }),
+            "tasks": [
+                {
+                    "task_id": task_id,
+                    "task_digest": _digest(task_by_id[task_id]),
+                }
+                for task_id in increment_task_ids
+            ],
+        })
+    return criteria, accepted_tasks, increment_coverage
 
 
 def _latest_acceptance(
@@ -538,12 +628,16 @@ def _acceptance_matches_current(
     ):
         return False
     try:
-        criteria, accepted_tasks = _acceptance_basis(
+        criteria, accepted_tasks, increment_coverage = _acceptance_basis(
             state, feature_id, feature, tasks, input_snapshot, mandate_id,
         )
     except ContinuityError:
         return False
-    return acceptance["criteria"] == criteria and acceptance["tasks"] == accepted_tasks
+    return (
+        acceptance["criteria"] == criteria
+        and acceptance["tasks"] == accepted_tasks
+        and acceptance.get("increment_coverage") == increment_coverage
+    )
 
 
 def execute(
@@ -1333,18 +1427,26 @@ def _mutate(
             raise ContinuityError(
                 "ACCEPTANCE_BLOCKED", "current repository inputs are unavailable",
             ) from error
+        state_view = _continuity_state_view(state, input_snapshot)
+        feature_view = _continuity_feature_view(feature, candidate, tasks)
+        task_views = tuple(_continuity_task_view(item) for item in tasks)
+        coverage = continuity_objective_coverage(
+            state_view, feature_view, task_views,
+        )
         blockers = continuity_close_blockers(
-            _continuity_state_view(state, input_snapshot),
+            state_view,
             feature_id,
             {"status": candidate["features"][feature_id]["status"]},
-            _continuity_feature_view(feature, candidate, tasks),
-            tuple(_continuity_task_view(item) for item in tasks),
+            feature_view,
+            task_views,
+            coverage,
         )
         if blockers:
             raise ContinuityError("ACCEPTANCE_BLOCKED", "; ".join(blockers))
-        criteria, accepted_tasks = _acceptance_basis(
+        criteria, accepted_tasks, increment_coverage = _acceptance_basis(
             state, feature_id, feature, tasks, input_snapshot,
             None if mandate is None else mandate["id"],
+            coverage,
         )
         acceptance: ContinuityAcceptance = {
             "id": _new_id("D", candidate),
@@ -1358,6 +1460,7 @@ def _mutate(
             "input_snapshot": input_snapshot,
             "criteria": criteria,
             "tasks": accepted_tasks,
+            "increment_coverage": increment_coverage,
         }
         candidate.setdefault("acceptances", []).append(acceptance)
         return _publish_state_only(store, state, candidate, session_id)
@@ -1511,6 +1614,28 @@ def _mutate(
         feature_state = candidate["features"][feature_id]
         if feature_state["status"] == "CLOSED":
             raise ContinuityError("ALREADY_CLOSED", "Feature is already closed in this cycle")
+        try:
+            current_input_snapshot = _continuity_input_scope(root, state)
+        except ContinuityError as error:
+            raise ContinuityError(
+                "CLOSE_BLOCKED", "current input snapshot is unavailable",
+            ) from error
+        state_view = _continuity_state_view(state, current_input_snapshot)
+        feature_view = _continuity_feature_view(feature, candidate, tasks)
+        task_views = tuple(_continuity_task_view(item) for item in tasks)
+        coverage = continuity_objective_coverage(
+            state_view, feature_view, task_views,
+        )
+        blockers = continuity_close_blockers(
+            state_view,
+            feature_id,
+            {"status": feature_state["status"]},
+            feature_view,
+            task_views,
+            coverage,
+        )
+        if blockers:
+            raise ContinuityError("CLOSE_BLOCKED", "; ".join(blockers))
         acceptance_id = data.get("acceptance_id")
         close_acceptance = next(
             (
@@ -1529,29 +1654,15 @@ def _mutate(
                 "ACCEPTANCE_REQUIRED",
                 "close requires the exact latest acceptance decision for this Feature cycle",
             )
-        try:
-            current_input_snapshot = _continuity_input_scope(root, state)
-        except ContinuityError as error:
-            raise ContinuityError(
-                "CLOSE_BLOCKED", "current input snapshot is unavailable",
-            ) from error
         if close_acceptance["revision"] != state["revision"]:
             raise ContinuityError(
                 "ACCEPTANCE_STALE",
                 "state changed after acceptance; reread, recheck, and record a new explicit acceptance",
             )
-        blockers = continuity_close_blockers(
-            _continuity_state_view(state, current_input_snapshot),
-            feature_id,
-            {"status": feature_state["status"]},
-            _continuity_feature_view(feature, candidate, tasks),
-            tuple(_continuity_task_view(item) for item in tasks),
-        )
-        if blockers:
-            raise ContinuityError("CLOSE_BLOCKED", "; ".join(blockers))
-        criteria_basis, tasks_basis = _acceptance_basis(
+        criteria_basis, tasks_basis, increment_coverage_basis = _acceptance_basis(
             state, feature_id, feature, tasks, current_input_snapshot,
             None if mandate is None else mandate["id"],
+            coverage,
         )
         if (
             close_acceptance["feature_id"] != feature_id
@@ -1562,6 +1673,8 @@ def _mutate(
             or close_acceptance["input_snapshot"] != current_input_snapshot
             or close_acceptance["criteria"] != criteria_basis
             or close_acceptance["tasks"] != tasks_basis
+            or close_acceptance.get("increment_coverage")
+            != increment_coverage_basis
         ):
             raise ContinuityError(
                 "ACCEPTANCE_STALE",
@@ -2543,6 +2656,7 @@ def _implementation_projection(
     feature: ContinuityFeatureDocument | None,
     tasks: list[ContinuityTaskDocument] | None,
     input_snapshot: ContinuityInputScope | None,
+    objective_coverage: ContinuityObjectiveCoverage | None = None,
 ) -> dict[str, object]:
     view: dict[str, object] = {
         "id": mandate["id"], "mode": mandate["mode"],
@@ -2605,17 +2719,24 @@ def _implementation_projection(
     task_reports = continuity_task_reports(
         current_state, current_feature, task_views,
     )
+    current_coverage = (
+        continuity_objective_coverage(current_state, current_feature, task_views)
+        if objective_coverage is None else objective_coverage
+    )
+    task_statuses = current_coverage["task_statuses"]
+    task_eligibility = current_coverage["task_eligibility"]
+    coverage_by_increment = {
+        item["id"]: item for item in current_coverage["increments"]
+    }
     task_projection: list[dict[str, object]] = []
     by_increment: dict[str | None, list[dict[str, object]]] = {}
     linked_tasks: dict[str, list[str]] = {identity: [] for identity in criterion_ids}
-    for task, task_view in zip(tasks, task_views, strict=True):
-        status = continuity_task_status(current_state, current_feature, task_view, task_views)
+    for task in tasks:
+        status = task_statuses[task["id"]]
         projection: dict[str, object] = {
             "id": task["id"], "increment_id": task["increment_id"],
             "status": status,
-            "eligible": continuity_task_eligible(
-                current_state, current_feature, task_views, task_view,
-            ),
+            "eligible": task_eligibility[task["id"]],
         }
         task_projection.append(projection)
         by_increment.setdefault(task["increment_id"], []).append(projection)
@@ -2657,32 +2778,16 @@ def _implementation_projection(
         })
     increments: list[dict[str, object]] = []
     for reference in mandate["increments"]:
-        increment_tasks = by_increment.get(reference["id"], [])
-        statuses = [item["status"] for item in increment_tasks]
-        if not increment_tasks:
-            status = "PENDING"
-        elif "OUTCOME_UNKNOWN" in statuses:
-            status = "UNKNOWN_EFFECT"
-        elif any(item in ("BLOCKED", "CANCELED") for item in statuses):
-            status = "BLOCKED"
-        elif all(item == "COMPLETED" for item in statuses):
-            status = "FINISHED"
-        elif "REPORTED" in statuses:
-            status = "REPORTED"
-        elif any(
-            item["status"] == "READY" and not item["eligible"]
-            for item in increment_tasks
-        ):
-            status = "INELIGIBLE"
-        else:
-            status = "PENDING"
+        covered = coverage_by_increment[reference["id"]]
         increments.append({
-            "id": reference["id"], "status": status,
-            "task_ids": [item["id"] for item in increment_tasks],
+            "id": reference["id"],
+            "status": covered["status"],
+            "task_ids": covered["task_ids"],
         })
 
     missing_increment_tasks = [
-        item["id"] for item in increments if not item["task_ids"]
+        identity for identity in current_coverage["missing_increment_task_ids"]
+        if identity in {item["id"] for item in increments}
     ]
     if mandate["increments"]:
         ordered_groups = (
@@ -2833,6 +2938,7 @@ def _project(
             )
         return result
     feature_views: list[dict[str, object]] = []
+    feature_coverage: dict[str, ContinuityObjectiveCoverage] = {}
     result: dict[str, object] = {
         "mode": "COMPOSED", "revision": state["revision"],
         "default_feature_id": state["default_feature_id"],
@@ -2869,6 +2975,10 @@ def _project(
         task_reports = continuity_task_reports(
             continuity_state, continuity_feature, task_views,
         )
+        objective_coverage = continuity_objective_coverage(
+            continuity_state, continuity_feature, task_views,
+        )
+        feature_coverage[feature_id] = objective_coverage
         acceptance = _latest_acceptance(
             state, feature_id, feature_state["cycle"],
         )
@@ -2884,6 +2994,7 @@ def _project(
             continuity_state, feature_id,
             {"status": feature_state["status"]},
             continuity_feature, task_views,
+            objective_coverage,
         ))
         acceptance_consumed = bool(
             acceptance is not None
@@ -2895,36 +3006,65 @@ def _project(
         )
         if feature_state["status"] == "CLOSED":
             close_status = "CLOSED"
+        elif close_blockers:
+            if acceptance is None:
+                close_blockers.append("an explicit current Feature acceptance is required")
+            elif not acceptance_current:
+                close_blockers.append("the latest Feature acceptance is stale")
+            close_status = "BLOCKED"
         elif acceptance is None:
             close_blockers.append("an explicit current Feature acceptance is required")
-            close_status = "ACCEPTANCE_REQUIRED" if not close_blockers[:-1] else "BLOCKED"
+            close_status = "ACCEPTANCE_REQUIRED"
         elif not acceptance_current:
             close_blockers.append("the latest Feature acceptance is stale")
             close_status = "ACCEPTANCE_STALE"
         else:
-            close_status = "READY" if not close_blockers else "BLOCKED"
+            close_status = "READY"
         task_projection: list[dict[str, object]] = []
         for task in tasks:
             continuity_task = _continuity_task_view(task)
-            status = continuity_task_status(
-                continuity_state, continuity_feature, continuity_task, task_views,
-            )
+            status = objective_coverage["task_statuses"][task["id"]]
             latest_event = next((
                 item for item in reversed(state.get("task_events", []))
                 if item["task_id"] == task["id"]
             ), None)
-            task_projection.append({
+            task_projection_item: dict[str, object] = {
                 **task, "status": status,
                 "attempts": state["task_states"][task["id"]]["attempts"],
                 "attempt_history": [
                     item for item in state["attempts"]
                     if item["task_id"] == task["id"]
                 ],
-                "eligible": continuity_task_eligible(
-                    continuity_state, continuity_feature, task_views, continuity_task,
-                ),
+                "eligible": objective_coverage["task_eligibility"][task["id"]],
                 **({"latest_event": latest_event} if latest_event is not None else {}),
-            })
+            }
+            if status == "COMPLETED":
+                attempt = next(
+                    item for item in reversed(state["attempts"])
+                    if item["task_id"] == task["id"]
+                )
+                task_checks = continuity_current_checks(
+                    continuity_state, continuity_feature,
+                    tasks=task_views, task_id=task["id"],
+                )
+                task_projection_item["completion_evidence"] = {
+                    "implementation_attempt": {
+                        "attempt": attempt["attempt"],
+                        "status": attempt["status"],
+                        "evidence_ref": attempt["evidence_ref"],
+                        "mandate_id": attempt.get("mandate_id"),
+                        "reported_revision": attempt.get("reported_revision"),
+                        "reported_by_session_id": attempt.get("reported_by_session_id"),
+                        "reused_from_prior_mandate": (
+                            attempt.get("mandate_id") != mandate_id
+                        ),
+                    },
+                    "check_refs": [
+                        cast(str, task_checks[criterion_id]["evidence_ref"])
+                        for criterion_id in task["criteria_ids"]
+                    ],
+                }
+            task_projection.append(task_projection_item)
         criterion_projection: list[dict[str, object]] = []
         pending_review_decisions: list[dict[str, object]] = []
         for criterion in feature["criteria"]:
@@ -3038,6 +3178,7 @@ def _project(
         if feature_mandate is not None:
             feature_view["mandate"] = _implementation_projection(
                 state, feature_mandate, feature, tasks, input_snapshot,
+                objective_coverage,
             )
         feature_views.append(feature_view)
     selected_feature = next(
@@ -3060,6 +3201,7 @@ def _project(
                 list[ContinuityTaskDocument], mandate_documents["tasks"],
             ),
             input_snapshot,
+            feature_coverage.get(selected_mandate["feature_id"]),
         )
         result["mandate"] = implementation
         result["next_task"] = (

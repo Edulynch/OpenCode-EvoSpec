@@ -5155,6 +5155,19 @@ class ContinuityAcceptanceTask(TypedDict):
     evidence_ref: str
     reported_revision: int
     reported_by_session_id: str
+    attempt_mandate_id: str | None
+    check_refs: list[str]
+
+
+class ContinuityAcceptanceIncrementTask(TypedDict):
+    task_id: str
+    task_digest: str
+
+
+class ContinuityAcceptanceIncrement(TypedDict):
+    increment_id: str
+    increment_digest: str
+    tasks: list[ContinuityAcceptanceIncrementTask]
 
 
 class ContinuityAcceptance(TypedDict):
@@ -5169,6 +5182,7 @@ class ContinuityAcceptance(TypedDict):
     input_snapshot: ContinuityInputScope
     criteria: list[ContinuityAcceptanceCriterion]
     tasks: list[ContinuityAcceptanceTask]
+    increment_coverage: NotRequired[list[ContinuityAcceptanceIncrement]]
 
 
 class ContinuityDetour(TypedDict):
@@ -5882,13 +5896,18 @@ def validate_continuity_state(
     acceptance_by_id: dict[str, dict[str, object]] = {}
     previous_acceptance_revision = 0
     for record in acceptances:
+        legacy_acceptance_fields = {
+            "id", "feature_id", "cycle", "basis_revision", "revision",
+            "session_id", "reason", "mandate_id", "input_snapshot",
+            "criteria", "tasks",
+        }
+        acceptance_fields = set(record) if type(record) is dict else set()
         if (
             type(record) is not dict
-            or set(record) != {
-                "id", "feature_id", "cycle", "basis_revision", "revision",
-                "session_id", "reason", "mandate_id", "input_snapshot",
-                "criteria", "tasks",
-            }
+            or acceptance_fields not in (
+                legacy_acceptance_fields,
+                legacy_acceptance_fields | {"increment_coverage"},
+            )
             or not isinstance(record.get("id"), str)
             or _CONTINUITY_ID.fullmatch(cast(str, record.get("id"))) is None
             or cast(str, record.get("id"))[0] != "D"
@@ -5998,13 +6017,22 @@ def validate_continuity_state(
                 invalid("reported acceptance evidence has no explicit review decision")
             criterion_ids.add(cast(str, criterion_item["criterion_id"]))
         task_ids: set[str] = set()
+        task_records_by_id: dict[str, dict[str, object]] = {}
+        has_current_basis = "increment_coverage" in acceptance
         for item in cast(list[object], acceptance["tasks"]):
+            legacy_task_fields = {
+                "task_id", "task_digest", "attempt", "attempt_status",
+                "evidence_ref", "reported_revision", "reported_by_session_id",
+            }
+            current_task_fields = legacy_task_fields | {
+                "attempt_mandate_id", "check_refs",
+            }
             if (
                 type(item) is not dict
-                or set(item) != {
-                    "task_id", "task_digest", "attempt", "attempt_status",
-                    "evidence_ref", "reported_revision", "reported_by_session_id",
-                }
+                or set(item) not in (
+                    legacy_task_fields if not has_current_basis else set(),
+                    current_task_fields if has_current_basis else set(),
+                )
                 or not isinstance(item.get("task_id"), str)
                 or item.get("task_id") not in counters
                 or cast(str, item.get("task_id")) in task_ids
@@ -6017,6 +6045,26 @@ def validate_continuity_state(
                 or type(item.get("reported_revision")) is not int
                 or not 1 <= cast(int, item.get("reported_revision")) < cast(int, acceptance["revision"])
                 or not valid_text(item.get("reported_by_session_id"), 256)
+                or (
+                    has_current_basis
+                    and (
+                        item.get("attempt_mandate_id") is not None
+                        and (
+                            not isinstance(item.get("attempt_mandate_id"), str)
+                            or item.get("attempt_mandate_id") not in mandate_ids
+                        )
+                        or type(item.get("check_refs")) is not list
+                        or not item.get("check_refs")
+                        or any(
+                            not valid_text(reference, 2048)
+                            for reference in cast(
+                                list[object], item.get("check_refs", []),
+                            )
+                        )
+                        or len(cast(list[object], item.get("check_refs", [])))
+                        != len(set(cast(list[object], item.get("check_refs", []))))
+                    )
+                )
             ):
                 invalid("Feature acceptance Task evidence is invalid")
             task_item = cast(dict[str, object], item)
@@ -6032,10 +6080,134 @@ def validate_continuity_state(
                 or attempt.get("evidence_ref") != task_item["evidence_ref"]
                 or attempt.get("reported_revision") != task_item["reported_revision"]
                 or attempt.get("reported_by_session_id") != task_item["reported_by_session_id"]
-                or attempt.get("mandate_id") != acceptance["mandate_id"]
+                or (
+                    not has_current_basis
+                    and attempt.get("mandate_id") != acceptance["mandate_id"]
+                )
+                or (
+                    has_current_basis
+                    and attempt.get("mandate_id")
+                    != task_item.get("attempt_mandate_id")
+                )
             ):
                 invalid("Feature acceptance Task does not identify its exact reported attempt")
+            if has_current_basis:
+                check_refs = cast(list[str], task_item["check_refs"])
+                for check_ref in check_refs:
+                    check = check_by_ref.get(check_ref)
+                    if (
+                        check is None
+                        or check.get("feature_id") != acceptance["feature_id"]
+                        or check.get("feature_cycle") != acceptance["cycle"]
+                        or check.get("task_id") != task_item["task_id"]
+                        or check.get("task_digest") != task_item["task_digest"]
+                        or check.get("mandate_id") != acceptance["mandate_id"]
+                    ):
+                        invalid("Feature acceptance Task check link is not attributable")
+                    check_status = check.get(
+                        "evidence_status",
+                        "VERIFIED" if check.get("exit_code") == 0 else "FAILED",
+                    )
+                    if check_status == "REPORTED":
+                        if not any(
+                            decision.get("evidence_ref") == check_ref
+                            and decision.get("feature_id") == acceptance["feature_id"]
+                            and decision.get("feature_cycle") == acceptance["cycle"]
+                            and decision.get("criterion_id") == check.get("criterion_id")
+                            and decision.get("criterion_digest")
+                            == check.get("criterion_digest")
+                            and decision.get("task_id") == task_item["task_id"]
+                            and decision.get("task_digest") == task_item["task_digest"]
+                            and decision.get("mandate_id") == acceptance["mandate_id"]
+                            and decision.get("decision") == "ACCEPTED"
+                            for decision in review_decision_by_id.values()
+                        ):
+                            invalid("Feature acceptance Task check has no accepted review decision")
+                    elif check_status != "VERIFIED":
+                        invalid("Feature acceptance Task check is not passing")
+            if attempt.get("mandate_id") != acceptance["mandate_id"]:
+                if (
+                    not has_current_basis
+                    or attempt.get("status") != "REPORTED"
+                    or attempt.get("result_status") != "SUCCEEDED"
+                    or type(attempt.get("started_revision")) is not int
+                    or type(attempt.get("reported_revision")) is not int
+                    or attempt.get("started_revision", revision)
+                    >= attempt.get("reported_revision", 0)
+                    or not isinstance(attempt.get("reported_input_scope"), dict)
+                    or attempt.get("reported_input_scope") != acceptance["input_snapshot"]
+                    or attempt.get("reported_by_session_id") != attempt.get("session_id")
+                    or attempt.get("evidence_ref")
+                    != (
+                        f"session:{attempt.get('session_id')}:task:"
+                        f"{attempt.get('task_id')}:attempt:{attempt.get('attempt')}"
+                    )
+                    or not any(
+                        isinstance(mandate_record, dict)
+                        and mandate_record.get("id") == attempt.get("mandate_id")
+                        and mandate_record.get("feature_id") == acceptance["feature_id"]
+                        and type(attempt.get("started_revision")) is int
+                        and type(mandate_record.get("recorded_revision")) is int
+                        and mandate_record["recorded_revision"]
+                        < attempt["started_revision"]
+                        for mandate_record in mandate_history
+                    )
+                    or any(
+                        candidate.get("task_id") == task_item["task_id"]
+                        and candidate.get("attempt", 0) > attempt["attempt"]
+                        for candidate in attempts
+                        if type(candidate) is dict
+                    )
+                ):
+                    invalid("Feature acceptance reuses an attempt without current authoritative attribution")
             task_ids.add(cast(str, task_item["task_id"]))
+            task_records_by_id[cast(str, task_item["task_id"])] = task_item
+        if has_current_basis:
+            increment_coverage_value = acceptance.get("increment_coverage")
+            if type(increment_coverage_value) is not list:
+                invalid("Feature acceptance Increment coverage is invalid")
+            covered_increment_ids: set[str] = set()
+            covered_task_ids: set[str] = set()
+            for increment_item in cast(list[object], increment_coverage_value):
+                if (
+                    type(increment_item) is not dict
+                    or set(increment_item)
+                    != {"increment_id", "increment_digest", "tasks"}
+                    or not isinstance(increment_item.get("increment_id"), str)
+                    or cast(str, increment_item.get("increment_id")) not in ids
+                    or cast(str, increment_item.get("increment_id"))[0] != "S"
+                    or cast(str, increment_item.get("increment_id")) in covered_increment_ids
+                    or not isinstance(increment_item.get("increment_digest"), str)
+                    or re.fullmatch(
+                        r"[0-9a-f]{64}",
+                        cast(str, increment_item.get("increment_digest")),
+                    ) is None
+                    or type(increment_item.get("tasks")) is not list
+                    or not increment_item.get("tasks")
+                ):
+                    invalid("Feature acceptance Increment coverage is invalid")
+                increment_record = cast(dict[str, object], increment_item)
+                increment_task_ids: set[str] = set()
+                for task_item in cast(list[object], increment_record["tasks"]):
+                    if (
+                        type(task_item) is not dict
+                        or set(task_item) != {"task_id", "task_digest"}
+                        or not isinstance(task_item.get("task_id"), str)
+                        or cast(str, task_item.get("task_id")) not in task_records_by_id
+                        or cast(str, task_item.get("task_id")) in increment_task_ids
+                        or cast(str, task_item.get("task_id")) in covered_task_ids
+                        or task_item.get("task_digest")
+                        != task_records_by_id.get(
+                            cast(str, task_item.get("task_id")), {},
+                        ).get("task_digest")
+                    ):
+                        invalid("Feature acceptance Increment Task coverage is invalid")
+                    task_identity = cast(str, task_item["task_id"])
+                    increment_task_ids.add(task_identity)
+                    covered_task_ids.add(task_identity)
+                covered_increment_ids.add(
+                    cast(str, increment_record["increment_id"]),
+                )
         identity = cast(str, acceptance["id"])
         if acceptance["mandate_id"] is not None and not any(
             isinstance(record, dict)

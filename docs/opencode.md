@@ -164,7 +164,12 @@ Feature acceptance and closure are separate writes. At the current revision,
 `accept` takes `feature_id`, a nonblank `reason`, and the active `mandate_id`
 when present. After it succeeds, reread status and use the returned latest
 `acceptance_id`, exact `feature_id`, and active `mandate_id` with `close` at the
-new revision. Core blocks stale acceptance or any remaining close blocker.
+new revision. Read `close_readiness`: `BLOCKED` means objective work or
+evidence is missing, so do not accept or close; explain Core's blocker and next
+step. `ACCEPTANCE_REQUIRED` or `ACCEPTANCE_STALE` means those objective gates
+are clear but an explicit current acceptance is missing; with clear close
+intent, accept and reread status, then close only at `READY` with that exact
+acceptance. See the [coverage, revalidation, and close-journal contract](ac0-consolidated-mvp.md#ac2-coverage-revalidation-and-close-journal).
 Neither completed Tasks, passing checks, `close_feature: true`, nor `accept`
 closes a Feature implicitly.
 

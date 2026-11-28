@@ -2734,14 +2734,34 @@ assert(mandate.missing_increment_task_ids.length === 1
   "status identifies the agreed fourth Increment that still needs a Task")
 const mandateID = mandate.id
 const permissionCountAfterStart = permissions.length
+const revisionBeforeMissingCoverageAcceptance = current.revision
+let missingCoverageAcceptanceError = ""
+try {
+  await call("accept", current.revision, {
+    feature_id: featureID,
+    reason: "Do not accept while an agreed Increment has no Task.",
+    mandate_id: mandateID,
+  })
+} catch (error) {
+  missingCoverageAcceptanceError = String(error)
+}
+const missingCoveragePermission = JSON.parse(permissions.at(-1).resources[0])
+assert(missingCoverageAcceptanceError.includes("ACCEPTANCE_BLOCKED")
+  && missingCoverageAcceptanceError.includes(increments[3].id)
+  && current.revision === revisionBeforeMissingCoverageAcceptance
+  && permissions.at(-1).action === "evospec_continuity_write"
+  && missingCoveragePermission.operation === "accept",
+"the packaged adapter routes acceptance through Core, which blocks the exact uncovered Increment")
 const queued = await call("implement", current.revision, {
   feature_id: featureID, mandate_id: mandateID, phase: "queue",
 })
-assert(queued.mandate.next_task === task1.id,
+assert(queued.mandate.next_task === task1.id
+  && queued.mandate.missing_increment_task_ids[0] === increments[3].id
+  && queued.selected_feature.acceptance === null,
   "read-only queue returns the exact first eligible Task")
-assert(permissions.length === permissionCountAfterStart
+assert(permissions.length === permissionCountAfterStart + 1
   && permissionCountAfterStart === permissionCountBeforeStart + 1,
-  "only the explicit mandate start added a write permission request")
+  "the mandate start and blocked acceptance each use the existing write permission route")
 const technicalPlan = `Increment ${increments[0].id} — technical refinement 2:
 Use a bounded JSON parse around local storage reads; keep valid records and return an empty list for malformed storage.`
 current = await call("plan", current.revision, {
@@ -3403,9 +3423,12 @@ currentC = await call("verify", currentC.revision, {
   criterion_id: criterionC.id, mandate_id: mandateCID,
 })
 const originalEvidenceC = currentC.selected_feature.criteria[0].check
+const originalAttemptC = JSON.parse(await Bun.file(".evospec/continuity.json").text())
+  .attempts.find((attempt) => attempt.task_id === taskC.id)
 assert(originalEvidenceC.status === "VERIFIED"
   && checks.length === initialChecksC + 1
-  && currentC.selected_feature.tasks[0].attempts === 1,
+  && currentC.selected_feature.tasks[0].attempts === 1
+  && originalAttemptC?.mandate_id === mandateCID,
 "Feature C records the original actual test result against one implementation attempt")
 const featureCSpecPath = `specs/${featureC.directory}/spec.md`
 const featureCSpec = await Bun.file(featureCSpecPath).text()
@@ -3439,22 +3462,74 @@ currentC = await call("verify", currentC.revision, {
   feature_id: featureC.id, task_id: taskC.id,
   criterion_id: criterionC.id, mandate_id: replacementCID,
 })
-assert(currentC.selected_feature.criteria[0].check.status === "VERIFIED"
-  && currentC.selected_feature.criteria[0].check.purpose === revisedCriterionDescription
+const revalidatedCriterionC = currentC.selected_feature.criteria[0]
+const completedTaskC = currentC.selected_feature.tasks[0]
+const completionEvidenceC = completedTaskC.completion_evidence
+const currentCheckRefC = revalidatedCriterionC.check.evidence_ref
+assert(revalidatedCriterionC.check.status === "VERIFIED"
+  && revalidatedCriterionC.check.purpose === revisedCriterionDescription
   && checks.length === checksBeforeRevalidationC + 1
-  && currentC.selected_feature.tasks[0].attempts === attemptsBeforeRevalidationC
+  && completedTaskC.status === "COMPLETED"
+  && currentC.mandate.id === replacementCID
+  && currentC.mandate.status === "FINISHED"
+  && completedTaskC.attempts === attemptsBeforeRevalidationC
+  && completionEvidenceC.implementation_attempt.attempt === originalAttemptC.attempt
+  && completionEvidenceC.implementation_attempt.evidence_ref === originalAttemptC.evidence_ref
+  && completionEvidenceC.implementation_attempt.mandate_id === mandateCID
+  && completionEvidenceC.implementation_attempt.reused_from_prior_mandate === true
+  && completionEvidenceC.check_refs.length === 1
+  && completionEvidenceC.check_refs[0] === currentCheckRefC
   && await Bun.file("index.html").text() === appBeforeRevalidationC,
-"the exact changed criterion is revalidated by its check only, without another implementation attempt or app edit")
+"the exact changed criterion gets a fresh check and completed projection while retaining its original attempt and app bytes")
+assert(currentC.selected_feature.close_readiness.status === "ACCEPTANCE_REQUIRED",
+  "current criterion, task and increment coverage still require an explicit acceptance")
+const acceptedC = await call("accept", currentC.revision, {
+  feature_id: featureC.id,
+  reason: "The revised criterion has current evidence and the original implementation remains attributable.",
+  mandate_id: replacementCID,
+})
+const acceptanceC = acceptedC.selected_feature.acceptance
+assert(acceptedC.selected_feature.status === "OPEN"
+  && acceptanceC.status === "CURRENT"
+  && acceptanceC.tasks[0].evidence_ref === originalAttemptC.evidence_ref
+  && acceptanceC.tasks[0].attempt_mandate_id === mandateCID
+  && acceptanceC.tasks[0].check_refs.length === 1
+  && acceptanceC.tasks[0].check_refs[0] === currentCheckRefC
+  && acceptanceC.increment_coverage.length === 1
+  && acceptanceC.increment_coverage[0].increment_id === featureC.increments[0].id,
+"acceptance binds the original attributable attempt, fresh current check, and complete Increment coverage")
+const closedC = await call("close", acceptedC.revision, {
+  feature_id: featureC.id, mandate_id: replacementCID,
+  acceptance_id: acceptanceC.id,
+})
+assert(closedC.selected_feature.status === "CLOSED"
+  && closedC.selected_feature.closure_history.at(-1).acceptance_id === acceptanceC.id
+  && closedC.selected_feature.closure_history.at(-1).mandate_id === replacementCID
+  && closedC.selected_feature.tasks[0].attempts === 1
+  && closedC.selected_feature.tasks[0].completion_evidence.check_refs[0] === currentCheckRefC,
+"the exact accepted Feature closes without replacing or replaying its original implementation attempt")
 await Promise.all(pendingReads)
 const featureCLedger = JSON.parse(await Bun.file(".evospec/continuity.json").text())
+const featureCAttempts = featureCLedger.attempts.filter((attempt) =>
+  attempt.task_id === taskC.id)
 const criterionCHistory = featureCLedger.checks.filter((check) =>
   check.feature_id === featureC.id && check.criterion_id === criterionC.id)
-assert(criterionCHistory.length === 2
+assert(featureCAttempts.length === 1
+  && JSON.stringify(featureCAttempts[0]) === JSON.stringify(originalAttemptC)
+  && criterionCHistory.length === 2
   && criterionCHistory[0].evidence_ref === originalEvidenceC.evidence_ref
   && criterionCHistory[0].criterion_digest !== currentC.selected_feature.criteria[0].digest
   && criterionCHistory[1].evidence_ref === currentC.selected_feature.criteria[0].check.evidence_ref
   && criterionCHistory[1].mandate_id === replacementCID,
-"Core ledger retains both the stale historical receipt and the fresh replacement-mandate receipt")
+"Core retains one unchanged implementation attempt plus both the stale historical and fresh current check receipts")
+const featureCBegins = protocolRequests.filter((request) =>
+  request.operation === "implement" && request.data.phase === "begin"
+    && request.data.feature_id === featureC.id)
+const featureCReports = protocolRequests.filter((request) =>
+  request.operation === "implement" && request.data.phase === "report"
+    && request.data.feature_id === featureC.id)
+assert(featureCBegins.length === 1 && featureCReports.length === 1,
+"criterion-only replacement reaches terminal close with no extra begin or report")
 const writeRequests = permissions.map((request) => ({
   action: request.action,
   resource: JSON.parse(request.resources[0]),
