@@ -12,16 +12,18 @@ For a natural-language status or recovery question, call only read operations: f
 
 When no Task is active, show Core-projected parked work as inactive; an accepted parked Task is not the current Task. If more than one item could resume or the queue projection is incomplete, report the choices/limitation and ask only the clarification needed. Never select or reactivate parked work from a status question.
 
-For an explicit work request, establish the current mode before inspecting files or tests. Read `evospec_continuity` status; if there is no composed mode or it reports legacy `MIXED_AUTHORITY`, call `evospec_context` and follow its current legacy continuation guidance. Load only the relevant on-demand guide when its procedures are needed:
+For an explicit work request, establish the current mode before inspecting files or tests. First read `evospec_continuity` status; if there is no composed mode or it reports legacy `MIXED_AUTHORITY`, read `evospec_context`. Use only this canonical result to choose a mode; a guide is not a state probe. Load only the relevant on-demand companion when its procedures are needed:
 
 - [IMPLEMENTATION.md](IMPLEMENTATION.md) — composed continuity implementation, checks, and recovery.
 - [LEGACY.md](LEGACY.md) — legacy lifecycle and its specialized guarded routes.
 
 These are companion documents for this skill, not separate skills or commands. Do not load both by default or apply one mode's operations to the other. Composed status selects the composed guide; actual canonical legacy context selects the legacy guide. A missing/invalid/ambiguous projection is a stop, not permission to choose a mode.
 
+A clear explicit request for a new Feature may use the existing `specify` operation only when current Core context permits it. Do not initialize or create legacy active work implicitly, force legacy intake, or impose a one-line request limit.
+
 ## Common interaction rules
 
-`status`, `tasks`, and `use` with no argument are read-only. A `use` request with a target changes selection. Resolve explicit targets only against the current Core projection: use its exact stable ID, or map a displayed name/one-based choice to that ID. If more than one candidate remains, ask one concise question with the available choices. Never choose the newest item, infer an ID, select work as part of status, or auto-resume.
+`status`, `tasks`, and `use` with no argument are read-only and need no unrelated implementation or legacy companion. A `use` request with a target changes selection. Resolve explicit targets only against the current Core projection: use its exact stable ID, or map a displayed name/one-based choice to that ID. If more than one candidate remains, ask one concise question with the available choices. Never choose the newest item, infer an ID, select work as part of status, or auto-resume.
 
 For ordinary `/evospec.implement`, work through all currently agreed eligible work in the selected Feature unless the user explicitly narrows the request to a current Task or Increment. `/evospec.implement --all` is a compatibility spelling only; do not suggest other selector flags. A natural-language target narrows scope and must resolve to an exact current Core item. `continúa` and explicit resume continue only within the current persisted bounds; they never expand scope or imply cancellation, permission, acceptance, or closure.
 

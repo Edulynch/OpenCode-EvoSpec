@@ -222,6 +222,24 @@ This is composed application and adapter evidence only. It does not prove a
 live OpenCode session, native permission dialog, human approval, browser
 rendering, or authenticated identity.
 
+The separate packaged partial fixture
+[`test_composed_partial_plugin_binds_exact_task_increment_and_recovery_scope`](../tests/test_opencode_integration.py)
+starts with exact Task-plus-Increment `PARTIAL` bounds, makes real persistence
+and completion implementation effects, and records linked `node-test` checks
+through the adapter/Core. It explicitly replaces the finished partial mandate
+with `ALL` using its exact mandate ID. At the unchanged repository-input
+snapshot, the fixture asserts that Core carries the original Task attempts and
+current check references into the new mandate. Its remaining Task runs a real
+cross-module functional check; a fresh session reconciles that Task's unknown
+outcome without replay. It then records separate explicit acceptance and
+closure and checks retained mandate, attempt, check, and closure history. This fixture installs the packaged
+resources in its temporary root and reads the manifest-hashed installed
+`IMPLEMENTATION.md` only for scripted `implement` routes in canonical `PARTIAL`
+and `ALL` modes; its scripted `status` route reads no companion guide. The
+reported guide bytes are bytes actually read in this fixture, not a host or
+agent-runtime read. These deterministic simulated-host results do not qualify
+live OpenCode behavior or permission display/approval.
+
 ## AC2 — Evidence-backed Feature decisions and explicit closure
 
 AC2 keeps evidence, review decisions, Feature acceptance, closure, and reopening

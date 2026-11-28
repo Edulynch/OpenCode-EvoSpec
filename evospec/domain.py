@@ -5499,6 +5499,8 @@ def validate_continuity_state(
         "input_snapshot_after", "artifact_present", "artifact_sha256", "report",
     }
     check_mandate_ids: set[str] = set()
+    # Each verification mutation advances one state revision and admits one receipt.
+    check_recorded_revisions: set[int] = set()
     for check in checks:
         check_fields = set(check) if type(check) is dict else set()
         kind = check.get("check_kind") if type(check) is dict else None
@@ -5659,6 +5661,10 @@ def validate_continuity_state(
             )
         ):
             invalid("criterion check history is invalid")
+        recorded_revision = cast(int, check["recorded_revision"])
+        if recorded_revision in check_recorded_revisions:
+            invalid("criterion check revisions are not unique")
+        check_recorded_revisions.add(recorded_revision)
         if "mandate_id" in check:
             check_mandate_ids.add(cast(str, check["mandate_id"]))
         if "observed_input_scope" in check:
@@ -5903,6 +5909,235 @@ def validate_continuity_state(
         for check in checks
         if type(check) is dict and isinstance(check.get("evidence_ref"), str)
     }
+
+    def mandate_chain(
+        feature_id: str, source_id: str, current_id: str,
+    ) -> list[dict[str, object]] | None:
+        history_for_feature = [
+            cast(dict[str, object], record)
+            for record in mandate_history
+            if type(record) is dict and record.get("feature_id") == feature_id
+        ]
+        source_indexes = [
+            index for index, record in enumerate(history_for_feature)
+            if record.get("id") == source_id
+        ]
+        current = current_mandates.get(feature_id)
+        if (
+            len(source_indexes) != 1
+            or type(current) is not dict
+            or current.get("id") != current_id
+        ):
+            return None
+        chain = [
+            *history_for_feature[source_indexes[0]:],
+            cast(dict[str, object], current),
+        ]
+        outcome_digest = chain[0].get("outcome_digest")
+        previous_revision = -1
+        for item in chain:
+            source_revision = item.get("source_revision")
+            recorded_revision = item.get("recorded_revision")
+            if (
+                not isinstance(outcome_digest, str)
+                or item.get("outcome_digest") != outcome_digest
+                or type(source_revision) is not int
+                or type(recorded_revision) is not int
+                or recorded_revision != source_revision + 1
+                or recorded_revision <= previous_revision
+                or source_revision < previous_revision
+            ):
+                return None
+            previous_revision = recorded_revision
+        return chain
+
+    def mandate_reference(
+        mandate_record: dict[str, object], key: str, identity: str,
+    ) -> dict[str, object] | None:
+        references = mandate_record.get(key)
+        if type(references) is not list:
+            return None
+        return next(
+            (
+                cast(dict[str, object], item)
+                for item in references
+                if type(item) is dict and item.get("id") == identity
+            ),
+            None,
+        )
+
+    def source_mandate_contains_task(
+        source: dict[str, object], task_id: str, task_digest: str,
+    ) -> bool:
+        if source.get("mode") != "PARTIAL":
+            return source.get("mode") == "ALL"
+        references = source.get("task_scope")
+        return (
+            type(references) is list
+            and any(
+                type(item) is dict
+                and item.get("id") == task_id
+                and item.get("digest") == task_digest
+                for item in references
+            )
+        )
+
+    def chain_keeps_criterion(
+        chain: list[dict[str, object]],
+        criterion_id: str,
+        criterion_digest: str,
+    ) -> bool:
+        source = mandate_reference(chain[0], "criteria", criterion_id)
+        current = mandate_reference(chain[-1], "criteria", criterion_id)
+        return (
+            source is not None
+            and source.get("digest") == criterion_digest
+            and current is not None
+            and current.get("digest") == criterion_digest
+            and not any(
+                reference is not None
+                and reference.get("digest") != criterion_digest
+                for reference in (
+                    mandate_reference(item, "criteria", criterion_id)
+                    for item in chain
+                )
+            )
+        )
+
+    def reusable_check_proven(
+        check: dict[str, object],
+        feature_id: str,
+        cycle: int,
+        current_mandate_id: str | None,
+        task_id: str,
+        task_digest: str,
+        criterion_id: str,
+        criterion_digest: str,
+        input_snapshot: dict[str, object],
+    ) -> bool:
+        recorded_revision = check.get("recorded_revision")
+        source_id = check.get("mandate_id")
+        if (
+            not isinstance(current_mandate_id, str)
+            or not isinstance(source_id, str)
+            or source_id == current_mandate_id
+            or check.get("feature_id") != feature_id
+            or check.get("feature_cycle") != cycle
+            or check.get("task_id") != task_id
+            or check.get("task_digest") != task_digest
+            or check.get("criterion_id") != criterion_id
+            or check.get("criterion_digest") != criterion_digest
+            or check.get("evidence_status") != "VERIFIED"
+            or check.get("observed_input_scope") != input_snapshot
+            or type(recorded_revision) is not int
+        ):
+            return False
+        chain = mandate_chain(feature_id, source_id, current_mandate_id)
+        source = None if chain is None else chain[0]
+        latest_source_revision = (
+            None if chain is None else chain[-1].get("source_revision")
+        )
+        if (
+            chain is None or source is None
+            or cast(int, recorded_revision) <= cast(int, source["recorded_revision"])
+            or cast(int, latest_source_revision) < cast(int, recorded_revision)
+            or not source_mandate_contains_task(source, task_id, task_digest)
+            or not chain_keeps_criterion(chain, criterion_id, criterion_digest)
+        ):
+            return False
+        return not any(
+            type(candidate) is dict
+            and candidate.get("feature_id", feature_id) == feature_id
+            and candidate.get("task_id") == task_id
+            and candidate.get("criterion_id") == criterion_id
+            and type(candidate.get("recorded_revision")) is int
+            and cast(int, candidate["recorded_revision"]) > cast(int, recorded_revision)
+            for candidate in checks
+        )
+
+    def reusable_attempt_proven(
+        attempt: dict[str, object],
+        acceptance: dict[str, object],
+        task_item: dict[str, object],
+        check_refs: list[str],
+    ) -> bool:
+        feature_id = cast(str, acceptance["feature_id"])
+        mandate_id = acceptance.get("mandate_id")
+        source_id = attempt.get("mandate_id")
+        task_id = cast(str, task_item["task_id"])
+        task_digest = cast(str, task_item["task_digest"])
+        attempt_number = attempt.get("attempt", 0)
+        started_revision = attempt.get("started_revision")
+        reported_revision = attempt.get("reported_revision")
+        if (
+            not isinstance(mandate_id, str)
+            or not isinstance(source_id, str)
+            or source_id == mandate_id
+            or type(started_revision) is not int
+            or type(reported_revision) is not int
+            or attempt.get("status") != "REPORTED"
+            or attempt.get("result_status") != "SUCCEEDED"
+            or not isinstance(attempt.get("reported_input_scope"), dict)
+            or attempt.get("reported_input_scope") != acceptance.get("input_snapshot")
+            or attempt.get("reported_by_session_id") != attempt.get("session_id")
+            or attempt.get("evidence_ref")
+            != (
+                f"session:{attempt.get('session_id')}:task:{task_id}:"
+                f"attempt:{attempt_number}"
+            )
+            or started_revision >= reported_revision
+            or any(
+                type(candidate) is dict
+                and candidate.get("task_id") == task_id
+                and type(candidate.get("attempt")) is int
+                and cast(int, candidate["attempt"]) > cast(int, attempt_number)
+                for candidate in attempts
+            )
+        ):
+            return False
+        chain = mandate_chain(feature_id, source_id, mandate_id)
+        source = None if chain is None else chain[0]
+        if (
+            chain is None or source is None
+            or started_revision <= cast(int, source["recorded_revision"])
+            or cast(int, chain[-1]["source_revision"]) < cast(int, reported_revision)
+            or not source_mandate_contains_task(source, task_id, task_digest)
+        ):
+            return False
+        latest_event = next(
+            (
+                cast(dict[str, object], event)
+                for event in reversed(task_events)
+                if type(event) is dict and event.get("task_id") == task_id
+            ),
+            None,
+        )
+        if latest_event is not None and (
+            latest_event.get("event") in ("BLOCKED", "CANCELED")
+            or latest_event.get("event") == "REOPENED"
+            and (
+                started_revision <= cast(int, latest_event["recorded_revision"])
+                or cast(int, attempt_number)
+                <= cast(int, latest_event["attempt_count"])
+            )
+        ):
+            return False
+        for check_ref in check_refs:
+            check = check_by_ref.get(check_ref)
+            if check is None:
+                return False
+            criterion_id = cast(str, check["criterion_id"])
+            criterion_digest = cast(str, check["criterion_digest"])
+            if (
+                mandate_reference(source, "criteria", criterion_id) is None
+                or (current_reference := mandate_reference(
+                    chain[-1], "criteria", criterion_id,
+                )) is None
+                or current_reference.get("digest") != criterion_digest
+            ):
+                return False
+        return True
+
     review_decision_by_id: dict[str, dict[str, object]] = {}
     previous_review_revision = 0
     for record in review_decisions:
@@ -6076,7 +6311,20 @@ def validate_continuity_state(
                 or check.get("reported_by_session_id") != criterion_item["reported_by_session_id"]
                 or check.get("evidence_status", "VERIFIED" if check.get("exit_code") == 0 else "FAILED")
                 != criterion_item["evidence_status"]
-                or check.get("mandate_id") != acceptance["mandate_id"]
+                or (
+                    check.get("mandate_id") != acceptance["mandate_id"]
+                    and not reusable_check_proven(
+                        check,
+                        cast(str, acceptance["feature_id"]),
+                        cast(int, acceptance["cycle"]),
+                        cast(str | None, acceptance["mandate_id"]),
+                        cast(str, criterion_item["task_id"]),
+                        cast(str, criterion_item["task_digest"]),
+                        cast(str, criterion_item["criterion_id"]),
+                        cast(str, criterion_item["criterion_digest"]),
+                        scope,
+                    )
+                )
             ):
                 invalid("Feature acceptance criterion does not identify its exact evidence")
             review_id = criterion_item["review_decision_id"]
@@ -6169,6 +6417,7 @@ def validate_continuity_state(
                 )
             ):
                 invalid("Feature acceptance Task does not identify its exact reported attempt")
+            check_refs: list[str] = []
             if has_current_basis:
                 check_refs = cast(list[str], task_item["check_refs"])
                 for check_ref in check_refs:
@@ -6179,7 +6428,20 @@ def validate_continuity_state(
                         or check.get("feature_cycle") != acceptance["cycle"]
                         or check.get("task_id") != task_item["task_id"]
                         or check.get("task_digest") != task_item["task_digest"]
-                        or check.get("mandate_id") != acceptance["mandate_id"]
+                        or (
+                            check.get("mandate_id") != acceptance["mandate_id"]
+                            and not reusable_check_proven(
+                                check,
+                                cast(str, acceptance["feature_id"]),
+                                cast(int, acceptance["cycle"]),
+                                cast(str | None, acceptance["mandate_id"]),
+                                cast(str, task_item["task_id"]),
+                                cast(str, task_item["task_digest"]),
+                                cast(str, check["criterion_id"]),
+                                cast(str, check["criterion_digest"]),
+                                scope,
+                            )
+                        )
                     ):
                         invalid("Feature acceptance Task check link is not attributable")
                     check_status = check.get(
@@ -6229,6 +6491,9 @@ def validate_continuity_state(
                         and mandate_record["recorded_revision"]
                         < attempt["started_revision"]
                         for mandate_record in mandate_history
+                    )
+                    or not reusable_attempt_proven(
+                        attempt, acceptance, task_item, check_refs,
                     )
                     or any(
                         candidate.get("task_id") == task_item["task_id"]

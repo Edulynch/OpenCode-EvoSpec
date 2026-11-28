@@ -86,6 +86,19 @@ existing `tasks` operation to plan and add a Task under that exact Increment
 first; selecting it alongside other IDs does not bypass this guard. The legacy
 `--all` spelling never widens or replaces a current PARTIAL mandate.
 
+A clear request to handle an exact priority first and then continue the remaining
+agreed work is a two-stage scope: start `PARTIAL` with the exact current Task or
+Increment IDs, and do not begin the remainder yet. After fresh status reports
+that mandate `FINISHED`, with no unresolved execution or detour, continue the
+same Feature by explicitly starting `ALL` and setting `replace_mandate_id` to
+the exact current PARTIAL mandate ID. This is a scope transition, not a retry:
+do not begin or report completed Tasks again. A target-only request stays
+narrowed, and `--all` never widens it. Before switching, refresh only linked
+checks that Core reports stale or missing; carry prior attempts and check refs
+forward only when Core still projects them as attributable and current for the
+same Feature cycle, Task definitions, and repository inputs. If the exact
+transition is not legal from current Core status, stop at its blocker.
+
 Display-title, notes, formatting and technical plan-only changes do not stale a
 mandate. A changed Feature Outcome, criterion definition or Increment Outcome
 does. Explicitly reconcile human Markdown first, then replace only by naming

@@ -162,8 +162,22 @@ an exact-ID technical plan refinement through the actual packaged adapter,
 provider-neutral protocol, and Core against a temporary app root. It simulates
 OpenCode sessions and permission callbacks and uses Node VM tests for app
 behavior; it does not run a live model, OpenCode session, native permission
-dialog, or browser. See the AC1 contract and fixture limits in
-[the consolidated continuity document](ac0-consolidated-mvp.md).
+dialog, or browser.
+
+The separate AC3 partial fixture also installs the packaged resources into its
+isolated root. It completes exact partial Task/Increment work, reconciles one
+real implementation effects, then explicitly replaces the finished PARTIAL
+mandate with ALL using the exact old mandate ID. With unchanged repository
+inputs, it checks that prior Task attempts and current linked check references
+remain attributable, runs and verifies the remaining functional cross-module
+test, and reconciles that test Task's unknown outcome in a fresh session without
+replay. Separate acceptance and close writes finish the scenario. Its scripted
+router reads the manifest-hashed installed `IMPLEMENTATION.md` for
+canonical `implement` operations in PARTIAL and ALL mode, and does not read a
+companion for `status`; measured bytes are fixture reads, not evidence of a
+live agent or host loading a guide. These adapter/Core fixtures simulate host
+sessions and permission callbacks; they do not establish native permission
+display or approval. See the [AC1/AC3 fixture limits](ac0-consolidated-mvp.md).
 
 ### AC2: status, evidence, and explicit Feature closure
 

@@ -115,6 +115,7 @@ from .lifecycle import (
     continuity_close_blockers,
     continuity_current_checks,
     continuity_objective_coverage,
+    continuity_task_status,
     continuity_task_reports,
     continuity_task_eligible,
     continuity_task_status,
@@ -458,7 +459,10 @@ def _acceptance_basis(
             or not isinstance(task_id, str)
             or not isinstance(task_digest, str)
             or not isinstance(reported_by, str)
-            or check.get("mandate_id") != mandate_id
+            or (
+                check.get("mandate_id") != mandate_id
+                and check.get("reused_from_prior_mandate") is not True
+            )
         ):
             raise ContinuityError(
                 "ACCEPTANCE_BLOCKED",
@@ -1121,6 +1125,7 @@ def _mutate(
                     if task["id"] in selected_task_ids
                     or task["increment_id"] in selected_increment_ids
                 ]
+                selected_task_ids = {task["id"] for task in selected_tasks}
                 task_by_id = {task["id"]: task for task in tasks}
                 covered_dependencies: set[str] = set()
                 pending_dependencies = [
@@ -1128,14 +1133,36 @@ def _mutate(
                     for task in selected_tasks
                     for dependency in task["depends_on"]
                 ]
+                try:
+                    dependency_snapshot = _continuity_input_scope(
+                        root, candidate,
+                    )
+                except ContinuityError:
+                    dependency_snapshot = None
+                dependency_state = _continuity_state_view(
+                    candidate, dependency_snapshot,
+                )
+                dependency_feature = _continuity_feature_view(
+                    feature, candidate, tasks,
+                )
+                dependency_task_views = tuple(
+                    _continuity_task_view(item) for item in tasks
+                )
                 while pending_dependencies:
                     dependency = pending_dependencies.pop()
-                    if dependency not in {
-                        task["id"] for task in selected_tasks
-                    }:
+                    if dependency not in selected_task_ids:
+                        dependency_task = task_by_id[dependency]
+                        if continuity_task_status(
+                            dependency_state,
+                            dependency_feature,
+                            _continuity_task_view(dependency_task),
+                            dependency_task_views,
+                        ) == "COMPLETED":
+                            continue
                         raise ContinuityError(
                             "MANDATE_DEPENDENCY_SCOPE",
-                            "partial bounds must include every transitive Task dependency",
+                            "partial bounds must include every transitive Task dependency "
+                            "unless it is already COMPLETED",
                         )
                     if dependency not in covered_dependencies:
                         covered_dependencies.add(dependency)
@@ -1201,6 +1228,11 @@ def _mutate(
                     raise ContinuityError(
                         "FEATURE_MISMATCH", "a mandate can only be replaced for its bound Feature",
                     )
+                if _pending_detour(candidate, feature_id) is not None:
+                    raise ContinuityError(
+                        "MANDATE_ACTIVE",
+                        "resolve the pending detour before replacing its implementation mandate",
+                    )
                 try:
                     old_snapshot = _continuity_input_scope(root, state)
                 except ContinuityError:
@@ -1208,10 +1240,12 @@ def _mutate(
                 old_status = _implementation_projection(
                     state, current_mandate, feature, tasks, old_snapshot,
                 )["status"]
-                if old_status not in ("FINISHED", "STALE_SCOPE"):
+                if old_status not in (
+                    "FINISHED", "STALE_SCOPE", "PENDING", "REPORTED",
+                ):
                     raise ContinuityError(
                         "MANDATE_ACTIVE",
-                        "finish the current mandate or reconcile its changed scope before replacing it",
+                        "replace only at a no-execution, unpaused boundary with no latest failure",
                     )
             elif replace_id is not None:
                 raise ContinuityError(
@@ -2930,6 +2964,7 @@ def _implementation_projection(
     scoped_tasks = [task for task in tasks if task["id"] in scoped_task_ids]
     current_state = _continuity_state_view(state, input_snapshot)
     current_feature = _continuity_feature_view(feature, state, tasks)
+    all_task_views = tuple(_continuity_task_view(item) for item in tasks)
     task_views = tuple(_continuity_task_view(item) for item in scoped_tasks)
     checks = continuity_current_checks(
         current_state, current_feature, tasks=task_views,
@@ -2938,7 +2973,10 @@ def _implementation_projection(
         current_state, current_feature, task_views,
     )
     current_coverage = (
-        continuity_objective_coverage(current_state, current_feature, task_views)
+        continuity_objective_coverage(
+            current_state, current_feature,
+            all_task_views if mandate["mode"] == "PARTIAL" else task_views,
+        )
         if mandate["mode"] == "PARTIAL" or objective_coverage is None
         else objective_coverage
     )
