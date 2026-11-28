@@ -2113,7 +2113,9 @@ function sameRequester(context, requester) {
   return ["sessionID", "agent", "messageID", "id"].every((key) => context?.[key] === requester[key])
 }
 
-async function authorizeContinuityWrite(runtime, context, root, operation, data, action) {
+async function authorizeContinuityWrite(
+  runtime, context, root, operation, data, action, implementationStartScope = null,
+) {
   if (typeof runtime?.permission?.assert !== "function") {
     throw new Error("OpenCode V2 permission API is unavailable")
   }
@@ -2139,6 +2141,7 @@ async function authorizeContinuityWrite(runtime, context, root, operation, data,
       criterion_id: data.criterion_id ?? null,
       mandate_id: data.mandate_id ?? data.replace_mandate_id ?? null,
       task_event: data.task_event ?? null,
+      ...(implementationStartScope === null ? {} : implementationStartScope),
       ...(data.acceptance_id !== undefined ? { acceptance_id: data.acceptance_id } : {}),
       ...(data.evidence_ref !== undefined ? { evidence_ref: data.evidence_ref } : {}),
       ...(data.decision !== undefined ? { decision: data.decision } : {}),
@@ -2150,6 +2153,68 @@ async function authorizeContinuityWrite(runtime, context, root, operation, data,
     throw new Error("OpenCode continuity requester or repository changed while permission was pending")
   }
   return requester
+}
+
+function implementationStartBinding(snapshot, data, expectedRevision) {
+  if (snapshot.revision !== expectedRevision) {
+    throw new Error("STALE_REVISION: reread continuity status before starting implementation")
+  }
+  const feature = snapshot.features?.find((item) => item.id === data.feature_id)
+  if (!feature) {
+    throw new Error("IMPLEMENTATION_FEATURE_UNAVAILABLE: select an exact current Feature from continuity status")
+  }
+  const mandate = feature.mandate ?? (
+    snapshot.mandate?.feature_id === feature.id ? snapshot.mandate : null
+  )
+  const hasTaskBounds = Object.hasOwn(data, "task_ids")
+  const hasIncrementBounds = Object.hasOwn(data, "increment_ids")
+  const inheritPartial = mandate?.mode === "PARTIAL"
+    && !hasTaskBounds && !hasIncrementBounds
+  const mode = Object.hasOwn(data, "mode")
+    ? data.mode
+    : inheritPartial ? "PARTIAL" : "ALL"
+  const taskIDs = hasTaskBounds
+    ? data.task_ids
+    : inheritPartial ? mandate.task_ids : []
+  const incrementIDs = hasIncrementBounds
+    ? data.increment_ids
+    : inheritPartial ? mandate.increment_ids : []
+  const mandateIdentity = mandate === null ? null : {
+    id: mandate.id,
+    mode: mandate.mode,
+    task_ids: mandate.task_ids ?? [],
+    increment_ids: mandate.increment_ids ?? [],
+    close_feature: mandate.close_feature,
+    status: mandate.status,
+    outcome_digest: mandate.outcome_digest,
+  }
+  const featureIdentity = {
+    id: feature.id,
+    status: feature.status,
+    outcome: feature.outcome,
+    criteria: feature.criteria?.map((item) => [
+      item.id, item.digest, item.description, item.check_kind, item.check_target,
+    ]),
+    increments: feature.increments?.map((item) => [item.id, item.title, item.outcome]),
+    tasks: feature.tasks?.map((item) => [
+      item.id, item.increment_id, item.criteria_ids, item.depends_on,
+    ]),
+  }
+  return {
+    identity: {
+      revision: snapshot.revision, status: snapshot.status ?? null,
+      feature: featureIdentity, mandate: mandateIdentity,
+    },
+    permission: {
+      expected_revision: expectedRevision,
+      mode,
+      task_ids: taskIDs,
+      increment_ids: incrementIDs,
+      close_feature: Object.hasOwn(data, "close_feature") ? data.close_feature : false,
+      current_mandate_id: mandate?.id ?? null,
+      replace_mandate_id: data.replace_mandate_id ?? null,
+    },
+  }
 }
 
 async function executeContinuity(runtime, args, context) {
@@ -2167,7 +2232,38 @@ async function executeContinuity(runtime, args, context) {
     const write = continuityWrites(operation, data)
     if (write) {
       const action = operation === "close" ? "evospec_continuity_close" : "evospec_continuity_write"
-      await authorizeContinuityWrite(runtime, context, root, operation, data, action)
+      let startBinding = null
+      if (operation === "implement" && data.phase === "start") {
+        const before = continuityValue(await rawExecuteRequest(
+          runtime,
+          continuityRequest("status", null, context.sessionID),
+          context,
+          root,
+        ))
+        startBinding = implementationStartBinding(
+          before, data, args.expected_revision,
+        )
+        const requester = await authorizeContinuityWrite(
+          runtime, context, root, operation, data, action, startBinding.permission,
+        )
+        const fresh = continuityValue(await rawExecuteRequest(
+          runtime,
+          continuityRequest("status", null, context.sessionID),
+          context,
+          root,
+        ))
+        const freshBinding = implementationStartBinding(
+          fresh, data, args.expected_revision,
+        )
+        if (JSON.stringify(freshBinding.identity) !== JSON.stringify(startBinding.identity)
+            || JSON.stringify(freshBinding.permission) !== JSON.stringify(startBinding.permission)
+            || !sameRequester(context, requester)
+            || resolve(await sessionRoot(runtime, context)) !== resolve(root)) {
+          throw new Error("STALE_REVISION: implementation Feature or mandate changed while permission was pending")
+        }
+      } else {
+        await authorizeContinuityWrite(runtime, context, root, operation, data, action)
+      }
     }
     return rawExecuteRequest(
       runtime,
@@ -2369,7 +2465,9 @@ const continuityData = object({
   depends_on: stringArray,
   task_id: string,
   phase: { type: "string", enum: ["start", "queue", "begin", "report"] },
-  mode: { type: "string", enum: ["ALL"] },
+  mode: { type: "string", enum: ["ALL", "PARTIAL"] },
+  task_ids: stringArray,
+  increment_ids: stringArray,
   close_feature: boolean,
   replace_mandate_id: string,
   mandate_id: string,

@@ -4985,6 +4985,11 @@ class ContinuityMandateReference(TypedDict):
     digest: str
 
 
+class ContinuityMandateTaskReference(TypedDict):
+    id: str
+    digest: str
+
+
 class ContinuityMandate(TypedDict):
     id: str
     feature_id: str
@@ -4996,6 +5001,9 @@ class ContinuityMandate(TypedDict):
     session_id: str
     close_feature: bool
     outcome_digest: NotRequired[str]
+    task_ids: NotRequired[list[str]]
+    increment_ids: NotRequired[list[str]]
+    task_scope: NotRequired[list[ContinuityMandateTaskReference]]
 
 
 class ContinuityTaskEvent(TypedDict):
@@ -5729,9 +5737,13 @@ def validate_continuity_state(
             "id", "feature_id", "mode", "criteria", "increments",
             "source_revision", "recorded_revision", "session_id", "close_feature",
         }
+        partial_fields = {"task_ids", "increment_ids", "task_scope"}
         if (
             type(record) is not dict
-            or set(record) not in (required, required | {"outcome_digest"})
+            or not required <= set(record)
+            or not set(record) <= required | {"outcome_digest"} | partial_fields
+            or bool(partial_fields & set(record))
+            and not partial_fields <= set(record)
         ):
             invalid("implementation mandate is invalid")
         mandate_record = cast(dict[str, object], record)
@@ -5741,7 +5753,7 @@ def validate_continuity_state(
             or mandate_record["id"] not in ids
             or not isinstance(mandate_record["feature_id"], str)
             or mandate_record["feature_id"] not in features
-            or mandate_record["mode"] != "ALL"
+            or mandate_record["mode"] not in ("ALL", "PARTIAL")
             or type(mandate_record["criteria"]) is not list
             or not mandate_record["criteria"]
             or type(mandate_record["increments"]) is not list
@@ -5786,6 +5798,72 @@ def validate_continuity_state(
                 ):
                     invalid("implementation mandate scope references are invalid")
                 reference_ids.add(cast(str, reference["id"]))
+        if mandate_record["mode"] == "PARTIAL":
+            task_ids_value = mandate_record.get("task_ids")
+            increment_ids_value = mandate_record.get("increment_ids")
+            task_scope_value = mandate_record.get("task_scope")
+            task_scope_ids: set[str] = set()
+            if (
+                "outcome_digest" not in mandate_record
+                or mandate_record["close_feature"] is not False
+                or type(task_ids_value) is not list
+                or type(increment_ids_value) is not list
+                or type(task_scope_value) is not list
+            ):
+                invalid("partial implementation mandate bounds are invalid")
+            task_ids = cast(list[object], task_ids_value)
+            increment_ids = cast(list[object], increment_ids_value)
+            increment_scope_ids = {
+                cast(str, reference["id"])
+                for reference in cast(list[object], mandate_record["increments"])
+                if type(reference) is dict and isinstance(reference.get("id"), str)
+            }
+            if (
+                any(
+                    not isinstance(identity, str)
+                    or _CONTINUITY_ID.fullmatch(identity) is None
+                    or not identity.startswith("T-")
+                    or identity not in ids
+                    for identity in task_ids
+                )
+                or len(task_ids) != len(set(task_ids))
+                or any(
+                    not isinstance(identity, str)
+                    or _CONTINUITY_ID.fullmatch(identity) is None
+                    or not identity.startswith("S-")
+                    or identity not in increment_scope_ids
+                    for identity in increment_ids
+                )
+                or len(increment_ids) != len(set(increment_ids))
+                or not task_ids and not increment_ids
+            ):
+                invalid("partial implementation mandate bounds are invalid")
+            for reference in cast(list[object], task_scope_value):
+                identity = reference.get("id") if type(reference) is dict else None
+                metadata = (
+                    metadata_records.get(identity)
+                    if isinstance(identity, str) else None
+                )
+                if (
+                    type(reference) is not dict
+                    or set(reference) != {"id", "digest"}
+                    or not isinstance(identity, str)
+                    or _CONTINUITY_ID.fullmatch(identity) is None
+                    or not identity.startswith("T-")
+                    or identity not in ids
+                    or identity in task_scope_ids
+                    or not isinstance(reference.get("digest"), str)
+                    or re.fullmatch(r"[0-9a-f]{64}", reference["digest"]) is None
+                    or metadata is None
+                    or metadata["feature_id"] != mandate_record["feature_id"]
+                    or metadata["kind"] != "T"
+                ):
+                    invalid("partial mandate Task definition references are invalid")
+                task_scope_ids.add(identity)
+            if not set(cast(list[str], task_ids)) <= task_scope_ids:
+                invalid("partial mandate Task bounds lack exact definition snapshots")
+        elif partial_fields & set(record):
+            invalid("full implementation mandate cannot carry partial bounds")
         identity = cast(str, mandate_record["id"])
         if identity in mandate_ids:
             invalid("implementation mandate history has duplicate IDs")

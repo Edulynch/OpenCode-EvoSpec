@@ -915,6 +915,11 @@ def continuity_close_blockers(
         blockers.append("paused work must be explicitly resumed before closure")
     if not feature.get("mandate_scope_current", True):
         blockers.append("the current implementation mandate scope is stale")
+    if any(
+        mandate["feature_id"] == feature_id and mandate["mode"] == "PARTIAL"
+        for mandate in state.get("mandates", ())
+    ):
+        blockers.append("a partial implementation mandate cannot authorize whole-Feature closure")
     if objective_coverage["missing_increment_task_ids"]:
         blockers.append(
             "Increments have no linked Tasks: "

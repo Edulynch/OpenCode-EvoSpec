@@ -14,6 +14,8 @@ from evospec.domain import Feature, FeatureId, LivingSpecId
 from evospec.opencode_integration import (
     COMMANDS,
     CONTINUATION,
+    IMPLEMENTATION_GUIDE,
+    LEGACY_GUIDE,
     MANIFEST,
     PLUGIN,
     SKILL,
@@ -46,6 +48,8 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             PLUGIN,
             CONTINUATION,
             SKILL,
+            IMPLEMENTATION_GUIDE,
+            LEGACY_GUIDE,
             *(f".opencode/commands/{name}" for name in COMMANDS),
         })
         self.assertEqual(len(COMMANDS), 19)
@@ -87,22 +91,70 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertTrue(all("opencode-v2" in resources[f".opencode/commands/{name}"] for name in COMMANDS))
         self.assertIn("opencode-v2", resources[SKILL])
         self.assertIn("opencode-v2", resources[CONTINUATION])
+        implementation = " ".join(resources[IMPLEMENTATION_GUIDE].split())
+        implementation_folded = implementation.casefold()
+        self.assertIn(
+            "`/evospec.implement --all` is retained only as a compatibility spelling",
+            implementation_folded,
+        )
+        self.assertIn(
+            "a natural-language task or increment target narrows",
+            implementation_folded,
+        )
+        self.assertIn(
+            "do not introduce or suggest other selector flags",
+            implementation_folded,
+        )
+        self.assertIn(
+            "every explicitly selected increment must already have an admitted task",
+            implementation_folded,
+        )
+        self.assertIn(
+            "use the existing `tasks` operation to plan and add a task under that exact increment",
+            implementation_folded,
+        )
+        self.assertIn(
+            "the legacy `--all` spelling never widens or replaces a current partial mandate",
+            implementation_folded,
+        )
+        self.assertIn("Empty `status`, `tasks`, and `use` calls are read-only", implementation)
+        self.assertIn("Never choose the newest", implementation)
+        self.assertIn("same current authority and bounds", implementation)
+        self.assertIn("opencode-v2", resources[LEGACY_GUIDE])
 
     def test_natural_recovery_uses_read_only_context_without_extra_user_commands(self) -> None:
         resources = _resources()
         plugin = resources[PLUGIN]
         skill = resources[SKILL]
+        legacy_guide = " ".join(resources[LEGACY_GUIDE].split())
+        implementation_guide = " ".join(resources[IMPLEMENTATION_GUIDE].split())
         resume_command = resources[".opencode/commands/evospec.resume.md"]
-        for recovery_text in (resume_command, skill):
-            for detail in (
-                "publication_recovery",
-                "publication_resolution",
-                "preserve_current_paths",
-                "4001",
-            ):
-                self.assertIn(detail, recovery_text)
-        self.assertIn("not acceptance", resume_command)
-        self.assertIn("do not accept", skill)
+        legacy_context = resources[".opencode/commands/evospec.context.md"]
+        self.assertIn(
+            "[IMPLEMENTATION.md](../skills/evospec/IMPLEMENTATION.md)",
+            resume_command,
+        )
+        self.assertIn("[LEGACY.md](../skills/evospec/LEGACY.md)", resume_command)
+        self.assertNotIn("publication_recovery", resume_command)
+        self.assertIn(
+            "load this companion only when current `evospec_continuity` status identifies composed mode",
+            implementation_guide.lower(),
+        )
+        self.assertIn("Empty `status`, `tasks`, and `use` calls are read-only", implementation_guide)
+        self.assertIn(
+            "never repeat an unresolved attempt blindly: a fresh session must inspect the exact checkpoint and reconcile the same task as `complete` or `incomplete` with evidence before any retry.",
+            implementation_guide.casefold(),
+        )
+        self.assertIn("publication_recovery", implementation_guide)
+        self.assertIn("data.publication_resolution", implementation_guide)
+        self.assertIn("data.preserve_current_paths", implementation_guide)
+        self.assertIn("1–4001 paths", implementation_guide)
+        self.assertIn(
+            "Plain `resume` recovers only destinations matching their journaled old or intended bytes and fails closed on a third version.",
+            implementation_guide,
+        )
+        self.assertIn("not acceptance", implementation_guide)
+        self.assertIn("not acceptance or closure", skill)
 
         # The normal OpenCode context hook and skill discovery must recognize human questions.
         self.assertIn("¿dónde seguimos?", plugin)
@@ -111,37 +163,40 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("evospec_context for the legacy projection", plugin)
         self.assertIn("Read-only questions never initialize", plugin)
         self.assertIn("evospec_first_slice_handoff", plugin)
-        self.assertIn("evospec_first_slice_handoff", skill)
-        self.assertIn("evospec_propose_file_edit", skill)
-        self.assertIn("interactive terminal", skill)
+        self.assertIn("evospec_first_slice_handoff", legacy_guide)
+        self.assertIn("evospec_propose_file_edit", legacy_guide)
+        self.assertIn("interactive terminal", legacy_guide)
         self.assertIn("¿dónde seguimos?", skill)
         self.assertIn("first `evospec_continuity` status", skill)
         self.assertIn("legacy projection", skill)
-        self.assertIn("accepted Slice's initial checkpoint is not completed work", skill)
-        self.assertIn("A report is not a check", skill)
-        self.assertIn("do not write or suggest terminal/TTY recovery", skill)
+        self.assertIn("An accepted initial checkpoint is not completed work", skill)
+        self.assertIn("a report/check is not acceptance or closure", skill)
+        self.assertIn(
+            "do not write or suggest terminal/tty recovery",
+            legacy_guide.lower(),
+        )
         self.assertNotIn("do not write or suggest terminal/TTY recovery", plugin)
-        self.assertIn("REPORTED_UNVERIFIED", skill)
-        self.assertIn("corrupt, diverged, missing, cross-root, or ambiguous state", skill)
-        self.assertIn("same-user code", skill)
-        self.assertIn("Do not substitute Engram", skill)
+        self.assertIn("REPORTED_UNVERIFIED", legacy_context)
+        self.assertIn("corrupt, diverged, cross-root, or has an ambiguous", skill)
+        self.assertIn("never substitute memory, an old conversation", skill)
         self.assertIn("If evospec_context is unavailable or fails", plugin)
-        self.assertIn("accepted Slice details attached to parked items", skill)
-        self.assertIn("never select, reactivate", skill.lower())
-        self.assertIn("state as **inactive**", skill)
-        self.assertNotIn("accepted Slice details attached to parked items", plugin)
-        self.assertIn("evospec_request_scoped_objective", skill)
-        self.assertIn("insufficient proof", skill)
+        self.assertIn("Core-projected parked work as inactive", skill)
+        self.assertIn(
+            "never select or reactivate parked work from a status question",
+            skill.lower(),
+        )
+        self.assertIn("work_queue", legacy_context)
+        self.assertIn("as **inactive**", legacy_context)
+        self.assertIn("evospec_request_scoped_objective", legacy_guide)
+        self.assertIn("insufficient proof", legacy_guide)
         self.assertIn("PERSONAL_TASKS_WEB", plugin)
         self.assertIn('data-evo-action=\\"task-input\\"', plugin)
         self.assertIn('data-evo-action=\\"add-task\\"', plugin)
         self.assertIn("data-evo-task", plugin)
         self.assertIn("complete only when Core lists it with provenance EXPLICIT_REQUEST", plugin)
-        self.assertIn("do not write or suggest terminal/TTY recovery", skill)
 
         # Both slash consultations share the same read-only contract, even when natural
         # language activates the skill without a slash command.
-        legacy_context = resources[".opencode/commands/evospec.context.md"]
         self.assertIn("read-only", legacy_context)
         self.assertIn("work_queue", legacy_context)
         self.assertIn("inactive", legacy_context)
@@ -149,8 +204,11 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("call `evospec_continuity` status only", composed_status)
         self.assertIn("call only `evospec_context`", composed_status)
 
-        self.assertIn("Session intake alone does not register formal Slice criteria", skill)
-        self.assertIn("trailing same-session user messages", skill)
+        self.assertIn(
+            "Session intake alone does not register formal Slice criteria",
+            legacy_guide,
+        )
+        self.assertIn("trailing same-session user messages", legacy_guide)
 
     def test_context_hook_injects_supported_and_guarded_incremental_routes_without_conflict(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -2170,6 +2228,10 @@ const tool = definitions.find((definition) => definition.name === "evospec_conti
 assert(tool, "the composed typed tool is registered")
 assert(tool.input.additionalProperties === false, "the composed tool rejects undeclared arguments")
 assert(tool.input.properties.operation.enum.includes("verify"), "the composed operation surface is explicit")
+assert(JSON.stringify(tool.input.properties.data.properties.mode.enum) === '["ALL","PARTIAL"]'
+  && tool.input.properties.data.properties.task_ids.type === "array"
+  && tool.input.properties.data.properties.increment_ids.type === "array",
+"the packaged implementation schema exposes exact full and Task/Increment-bounded modes")
 assert(tool.input.properties.operation.enum.includes("reconcile")
   && tool.input.properties.operation.enum.includes("upgrade_markdown"),
 "the typed adapter exposes explicit Markdown reconciliation and legacy upgrade operations")
@@ -2621,19 +2683,6 @@ const runFixtureTest = async (target) => {
   assert(exitCode === 0, `${target} failed: ${stdout}\n${stderr}`)
   return stdout
 }
-denyNextPermission = true
-let deniedStart = false
-try {
-  await call("implement", 0, {
-    feature_id: "F-00000000000000000000000000000001",
-    phase: "start", mode: "ALL",
-  })
-} catch (error) {
-  deniedStart = String(error).includes("SIMULATED_HOST_DENIED")
-}
-denyNextPermission = false
-assert(deniedStart && protocolRequests.length === 0,
-  "simulated host denial stops before Core, mandate persistence, or fallback")
 const page = (storage, listBody, methods, buttonColor) => `<!doctype html>
 <html><head><style>.add-button { color: white; background: ${buttonColor}; }</style></head>
 <body><input data-evo-action="task-input"><button class="add-button" data-evo-action="add-task">Add task</button>
@@ -2684,6 +2733,16 @@ const appV3 = page(durableStore, noFilter, completion, "#1565c0")
 const appV4 = page(durableStore, filtered, completion, "#1565c0")
 const appV5 = page(durableStore, filtered, completion + deleteCompleted, "#1565c0")
 
+// Scripted decomposition of multiline natural-language input; this fixture
+// exercises the real Core/app route but does not run an LLM.
+const initialUserRequest = [
+  "Build a small personal task app.",
+  "",
+  "- Add and list tasks.",
+  "- Keep tasks after reload and handle malformed saved data.",
+  "- Mark tasks complete and filter active from completed.",
+  "- Delete completed tasks without deleting active tasks.",
+].join("\\r\\n")
 const featureRequest = {
   title: "Personal task list",
   outcome: "Users can create and manage personal tasks through the Add control.",
@@ -2708,6 +2767,10 @@ const featureRequest = {
     { title: "Filter by completion", description: "Separate active and completed tasks.", increment_index: 2, criteria: [3], depends_on: [1] },
   ],
 }
+assert(initialUserRequest.includes("\\r\\n\\r\\n")
+  && initialUserRequest.includes("Keep tasks after reload")
+  && !initialUserRequest.includes("blue"),
+"the fixture begins from multiline input without silently adding the later blue request")
 let current = await call("specify", 0, featureRequest)
 const featureID = current.selected_feature.id
 const tasks = current.selected_feature.tasks
@@ -2720,19 +2783,87 @@ assert(increments.length === 4 && current.selected_feature.status === "OPEN",
   "Core creates four agreed Increments without closing the Feature")
 assert(current.selected_feature.tasks.length === 3,
   "the fourth agreed Increment initially has no Task")
+const permissionCountBeforeDeniedStart = permissions.length
+const protocolCountBeforeDeniedStart = protocolRequests.length
+denyNextPermission = true
+let deniedStart = false
+try {
+  await call("implement", current.revision, {
+    feature_id: featureID, phase: "start", mode: "ALL",
+  })
+} catch (error) {
+  deniedStart = String(error).includes("SIMULATED_HOST_DENIED")
+}
+denyNextPermission = false
+await Promise.all(pendingReads)
+const deniedStartRequests = protocolRequests.slice(protocolCountBeforeDeniedStart)
+assert(deniedStart && permissions.length === permissionCountBeforeDeniedStart + 1
+  && deniedStartRequests.every((request) => request.operation === "status")
+  && !deniedStartRequests.some((request) => request.operation === "implement"),
+"simulated host denial permits read-only preflight only, with no Core mutation or fallback")
 const permissionCountBeforeStart = permissions.length
+const defaultStartRevision = current.revision
 current = await call("implement", current.revision, {
-  feature_id: featureID, phase: "start", mode: "ALL",
+  feature_id: featureID, phase: "start",
 })
 const mandate = current.mandate
 assert(mandate && mandate.mode === "ALL" && mandate.close_feature === false,
-  "one explicit start persists the default-open ALL mandate")
+  "an omitted mode defaults to the full agreed, default-open ALL mandate")
+const defaultStartPermission = JSON.parse(permissions.at(-1).resources[0])
+assert(permissions.at(-1).action === "evospec_continuity_write"
+  && defaultStartPermission.operation === "implement"
+  && defaultStartPermission.feature_id === featureID
+  && defaultStartPermission.current_mandate_id === null
+  && defaultStartPermission.replace_mandate_id === null
+  && defaultStartPermission.expected_revision === defaultStartRevision
+  && defaultStartPermission.mode === "ALL"
+  && JSON.stringify(defaultStartPermission.task_ids) === "[]"
+  && JSON.stringify(defaultStartPermission.increment_ids) === "[]"
+  && defaultStartPermission.close_feature === false,
+"the simulated host request binds normalized mode, exact bounds, Feature, revision, and close intent")
 assert(mandate.criterion_ids.length === 7 && mandate.increment_ids.length === 4,
   "the mandate binds every accepted criterion and all four accepted Increments")
 assert(mandate.missing_increment_task_ids.length === 1
   && mandate.missing_increment_task_ids[0] === increments[3].id,
   "status identifies the agreed fourth Increment that still needs a Task")
 const mandateID = mandate.id
+const omittedModePendingScope = JSON.stringify({
+  id: mandate.id,
+  mode: mandate.mode,
+  status: mandate.status,
+  close_feature: mandate.close_feature,
+  criterion_ids: mandate.criterion_ids,
+  increment_ids: mandate.increment_ids,
+  tasks: mandate.tasks,
+  next_task: mandate.next_task,
+})
+const beginsBeforeLegacyAll = protocolRequests.filter((request) =>
+  request.operation === "implement" && request.data.phase === "begin").length
+const legacyAllStartRevision = current.revision
+current = await call("implement", current.revision, {
+  feature_id: featureID, phase: "start", mode: "ALL",
+})
+await Promise.all(pendingReads)
+const legacyAllPermission = JSON.parse(permissions.at(-1).resources[0])
+const legacyAllPendingScope = JSON.stringify({
+  id: current.mandate.id,
+  mode: current.mandate.mode,
+  status: current.mandate.status,
+  close_feature: current.mandate.close_feature,
+  criterion_ids: current.mandate.criterion_ids,
+  increment_ids: current.mandate.increment_ids,
+  tasks: current.mandate.tasks,
+  next_task: current.mandate.next_task,
+})
+assert(current.revision === legacyAllStartRevision
+  && legacyAllPendingScope === omittedModePendingScope
+  && legacyAllPermission.current_mandate_id === mandateID
+  && legacyAllPermission.expected_revision === legacyAllStartRevision
+  && legacyAllPermission.mode === "ALL"
+  && protocolRequests.filter((request) =>
+    request.operation === "implement" && request.data.phase === "begin").length
+      === beginsBeforeLegacyAll,
+"explicit legacy ALL repeats the same pending full mandate without another begin")
 const permissionCountAfterStart = permissions.length
 const revisionBeforeMissingCoverageAcceptance = current.revision
 let missingCoverageAcceptanceError = ""
@@ -2760,8 +2891,8 @@ assert(queued.mandate.next_task === task1.id
   && queued.selected_feature.acceptance === null,
   "read-only queue returns the exact first eligible Task")
 assert(permissions.length === permissionCountAfterStart + 1
-  && permissionCountAfterStart === permissionCountBeforeStart + 1,
-  "the mandate start and blocked acceptance each use the existing write permission route")
+  && permissionCountAfterStart === permissionCountBeforeStart + 2,
+  "the omitted start, equivalent legacy ALL repeat, and blocked acceptance use the existing write permission route")
 const technicalPlan = `Increment ${increments[0].id} — technical refinement 2:
 Use a bounded JSON parse around local storage reads; keep valid records and return an empty list for malformed storage.`
 current = await call("plan", current.revision, {
@@ -2855,6 +2986,20 @@ const durableRelated = relatedLedger.detours.find((detour) => detour.id === rela
 assert(relatedLedger.paused_features.includes(featureID)
   && durableRelated.return_task_id === task2.id && durableRelated.result === null,
   "Core durably records the pending related detour and exact return before effects")
+const pauseQueryPermissionCount = permissions.length
+const pauseQueryRequestCount = protocolRequests.length
+const pausedStatus = await call("status", undefined)
+const pausedTasks = await call("tasks", current.revision, { feature_id: featureID })
+const pausedSelection = await call("use", current.revision, {})
+await Promise.all(pendingReads)
+assert(pausedStatus.mandate.id === mandateID
+  && pausedTasks.mandate.id === mandateID
+  && pausedSelection.mandate.id === mandateID
+  && pausedStatus.mandate.status === "PAUSED"
+  && permissions.length === pauseQueryPermissionCount
+  && protocolRequests.slice(pauseQueryRequestCount)
+    .map((request) => request.operation).join(",") === "status,tasks,use",
+"status, Tasks, and empty use remain read-only while paused and do not request host permission or resume work")
 assert(current.features.length === 1
   && current.selected_feature.increments.every((increment) =>
     !/\\bblue\\b/i.test(`${increment.title} ${increment.outcome}`))
@@ -3213,13 +3358,24 @@ let featureBState = await call("specify", evolvedA.revision, {
 const featureB = featureBState.selected_feature
 const taskB1 = featureB.tasks[0]
 const taskB2 = featureB.tasks[1]
+const featureBStartRevision = featureBState.revision
 featureBState = await call("implement", featureBState.revision, {
   feature_id: featureB.id, phase: "start", mode: "ALL", close_feature: true,
 })
 const mandateBID = featureBState.mandate.id
+const explicitAllPermission = JSON.parse(permissions.at(-1).resources[0])
 assert(featureBState.mandate.close_feature === true
   && featureBState.selected_feature.status === "OPEN",
 "Feature B records close intent without implicitly closing at mandate start")
+assert(explicitAllPermission.feature_id === featureB.id
+  && explicitAllPermission.current_mandate_id === null
+  && explicitAllPermission.replace_mandate_id === null
+  && explicitAllPermission.mode === "ALL"
+  && JSON.stringify(explicitAllPermission.task_ids) === "[]"
+  && JSON.stringify(explicitAllPermission.increment_ids) === "[]"
+  && explicitAllPermission.close_feature === true
+  && explicitAllPermission.expected_revision === featureBStartRevision,
+"the explicit historical ALL route binds its Feature, revision, unbounded selection, and close intent")
 const beginB = await call("implement", featureBState.revision, {
   feature_id: featureB.id, task_id: taskB1.id,
   mandate_id: mandateBID, phase: "begin",
@@ -3274,9 +3430,19 @@ const replacedB = await call("implement", reconciledB.revision, {
   close_feature: true, replace_mandate_id: mandateBID,
 })
 const replacementBID = replacedB.mandate.id
+const replacementPermission = JSON.parse(permissions.at(-1).resources[0])
 assert(replacementBID !== mandateBID && replacedB.mandate.status === "PENDING"
   && replacedB.mandate.close_feature === true,
   "only the explicit exact-ID replacement grants work under B's revised Outcome")
+assert(replacementPermission.feature_id === featureB.id
+  && replacementPermission.current_mandate_id === mandateBID
+  && replacementPermission.replace_mandate_id === mandateBID
+  && replacementPermission.expected_revision === reconciledB.revision
+  && replacementPermission.mode === "ALL"
+  && JSON.stringify(replacementPermission.task_ids) === "[]"
+  && JSON.stringify(replacementPermission.increment_ids) === "[]"
+  && replacementPermission.close_feature === true,
+"replacement permission binds the stale mandate ID, exact replacement, full scope, revision, and close intent")
 let completedB = await call("implement", replacedB.revision, {
   feature_id: featureB.id, task_id: taskB1.id,
   mandate_id: replacementBID, phase: "begin",
@@ -3358,14 +3524,17 @@ assert(multiFeatureLedger.mandates[featureID].id === mandateID
   "B's replacement preserves its own attempt/check history and does not replace or absorb A's mandate")
 const starts = protocolRequests.filter((request) =>
   request.operation === "implement" && request.data.phase === "start")
-assert(starts.length === 3
+assert(starts.length === 4
   && starts[0].data.feature_id === featureID
-  && starts[0].data.mode === "ALL"
-  && starts[1].data.feature_id === featureB.id
+  && starts[0].data.mode === undefined
+  && starts[1].data.feature_id === featureID
   && starts[1].data.mode === "ALL"
+  && starts[1].data.replace_mandate_id === undefined
   && starts[2].data.feature_id === featureB.id
-  && starts[2].data.replace_mandate_id === mandateBID,
-  "the composed run starts A and B independently, then explicitly replaces only B")
+  && starts[2].data.mode === "ALL"
+  && starts[3].data.feature_id === featureB.id
+  && starts[3].data.replace_mandate_id === mandateBID,
+"the composed run repeats A's full compatibility alias, starts B independently, then explicitly replaces only B")
 const begins = protocolRequests.filter((request) =>
   request.operation === "implement" && request.data.phase === "begin")
 assert(begins.length === 12
@@ -3536,7 +3705,7 @@ const writeRequests = permissions.map((request) => ({
 }))
 assert(writeRequests.every(({ resource }) => resource.repository_root === process.cwd()),
   "simulated permission requests are bound to the exact temporary project root")
-console.log("AC1 composed ALL adapter/Core fixture and AC2/E5 lifecycle extension passed")
+console.log(`AC1 composed ALL adapter/Core fixture and AC2/E5 lifecycle extension passed; simulated permission.assert calls=${permissions.length}; methodological confirmations=NOT_INSTRUMENTED; material clarifications=NOT_INSTRUMENTED`)
 ''',
                 encoding="utf-8",
             )
@@ -3557,6 +3726,332 @@ console.log("AC1 composed ALL adapter/Core fixture and AC2/E5 lifecycle extensio
                 "AC1 composed ALL adapter/Core fixture and AC2/E5 lifecycle extension passed",
                 completed.stdout,
             )
+            summary = next(
+                (
+                    line for line in completed.stdout.splitlines()
+                    if line.startswith("AC1 composed ALL adapter/Core fixture")
+                ),
+                "",
+            )
+            self.assertRegex(
+                summary,
+                r"simulated permission\.assert calls=\d+; methodological confirmations=NOT_INSTRUMENTED; material clarifications=NOT_INSTRUMENTED",
+            )
+            print(summary)
+
+    def test_composed_partial_plugin_binds_exact_task_increment_and_recovery_scope(self) -> None:
+        source_root = Path(__file__).resolve().parents[1]
+        with TemporaryDirectory(
+            prefix="evospec-ac3-composed-partial-",
+            dir=os.environ.get("EVOSPEC_AC0_TEST_TMPDIR") or None,
+        ) as temporary:
+            root = Path(temporary)
+            (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
+            (root / "continuation.mjs").write_text(
+                _resources()[CONTINUATION], encoding="utf-8",
+            )
+            runner = root / "partial-runner.ts"
+            runner.write_text(
+                '''import plugin from "./plugin.ts"
+
+const definitions = [], permissions = [], protocolRequests = [], pendingReads = []
+const nativeSpawn = Bun.spawn.bind(Bun)
+const assert = (condition, message) => { if (!condition) throw new Error(message) }
+let activeSession = "ses-ac3-primary"
+let callNumber = 0
+const runtime = {
+  tool: {
+    transform: async (register) => register({ add: (tool) => definitions.push(tool) }),
+    list: async () => definitions.map((tool) => ({ id: tool.name })),
+  },
+  session: {
+    get: async ({ sessionID }) => {
+      assert(sessionID === activeSession, "Core root belongs to the exact executing session")
+      return { location: { directory: process.cwd() } }
+    },
+    hook: async () => {},
+  },
+  permission: {
+    assert: async (request) => {
+      permissions.push(request)
+      assert(request.sessionID === activeSession
+        && request.agent === "assistant"
+        && request.source?.type === "tool"
+        && request.source.messageID === `msg-${activeSession}`
+        && request.source.id === `call-${callNumber}`,
+      "each simulated permission assertion binds the current session and invoking tool")
+    },
+  },
+}
+await plugin.setup(runtime)
+Object.defineProperty(Bun, "spawn", {
+  value(command, options) {
+    if (options.stdin !== undefined) {
+      pendingReads.push(options.stdin.text().then((text) => protocolRequests.push(JSON.parse(text))))
+    }
+    return nativeSpawn(command, options)
+  },
+})
+const continuityTool = definitions.find((tool) => tool.name === "evospec_continuity")
+assert(continuityTool, "the packaged continuity tool remains the sole composed writer")
+const context = () => ({
+  sessionID: activeSession, agent: "assistant",
+  messageID: `msg-${activeSession}`, id: `call-${callNumber}`,
+  signal: new AbortController().signal,
+})
+const call = async (operation, expectedRevision, data = {}) => {
+  callNumber++
+  const result = await continuityTool.execute({
+    operation,
+    ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }),
+    data,
+  }, context())
+  const response = JSON.parse(result.content)
+  if (response.error) throw new Error(`${response.error.code}: ${response.error.detail}`)
+  const continuity = response.core?.continuity ?? response.continuity
+  assert(continuity && typeof continuity.revision === "number",
+    `real Core continuity is returned for ${operation}`)
+  return continuity
+}
+const featureRequest = {
+  title: "Partial scope fixture",
+  outcome: "Three independent tasks demonstrate exact Task and Increment selection.",
+  criteria: [
+    { description: "First artifact is present.", check_kind: "artifact-present", check_target: "index.html" },
+    { description: "Second artifact is present.", check_kind: "artifact-present", check_target: "index.html" },
+    { description: "Third artifact is present.", check_kind: "artifact-present", check_target: "index.html" },
+  ],
+  increments: [
+    { title: "First increment", outcome: "Complete the first independent task." },
+    { title: "Second increment", outcome: "Complete the second independent task." },
+    { title: "Third increment", outcome: "Complete the third independent task." },
+  ],
+  tasks: [
+    { title: "First task", description: "Stay outside this partial mandate.", increment_index: 0, criteria: [0], depends_on: [] },
+    { title: "Second task", description: "Select by exact Task ID.", increment_index: 1, criteria: [1], depends_on: [] },
+    { title: "Third task", description: "Select through its exact Increment ID.", increment_index: 2, criteria: [2], depends_on: [] },
+  ],
+}
+let current = await call("specify", 0, featureRequest)
+const feature = current.selected_feature
+const [task1, task2, task3] = feature.tasks
+const [criterion1, criterion2, criterion3] = feature.criteria
+const [increment1, increment2, increment3] = feature.increments
+const beforeStale = permissions.length
+let rejected = false
+try {
+  await call("implement", current.revision - 1, {
+    feature_id: feature.id, phase: "start",
+  })
+} catch (error) { rejected = String(error).includes("STALE_REVISION") }
+await Promise.all(pendingReads)
+assert(rejected && permissions.length === beforeStale
+  && !protocolRequests.some((request) =>
+    request.operation === "implement" && request.data.phase === "start"),
+"stale default starts fail before permission or Core mutation")
+
+const startRevision = current.revision
+current = await call("implement", current.revision, {
+  feature_id: feature.id, phase: "start", mode: "PARTIAL",
+  task_ids: [task2.id], increment_ids: [increment3.id], close_feature: false,
+})
+const mandate = current.mandate
+const startPermission = JSON.parse(permissions.at(-1).resources[0])
+assert(mandate.mode === "PARTIAL" && mandate.close_feature === false
+  && JSON.stringify(mandate.task_ids) === JSON.stringify([task2.id])
+  && JSON.stringify(mandate.increment_ids) === JSON.stringify([increment3.id])
+  && mandate.tasks.map((task) => task.id).join(",") === `${task2.id},${task3.id}`
+  && mandate.tasks.every((task) => task.id !== task1.id)
+  && mandate.criteria_scope.map((item) => item.id).join(",") === `${criterion2.id},${criterion3.id}`,
+"Core projects exactly the selected Task plus the selected Increment without expanding to the first Task")
+assert(startPermission.operation === "implement"
+  && startPermission.feature_id === feature.id
+  && startPermission.current_mandate_id === null
+  && startPermission.replace_mandate_id === null
+  && startPermission.expected_revision === startRevision
+  && startPermission.mode === "PARTIAL"
+  && JSON.stringify(startPermission.task_ids) === JSON.stringify([task2.id])
+  && JSON.stringify(startPermission.increment_ids) === JSON.stringify([increment3.id])
+  && startPermission.close_feature === false,
+"the simulated host permission resource binds the exact partial IDs, Feature, revision, and non-close intent")
+const mandateID = mandate.id
+
+const beforeInvalidStart = current.revision
+rejected = false
+try {
+  await call("implement", current.revision, {
+    feature_id: feature.id, phase: "start", mode: "PARTIAL",
+    task_ids: [task2.id], increment_ids: [increment3.id], close_feature: true,
+  })
+} catch (error) { rejected = String(error).includes("partial mandate cannot request whole-Feature closure") }
+const partialClosePermission = JSON.parse(permissions.at(-1).resources[0])
+assert(rejected && current.revision === beforeInvalidStart
+  && partialClosePermission.mode === "PARTIAL"
+  && partialClosePermission.close_feature === true,
+"Core refuses partial closure while the host request records the exact rejected intent")
+
+rejected = false
+try {
+  await call("implement", current.revision, {
+    feature_id: feature.id, phase: "start", mode: "ALL",
+  })
+} catch (error) { rejected = String(error).includes("MANDATE_ACTIVE") }
+const wideningPermission = JSON.parse(permissions.at(-1).resources[0])
+assert(rejected && current.revision === beforeInvalidStart
+  && wideningPermission.current_mandate_id === mandateID
+  && wideningPermission.mode === "ALL"
+  && JSON.stringify(wideningPermission.task_ids) === JSON.stringify([task2.id])
+  && JSON.stringify(wideningPermission.increment_ids) === JSON.stringify([increment3.id])
+  && current.mandate.id === mandateID
+  && current.mandate.mode === "PARTIAL"
+  && current.mandate.status === "PENDING"
+  && JSON.stringify(current.mandate.task_ids) === JSON.stringify([task2.id])
+  && JSON.stringify(current.mandate.increment_ids) === JSON.stringify([increment3.id]),
+"the legacy full-mode spelling cannot replace or widen an active partial mandate")
+
+rejected = false
+try {
+  await call("tasks", current.revision, {
+    feature_id: feature.id, mandate_id: mandateID,
+    task_title: "Out-of-scope task", task_description: "Must remain outside the mandate.",
+    increment_id: increment1.id, criteria_ids: [criterion1.id], depends_on: [],
+  })
+} catch (error) { rejected = String(error).includes("MANDATE_SCOPE") }
+assert(rejected && current.revision === beforeInvalidStart
+  && current.selected_feature.tasks.length === 3,
+"partial authority rejects a newly requested Task outside its exact Task/Increment bounds")
+
+const queued = await call("implement", current.revision, {
+  feature_id: feature.id, mandate_id: mandateID, phase: "queue",
+})
+assert(queued.mandate.next_task === task2.id
+  && queued.mandate.tasks.map((task) => task.id).join(",") === `${task2.id},${task3.id}`,
+"read-only queue exposes only the next Task inside the partial mandate")
+await Bun.write("index.html", "<!doctype html><p>second and third tasks</p>")
+let begun = await call("implement", queued.revision, {
+  feature_id: feature.id, task_id: task2.id, mandate_id: mandateID, phase: "begin",
+})
+current = await call("implement", begun.revision, {
+  feature_id: feature.id, task_id: task2.id, mandate_id: mandateID,
+  phase: "report", result: "SUCCEEDED", report: "The selected second task is implemented.",
+})
+current = await call("verify", current.revision, {
+  feature_id: feature.id, task_id: task2.id,
+  criterion_id: criterion2.id, mandate_id: mandateID,
+})
+assert(current.mandate.next_task === task3.id
+  && current.selected_feature.tasks.find((task) => task.id === task1.id).attempts === 0,
+"Core advances to the selected Increment Task while preserving unselected Task history")
+begun = await call("implement", current.revision, {
+  feature_id: feature.id, task_id: task3.id, mandate_id: mandateID, phase: "begin",
+})
+await Bun.write("index.html", "<!doctype html><p>third task effect</p>")
+const startedAttempt = begun.active_attempt
+activeSession = "ses-ac3-recovery"
+const recovered = await call("status", undefined)
+assert(recovered.mandate.id === mandateID && recovered.mandate.mode === "PARTIAL"
+  && recovered.mandate.status === "UNKNOWN_EFFECT"
+  && recovered.active_attempt.task_id === task3.id
+  && recovered.active_attempt.session_id === "ses-ac3-primary"
+  && recovered.selected_feature.tasks.find((task) => task.id === task3.id).attempts === 1,
+"a fresh session recovers the same partial mandate and exact unresolved Task attempt")
+rejected = false
+try {
+  await call("implement", recovered.revision, {
+    feature_id: feature.id, task_id: task3.id, mandate_id: mandateID, phase: "begin",
+  })
+} catch (error) { rejected = String(error).includes("EXECUTION_BUSY") }
+assert(rejected, "fresh-session continuation does not retry an unresolved partial Task")
+rejected = false
+try {
+  await call("implement", recovered.revision, {
+    feature_id: feature.id, task_id: task3.id, mandate_id: mandateID,
+    phase: "report", result: "SUCCEEDED", report: "Do not retarget the primary attempt.",
+  })
+} catch (error) { rejected = String(error).includes("OUTCOME_UNKNOWN") }
+assert(rejected, "fresh-session continuation cannot report the primary session's attempt")
+current = await call("resume", recovered.revision, {
+  feature_id: feature.id, task_id: task3.id, mandate_id: mandateID,
+  reconcile: "COMPLETE", evidence_ref: "fixture:ac3-third-task-effect",
+})
+assert(current.active_attempt === null
+  && current.mandate.id === mandateID
+  && current.mandate.mode === "PARTIAL"
+  && current.mandate.tasks.map((task) => task.id).join(",") === `${task2.id},${task3.id}`
+  && current.selected_feature.tasks.find((task) => task.id === task3.id).attempts === 1
+  && JSON.stringify(startedAttempt.mandate_id) === JSON.stringify(mandateID),
+"continued recovery retains exact bounds and reconciles the original attempt without an extra start")
+current = await call("verify", current.revision, {
+  feature_id: feature.id, task_id: task3.id,
+  criterion_id: criterion3.id, mandate_id: mandateID,
+})
+current = await call("verify", current.revision, {
+  feature_id: feature.id, task_id: task2.id,
+  criterion_id: criterion2.id, mandate_id: mandateID,
+})
+assert(current.mandate.status === "FINISHED"
+  && current.mandate.tasks.map((task) => task.id).join(",") === `${task2.id},${task3.id}`
+  && current.mandate.close_feature === false
+  && current.selected_feature.status === "OPEN"
+  && current.selected_feature.tasks.find((task) => task.id === task1.id).attempts === 0,
+"partial completion finishes only selected work and leaves the Feature open")
+
+const revisionBeforeImplicitContinuation = current.revision
+current = await call("implement", current.revision, {
+  feature_id: feature.id, phase: "start",
+})
+const continuedPermission = JSON.parse(permissions.at(-1).resources[0])
+const continuedWire = protocolRequests.findLast((request) =>
+  request.operation === "implement" && request.data.phase === "start")
+assert(current.revision === revisionBeforeImplicitContinuation
+  && current.mandate.id === mandateID
+  && continuedPermission.mode === "PARTIAL"
+  && continuedPermission.current_mandate_id === mandateID
+  && JSON.stringify(continuedPermission.task_ids) === JSON.stringify([task2.id])
+  && JSON.stringify(continuedPermission.increment_ids) === JSON.stringify([increment3.id])
+  && continuedWire.data.mode === undefined
+  && continuedWire.data.task_ids === undefined
+  && continuedWire.data.increment_ids === undefined
+  && current.mandate.tasks.map((task) => task.id).join(",") === `${task2.id},${task3.id}`,
+"an omitted mode on continued recovery is permission-normalized to exact existing PARTIAL bounds without changing Core wire or mandate")
+await Promise.all(pendingReads)
+const partialStarts = protocolRequests.filter((request) =>
+  request.operation === "implement" && request.data.phase === "start")
+assert(partialStarts.length === 4
+  && partialStarts[0].data.mode === "PARTIAL"
+  && partialStarts[0].data.task_ids.join(",") === task2.id
+  && partialStarts[0].data.increment_ids.join(",") === increment3.id
+  && partialStarts.at(-1).data.mode === undefined,
+"the real packaged adapter forwards exact explicit bounds and preserves omitted-mode Core inheritance")
+console.log(`AC3 partial Core/adapter fixture passed; simulated permission.assert calls=${permissions.length}; methodological confirmations=NOT_INSTRUMENTED; material clarifications=NOT_INSTRUMENTED`)
+''',
+                encoding="utf-8",
+            )
+            environment = os.environ.copy()
+            existing_pythonpath = environment.get("PYTHONPATH")
+            environment["PYTHONPATH"] = (
+                str(source_root)
+                if not existing_pythonpath
+                else str(source_root) + os.pathsep + existing_pythonpath
+            )
+            completed = subprocess.run(
+                ("bun", "run", str(runner)),
+                cwd=root, capture_output=True, text=True, check=False,
+                env=environment,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+            summary = next(
+                (
+                    line for line in completed.stdout.splitlines()
+                    if line.startswith("AC3 partial Core/adapter fixture passed;")
+                ),
+                "",
+            )
+            self.assertRegex(
+                summary,
+                r"simulated permission\.assert calls=\d+; methodological confirmations=NOT_INSTRUMENTED; material clarifications=NOT_INSTRUMENTED",
+            )
+            print(summary)
 
     def test_v2_plugin_spawn_hides_windows_children_and_preserves_protocol_io(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -4009,7 +4504,10 @@ if (requests[2].expected_revision !== 10) {
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             packaged = _resource_bytes()
-            tracked_resources = (SKILL, *(f".opencode/commands/{name}" for name in COMMANDS))
+            tracked_resources = (
+                SKILL, IMPLEMENTATION_GUIDE, LEGACY_GUIDE,
+                *(f".opencode/commands/{name}" for name in COMMANDS),
+            )
             before: dict[Path, bytes] = {}
             for target in tracked_resources:
                 path = root / target
