@@ -214,6 +214,95 @@ This is composed application and adapter evidence only. It does not prove a
 live OpenCode session, native permission dialog, human approval, browser
 rendering, or authenticated identity.
 
+## AC2 — Evidence-backed Feature decisions and explicit closure
+
+AC2 keeps evidence, review decisions, Feature acceptance, closure, and reopening
+as separate Core transitions. `status` is read-only: report the current
+criterion evidence state (`VERIFIED`/passing, `FAILED`/failing, `REPORTED`,
+`STALE`, or pending as projected), any pending review decision, the exact close
+blocker/readiness, any Core-provided failure/staleness reason, and the next
+eligible Task or supported next step implied by the projection. Do not turn an
+opaque ID or digest into a question for the user.
+
+- `python-unittest` and `node-test` run only the criterion's supported target;
+  the adapter records the actual exit code and output digest. A check is current
+  only while its criterion, linked Task, Feature cycle, mandate (when present),
+  and repository inputs still match. The existing
+  [verification freshness contract](#verification-input-freshness) defines the
+  input boundary.
+- `artifact-present` records only whether the exact target is a regular file
+  when Core observes it. It does not inspect the file's contents or prove
+  behavior. Descriptive `build`, `integration`, and `functional` descriptors
+  are not executable evidence routes.
+- A `review` criterion records a nonblank report as `REPORTED`. It is not a
+  functional pass. A separate `review_decision` must name that exact current
+  report's `evidence_ref`, an `ACCEPTED` or `REJECTED` decision, and a reason;
+  only an accepted current review can satisfy a review criterion.
+- `accept` records an explicit reasoned decision for the exact Feature and
+  active mandate, if any. Core requires the current close gates to be clear.
+  Acceptance does not close the Feature. `close` is a separate operation and
+  must name the exact latest `acceptance_id` for that Feature cycle and mandate.
+  If checks, Tasks, mandate, or repository inputs change after acceptance, the
+  acceptance is stale; refresh status, address the reported blocker, and make a
+  new explicit acceptance before closing.
+- `close_feature: false` (the default for `implement --all`) means there is no
+  close intent in the mandate. If the user later explicitly requests closure,
+  the path is still `accept`, then `close`, once current evidence is grounded.
+  `close_feature: true` records that intent from the start; it does not accept
+  or close automatically. In both cases, do not ask again when the user's
+  explicit intent is still clear, but do not infer intent from completed work.
+- `reopen` is permitted only for a closed Feature and requires its exact
+  `feature_id` and a reason. It starts a new cycle and retains prior closure,
+  acceptance, and check history. A semantic change to a closed Feature first
+  requires this explicit reopening; changed criteria or inputs need current
+  evidence before another acceptance and closure.
+
+### AC2 coverage, revalidation, and close journal
+
+- Acceptance covers every current criterion, every completed Task's attributable
+  implementation attempt and current linked check references, and every agreed
+  Increment with at least one linked Task. A Feature having other Tasks does not
+  cover an empty Increment. `close_readiness: BLOCKED` means an objective gate
+  remains (for example, missing Increment coverage, incomplete work, stale
+  mandate, pause, unresolved attempt, or missing current evidence); do not accept
+  or close. `ACCEPTANCE_REQUIRED` and `ACCEPTANCE_STALE` mean objective gates
+  are clear but a current explicit acceptance is absent or no longer matches.
+  With clear close intent, accept at the current revision, reread status, and
+  close only against the exact current acceptance when readiness is `READY`.
+  `CLOSED` records lifecycle history; it does not promise that evidence remains
+  current after later input drift.
+- A criterion-only definition change makes its prior check historical and the
+  old mandate stale. After exact Markdown reconciliation and explicit
+  replacement of that mandate, Core may retain an attributable prior successful
+  implementation report for the same unchanged Task when its observed input
+  scope is still available and current. This does not invent another attempt:
+  the Task becomes complete only with a fresh current check under the
+  replacement mandate, and acceptance binds the original attempt plus that new
+  check. Legacy attempts without the required observed input scope, or attempts
+  whose inputs changed, cannot be carried forward this way; reimplement as
+  needed. Historical checks lacking the current Task-definition binding are
+  likewise not fresh.
+- A `CORRECTION` Feature may have no Increments, so a bounded direct correction
+  does not need an artificial Slice or Increment to satisfy coverage.
+- Closure uses the existing publication journal. Once a closure candidate is
+  admitted to that journal, recovery completes that historical `CLOSED`
+  transition even if unmanaged application inputs drift afterward; the
+  recovered Feature can therefore be `CLOSED` while its check is stale and its
+  acceptance is consumed. The journal makes an admitted Core transaction
+  recoverable; it is not a universal compare-and-swap or global writer for
+  arbitrary editors. The Core lock coordinates cooperating continuity
+  transactions, while an editor can still race the final check/replace boundary.
+
+The focused composed packaged fixture
+[`test_composed_all_plugin_executes_one_mandate_through_protocol_and_core`](../tests/test_opencode_integration.py)
+exercises blocked acceptance for an uncovered agreed Increment and takes a
+criterion-only replacement through current revalidation, explicit acceptance,
+and closure without replaying its original attempt. These deterministic Core
+and adapter fixtures use temporary files and simulated host permission/session
+behavior; they do not establish a live OpenCode permission-dialog,
+browser-rendering, or LLM-judgment result, and no such native evidence is
+claimed here.
+
 ## Cross-cutting mode, document, and persistence contract
 
 - `specify` is the explicit opt-in for a fresh root. A legacy

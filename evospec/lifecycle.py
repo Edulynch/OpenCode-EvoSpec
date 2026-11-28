@@ -6,15 +6,46 @@ import json
 from collections.abc import Sequence
 from enum import StrEnum
 from hashlib import sha256
-from typing import Final, NotRequired, Protocol, TypedDict
+from typing import Final, NotRequired, Protocol, TypedDict, cast
 
 
 class _ContinuityCriterion(TypedDict):
     id: str
+    description: NotRequired[str]
+    check_kind: NotRequired[str]
+    check_target: NotRequired[str]
+
+
+class _ContinuityIncrement(TypedDict):
+    id: str
+    outcome: str
+
+
+class _ContinuityMandateReference(TypedDict):
+    id: str
+    digest: str
+
+
+class _ContinuityMandate(TypedDict):
+    id: str
+    feature_id: str
+    mode: str
+    criteria: list[_ContinuityMandateReference]
+    increments: list[_ContinuityMandateReference]
+    source_revision: int
+    recorded_revision: int
+    session_id: str
+    close_feature: bool
+    outcome_digest: NotRequired[str]
 
 
 class ContinuityFeatureView(TypedDict):
     criteria: Sequence[_ContinuityCriterion]
+    increments: NotRequired[Sequence[_ContinuityIncrement]]
+    id: NotRequired[str]
+    cycle: NotRequired[int]
+    mandate_id: NotRequired[str | None]
+    mandate_scope_current: NotRequired[bool]
 
 
 class ContinuityTaskView(TypedDict):
@@ -30,25 +61,64 @@ class _ContinuityFeatureState(TypedDict):
     status: str
 
 
+class _ContinuityInputScope(TypedDict):
+    policy_id: str
+    policy_digest: str
+    fingerprint: str
+
+
 class _ContinuityCheck(TypedDict):
     criterion_id: str
     criterion_digest: str
-    exit_code: int
     check_kind: str
     check_target: str
-    output_sha256: str
     task_id: str | None
     reported_by_session_id: str
     recorded_revision: int
-    observed_input_scope: NotRequired[dict[str, str]]
+    exit_code: NotRequired[int]
+    output_sha256: NotRequired[str]
+    observed_input_scope: NotRequired[_ContinuityInputScope]
     mandate_id: NotRequired[str]
+    feature_id: NotRequired[str]
+    feature_cycle: NotRequired[int]
+    purpose: NotRequired[str]
+    evidence_status: NotRequired[str]
+    source: NotRequired[str]
+    evidence_ref: NotRequired[str]
+    artifact_present: NotRequired[bool]
+    artifact_sha256: NotRequired[str]
+    report: NotRequired[str]
+
+
+class _ContinuityReviewDecision(TypedDict):
+    feature_id: str
+    feature_cycle: int
+    criterion_id: str
+    criterion_digest: str
+    evidence_ref: str
+    task_id: str
+    task_digest: str
+    mandate_id: str | None
+    decision: str
 
 
 class _ContinuityAttempt(TypedDict):
     task_id: str
     attempt: int
     status: str
+    session_id: str
+    checkpoint: str
+    result: str | None
     result_status: str | None
+    evidence_ref: str | None
+    mandate_id: NotRequired[str]
+    feature_id: NotRequired[str]
+    feature_cycle: NotRequired[int]
+    task_digest: NotRequired[str]
+    started_revision: NotRequired[int]
+    reported_revision: NotRequired[int]
+    reported_by_session_id: NotRequired[str]
+    reported_input_scope: NotRequired[_ContinuityInputScope]
 
 
 class _ContinuityTaskEvent(TypedDict):
@@ -67,8 +137,24 @@ class ContinuityStateView(TypedDict):
     attempts: Sequence[_ContinuityAttempt]
     execution: _ContinuityExecution | None
     paused_features: Sequence[str]
-    input_snapshot: NotRequired[dict[str, str] | None]
+    input_snapshot: NotRequired[_ContinuityInputScope | None]
     task_events: NotRequired[Sequence[_ContinuityTaskEvent]]
+    review_decisions: NotRequired[Sequence[_ContinuityReviewDecision]]
+    mandates: NotRequired[Sequence[_ContinuityMandate]]
+    mandate_history: NotRequired[Sequence[_ContinuityMandate]]
+
+
+class ContinuityIncrementCoverage(TypedDict):
+    id: str
+    status: str
+    task_ids: list[str]
+
+
+class ContinuityObjectiveCoverage(TypedDict):
+    task_statuses: dict[str, str]
+    task_eligibility: dict[str, bool]
+    increments: list[ContinuityIncrementCoverage]
+    missing_increment_task_ids: list[str]
 
 class LifecycleState(StrEnum):
     PROPOSED = "PROPOSED"
@@ -298,14 +384,12 @@ def continuity_current_checks(
     tasks: Sequence[ContinuityTaskView] | None = None,
     task_id: str | None = None,
 ) -> dict[str, dict[str, object]]:
-    """Project only receipts scoped to the current criterion, Task and inputs."""
+    """Project objective receipts and reports without upgrading reports to checks."""
     input_scope = state.get("input_snapshot")
     if not isinstance(input_scope, dict):
         return {}
-    current = {
-        item["id"]: _continuity_digest(item)
-        for item in feature["criteria"]
-    }
+    criteria = {item["id"]: item for item in feature["criteria"]}
+    current = {identity: _continuity_digest(item) for identity, item in criteria.items()}
     task_criteria = None if tasks is None else {
         item["id"]: set(item["criteria_ids"]) for item in tasks
     }
@@ -313,41 +397,317 @@ def continuity_current_checks(
         item["id"]: _continuity_digest(item) for item in tasks
     }
     latest: dict[str, dict[str, object]] = {}
+    latest_objective: dict[str, dict[str, object]] = {}
+    latest_report: dict[str, dict[str, object]] = {}
+    feature_id = feature.get("id")
+    feature_cycle = feature.get("cycle")
+    current_mandate = feature.get("mandate_id")
+    mandate_scope_current = feature.get("mandate_scope_current", True)
+
+    def current_receipt(
+        receipt: _ContinuityCheck, criterion_id: str, receipt_task_id: object,
+    ) -> bool:
+        criterion = criteria[criterion_id]
+        criterion_check_kind = criterion.get("check_kind")
+        criterion_check_target = criterion.get("check_target")
+        criterion_description = criterion.get("description")
+        if (
+            receipt.get("criterion_digest") != current[criterion_id]
+            or receipt.get("observed_input_scope") != input_scope
+            or not isinstance(receipt_task_id, str)
+            or task_id is not None and receipt_task_id != task_id
+            or (
+                task_digests is not None
+                and receipt.get("task_digest") != task_digests.get(receipt_task_id)
+            )
+            or (
+                task_criteria is not None
+                and criterion_id not in task_criteria.get(receipt_task_id, set())
+            )
+            or (
+                isinstance(criterion_check_kind, str)
+                and receipt.get("check_kind") != criterion_check_kind
+            )
+            or (
+                isinstance(criterion_check_target, str)
+                and receipt.get("check_target") != criterion_check_target
+            )
+            or (
+                isinstance(criterion_description, str)
+                and receipt.get("purpose", criterion_description) != criterion_description
+            )
+        ):
+            return False
+        if isinstance(feature_id, str):
+            if receipt.get("feature_id", feature_id) != feature_id:
+                return False
+        if type(feature_cycle) is int:
+            receipt_cycle = receipt.get("feature_cycle")
+            if receipt_cycle is None:
+                if feature_cycle != 1:
+                    return False
+            elif receipt_cycle != feature_cycle:
+                return False
+        if isinstance(current_mandate, str) or current_mandate is None and "mandate_id" in feature:
+            if receipt.get("mandate_id") != current_mandate:
+                return False
+            if not mandate_scope_current:
+                return False
+        return True
+
     for receipt in state["checks"]:
         criterion_id = receipt.get("criterion_id")
         receipt_task_id = receipt.get("task_id")
         if (
             criterion_id in current
-            and receipt.get("criterion_digest") == current[criterion_id]
-            and receipt.get("observed_input_scope") == input_scope
-            and isinstance(receipt_task_id, str)
-            and (task_id is None or receipt_task_id == task_id)
-            and (
-                task_digests is None
-                or receipt.get("task_digest") == task_digests.get(receipt_task_id)
-            )
-            and (
-                task_criteria is None
-                or criterion_id in task_criteria.get(receipt_task_id, set())
-            )
+            and current_receipt(receipt, cast(str, criterion_id), receipt_task_id)
         ):
-            mandate_id = receipt.get("mandate_id")
-            latest[criterion_id] = {
-                "passed": receipt.get("exit_code") == 0,
+            assert isinstance(criterion_id, str)
+            evidence_status = receipt.get("evidence_status")
+            if evidence_status is None:
+                evidence_status = (
+                    "VERIFIED" if receipt.get("exit_code") == 0 else "FAILED"
+                )
+            projection: dict[str, object] = {
+                **receipt,
+                "status": evidence_status,
+                "passed": evidence_status == "VERIFIED",
                 "fresh": True,
-                "exit_code": receipt.get("exit_code"),
-                "check_kind": receipt.get("check_kind"),
-                "check_target": receipt.get("check_target"),
-                "output_sha256": receipt.get("output_sha256"),
-                "task_id": receipt.get("task_id"),
-                "reported_by_session_id": receipt.get("reported_by_session_id"),
-                "recorded_revision": receipt.get("recorded_revision"),
-                **(
-                    {"mandate_id": mandate_id}
-                    if isinstance(mandate_id, str) else {}
-                ),
+                "purpose": receipt.get("purpose", criteria[criterion_id].get("description")),
+                "method": receipt.get("check_kind"),
+                "descriptor": receipt.get("check_target"),
             }
+            if receipt.get("check_kind") in ("python-unittest", "node-test", "artifact-present"):
+                latest_objective[criterion_id] = projection
+            else:
+                latest_report[criterion_id] = projection
+
+    latest.update(latest_report)
+    latest.update(latest_objective)
     return latest
+
+
+def continuity_task_reports(
+    state: ContinuityStateView,
+    feature: ContinuityFeatureView,
+    tasks: Sequence[ContinuityTaskView],
+) -> dict[str, dict[str, object]]:
+    """Project Task reports separately; they remain reports, never check receipts."""
+    criteria = {
+        item["id"]: item for item in feature["criteria"]
+    }
+    by_task = {item["id"]: item for item in tasks}
+    feature_id = feature.get("id")
+    feature_cycle = feature.get("cycle")
+    mandate_id = feature.get("mandate_id")
+    mandate_scope_current = feature.get("mandate_scope_current", True)
+    input_scope = state.get("input_snapshot")
+    latest: dict[str, dict[str, object]] = {}
+    latest_revision: dict[str, int] = {}
+    for attempt in state["attempts"]:
+        task_id = attempt.get("task_id")
+        if (
+            not isinstance(task_id, str)
+            or task_id not in by_task
+            or attempt.get("status") not in (
+                "REPORTED", "RECONCILED_COMPLETE", "RECONCILED_INCOMPLETE",
+            )
+            or not isinstance(attempt.get("result"), str)
+        ):
+            continue
+        reused = (
+            "mandate_id" in feature
+            and attempt.get("mandate_id") != mandate_id
+            and _continuity_reusable_attempt(
+                state, feature, by_task[task_id], attempt,
+            )
+        )
+        if (
+            isinstance(feature_id, str)
+            and attempt.get("feature_id", feature_id) != feature_id
+            or type(feature_cycle) is int
+            and attempt.get("feature_cycle", feature_cycle) != feature_cycle
+            or "mandate_id" in feature
+            and attempt.get("mandate_id") != mandate_id
+            and not reused
+            or not mandate_scope_current
+            or "task_digest" in attempt
+            and _continuity_digest(by_task[task_id]) != attempt["task_digest"]
+        ):
+            continue
+        reported_scope = attempt.get("reported_input_scope")
+        if reported_scope is not None and reported_scope != input_scope:
+            continue
+        session = attempt.get("reported_by_session_id", attempt.get("session_id"))
+        evidence: dict[str, object] = {
+            "status": "REPORTED",
+            "passed": False,
+            "fresh": (
+                type(attempt.get("task_digest")) is str
+                and reported_scope is not None
+                and reported_scope == input_scope
+            ),
+            "task_id": task_id,
+            "reported_by_session_id": session,
+            "result": attempt.get("result"),
+            "result_status": attempt.get("result_status"),
+            "source": "TASK_REPORT",
+            "evidence_ref": attempt.get("evidence_ref"),
+        }
+        if reused:
+            evidence["reused_from_prior_mandate"] = True
+        for key in ("feature_id", "feature_cycle", "task_digest", "mandate_id"):
+            if key in attempt:
+                evidence[key] = attempt.get(key)
+        if isinstance(reported_scope, dict):
+            evidence["observed_input_scope"] = reported_scope
+        revision = attempt.get("reported_revision")
+        if type(revision) is int:
+            evidence["recorded_revision"] = revision
+        for criterion_id in by_task[task_id]["criteria_ids"]:
+            if criterion_id not in criteria:
+                continue
+            criterion = criteria[criterion_id]
+            projected = {
+                **evidence,
+                "purpose": criterion.get("description"),
+                "method": criterion.get("check_kind"),
+                "descriptor": criterion.get("check_target"),
+            }
+            if (
+                criterion_id not in latest
+                or type(revision) is int
+                and revision > latest_revision.get(criterion_id, -1)
+                or type(revision) is not int
+                and criterion_id in latest
+                and type(latest.get(criterion_id, {}).get("recorded_revision")) is not int
+            ):
+                latest[criterion_id] = projected
+                if type(revision) is int:
+                    latest_revision[criterion_id] = revision
+    return latest
+
+
+def _continuity_reusable_attempt(
+    state: ContinuityStateView,
+    feature: ContinuityFeatureView,
+    task: ContinuityTaskView,
+    attempt: _ContinuityAttempt,
+) -> bool:
+    """Allow only the latest fully attributed success across a criterion-only mandate replacement."""
+    feature_id = feature.get("id")
+    cycle = feature.get("cycle")
+    current_mandate_id = feature.get("mandate_id")
+    input_scope = state.get("input_snapshot")
+    attempt_mandate_id = attempt.get("mandate_id")
+    started_revision = attempt.get("started_revision")
+    reported_revision = attempt.get("reported_revision")
+    session_id = attempt.get("session_id")
+    if (
+        not isinstance(feature_id, str)
+        or type(cycle) is not int
+        or not isinstance(current_mandate_id, str)
+        or not isinstance(input_scope, dict)
+        or attempt.get("status") != "REPORTED"
+        or attempt.get("result_status") != "SUCCEEDED"
+        or not isinstance(attempt.get("result"), str)
+        or not isinstance(attempt.get("evidence_ref"), str)
+        or not isinstance(attempt_mandate_id, str)
+        or attempt_mandate_id == current_mandate_id
+        or attempt.get("feature_id") != feature_id
+        or attempt.get("feature_cycle") != cycle
+        or attempt.get("task_digest") != _continuity_digest(task)
+        or type(started_revision) is not int
+        or type(reported_revision) is not int
+        or not started_revision < reported_revision
+        or attempt.get("reported_by_session_id") != session_id
+        or attempt.get("evidence_ref")
+        != f"session:{session_id}:task:{task['id']}:attempt:{attempt['attempt']}"
+        or attempt.get("reported_input_scope") != input_scope
+    ):
+        return False
+
+    current_mandate = next(
+        (
+            item for item in state.get("mandates", ())
+            if item.get("id") == current_mandate_id
+            and item.get("feature_id") == feature_id
+        ),
+        None,
+    )
+    prior_history = [
+        item for item in state.get("mandate_history", ())
+        if item.get("feature_id") == feature_id
+    ]
+    prior_mandate = max(
+        prior_history,
+        key=lambda item: item.get("recorded_revision", -1),
+        default=None,
+    )
+    if (
+        current_mandate is None
+        or prior_mandate is None
+        or prior_mandate.get("id") != attempt_mandate_id
+        or current_mandate.get("recorded_revision")
+        != current_mandate.get("source_revision", -1) + 1
+        or prior_mandate.get("recorded_revision")
+        != prior_mandate.get("source_revision", -1) + 1
+        or current_mandate.get("source_revision", -1)
+        < prior_mandate.get("recorded_revision", 0)
+        or current_mandate.get("recorded_revision", 0)
+        <= prior_mandate.get("recorded_revision", 0)
+        or started_revision <= prior_mandate.get("recorded_revision", 0)
+        or current_mandate.get("outcome_digest") is None
+        or current_mandate.get("outcome_digest")
+        != prior_mandate.get("outcome_digest")
+        or current_mandate.get("increments") != prior_mandate.get("increments")
+        or current_mandate.get("close_feature") != prior_mandate.get("close_feature")
+    ):
+        return False
+    prior_criteria = prior_mandate.get("criteria")
+    current_criteria = current_mandate.get("criteria")
+    if not isinstance(prior_criteria, Sequence) or not isinstance(current_criteria, Sequence):
+        return False
+    if (
+        [item.get("id") for item in prior_criteria]
+        != [item.get("id") for item in current_criteria]
+        or prior_criteria == current_criteria
+    ):
+        return False
+    prior_criterion_ids = {item.get("id") for item in prior_criteria}
+    current_criterion_ids = {item.get("id") for item in current_criteria}
+    prior_increment_ids = {
+        item.get("id") for item in prior_mandate.get("increments", ())
+    }
+    current_increment_ids = {
+        item.get("id") for item in current_mandate.get("increments", ())
+    }
+    if (
+        not set(task["criteria_ids"]) <= prior_criterion_ids
+        or not set(task["criteria_ids"]) <= current_criterion_ids
+        or task["increment_id"] is not None
+        and task["increment_id"] not in prior_increment_ids
+        or task["increment_id"] is not None
+        and task["increment_id"] not in current_increment_ids
+    ):
+        return False
+
+    latest_event = next(
+        (
+            item for item in reversed(state.get("task_events", ()))
+            if item["task_id"] == task["id"]
+        ),
+        None,
+    )
+    if latest_event is not None:
+        if latest_event["event"] in ("BLOCKED", "CANCELED"):
+            return False
+        if latest_event["event"] == "REOPENED" and (
+            started_revision <= latest_event["recorded_revision"]
+            or attempt["attempt"] <= latest_event["attempt_count"]
+        ):
+            return False
+    return True
 
 
 def continuity_task_status(
@@ -376,6 +736,18 @@ def continuity_task_status(
     if not attempts:
         return "READY"
     last = attempts[-1]
+    feature_id = feature.get("id")
+    feature_cycle = feature.get("cycle")
+    if (
+        isinstance(feature_id, str)
+        and last.get("feature_id", feature_id) != feature_id
+        or type(feature_cycle) is int
+        and last.get("feature_cycle", feature_cycle) != feature_cycle
+        or "mandate_id" in feature
+        and last.get("mandate_id") != feature.get("mandate_id")
+        and not _continuity_reusable_attempt(state, feature, task, last)
+    ):
+        return "READY"
     if last["status"] in ("STARTED", "OUTCOME_UNKNOWN"):
         return "OUTCOME_UNKNOWN"
     if last["status"] == "RECONCILED_INCOMPLETE":
@@ -395,7 +767,18 @@ def continuity_task_status(
         for check in checks.values()
     ):
         return "REPORTED"
-    if all(checks.get(identity, {}).get("passed") for identity in task["criteria_ids"]):
+    if all(
+        (check := checks.get(identity)) is not None
+        and (
+            check.get("passed") is True
+            or (
+                (review := _review_decision_current(state, feature, identity, check))
+                is not None
+                and review["decision"] == "ACCEPTED"
+            )
+        )
+        for identity in task["criteria_ids"]
+    ):
         return "COMPLETED"
     return "REPORTED"
 
@@ -417,30 +800,147 @@ def continuity_task_eligible(
     return continuity_task_status(state, feature, task, tasks) == "READY"
 
 
+def continuity_objective_coverage(
+    state: ContinuityStateView,
+    feature: ContinuityFeatureView,
+    tasks: Sequence[ContinuityTaskView],
+) -> ContinuityObjectiveCoverage:
+    """Derive current Increment-to-Task coverage and operational Task states once."""
+    task_statuses = {
+        task["id"]: continuity_task_status(state, feature, task, tasks)
+        for task in tasks
+    }
+    task_eligibility = {
+        task["id"]: continuity_task_eligible(state, feature, tasks, task)
+        for task in tasks
+    }
+    task_ids_by_increment: dict[str, list[str]] = {
+        increment["id"]: [] for increment in feature.get("increments", ())
+    }
+    for task in tasks:
+        if task["increment_id"] in task_ids_by_increment:
+            assert task["increment_id"] is not None
+            task_ids_by_increment[task["increment_id"]].append(task["id"])
+
+    increments: list[ContinuityIncrementCoverage] = []
+    for increment_id, task_ids in task_ids_by_increment.items():
+        statuses = [task_statuses[task_id] for task_id in task_ids]
+        if not statuses:
+            status = "PENDING"
+        elif "OUTCOME_UNKNOWN" in statuses:
+            status = "UNKNOWN_EFFECT"
+        elif any(item in ("BLOCKED", "CANCELED") for item in statuses):
+            status = "BLOCKED"
+        elif all(item == "COMPLETED" for item in statuses):
+            status = "FINISHED"
+        elif "REPORTED" in statuses:
+            status = "REPORTED"
+        elif any(
+            task_statuses[task_id] == "READY" and not task_eligibility[task_id]
+            for task_id in task_ids
+        ):
+            status = "INELIGIBLE"
+        else:
+            status = "PENDING"
+        increments.append({
+            "id": increment_id,
+            "status": status,
+            "task_ids": task_ids,
+        })
+    return {
+        "task_statuses": task_statuses,
+        "task_eligibility": task_eligibility,
+        "increments": increments,
+        "missing_increment_task_ids": [
+            item["id"] for item in increments if not item["task_ids"]
+        ],
+    }
+
+
+def _review_decision_current(
+    state: ContinuityStateView,
+    feature: ContinuityFeatureView,
+    criterion_id: str,
+    check: dict[str, object],
+) -> _ContinuityReviewDecision | None:
+    if (
+        check.get("check_kind") != "review"
+        or check.get("status") != "REPORTED"
+        or not isinstance(check.get("evidence_ref"), str)
+    ):
+        return None
+    feature_id = feature.get("id")
+    feature_cycle = feature.get("cycle")
+    for decision in reversed(state.get("review_decisions", ())):
+        if (
+            decision["criterion_id"] == criterion_id
+            and decision["evidence_ref"] == check["evidence_ref"]
+            and decision["criterion_digest"] == check.get("criterion_digest")
+            and decision["task_id"] == check.get("task_id")
+            and decision["task_digest"] == check.get("task_digest")
+            and (
+                not isinstance(feature_id, str)
+                or decision["feature_id"] == feature_id
+            )
+            and (
+                type(feature_cycle) is not int
+                or decision["feature_cycle"] == feature_cycle
+            )
+            and (
+                "mandate_id" not in feature
+                or decision["mandate_id"] == feature.get("mandate_id")
+            )
+        ):
+            return decision
+    return None
+
+
 def continuity_close_blockers(
     state: ContinuityStateView,
     feature_id: str,
     feature_state: _ContinuityFeatureState,
     feature: ContinuityFeatureView,
     tasks: Sequence[ContinuityTaskView],
+    coverage: ContinuityObjectiveCoverage | None = None,
 ) -> tuple[str, ...]:
     """Return objective closure blockers without treating reports as evidence."""
+    objective_coverage = (
+        continuity_objective_coverage(state, feature, tasks)
+        if coverage is None else coverage
+    )
     blockers: list[str] = []
     if state["execution"] is not None:
         blockers.append("a checkpointed Task has an unknown outcome")
     if feature_id in state["paused_features"]:
         blockers.append("paused work must be explicitly resumed before closure")
+    if not feature.get("mandate_scope_current", True):
+        blockers.append("the current implementation mandate scope is stale")
+    if objective_coverage["missing_increment_task_ids"]:
+        blockers.append(
+            "Increments have no linked Tasks: "
+            + ", ".join(objective_coverage["missing_increment_task_ids"])
+        )
     checks = continuity_current_checks(state, feature, tasks=tasks)
     missing = [
         item["id"] for item in feature["criteria"]
         if not checks.get(item["id"], {}).get("passed")
+        and (
+            (review := _review_decision_current(
+                state, feature, item["id"], checks.get(item["id"], {}),
+            ))
+            is None
+            or review["decision"] != "ACCEPTED"
+        )
     ]
     incomplete = [
         task["id"] for task in tasks
-        if continuity_task_status(state, feature, task, tasks) != "COMPLETED"
+        if objective_coverage["task_statuses"][task["id"]] != "COMPLETED"
     ]
     if missing:
-        blockers.append("criteria lack current passing checks: " + ", ".join(missing))
+        blockers.append(
+            "criteria lack current passing checks or explicit review decisions: "
+            + ", ".join(missing)
+        )
     if incomplete:
         blockers.append("Tasks are not complete: " + ", ".join(incomplete))
     if feature_state["status"] != "OPEN":
