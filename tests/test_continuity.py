@@ -1192,7 +1192,7 @@ class ContinuityTests(unittest.TestCase):
 
     def test_existing_unusable_lock_fails_closed(self) -> None:
         with self._temp() as temporary, self._temp() as lock_temporary:
-            root = Path(temporary)
+            root = ContinuityPersistence(Path(temporary)).root
             lock_scope = Path(lock_temporary)
             with patch(
                 "evospec.persistence.tempfile.gettempdir",
@@ -1212,7 +1212,7 @@ class ContinuityTests(unittest.TestCase):
 
     def test_unlocked_status_discards_stale_projection_after_writer_appears(self) -> None:
         with self._temp() as temporary, self._temp() as lock_temporary:
-            root = Path(temporary)
+            root = ContinuityPersistence(Path(temporary)).root
             lock_scope = Path(lock_temporary)
             with patch(
                 "evospec.persistence.tempfile.gettempdir",
@@ -1268,7 +1268,7 @@ class ContinuityTests(unittest.TestCase):
 
     def test_unlocked_status_discards_stale_read_error_after_writer_appears(self) -> None:
         with self._temp() as temporary, self._temp() as lock_temporary:
-            root = Path(temporary)
+            root = ContinuityPersistence(Path(temporary)).root
             lock_scope = Path(lock_temporary)
             with patch(
                 "evospec.persistence.tempfile.gettempdir",

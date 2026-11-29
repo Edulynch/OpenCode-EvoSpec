@@ -106,7 +106,8 @@ class OpenCodeIntegrationProvider:
     def inspect(self, root: Path) -> OpenCodeIntegrationInspection:
         """Inspect manifest ownership and packaged resources without remediation."""
         resources = _resource_bytes()
-        safe_root = root.resolve()
+        root = root.resolve()
+        safe_root = root
         manifest_state, ownership = _read_manifest(root, safe_root, resources)
         if manifest_state == "CURRENT" and ownership is not None:
             manifest_state = "CURRENT" if ownership == _resource_hashes(resources) else "STALE"

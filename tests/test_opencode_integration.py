@@ -2692,6 +2692,23 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             self.assertEqual(inspection.manifest, "CURRENT")
             self.assertEqual({path: path.read_bytes() for path in before}, before)
 
+    def test_inspection_canonicalizes_equivalent_alias_root_read_only(self) -> None:
+        with TemporaryDirectory() as temporary:
+            fixture = Path(temporary)
+            root = fixture / "root"
+            root.mkdir()
+            alternate = fixture / "alternate"
+            alternate.mkdir()
+            self.registry.integrate(root, "opencode", dry_run=False, remove=False)
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            alias_root = alternate / ".." / root.name
+            self.assertEqual(alias_root.resolve(), root.resolve())
+
+            inspection = self.provider.inspect(alias_root)
+
+            self.assertEqual(inspection.state, "CURRENT")
+            self.assertEqual({path: path.read_bytes() for path in before}, before)
+
     def test_dry_run_previews_manifest_and_registry_without_writes(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
