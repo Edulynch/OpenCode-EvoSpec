@@ -45,16 +45,18 @@ This repository currently provides a source-only installation. Git access and Py
    evospec integrate opencode
    ```
 
-3. **Initialize authority for a new project (only when it is not already initialized).**
+3. **Open OpenCode and explicitly start a Composed Feature for a fresh project.**
+   Use `/evospec.specify`; it is the only operation that initializes Composed
+   workflow state. Do not use a status/read request to initialize or recover.
+   If old `.evospec/state.json` authority is present or the state is mixed or
+   corrupt, stop and preserve it; AC4.R1 defines no migrator.
 
-   ```sh
-   evospec init
-   ```
-
-4. **Open OpenCode and describe the work naturally.**
+4. **Describe the work naturally.**
    > Add a dark mode to the dashboard. Keep it accessible and consistent with the current product.
 
-   A request in plain language does **not** silently accept a Slice. New Feature/Slice agreements, criteria and test coverage require separate explicit human terminal decisions; see the [Standalone CLI guide](docs/standalone-cli.md).
+   A request in plain language does **not** silently accept a Feature or close
+   it. Agreement, current evidence, acceptance, and closure remain distinct;
+   see the [Composed MVP contract](docs/ac0-consolidated-mvp.md).
 
 5. **Optional: open the human dashboard.**
 
@@ -93,7 +95,17 @@ Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
 
 **Source/package version:** `0.5.0`. This public repository is **source-only**: a source version is not a published GitHub Release, native installer/archive or PyPI distribution. The supported installation path uses Python 3.11+ from a source checkout.
 
-**Implemented on `master`:**
+**Current branch focus — AC4.R1, in progress:** the owner selected Composed-only
+workflow authority. The retirement removes the legacy State lifecycle and both
+request-scoped objective variants, including the dedicated Windows browser
+gate. This docs update records that target; Core/resource removal, final
+focused validation and final CI are still pending. The exact baseline CI run
+[46296028470](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46296028470)
+passed for `3adff3bd39e5ed9560d3ee31ca7a3d9c8c3acbcc`; it is not evidence for
+this retirement. No final SHA, native-host qualification, merge, or release is
+claimed. See the [AC4.R1 retirement mini-spec](docs/ac4-r1-legacy-retirement.md).
+
+**Earlier master history (before the selected AC4.R1 retirement):**
 
 - **E0/E1:** owner-approved V2 methodology and durable, human-accepted Feature → Slice → Task/checkpoint, with read-only recovery across sessions ([E1 PR #3](https://github.com/Edulynch/OpenCode-EvoSpec/pull/3), [Task progress PR #6](https://github.com/Edulynch/OpenCode-EvoSpec/pull/6)). E0's proposed unprefixed UX commands are not necessarily installed commands.
 - **R3-A/B:** deterministic criterion receipts and separately permissioned objective Slice outcome acceptance ([PR #14](https://github.com/Edulynch/OpenCode-EvoSpec/pull/14), [PR #16](https://github.com/Edulynch/OpenCode-EvoSpec/pull/16)).
@@ -101,19 +113,27 @@ Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
 - **R5-A/B/C:** a separately accepted next Slice, multi-Slice continuation and independent second-Slice test/outcome evidence ([PR #23](https://github.com/Edulynch/OpenCode-EvoSpec/pull/23), [PR #25](https://github.com/Edulynch/OpenCode-EvoSpec/pull/25), [PR #27](https://github.com/Edulynch/OpenCode-EvoSpec/pull/27)).
 - **R6-A/B:** explicit human-confirmed Feature completion (schema 18) and human-authorized reopening cycles (schema 19), without implicitly promoting an accepted Slice into a finished Feature ([PR #29](https://github.com/Edulynch/OpenCode-EvoSpec/pull/29), [PR #31](https://github.com/Edulynch/OpenCode-EvoSpec/pull/31)).
 
-**Verified separately from CI:** R3-B criterion and outcome testing through Windows OpenCode v2.3.2 ([T2 #36](https://github.com/Edulynch/OpenCode-EvoSpec/issues/36)); a second Slice with independent coverage, receipts and idempotent acceptance ([T3 #37](https://github.com/Edulynch/OpenCode-EvoSpec/issues/37)); and normal recovery across two independent, read-only OpenCode sessions ([T4 #38](https://github.com/Edulynch/OpenCode-EvoSpec/issues/38)). These specific native tests used an **explicitly owner-approved proportional permission boundary**: verify the root/fingerprint independently and confirm the exact custom-tool prompts and human `Allow once`. OpenCode v2.3.2's TUI does **not** render `repository_root` inside the generic custom-tool permission dialog; see [OpenCode integration](docs/opencode.md).
+**Historical native evidence, separate from CI:** R3-B criterion and outcome
+testing through Windows OpenCode v2.3.2 ([T2 #36](https://github.com/Edulynch/OpenCode-EvoSpec/issues/36));
+a second Slice with independent coverage, receipts and idempotent acceptance
+([T3 #37](https://github.com/Edulynch/OpenCode-EvoSpec/issues/37)); and normal
+recovery across two independent, read-only OpenCode sessions
+([T4 #38](https://github.com/Edulynch/OpenCode-EvoSpec/issues/38)). These
+historical tests do not qualify the Composed-only AC4.R1 target or its current
+native host behavior. See the [OpenCode integration](docs/opencode.md) for the
+current boundary.
 
-**Distinct gates:** Task progress `REPORTED_UNVERIFIED` is not a criterion `VERIFIED`; a Slice outcome `CURRENT` is not a terminal Slice or completed Feature. Windows **physical power-loss durability remains NOT TESTED**, cross-computer synchronization is out of scope, and the local evidence/permission model is not cryptographic same-user attestation or an OS sandbox. General native R6 end-to-end qualification and release-candidate installation/upgrade still require their own evidence. **T5 documentation and T6 release assessment** are tracked separately; no merge, tag or release is authorized by test results.
+**Historical gate distinctions (pre-AC4.R1):** Task progress `REPORTED_UNVERIFIED` is not a criterion `VERIFIED`; a Slice outcome `CURRENT` is not a terminal Slice or completed Feature. Windows **physical power-loss durability remains NOT TESTED**, cross-computer synchronization is out of scope, and the local evidence/permission model is not cryptographic same-user attestation or an OS sandbox. General native R6 end-to-end qualification and release-candidate installation/upgrade still require their own evidence. The earlier **T5 documentation and T6 release assessment** are historical tracking; no merge, tag or release is authorized by test results. These statements do not qualify the current AC4.R1 branch.
 
 The historical **v0.6.0 Autonomy Pass** remains paused in [ROADMAP.md](ROADMAP.md). There is no published GitHub Release, PyPI distribution or native installer asset for this source snapshot.
 
-## ⌨️ Optional Commands
-Natural language is the default. Use a command only when you want a direct control point:
+## ⌨️ Optional Composed Commands
+Natural language is the default. Use one of the installed Composed commands when you want a direct control point:
 
 ```text
-/evospec.start
+/evospec.specify
 /evospec.status
-/evospec.context
+/evospec.implement
 ```
 
 Useful CLI commands include:
@@ -158,6 +178,8 @@ Detected existing SDD context is preserved and never silently replaced.
 
 ## 📚 Documentation
 - [Roadmap](ROADMAP.md)
+- [AC4.R1 legacy retirement decision](docs/ac4-r1-legacy-retirement.md)
+- [Composed MVP contract](docs/ac0-consolidated-mvp.md)
 - [OpenCode integration](docs/opencode.md)
 - [EvoSpec Methodology](docs/methodology.md)
 - [E0 V2 contract review and validation](docs/e0-v2-validation.md)

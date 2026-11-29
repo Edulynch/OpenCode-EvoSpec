@@ -20,22 +20,23 @@ from .persistence import (
 )
 
 PLUGIN = ".opencode/plugins/evospec/index.ts"
-CONTINUATION = ".opencode/plugins/evospec/continuation.mjs"
 MANIFEST = ".evospec/opencode-resources.json"
 SKILL = ".opencode/skills/evospec/SKILL.md"
 IMPLEMENTATION_GUIDE = ".opencode/skills/evospec/IMPLEMENTATION.md"
-LEGACY_GUIDE = ".opencode/skills/evospec/LEGACY.md"
 COMMANDS = (
     "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md",
     "evospec.tasks.md", "evospec.implement.md", "evospec.use.md",
     "evospec.change.md", "evospec.status.md", "evospec.verify.md",
     "evospec.pause.md", "evospec.resume.md", "evospec.close.md",
-    "evospec.init.md", "evospec.start.md", "evospec.continue.md",
-    "evospec.review.md", "evospec.converge.md", "evospec.context.md",
-    "evospec.doctor.md",
 )
 AGENT_COMMAND_PLACEHOLDER = "__EVOSPEC_AGENT_COMMAND__"
-CLI_COMMAND_PLACEHOLDER = "__EVOSPEC_CLI_COMMAND__"
+_RETIRED_RESOURCES = frozenset({
+    ".opencode/plugins/evospec/continuation.mjs",
+    ".opencode/skills/evospec/LEGACY.md",
+    *(f".opencode/commands/evospec.{name}.md" for name in (
+        "init", "start", "continue", "review", "converge", "context", "doctor",
+    )),
+})
 LEGACY_V1_ONLY_RESOURCES = (
     ".opencode/tools/evospec.ts",
     ".opencode/instructions/evospec.md",
@@ -96,7 +97,11 @@ class OpenCodeIntegrationProvider:
         """Select only a V2 manifest or detectable V1 residue for safe preflight."""
         safe_root = root.resolve()
         manifest = root / MANIFEST
-        return manifest.exists() or bool(_legacy_v1_conflicts(root, safe_root))
+        return (
+            manifest.is_symlink()
+            or manifest.exists()
+            or bool(_legacy_v1_conflicts(root, safe_root))
+        )
 
     def inspect(self, root: Path) -> OpenCodeIntegrationInspection:
         """Inspect manifest ownership and packaged resources without remediation."""
@@ -221,10 +226,8 @@ def _resource_templates() -> dict[str, str]:
     source = files("evospec").joinpath("resources", "opencode")
     paths = {
         PLUGIN: "plugins/evospec/index.ts",
-        CONTINUATION: "plugins/evospec/continuation.mjs",
         SKILL: "skills/evospec/SKILL.md",
         IMPLEMENTATION_GUIDE: "skills/evospec/IMPLEMENTATION.md",
-        LEGACY_GUIDE: "skills/evospec/LEGACY.md",
     }
     paths.update({f".opencode/commands/{name}": f"commands/{name}" for name in COMMANDS})
     return {target: source.joinpath(template).read_text(encoding="utf-8") for target, template in paths.items()}
@@ -234,9 +237,6 @@ def _resources() -> dict[str, str]:
     resources = _resource_templates()
     resources[PLUGIN] = resources[PLUGIN].replace(
         AGENT_COMMAND_PLACEHOLDER, json.dumps(_agent_command()),
-    )
-    resources[PLUGIN] = resources[PLUGIN].replace(
-        CLI_COMMAND_PLACEHOLDER, json.dumps(_cli_command()),
     )
     return resources
 
@@ -252,18 +252,15 @@ def _agent_command() -> tuple[str, ...]:
     return (sys.executable, "-m", "evospec.agent_protocol")
 
 
-def _cli_command() -> tuple[str, ...]:
-    if getattr(sys, "frozen", False):
-        suffix = ".exe" if sys.platform == "win32" else ""
-        return (str(Path(sys.executable).with_name(f"evospec{suffix}")),)
-    return (sys.executable, "-m", "evospec.cli")
-
-
 def _safe_file(path: Path, root: Path) -> bool:
     try:
+        relative_path = path.relative_to(root)
+        candidate = root
+        for part in relative_path.parts:
+            candidate = candidate / part
+            if candidate.is_symlink():
+                return False
         path.resolve().relative_to(root)
-        if path.is_symlink():
-            return False
         if not path.exists():
             return True
         return path.is_file() and path.stat().st_nlink <= 1
@@ -316,7 +313,7 @@ def _read_manifest(
     raw_resources = value["resources"]
     if not isinstance(raw_resources, dict):
         return "UNREADABLE", None
-    allowed = set(resources)
+    allowed = set(resources) | _RETIRED_RESOURCES
     ownership: dict[str, str] = {}
     for target, digest in cast(dict[object, object], raw_resources).items():
         if not isinstance(target, str) or target not in allowed:
@@ -492,6 +489,22 @@ def integrate(
             if not conflicts:
                 operations.append(_Operation(manifest_path, None))
         else:
+            for target in _RETIRED_RESOURCES.intersection(ownership):
+                path = root / target
+                if not _safe_file(path, safe_root):
+                    conflicts.append(target)
+                    continue
+                if not path.exists():
+                    continue
+                try:
+                    current_hash = sha256(path.read_bytes()).hexdigest()
+                except OSError:
+                    conflicts.append(target)
+                    continue
+                if current_hash != ownership[target]:
+                    conflicts.append(target)
+                else:
+                    operations.append(_Operation(path, None))
             for target, expected in resources.items():
                 status = _inspect_resource(
                     root / target, safe_root, expected, ownership.get(target),

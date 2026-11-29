@@ -12,8 +12,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Final, cast
 
-from .agent import project_context
-from .agent_protocol import context_json
+from .domain import ContinuityError
 from .persistence import RecoveryError
 from .workflow import WorkflowService
 
@@ -21,6 +20,12 @@ DEFAULT_HOST: Final = "127.0.0.1"
 DEFAULT_PORT: Final = 8765
 _REVISION_CHECK_INTERVAL_SECONDS: Final = 0.5
 _HEARTBEAT_INTERVAL_SECONDS: Final = 1.0
+_READ_ONLY_SESSION_ID: Final = "evospec:read-only-status"
+_CONFLICT_CODES: Final = frozenset({
+    "MIXED_AUTHORITY", "RECOVERY_REQUIRED", "RECOVERY_INCOMPLETE",
+    "DOCUMENT_DIVERGED", "DOCUMENT_CONFLICT",
+    "DOCUMENT_RECONCILIATION_REQUIRED",
+})
 _ASSETS: Final = {
     "/": "index.html",
     "/index.html": "index.html",
@@ -106,16 +111,23 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
     def _context(self) -> None:
         try:
             server = cast(DashboardServer, self.server)
-            payload = context_json(project_context(WorkflowService.open(server.root)))
+            status = _composed_status(server.root)
+        except ContinuityError as error:
+            self._continuity_error(error)
+            return
         except RecoveryError as error:
             self._error(HTTPStatus.INTERNAL_SERVER_ERROR, str(error))
             return
+        payload = {"mode": "COMPOSED", "status": "UNINITIALIZED"} if status is None else status
         self._send(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"), "application/json; charset=utf-8")
 
     def _events(self) -> None:
         server = cast(DashboardServer, self.server)
         try:
             last_seen_revision = self._revision(server)
+        except ContinuityError as error:
+            self._continuity_error(error)
+            return
         except RecoveryError as error:
             self._error(HTTPStatus.INTERNAL_SERVER_ERROR, str(error))
             return
@@ -126,7 +138,7 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.end_headers()
         if not self._write_sse_frame(
-            f"event: revision\ndata: {json.dumps({'repository_id': last_seen_revision[0], 'revision': last_seen_revision[1]}, separators=(',', ':'))}\n\n"
+            f"event: revision\ndata: {json.dumps({'revision': last_seen_revision}, separators=(',', ':'))}\n\n"
         ):
             return
 
@@ -134,12 +146,12 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
         while not server.shutting_down.wait(_REVISION_CHECK_INTERVAL_SECONDS):
             try:
                 revision = self._revision(server)
-            except RecoveryError:
+            except (ContinuityError, RecoveryError):
                 self.close_connection = True
                 return
             if revision != last_seen_revision:
                 if not self._write_sse_frame(
-                    f"event: revision\ndata: {json.dumps({'repository_id': revision[0], 'revision': revision[1]}, separators=(',', ':'))}\n\n"
+                    f"event: revision\ndata: {json.dumps({'revision': revision}, separators=(',', ':'))}\n\n"
                 ):
                     return
                 last_seen_revision = revision
@@ -149,9 +161,18 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
                 next_heartbeat = time.monotonic() + _HEARTBEAT_INTERVAL_SECONDS
         self.close_connection = True
 
-    def _revision(self, server: DashboardServer) -> tuple[str | None, int]:
-        context = project_context(WorkflowService.open(server.root))
-        return context.repository_id, context.revision
+    def _revision(self, server: DashboardServer) -> int | None:
+        status = _composed_status(server.root)
+        if status is None:
+            return None
+        revision = status.get("revision")
+        if status.get("mode") != "COMPOSED" or type(revision) is not int:
+            raise ContinuityError("INVALID_STATUS_PROJECTION", "Composed status has no valid revision")
+        return revision
+
+    def _continuity_error(self, error: ContinuityError) -> None:
+        status = HTTPStatus.CONFLICT if error.code in _CONFLICT_CODES else HTTPStatus.INTERNAL_SERVER_ERROR
+        self._error(status, f"{error.code}: {error}")
 
     def _write_sse_frame(self, frame: str) -> bool:
         try:
@@ -189,6 +210,17 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         _ = self.wfile.write(body)
+
+
+def _composed_status(root: Path) -> dict[str, object] | None:
+    try:
+        return WorkflowService.open(root).continuity(
+            "status", None, _READ_ONLY_SESSION_ID,
+        )
+    except ContinuityError as error:
+        if error.code == "CONTINUITY_NOT_INITIALIZED":
+            return None
+        raise
 
 
 def create_server(root: Path, port: int = DEFAULT_PORT) -> DashboardServer:

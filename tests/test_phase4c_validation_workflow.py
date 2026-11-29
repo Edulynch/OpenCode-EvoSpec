@@ -108,7 +108,17 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
             self.assertIn(step, validate)
         self.assertIn("uv python install ${{ matrix.python }}", validate)
         self.assertIn("tests/installed_runtime_smoke.py", validate)
-        self.assertIn("tests/opencode_r3b_slice_auto_acceptance.test.mjs", validate)
+        self.assertIn("Composed dashboard contract", validate)
+        self.assertIn("node --test tests/dashboard_acceptance_index.test.mjs", validate)
+        for retired in (
+            "semantic-browser", "playwright install", "tests.test_request_objective_browser",
+            "opencode_continuation.test.mjs", "opencode_e1_task_progress.test.mjs",
+            "opencode_r3a_criterion_verification.test.mjs",
+            "opencode_r3b_slice_auto_acceptance.test.mjs",
+            "EVOSPEC_RUN_BROWSER_TESTS", "EVOSPEC_REQUIRE_BROWSER_TESTS",
+            "tests.test_r3b_runtime_digest",
+        ):
+            self.assertNotIn(retired, validate)
         native = job_block("native")
         for step in ("Build native bundle", "Smoke native bundle", "Test PowerShell installer", "Test documented Windows native bootstrap", "Test POSIX installer", "Create versioned native archive", "Validate native archive before upload"):
             self.assertIn(step, native)

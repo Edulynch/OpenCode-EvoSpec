@@ -15,7 +15,30 @@ This roadmap is intentionally human-readable. It answers three questions:
 
 ## Current focus
 
-### T5–T6 — documentation reconciliation and release-candidate assessment (not published)
+### AC4.R1 — Composed-only authority retirement (in progress; not released)
+
+The owner selected Composed continuity as the sole supported workflow. Retire
+the legacy `.evospec/state.json`/`State` lifecycle and both
+`request_scoped_objective` variants (static heading and personal-task browser),
+including the dedicated Windows browser verifier, optional extra, and browser
+CI gate. Preserve Composed continuity, read-only CLI diagnostics, the dashboard,
+and OpenCode integration install/refresh/remove behavior; do not add standalone
+CLI mutation parity. See the [AC4.R1 disposition](docs/ac4-r1-legacy-retirement.md)
+for the exact before/after and preservation boundary.
+
+The exact baseline CI run
+[46296028470](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46296028470)
+passed at `3adff3bd39e5ed9560d3ee31ca7a3d9c8c3acbcc`; it predates this
+retirement. Source removal, focused retirement evidence, final CI, and installed
+artifact checks are pending. No final SHA, native-host qualification, merge,
+or publication is claimed. The owner decision in [#70](https://github.com/Edulynch/OpenCode-EvoSpec/issues/70)
+and [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) supersedes
+the earlier migration policy in [#64](https://github.com/Edulynch/OpenCode-EvoSpec/issues/64).
+
+### Earlier T5–T6 closeout status (historical snapshot; superseded as current focus)
+
+The following T5–T6 and milestone notes record the earlier closeout state;
+they are retained as history, not the current active target.
 
 The E0 V2 methodology was approved on **2026-11-12**. E1 selected repository/worktree-local state **without cross-computer synchronization**, and the first accepted Feature/Slice/Task with independent-session recovery was integrated in [PR #3](https://github.com/Edulynch/OpenCode-EvoSpec/pull/3). The source package remains **0.5.0**; this public repository has no published GitHub Release or native installer assets.
 

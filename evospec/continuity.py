@@ -652,92 +652,114 @@ def execute(
     if type(data) is not dict:
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
     store = ContinuityPersistence(root, operations)
-    root = store.root
 
+    # Keep the legacy guard before any lock path is created; load() checks again.
+    store.assert_legacy_absent()
+    if (
+        operation in ("status", "input_snapshot")
+        or operation == "tasks" and set(data) <= {"feature_id"}
+        or operation == "use" and not data
+    ):
+        return store.read_consistent(
+            lambda: _execute_operation(
+                store, operation, expected_revision, session_id, data,
+            ),
+        )
     with store.transaction():
-        state = store.load()
-        if operation == "specify" and state is None:
-            _expect_revision(expected_revision, 0)
-            return _specify(root, store, session_id, data)
-        if state is None:
+        return _execute_operation(
+            store, operation, expected_revision, session_id, data,
+        )
+
+
+def _execute_operation(
+    store: ContinuityPersistence, operation: str, expected_revision: int | None,
+    session_id: str, data: dict[str, object],
+) -> dict[str, object]:
+    """Preserve existing semantics after the caller selects synchronization."""
+    root = store.root
+    state = store.load()
+    if operation == "specify" and state is None:
+        _expect_revision(expected_revision, 0)
+        return _specify(root, store, session_id, data)
+    if state is None:
+        raise ContinuityError(
+            "CONTINUITY_NOT_INITIALIZED",
+            "only specify may opt a fresh repository into composed continuity",
+        )
+    if state["pending"] is not None:
+        if operation in ("status", "tasks", "use"):
+            return _project_pending(store, state)
+        if operation != "resume":
             raise ContinuityError(
-                "CONTINUITY_NOT_INITIALIZED",
-                "only specify may opt a fresh repository into composed continuity",
+                "RECOVERY_REQUIRED",
+                "a document publication is incomplete; use resume to reconcile its journal",
             )
-        if state["pending"] is not None:
-            if operation in ("status", "tasks", "use"):
-                return _project_pending(store, state)
-            if operation != "resume":
-                raise ContinuityError(
-                    "RECOVERY_REQUIRED",
-                    "a document publication is incomplete; use resume to reconcile its journal",
-                )
-            _expect_revision(expected_revision, state["revision"])
-            if (
-                "publication_resolution" in data
-                or "preserve_current_paths" in data
-            ):
-                _keys(data, {"publication_resolution", "preserve_current_paths"})
-                _resolve_pending_publication(store, state, data)
-                recovered = store.load()
-                assert recovered is not None
-                return _project(store, recovered, session_id)
-            store.recover_pending(state)
+        _expect_revision(expected_revision, state["revision"])
+        if (
+            "publication_resolution" in data
+            or "preserve_current_paths" in data
+        ):
+            _keys(data, {"publication_resolution", "preserve_current_paths"})
+            _resolve_pending_publication(store, state, data)
             recovered = store.load()
             assert recovered is not None
             return _project(store, recovered, session_id)
-        if operation == "implement" and data.get("phase") == "report":
-            if _has_legacy_documents(root, state):
-                raise ContinuityError(
-                    "UPGRADE_REQUIRED",
-                    "legacy JSON-in-Markdown documents require explicit upgrade_markdown before reporting",
-                )
-            try:
-                store.check_documents(state)
-            except ContinuityError as error:
-                if error.code != "DOCUMENT_DIVERGED":
-                    raise
-                return _report_attempt_state_only(
-                    store, state, expected_revision, session_id, data,
-                )
-        elif operation == "resume" and data.get("reconcile") in ("COMPLETE", "INCOMPLETE"):
-            if _has_legacy_documents(root, state):
-                raise ContinuityError(
-                    "UPGRADE_REQUIRED",
-                    "legacy JSON-in-Markdown documents require explicit upgrade_markdown before reconciliation",
-                )
-            try:
-                store.check_documents(state)
-            except ContinuityError as error:
-                if error.code != "DOCUMENT_DIVERGED":
-                    raise
-                return _reconcile_attempt_state_only(
-                    store, state, expected_revision, session_id, data,
-                )
-        elif operation not in ("status", "tasks", "use", "reconcile", "upgrade_markdown"):
-            store.check_documents(state)
-        if (
-            operation not in ("status", "tasks", "use", "input_snapshot", "upgrade_markdown")
-            and _has_legacy_documents(root, state)
-            and operation != "reconcile"
-        ):
+        store.recover_pending(state)
+        recovered = store.load()
+        assert recovered is not None
+        return _project(store, recovered, session_id)
+    if operation == "implement" and data.get("phase") == "report":
+        if _has_legacy_documents(root, state):
             raise ContinuityError(
                 "UPGRADE_REQUIRED",
-                "clean JSON-in-Markdown documents require explicit upgrade_markdown before writes",
+                "legacy JSON-in-Markdown documents require explicit upgrade_markdown before reporting",
             )
-        if operation == "input_snapshot":
-            _keys(data, set())
-            _expect_revision(expected_revision, state["revision"])
-            return {
-                "mode": "COMPOSED", "revision": state["revision"],
-                "input_snapshot": _continuity_input_scope(root, state),
-            }
-        if operation in ("status", "tasks") and not data:
-            return _project(store, state, session_id)
-        if operation == "use" and not data:
-            return _project(store, state, session_id)
+        try:
+            store.check_documents(state)
+        except ContinuityError as error:
+            if error.code != "DOCUMENT_DIVERGED":
+                raise
+            return _report_attempt_state_only(
+                store, state, expected_revision, session_id, data,
+            )
+    elif operation == "resume" and data.get("reconcile") in ("COMPLETE", "INCOMPLETE"):
+        if _has_legacy_documents(root, state):
+            raise ContinuityError(
+                "UPGRADE_REQUIRED",
+                "legacy JSON-in-Markdown documents require explicit upgrade_markdown before reconciliation",
+            )
+        try:
+            store.check_documents(state)
+        except ContinuityError as error:
+            if error.code != "DOCUMENT_DIVERGED":
+                raise
+            return _reconcile_attempt_state_only(
+                store, state, expected_revision, session_id, data,
+            )
+    elif operation not in ("status", "tasks", "use", "reconcile", "upgrade_markdown"):
+        store.check_documents(state)
+    if (
+        operation not in ("status", "tasks", "use", "input_snapshot", "upgrade_markdown")
+        and _has_legacy_documents(root, state)
+        and operation != "reconcile"
+    ):
+        raise ContinuityError(
+            "UPGRADE_REQUIRED",
+            "clean JSON-in-Markdown documents require explicit upgrade_markdown before writes",
+        )
+    if operation == "input_snapshot":
+        _keys(data, set())
         _expect_revision(expected_revision, state["revision"])
-        return _mutate(store, state, operation, session_id, data)
+        return {
+            "mode": "COMPOSED", "revision": state["revision"],
+            "input_snapshot": _continuity_input_scope(root, state),
+        }
+    if operation in ("status", "tasks") and not data:
+        return _project(store, state, session_id)
+    if operation == "use" and not data:
+        return _project(store, state, session_id)
+    _expect_revision(expected_revision, state["revision"])
+    return _mutate(store, state, operation, session_id, data)
 
 
 def _specify(

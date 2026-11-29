@@ -50,7 +50,7 @@ def main() -> int:
         workspace = copied_bundle.parent / "workspace"
         workspace.mkdir()
         _verify_integration(copied_bundle, workspace, pythonless_path, suffix)
-        _verify_protocols(copied_bundle, workspace, pythonless_path, suffix)
+        _verify_composed_protocols(copied_bundle, workspace, pythonless_path, suffix)
     return 0
 
 
@@ -96,50 +96,190 @@ def _verify_dashboard_resources(bundle: Path) -> None:
         raise AssertionError(f"native bundle omitted dashboard resources: {missing}")
 
 
-def _verify_protocols(bundle: Path, workspace: Path, pythonless_path: Path, suffix: str) -> None:
-    request = json.dumps({"action": "context"})
-    for name in (f"evospec-agent{suffix}", f"evospec-agent-protocol{suffix}"):
-        result = subprocess.run(
-            (str(bundle / name), "--root", str(workspace)),
-            check=True,
-            capture_output=True,
-            cwd=workspace.parent,
-            env=_native_environment(pythonless_path),
-            input=request,
-            text=True,
-        )
-        payload = json.loads(result.stdout)
-        if payload["result"]["code"] != "INIT_REQUIRED":
-            raise AssertionError(f"{name} did not require lifecycle initialization")
-        if payload["context"]["initialization_state"] != "UNINITIALIZED":
-            raise AssertionError(f"{name} did not expose initialization state")
-        if payload["context"]["legal_actions"] != ["init", "context"]:
-            raise AssertionError(f"{name} did not expose initialization as the recovery action")
+def _snapshot_files(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
 
-    subprocess.run(
-        (str(bundle / f"evospec{suffix}"), "--project", str(workspace), "init"),
+
+def _composed_request(
+    operation: str,
+    *,
+    expected_revision: int | None = None,
+    data: dict[str, object] | None = None,
+) -> dict[str, object]:
+    request: dict[str, object] = {
+        "action": "continuity",
+        "operation": operation,
+        "session_id": "native-bundle-smoke",
+    }
+    if expected_revision is not None:
+        request["expected_revision"] = expected_revision
+    if data is not None:
+        request["data"] = data
+    return request
+
+
+def _invoke_native_protocol(
+    executable: Path,
+    root: Path,
+    cwd: Path,
+    environment: dict[str, str],
+    request: dict[str, object],
+) -> dict[str, object]:
+    result = subprocess.run(
+        (str(executable), "--root", str(root)),
         check=True,
-        cwd=workspace.parent,
-        env=_native_environment(pythonless_path),
+        capture_output=True,
+        cwd=cwd,
+        env=environment,
+        input=json.dumps(request, ensure_ascii=False),
+        text=True,
     )
-    for name in (f"evospec-agent{suffix}", f"evospec-agent-protocol{suffix}"):
-        result = subprocess.run(
-            (str(bundle / name), "--root", str(workspace)),
-            check=True,
-            capture_output=True,
-            cwd=workspace.parent,
-            env=_native_environment(pythonless_path),
-            input=request,
-            text=True,
+    payload = json.loads(result.stdout)
+    if not isinstance(payload, dict):
+        raise AssertionError(f"{executable.name} returned a non-object response")
+    return payload
+
+
+def _assert_native_rejection_preserves_bytes(
+    executable: Path,
+    root: Path,
+    cwd: Path,
+    environment: dict[str, str],
+    request: dict[str, object],
+) -> None:
+    before = _snapshot_files(root)
+    response = _invoke_native_protocol(executable, root, cwd, environment, request)
+    if not isinstance(response.get("error"), dict):
+        raise AssertionError(f"retired or mixed-authority request was not rejected: {request}")
+    if _snapshot_files(root) != before:
+        raise AssertionError(f"rejected native protocol request changed fixture bytes: {request}")
+
+
+def _verify_composed_protocols(
+    bundle: Path, workspace: Path, pythonless_path: Path, suffix: str,
+) -> None:
+    """Exercise the bundled Composed writer/read path without a Python PATH or model."""
+    environment = _native_environment(pythonless_path)
+    agent = bundle / f"evospec-agent{suffix}"
+    protocol = bundle / f"evospec-agent-protocol{suffix}"
+    specification = _composed_request(
+        "specify",
+        expected_revision=0,
+        data={
+            "title": "Native Composed Feature",
+            "outcome": "The bundled protocol persists and recovers Composed authority.",
+            "criteria": [{
+                "description": "The native Composed query returns this Feature.",
+                "check_kind": "python-unittest",
+                "check_target": "tests.test_agent_protocol",
+            }],
+            "increments": [],
+            "tasks": [{
+                "title": "Read bundled Composed status",
+                "description": "Use the provider-neutral native protocol.",
+                "criteria": [0],
+            }],
+            "plan": "Exercise the native Composed writer and reader.",
+        },
+    )
+    created = _invoke_native_protocol(agent, workspace, workspace.parent, environment, specification)
+    if "error" in created or not isinstance(created.get("continuity"), dict):
+        raise AssertionError(f"native agent did not create Composed authority: {created}")
+    projection = created["continuity"]
+    assert isinstance(projection, dict)
+    feature = projection.get("selected_feature")
+    if (
+        projection.get("mode") != "COMPOSED"
+        or projection.get("revision") != 1
+        or not isinstance(feature, dict)
+        or feature.get("title") != "Native Composed Feature"
+    ):
+        raise AssertionError("native agent returned an unexpected Composed mutation")
+
+    before_status = _snapshot_files(workspace)
+    status_response = _invoke_native_protocol(
+        protocol, workspace, workspace.parent, environment, _composed_request("status"),
+    )
+    if "error" in status_response or not isinstance(status_response.get("continuity"), dict):
+        raise AssertionError(f"native protocol could not query Composed authority: {status_response}")
+    status = status_response["continuity"]
+    assert isinstance(status, dict)
+    selected = status.get("selected_feature")
+    if (
+        status.get("mode") != "COMPOSED"
+        or status.get("revision") != projection["revision"]
+        or not isinstance(selected, dict)
+        or selected.get("id") != feature.get("id")
+        or "initialization_state" in status
+        or "accepted_slice" in status
+    ):
+        raise AssertionError("native protocol returned a non-Composed status projection")
+    if _snapshot_files(workspace) != before_status:
+        raise AssertionError("native Composed status query changed fixture bytes")
+
+    legacy_route = workspace.parent / "legacy-route"
+    legacy_route.mkdir()
+    for action in ("context", "init"):
+        _assert_native_rejection_preserves_bytes(
+            protocol, legacy_route, workspace.parent, environment, {"action": action},
         )
-        payload = json.loads(result.stdout)
-        if payload["result"]["code"] != "STATUS":
-            raise AssertionError(f"{name} did not return protocol status after initialization")
-        if payload["context"]["initialization_state"] != "INITIALIZED":
-            raise AssertionError(f"{name} did not preserve initialized context")
+
+    legacy_root = workspace.parent / "legacy-marker"
+    marker = legacy_root / ".evospec" / "state.json"
+    marker.parent.mkdir(parents=True)
+    marker_bytes = b"\x00native legacy authority\xff"
+    marker.write_bytes(marker_bytes)
+    _assert_native_rejection_preserves_bytes(
+        protocol, legacy_root, workspace.parent, environment, _composed_request("status"),
+    )
+    _assert_native_rejection_preserves_bytes(
+        protocol, legacy_root, workspace.parent, environment, specification,
+    )
+    if marker.read_bytes() != marker_bytes:
+        raise AssertionError("native Composed query altered legacy authority bytes")
+
+    mixed_root = workspace.parent / "mixed-authority"
+    mixed_root.mkdir()
+    mixed = _invoke_native_protocol(agent, mixed_root, workspace.parent, environment, specification)
+    if "error" in mixed or not isinstance(mixed.get("continuity"), dict):
+        raise AssertionError("native mixed-authority fixture could not be initialized before marker insertion")
+    mixed_projection = mixed["continuity"]
+    assert isinstance(mixed_projection, dict)
+    mixed_revision = mixed_projection.get("revision")
+    if type(mixed_revision) is not int:
+        raise AssertionError("native Composed projection omitted its integer revision")
+    mixed_marker = mixed_root / ".evospec" / "state.json"
+    mixed_marker_bytes = b"native mixed legacy bytes"
+    mixed_marker.write_bytes(mixed_marker_bytes)
+    for request in (
+        _composed_request("status"),
+        _composed_request("plan", expected_revision=mixed_revision, data={"plan": "must be rejected"}),
+    ):
+        _assert_native_rejection_preserves_bytes(
+            protocol, mixed_root, workspace.parent, environment, request,
+        )
+    if mixed_marker.read_bytes() != mixed_marker_bytes:
+        raise AssertionError("native Composed query or mutation altered mixed legacy bytes")
+
+    legacy_cli = subprocess.run(
+        (str(bundle / f"evospec{suffix}"), "--project", str(legacy_route), "init"),
+        check=False,
+        capture_output=True,
+        cwd=workspace.parent,
+        env=environment,
+        text=True,
+    )
+    if legacy_cli.returncode == 0 or _snapshot_files(legacy_route):
+        raise AssertionError("native CLI accepted or persisted the retired legacy init writer")
 
 
 def verify_native_commands(plugin: str, bundle: Path, suffix: str) -> None:
+    if "CLI_COMMAND" in plugin:
+        raise AssertionError("Composed plugin must not carry a legacy CLI command adapter")
     match = re.search(r"const AGENT_COMMAND = (\[[^\n]+\])", plugin)
     if match is None:
         raise AssertionError("generated V2 plugin does not declare AGENT_COMMAND as JSON")
@@ -160,19 +300,6 @@ def verify_native_commands(plugin: str, bundle: Path, suffix: str) -> None:
     if not os.path.samefile(generated_agent, expected_agent):
         raise AssertionError("generated V2 plugin does not reference the sibling native agent")
 
-    cli_match = re.search(r"const CLI_COMMAND = (\[[^\n]+\])", plugin)
-    if cli_match is None:
-        raise AssertionError("generated V2 plugin does not declare CLI_COMMAND as JSON")
-    cli_command = json.loads(cli_match.group(1))
-    expected_cli = bundle / f"evospec{suffix}"
-    if (
-        not isinstance(cli_command, list)
-        or len(cli_command) != 1
-        or not isinstance(cli_command[0], str)
-        or not os.path.samefile(cli_command[0], expected_cli)
-    ):
-        raise AssertionError("generated V2 plugin does not reference the sibling native CLI")
-
 
 def _verify_integration(bundle: Path, workspace: Path, pythonless_path: Path, suffix: str) -> None:
     subprocess.run(
@@ -185,12 +312,18 @@ def _verify_integration(bundle: Path, workspace: Path, pythonless_path: Path, su
     plugin = plugin_path.read_text(encoding="utf-8")
     manifest = json.loads((workspace / ".evospec" / "opencode-resources.json").read_text(encoding="utf-8"))
     verify_native_commands(plugin, bundle, suffix)
-    if set(manifest["resources"]) != {
+    if any(
+        marker in plugin
+        for marker in (
+            "continuation.mjs", "evospec_context", "StateStore",
+            "evospec_accepted_task_progress", "evospec_criterion_test",
+        )
+    ):
+        raise AssertionError("native plugin contains a retired protocol or legacy route")
+    expected_resources = {
         ".opencode/plugins/evospec/index.ts",
-        ".opencode/plugins/evospec/continuation.mjs",
         ".opencode/skills/evospec/SKILL.md",
         ".opencode/skills/evospec/IMPLEMENTATION.md",
-        ".opencode/skills/evospec/LEGACY.md",
         ".opencode/commands/evospec.specify.md",
         ".opencode/commands/evospec.plan.md",
         ".opencode/commands/evospec.tasks.md",
@@ -202,9 +335,10 @@ def _verify_integration(bundle: Path, workspace: Path, pythonless_path: Path, su
         ".opencode/commands/evospec.resume.md",
         ".opencode/commands/evospec.close.md",
         *(f".opencode/commands/evospec.{name}.md" for name in (
-            "clarify", "continue", "converge", "context", "doctor", "init", "review", "start", "status",
+            "clarify", "status",
         )),
-    }:
+    }
+    if set(manifest["resources"]) != expected_resources:
         raise AssertionError("native integration manifest omitted or added an unexpected resource")
 
 

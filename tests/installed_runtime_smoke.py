@@ -113,6 +113,17 @@ def _audit_wheel(wheel: Path, checkout: Path, expected_version: str) -> None:
         raise AssertionError(f"wheel omitted: {sorted(missing)}")
     if any(name.startswith("tests/") for name in contents):
         raise AssertionError("wheel unexpectedly includes test-only modules")
+    retired_resources = {
+        "evospec/resources/opencode/plugins/evospec/continuation.mjs",
+        "evospec/resources/opencode/skills/evospec/LEGACY.md",
+        *(
+            f"evospec/resources/opencode/commands/evospec.{name}.md"
+            for name in ("init", "start", "continue", "review", "converge", "context", "doctor")
+        ),
+    }
+    present_retired = retired_resources & contents
+    if present_retired:
+        raise AssertionError(f"wheel retained retired OpenCode resources: {sorted(present_retired)}")
     metadata_lines = set(metadata_text.splitlines())
     if "Name: evospec" not in metadata_lines or f"Version: {expected_version}" not in metadata_lines:
         raise AssertionError("wheel metadata does not match project metadata")
@@ -126,8 +137,199 @@ def _audit_wheel(wheel: Path, checkout: Path, expected_version: str) -> None:
             raise AssertionError(f"wheel omitted console entry point {script}")
 
 
+def _snapshot_files(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+def _continuity_request(
+    operation: str,
+    *,
+    expected_revision: int | None = None,
+    data: dict[str, object] | None = None,
+) -> dict[str, object]:
+    request: dict[str, object] = {
+        "action": "continuity",
+        "operation": operation,
+        "session_id": "installed-artifact-smoke",
+    }
+    if expected_revision is not None:
+        request["expected_revision"] = expected_revision
+    if data is not None:
+        request["data"] = data
+    return request
+
+
+def _composed_specification_data(title: str) -> dict[str, object]:
+    return {
+        "title": title,
+        "outcome": "The installed protocol persists and recovers Composed authority.",
+        "criteria": [{
+            "description": "The installed Composed protocol returns the current Feature.",
+            "check_kind": "python-unittest",
+            "check_target": "tests.test_agent_protocol",
+        }],
+        "increments": [],
+        "tasks": [{
+            "title": "Query installed Composed status",
+            "description": "Read back the Feature through the provider-neutral protocol.",
+            "criteria": [0],
+        }],
+        "plan": "Use the packaged agent protocol without legacy initialization.",
+    }
+
+
+def _protocol(
+    executable: Path,
+    root: Path,
+    workspace: Path,
+    environment: Mapping[str, str],
+    request: dict[str, object],
+) -> dict[str, object]:
+    result = subprocess.run(
+        (str(executable), "--root", str(root)),
+        capture_output=True,
+        check=True,
+        cwd=workspace,
+        env=environment,
+        input=json.dumps(request, ensure_ascii=False),
+        text=True,
+    )
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise AssertionError(f"{executable.name} returned invalid JSON") from error
+    if not isinstance(payload, dict):
+        raise AssertionError(f"{executable.name} returned a non-object response")
+    return payload
+
+
+def _assert_protocol_rejected_without_changes(
+    executable: Path,
+    root: Path,
+    workspace: Path,
+    environment: Mapping[str, str],
+    request: dict[str, object],
+) -> None:
+    before = _snapshot_files(root)
+    response = _protocol(executable, root, workspace, environment, request)
+    if not isinstance(response.get("error"), dict):
+        raise AssertionError(f"legacy or mixed-authority request was not rejected: {request}")
+    if _snapshot_files(root) != before:
+        raise AssertionError(f"rejected request changed fixture bytes: {request}")
+
+
+def _exercise_composed_protocol(
+    scripts: Path,
+    executable_suffix: str,
+    workspace: Path,
+    environment: Mapping[str, str],
+    root: Path,
+) -> dict[str, object]:
+    """Use the installed protocol entrypoints for an actual Composed write and read."""
+    agent = scripts / f"evospec-agent{executable_suffix}"
+    protocol = scripts / f"evospec-agent-protocol{executable_suffix}"
+    created = _protocol(
+        agent,
+        root,
+        workspace,
+        environment,
+        _continuity_request(
+            "specify",
+            expected_revision=0,
+            data=_composed_specification_data("Installed Composed Feature"),
+        ),
+    )
+    if "error" in created or not isinstance(created.get("continuity"), dict):
+        raise AssertionError(f"installed agent did not create Composed authority: {created}")
+    projection = created["continuity"]
+    assert isinstance(projection, dict)
+    feature = projection.get("selected_feature")
+    if (
+        projection.get("mode") != "COMPOSED"
+        or projection.get("revision") != 1
+        or not isinstance(feature, dict)
+        or feature.get("title") != "Installed Composed Feature"
+        or len(feature.get("tasks", [])) != 1
+    ):
+        raise AssertionError("installed agent returned an unexpected Composed mutation")
+
+    before_status = _snapshot_files(root)
+    recovered = _protocol(
+        protocol, root, workspace, environment, _continuity_request("status"),
+    )
+    if "error" in recovered or not isinstance(recovered.get("continuity"), dict):
+        raise AssertionError(f"installed protocol could not query Composed authority: {recovered}")
+    status = recovered["continuity"]
+    assert isinstance(status, dict)
+    selected = status.get("selected_feature")
+    if (
+        status.get("mode") != "COMPOSED"
+        or status.get("revision") != projection["revision"]
+        or not isinstance(selected, dict)
+        or selected.get("id") != feature.get("id")
+        or "initialization_state" in status
+        or "accepted_slice" in status
+    ):
+        raise AssertionError("installed protocol returned a non-Composed status projection")
+    if _snapshot_files(root) != before_status:
+        raise AssertionError("installed Composed status query changed fixture bytes")
+    return status
+
+
+def _exercise_dashboard(
+    python: Path,
+    root: Path,
+    workspace: Path,
+    environment: Mapping[str, str],
+) -> None:
+    """Smoke the packaged dashboard server against the same installed Composed root."""
+    probe = (
+        "import json, sys, threading\n"
+        "from pathlib import Path\n"
+        "from urllib.error import HTTPError\n"
+        "from urllib.request import Request, urlopen\n"
+        "from evospec.dashboard import create_server\n"
+        "root = Path(sys.argv[1])\n"
+        "def snapshot():\n"
+        "    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*') if p.is_file()}\n"
+        "before = snapshot()\n"
+        "server = create_server(root, 0)\n"
+        "thread = threading.Thread(target=server.serve_forever, daemon=True)\n"
+        "thread.start()\n"
+        "base = f'http://127.0.0.1:{server.server_port}'\n"
+        "try:\n"
+        "    with urlopen(base + '/api/context') as response:\n"
+        "        payload = json.loads(response.read())\n"
+        "    selected = payload.get('selected_feature')\n"
+        "    assert payload.get('mode') == 'COMPOSED' and isinstance(selected, dict)\n"
+        "    assert selected.get('title') == 'Installed Composed Feature'\n"
+        "    try:\n"
+        "        urlopen(Request(base + '/api/context', method='POST'))\n"
+        "    except HTTPError as error:\n"
+        "        assert error.code == 405 and error.headers.get('Allow') == 'GET'\n"
+        "        assert json.loads(error.read()).get('error') == 'dashboard is read-only'\n"
+        "    else:\n"
+        "        raise AssertionError('dashboard accepted a write method')\n"
+        "    assert snapshot() == before, 'dashboard requests changed installed fixture bytes'\n"
+        "finally:\n"
+        "    server.shutdown()\n"
+        "    server.server_close()\n"
+        "    thread.join()\n"
+    )
+    subprocess.run(
+        (str(python), "-c", probe, str(root)),
+        check=True,
+        cwd=workspace,
+        env=environment,
+    )
+
+
 def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
-    """Install one wheel in isolation and exercise every declared console entry point."""
+    """Install one wheel in isolation and exercise its Composed runtime surfaces."""
     runtime_root = context.workspace / f"{wheel.parent.name}-{wheel.stem}"
     environment_directory = runtime_root / "venv"
     _ = subprocess.run(("uv", "venv", "--python", sys.executable, str(environment_directory)), check=True)
@@ -152,20 +354,9 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
         (
             str(python),
             "-c",
-            "import evospec\n"
-            "import evospec.agent_protocol as protocol\n"
-            "import evospec.cli as cli\n"
-            "import evospec.persistence as persistence\n"
-            "import evospec.services as services\n"
-            "import evospec.workflow as workflow\n"
-            "assert not hasattr(evospec, 'publish_provisional_slice')\n"
-            "assert not hasattr(persistence, 'publish_provisional_slice')\n"
-            "assert not hasattr(persistence.StateStore, 'publish_provisional_slice')\n"
-            "assert not hasattr(persistence._StateStore, 'publish_provisional_slice')\n"
-            "assert not hasattr(services.CoreService, 'publish_provisional_slice')\n"
-            "assert not hasattr(workflow.WorkflowService, 'publish_provisional_slice')\n"
-            "assert not hasattr(protocol, 'publish_provisional_slice')\n"
-            "assert not hasattr(cli, 'publish_provisional_slice')\n",
+            "from evospec import persistence\n"
+            "assert not hasattr(persistence, 'StateStore'), 'legacy StateStore writer was packaged'\n"
+            "assert not hasattr(persistence, '_StateStore'), 'legacy private StateStore writer was packaged'\n",
         ),
         capture_output=True,
         check=True,
@@ -198,6 +389,33 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
         raise AssertionError("installed wheel did not provide its packaged resources")
     if not plugin.read_text(encoding="utf-8").startswith("// EvoSpec-managed: opencode-v2"):
         raise AssertionError("installed wheel did not package the OpenCode V2 plugin")
+    plugin_text = plugin.read_text(encoding="utf-8")
+    if any(
+        marker in plugin_text
+        for marker in (
+            "continuation.mjs", "evospec_context", "StateStore",
+            "evospec_accepted_task_progress", "evospec_criterion_test",
+        )
+    ):
+        raise AssertionError("installed plugin contains a retired protocol or legacy route")
+    installed_manifest = json.loads(manifest.read_text(encoding="utf-8"))
+    resources = installed_manifest.get("resources")
+    if not isinstance(resources, dict):
+        raise AssertionError("installed OpenCode manifest has no resource map")
+    expected_resources = {
+        ".opencode/plugins/evospec/index.ts",
+        ".opencode/skills/evospec/SKILL.md",
+        ".opencode/skills/evospec/IMPLEMENTATION.md",
+        *(
+            f".opencode/commands/evospec.{name}.md"
+            for name in (
+                "specify", "clarify", "plan", "tasks", "implement", "use",
+                "change", "status", "verify", "pause", "resume", "close",
+            )
+        ),
+    }
+    if set(resources) != expected_resources:
+        raise AssertionError("installed OpenCode manifest omitted or retained unexpected resources")
     if (root / "opencode.json").exists() or (root / ".opencode" / "package.json").exists():
         raise AssertionError("OpenCode integration created an unrelated dependency or config file")
     dashboard_resources = ("index.html", "dashboard.css", "dashboard.js")
@@ -208,45 +426,102 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
     )
     if resource_check.returncode != 0:
         raise AssertionError(f"installed wheel omitted dashboard resources: {dashboard_resources}")
-    for command in _SCRIPTS[1:]:
-        response = subprocess.run(
-            (str(scripts / f"{command}{executable_suffix}"), "--root", str(root)),
-            capture_output=True,
-            check=True,
-            cwd=workspace,
-            env=context.environment,
-            input='{"action":"context"}',
-            text=True,
-        )
-        payload = json.loads(response.stdout)
-        if payload["result"]["code"] != "INIT_REQUIRED":
-            raise AssertionError(f"{command} did not require installed lifecycle initialization")
-        if payload["context"]["initialization_state"] != "UNINITIALIZED":
-            raise AssertionError(f"{command} did not expose installed initialization state")
-        if payload["context"]["legal_actions"] != ["init", "context"]:
-            raise AssertionError(f"{command} did not expose initialization as the installed recovery action")
+    status = _exercise_composed_protocol(scripts, executable_suffix, workspace, context.environment, root)
+    if status.get("mode") != "COMPOSED":
+        raise AssertionError("installed protocol did not preserve Composed authority")
+    _exercise_dashboard(python, root, workspace, context.environment)
 
-    _ = subprocess.run(
-        (str(scripts / f"evospec{executable_suffix}"), "--project", str(root), "init"),
-        check=True,
+    cli = scripts / f"evospec{executable_suffix}"
+    empty_legacy_root = workspace / "legacy-cli-root"
+    empty_legacy_root.mkdir()
+    before_legacy_cli = _snapshot_files(empty_legacy_root)
+    legacy_cli = subprocess.run(
+        (str(cli), "--project", str(empty_legacy_root), "init"),
+        capture_output=True,
         cwd=workspace,
         env=context.environment,
+        text=True,
     )
-    for command in _SCRIPTS[1:]:
-        response = subprocess.run(
-            (str(scripts / f"{command}{executable_suffix}"), "--root", str(root)),
+    if legacy_cli.returncode == 0:
+        raise AssertionError("installed CLI accepted the retired legacy init writer")
+    if _snapshot_files(empty_legacy_root) != before_legacy_cli:
+        raise AssertionError("rejected legacy CLI initialization changed fixture bytes")
+
+    legacy_protocol_root = workspace / "legacy-protocol-root"
+    legacy_protocol_root.mkdir()
+    legacy_executable = scripts / f"evospec-agent-protocol{executable_suffix}"
+    for action in ("context", "init"):
+        _assert_protocol_rejected_without_changes(
+            legacy_executable,
+            legacy_protocol_root,
+            workspace,
+            context.environment,
+            {"action": action},
+        )
+
+    legacy_marker_root = workspace / "legacy-marker-root"
+    legacy_marker = legacy_marker_root / ".evospec" / "state.json"
+    legacy_marker.parent.mkdir(parents=True)
+    legacy_marker_bytes = b"\x00legacy StateStore authority\xff"
+    legacy_marker.write_bytes(legacy_marker_bytes)
+    _assert_protocol_rejected_without_changes(
+        legacy_executable,
+        legacy_marker_root,
+        workspace,
+        context.environment,
+        _continuity_request("status"),
+    )
+    _assert_protocol_rejected_without_changes(
+        legacy_executable,
+        legacy_marker_root,
+        workspace,
+        context.environment,
+        _continuity_request(
+            "specify", expected_revision=0,
+            data=_composed_specification_data("Must not overwrite legacy authority"),
+        ),
+    )
+    if legacy_marker.read_bytes() != legacy_marker_bytes:
+        raise AssertionError("Composed query altered legacy authority bytes")
+
+    mixed_root = workspace / "mixed-authority-root"
+    mixed_root.mkdir()
+    mixed_status = _exercise_composed_protocol(scripts, executable_suffix, workspace, context.environment, mixed_root)
+    mixed_revision = mixed_status.get("revision")
+    if type(mixed_revision) is not int:
+        raise AssertionError("installed Composed status omitted its integer revision")
+    mixed_marker = mixed_root / ".evospec" / "state.json"
+    mixed_marker_bytes = b"legacy bytes must remain untouched"
+    mixed_marker.write_bytes(mixed_marker_bytes)
+    for request in (
+        _continuity_request("status"),
+        _continuity_request("plan", expected_revision=mixed_revision, data={"plan": "must be rejected"}),
+    ):
+        _assert_protocol_rejected_without_changes(
+            legacy_executable, mixed_root, workspace, context.environment, request,
+        )
+    if mixed_marker.read_bytes() != mixed_marker_bytes:
+        raise AssertionError("Composed read or mutation altered mixed legacy bytes")
+
+    cli_help = subprocess.run(
+        (str(cli), "--help"),
+        capture_output=True,
+        check=False,
+        cwd=workspace,
+        env=context.environment,
+        text=True,
+    )
+    if cli_help.returncode == 0 and "doctor" in cli_help.stdout:
+        doctor = subprocess.run(
+            (str(cli), "--project", str(root), "doctor"),
             capture_output=True,
-            check=True,
+            check=False,
             cwd=workspace,
             env=context.environment,
-            input='{"action":"context"}',
             text=True,
         )
-        payload = json.loads(response.stdout)
-        if payload["result"]["code"] != "STATUS":
-            raise AssertionError(f"{command} did not return the installed protocol status after initialization")
-        if payload["context"]["initialization_state"] != "INITIALIZED":
-            raise AssertionError(f"{command} did not preserve initialized installed context")
+        if doctor.returncode != 0 or "Authority: COMPOSED" not in doctor.stdout:
+            raise AssertionError(f"installed Composed doctor smoke failed: {doctor.stdout}{doctor.stderr}")
 
 
 if __name__ == "__main__":
