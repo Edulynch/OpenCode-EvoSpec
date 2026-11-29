@@ -73,12 +73,17 @@ separate explicit operation after current evidence and Core's checks pass.
 
 Before an effect, persist the current Task's `begin`; do only work inside the
 active scope and ordinary host permission; report the observed result
-afterward; verify criteria separately with their current linked Task; then
-re-query Core before continuing. There is no three-Task cap. If an agreed
-Increment has no Task, add a technically necessary Task under the same mandate.
-Preserve stable IDs and dependencies. A technical plan refinement may guide a
-Task only within an already-bound Increment; it cannot expand the normative
-Outcome.
+afterward; verify criteria separately with their current linked Task. For the
+immediately following composed step, use a complete successful returned Core
+projection only while the same session, root, Feature/mandate scope and
+revision remain current, with no interposed mutation or known document/input/
+authority drift. Otherwise refresh `status` or use supported recovery. Errors,
+incomplete projections, unknown outcomes, stale revisions, or changed
+session/root/scope fail closed; explicit status requests still perform a read.
+There is no three-Task cap. If an agreed Increment has no Task, add a
+technically necessary Task under the same mandate. Preserve stable IDs and
+dependencies. A technical plan refinement may guide a Task only within an
+already-bound Increment; it cannot expand the normative Outcome.
 
 Before starting a PARTIAL mandate with an Increment bound, every explicitly
 selected Increment must already have an admitted Task. If one is empty, use the
@@ -190,12 +195,24 @@ evidence, not an OS sandbox or proof that test code has no hidden dependency.
 Use current status to report evidence as passing, failing, reported, stale or
 pending, plus any pending review decision, close blocker/readiness, Core reason
 and next eligible Task. Do not infer status from an opaque ID or digest.
-`accept` and `close` are separate explicit writes. When the user requests
-closure, accept only after objective blockers are clear, reread status, then
-close only with the exact current acceptance ID and Feature ID. Never close
-implicitly from completed work, passing checks, a mandate or host permission.
-Only a closed Feature can be reopened; reopening starts a new cycle and retains
-history, while old-cycle evidence is no longer current.
+`accept` and `close` are separate explicit writes. For a clear user request to
+close, first use current status to confirm objective blockers and evidence.
+Record the reasoned acceptance only under that explicit intent. If its
+successful result is a complete current projection for the same session, root,
+Feature/mandate scope and revision, and contains that Feature's exact ID plus a
+`CURRENT` acceptance ID, close immediately with the returned revision and
+those exact IDs; do not insert a redundant status call or mutation. Core still
+checks compare-and-swap, evidence, repository inputs and acceptance adjacency,
+and close remains a distinct permissioned write. If either result is an error,
+incomplete/unknown, stale, or reveals changed authority, session, scope,
+documents or inputs, stop and refresh status or use supported recovery.
+`ACCEPTANCE_STALE` is not consent to renew: inspect fresh status and current
+evidence, then record a new explicit acceptance only if the user's close intent
+still applies. Do not automatically repeat verification; rerun only evidence
+Core now reports missing or stale. An explicit status request always reads
+status. Never close implicitly from completed work, passing checks, a mandate
+or host permission. Only a closed Feature can be reopened; reopening starts a
+new cycle and retains history, while old-cycle evidence is no longer current.
 
 The legacy `/evospec.init`, `/evospec.start`, `/evospec.continue`,
 `/evospec.review`, `/evospec.converge`, `/evospec.context` and

@@ -6,14 +6,19 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import unittest
+from collections import Counter
 from collections.abc import Mapping
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import Any, NotRequired, TypedDict, TypeGuard
 from unittest.mock import patch
 
+import evospec.continuity as continuity
+import evospec.lifecycle as lifecycle
 from evospec.continuity import ContinuityError, execute
 from evospec.continuity_documents import parse_all as parse_all_documents
 from evospec.domain import ContinuityStateData
@@ -29,6 +34,41 @@ from evospec.persistence import (
     StateStore,
 )
 from tests._tempdir import TemporaryDirectory
+
+
+_EFFICIENCY_PROFILE_FUNCTIONS = {
+    "repository_input_snapshot",
+    "_scan_once",
+    "_project",
+    "continuity_current_checks",
+    "continuity_task_status",
+    "continuity_task_eligible",
+    "continuity_objective_coverage",
+}
+
+
+@contextmanager
+def _profile_efficiency_calls(enabled: bool):
+    counts: Counter[str] = Counter()
+    previous = sys.getprofile()
+    if enabled:
+        def profile(frame, event, argument):
+            if previous is not None:
+                previous(frame, event, argument)
+            filename = frame.f_code.co_filename.replace("\\", "/").lower()
+            if (
+                event == "call"
+                and "/evospec/" in filename
+                and frame.f_code.co_name in _EFFICIENCY_PROFILE_FUNCTIONS
+            ):
+                counts[frame.f_code.co_name] += 1
+
+        sys.setprofile(profile)
+    try:
+        yield counts
+    finally:
+        if enabled:
+            sys.setprofile(previous)
 
 
 class _IncrementView(TypedDict):
@@ -5053,6 +5093,116 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(recovered_feature["tasks"][0]["status"], "COMPLETED")
             self.assertEqual(recovered["revision"], later_pass["revision"])
 
+    def test_project_reuses_global_checks_without_changing_task_scoped_checks(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            request = spec_request("Global and Task-scoped projection")
+            request["criteria"] = [{
+                "description": "The shared behavior works.",
+                "check_kind": "python-unittest",
+                "check_target": "tests.test_continuity",
+            }]
+            request["increments"] = []
+            request["tasks"] = [
+                {"title": "Complete the first Task", "criteria": [0]},
+                {"title": "Complete the second Task", "criteria": [0]},
+            ]
+            created = self.call(root, "specify", 0, data=request)
+            feature = _selected_feature(created)
+            first_task, second_task = feature["tasks"]
+            criterion = feature["criteria"][0]
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+            })
+            mandate_id = _mandate_id(started)
+            first_report = self.report_success(
+                root, started, first_task, mandate_id=mandate_id,
+            )
+            first_check = self.record_check(
+                root, first_report["revision"], first_task, criterion,
+                mandate_id=mandate_id, feature_id=feature["id"],
+            )
+            second_report = self.report_success(
+                root, first_check, second_task, mandate_id=mandate_id,
+            )
+            self.record_check(
+                root, second_report["revision"], second_task, criterion,
+                mandate_id=mandate_id, feature_id=feature["id"], exit_code=1,
+            )
+
+            current_check_count = 0
+            original_current_checks = lifecycle.continuity_current_checks
+            original_close_blockers = continuity.continuity_close_blockers
+            state_path = root / ".evospec" / "continuity.json"
+            state_before_projection = state_path.read_bytes()
+
+            def count_current_checks(*args, **kwargs):
+                nonlocal current_check_count
+                current_check_count += 1
+                return original_current_checks(*args, **kwargs)
+
+            def recompute_close_checks(*args, **kwargs):
+                kwargs.pop("_current_checks", None)
+                return original_close_blockers(*args, **kwargs)
+
+            with patch(
+                "evospec.lifecycle.continuity_current_checks",
+                side_effect=count_current_checks,
+            ):
+                projected = self.call(root, "status", None)
+                optimized_calls = current_check_count
+                with patch(
+                    "evospec.continuity.continuity_close_blockers",
+                    side_effect=recompute_close_checks,
+                ):
+                    control = self.call(root, "status", None)
+                control_calls = current_check_count - optimized_calls
+
+            self.assertEqual(projected, control)
+            self.assertEqual(control_calls, optimized_calls + 1)
+            projected_feature = _selected_feature(projected)
+            self.assertEqual(
+                _criterion_check(projected_feature["criteria"][0])["status"],
+                "FAILED",
+                "global closure projection uses the newest shared-criterion receipt",
+            )
+            self.assertEqual(
+                [task["status"] for task in projected_feature["tasks"]],
+                ["COMPLETED", "REPORTED"],
+                "each Task still filters checks before selecting its current receipt",
+            )
+            blockers = projected_feature["close_readiness"]["blockers"]
+            self.assertTrue(_text_list(blockers))
+            self.assertIn(
+                f"criteria lack current passing checks or explicit review decisions: {criterion['id']}",
+                blockers,
+            )
+            self.assertIn(
+                f"Tasks are not complete: {second_task['id']}",
+                blockers,
+            )
+            self.assertEqual(projected["revision"], control["revision"])
+            self.assertEqual(state_path.read_bytes(), state_before_projection)
+            if os.environ.get("EVOSPEC_EXECUTION_EFFICIENCY_METRICS") == "1":
+                print("C4_MATCHED_CONTROL " + json.dumps({
+                    "projection_equal": projected == control,
+                    "persistent_state_unchanged": (
+                        state_path.read_bytes() == state_before_projection
+                    ),
+                    "lifecycle_current_check_calls_with_reuse": optimized_calls,
+                    "lifecycle_current_check_calls_without_reuse": control_calls,
+                    "current_check_calls_avoided": control_calls - optimized_calls,
+                    "global_criterion_status": _criterion_check(
+                        projected_feature["criteria"][0],
+                    )["status"],
+                    "task_statuses": [
+                        task["status"] for task in projected_feature["tasks"]
+                    ],
+                    "blockers": list(blockers),
+                    "wire_bytes": None,
+                    "wire_bytes_note": "in-process Core fixture; no protocol subprocess",
+                }, sort_keys=True))
+
     def test_duplicate_check_recorded_revisions_are_rejected(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -5776,6 +5926,296 @@ if __name__ == "__main__":
                 self.assertEqual(closure["acceptance_id"], acceptance["id"])
                 self.assertEqual(closure["mandate_id"], mandate_id)
                 self.assertEqual(closure["basis_revision"], verified["revision"])
+
+    def test_sequential_feature_acceptance_close_and_stale_recovery(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            session_a, session_b = "ses_ac2_feature_a", "ses_ac2_feature_b"
+            metrics_enabled = os.environ.get("EVOSPEC_EXECUTION_EFFICIENCY_METRICS") == "1"
+            default_flow = "sequential" if metrics_enabled else "interleaved"
+            flow = os.environ.get("EVOSPEC_EXECUTION_EFFICIENCY_FLOW", default_flow)
+            self.assertIn(flow, {"interleaved", "sequential"})
+            operation_log: list[str] = []
+            actual_execute = execute
+
+            def tracked_execute(
+                call_root: Path,
+                operation: str,
+                expected_revision: int | None,
+                session_id: str,
+                data: dict[str, object] | None = None,
+                file_operations: FileOperations | None = None,
+            ) -> dict[str, object]:
+                operation_log.append(operation)
+                return actual_execute(
+                    call_root, operation, expected_revision, session_id,
+                    data, file_operations,
+                )
+
+            def one_task_request(title: str) -> dict[str, object]:
+                request = spec_request(title)
+                request["criteria"] = [{
+                    "description": f"{title} passes its focused check.",
+                    "check_kind": "python-unittest",
+                    "check_target": "tests.test_continuity",
+                }]
+                request["increments"] = []
+                request["tasks"] = [{
+                    "title": f"Complete {title}.",
+                    "criteria": [0],
+                }]
+                return request
+
+            def finish_task(
+                result: _ContinuityView,
+                feature: _FeatureView,
+                task: _TaskView,
+                criterion: _CriterionView,
+                session: str,
+                mandate_id: str,
+            ) -> _ContinuityView:
+                begun = self.call(root, "implement", result["revision"], session, {
+                    "feature_id": feature["id"], "task_id": task["id"],
+                    "mandate_id": mandate_id, "phase": "begin",
+                })
+                reported = self.call(root, "implement", begun["revision"], session, {
+                    "feature_id": feature["id"], "task_id": task["id"],
+                    "mandate_id": mandate_id, "phase": "report",
+                    "result": "SUCCEEDED", "report": f"Completed {feature['title']}.",
+                })
+                return self.record_check(
+                    root, reported["revision"], task, criterion,
+                    mandate_id=mandate_id, session=session,
+                    feature_id=feature["id"],
+                )
+
+            def assert_acceptance_links(
+                result: _ContinuityView,
+                feature_id: str,
+                mandate_id: str,
+            ) -> dict[str, object]:
+                feature_view = next(
+                    item for item in result["features"] if item["id"] == feature_id
+                )
+                acceptance = feature_view["acceptance"]
+                if not _record(acceptance):
+                    self.fail("expected the current explicit acceptance")
+                self.assertEqual(acceptance["feature_id"], feature_id)
+                self.assertEqual(acceptance["mandate_id"], mandate_id)
+                self.assertEqual(acceptance["basis_revision"] + 1, result["revision"])
+                self.assertEqual(acceptance["revision"], result["revision"])
+                acceptance_tasks = acceptance.get("tasks")
+                self.assertTrue(_record_views(acceptance_tasks))
+                task_view = feature_view["tasks"][0]
+                attempt_history = task_view.get("attempt_history")
+                if (
+                    not isinstance(attempt_history, list)
+                    or not attempt_history
+                    or not _record(attempt_history[-1])
+                ):
+                    self.fail("expected acceptance to retain its completed attempt evidence")
+                self.assertEqual(
+                    acceptance_tasks[0]["evidence_ref"],
+                    attempt_history[-1]["evidence_ref"],
+                )
+                self.assertEqual(
+                    acceptance_tasks[0]["check_refs"],
+                    [_criterion_check(feature_view["criteria"][0]).get("evidence_ref")],
+                )
+                self.assertEqual(
+                    acceptance["criteria"][0]["check_ref"],
+                    _criterion_check(feature_view["criteria"][0]).get("evidence_ref"),
+                )
+                return acceptance
+
+            flow_started = time.perf_counter()
+            with _profile_efficiency_calls(metrics_enabled) as derived_calls, patch(
+                "tests.test_continuity.execute", side_effect=tracked_execute,
+            ):
+                created_a = self.call(
+                    root, "specify", 0, session_a, one_task_request("Feature F1"),
+                )
+                feature_a = _selected_feature(created_a)
+                task_a, criterion_a = feature_a["tasks"][0], feature_a["criteria"][0]
+                started_a = self.call(root, "implement", created_a["revision"], session_a, {
+                    "feature_id": feature_a["id"], "phase": "start", "mode": "ALL",
+                })
+                mandate_a = _mandate_id(started_a)
+                checked_a = finish_task(
+                    started_a, feature_a, task_a, criterion_a, session_a, mandate_a,
+                )
+                accepted_a = self.accept_feature(
+                    root, checked_a, mandate_id=mandate_a, session=session_a,
+                )
+                first_acceptance = assert_acceptance_links(
+                    accepted_a, feature_a["id"], mandate_a,
+                )
+                if not _record(first_acceptance):
+                    self.fail("expected F1's explicit acceptance")
+                self.assertEqual(first_acceptance["status"], "CURRENT")
+                self.assertEqual(_selected_feature(accepted_a)["status"], "OPEN")
+                self.assertEqual(_selected_feature(accepted_a)["closure_history"], [])
+                closure_a_acceptance_id = first_acceptance["id"]
+                if flow == "sequential":
+                    accept_a_index = len(operation_log) - 1
+                    closed_a = self.close_accepted(
+                        root, accepted_a, mandate_id=mandate_a, session=session_a,
+                    )
+                    self.assertEqual(
+                        operation_log[accept_a_index:],
+                        ["accept", "close"],
+                        "sequential F1 closes directly from its successful acceptance projection",
+                    )
+                    closure_a = _selected_feature(closed_a)["closure_history"][-1]
+                    self.assertEqual(_selected_feature(closed_a)["status"], "CLOSED")
+                    self.assertEqual(closure_a["acceptance_id"], first_acceptance["id"])
+                    self.assertEqual(first_acceptance["revision"], accepted_a["revision"])
+                    self.assertEqual(
+                        closure_a["revision"], first_acceptance["revision"] + 1,
+                    )
+
+                before_b = closed_a if flow == "sequential" else accepted_a
+                created_b = self.call(
+                    root, "specify", before_b["revision"], session_b,
+                    one_task_request("Feature F2"),
+                )
+                feature_b = _selected_feature(created_b)
+                task_b, criterion_b = feature_b["tasks"][0], feature_b["criteria"][0]
+                started_b = self.call(root, "implement", created_b["revision"], session_b, {
+                    "feature_id": feature_b["id"], "phase": "start", "mode": "ALL",
+                })
+                mandate_b = _mandate_id(started_b)
+                checked_b = finish_task(
+                    started_b, feature_b, task_b, criterion_b, session_b, mandate_b,
+                )
+                accepted_b = self.accept_feature(
+                    root, checked_b, mandate_id=mandate_b, session=session_b,
+                )
+                acceptance_b = assert_acceptance_links(
+                    accepted_b, feature_b["id"], mandate_b,
+                )
+                if not _record(acceptance_b):
+                    self.fail("expected F2's explicit acceptance")
+                accept_b_index = len(operation_log) - 1
+                closed_b = self.close_accepted(
+                    root, accepted_b, mandate_id=mandate_b, session=session_b,
+                )
+                self.assertEqual(
+                    operation_log[accept_b_index:],
+                    ["accept", "close"],
+                    "a successful canonical accept projection goes directly to close",
+                )
+                closure_b = _selected_feature(closed_b)["closure_history"][-1]
+                self.assertEqual(_selected_feature(closed_b)["status"], "CLOSED")
+                self.assertEqual(closure_b["acceptance_id"], acceptance_b["id"])
+                self.assertEqual(acceptance_b["revision"], accepted_b["revision"])
+                self.assertEqual(acceptance_b["revision"], acceptance_b["basis_revision"] + 1)
+                self.assertEqual(closure_b["revision"], closed_b["revision"])
+                self.assertEqual(closure_b["revision"], accepted_b["revision"] + 1)
+
+                if flow == "interleaved":
+                    with self.assertRaises(ContinuityError) as raised:
+                        self.call(root, "close", closed_b["revision"], session_a, {
+                            "feature_id": feature_a["id"],
+                            "mandate_id": mandate_a,
+                            "acceptance_id": first_acceptance["id"],
+                        })
+                    self.assertEqual(raised.exception.code, "ACCEPTANCE_STALE")
+                    refreshed_a = self.call(root, "status", None, session_a)
+                    self.assertEqual(refreshed_a["revision"], closed_b["revision"])
+                    stale_feature_a = _selected_feature(refreshed_a)
+                    self.assertEqual(stale_feature_a["status"], "OPEN")
+                    self.assertEqual(stale_feature_a["acceptance"]["status"], "STALE")
+                    self.assertEqual(stale_feature_a["tasks"][0]["status"], "COMPLETED")
+                    self.assertTrue(_criterion_check(stale_feature_a["criteria"][0])["passed"])
+                    self.assertEqual(stale_feature_a["closure_history"], [])
+
+                    accepted_a = self.accept_feature(
+                        root, refreshed_a, mandate_id=mandate_a, session=session_a,
+                    )
+                    renewed_acceptance = assert_acceptance_links(
+                        accepted_a, feature_a["id"], mandate_a,
+                    )
+                    if not _record(renewed_acceptance):
+                        self.fail("expected a fresh explicit F1 acceptance after status recovery")
+                    accept_a_index = len(operation_log) - 1
+                    closed_a = self.close_accepted(
+                        root, accepted_a, mandate_id=mandate_a, session=session_a,
+                    )
+                    self.assertEqual(
+                        operation_log[accept_a_index:],
+                        ["accept", "close"],
+                        "F1 also closes directly from its fresh successful acceptance projection",
+                    )
+                    closure_a = _selected_feature(closed_a)["closure_history"][-1]
+                    self.assertEqual(_selected_feature(closed_a)["status"], "CLOSED")
+                    self.assertEqual(closure_a["acceptance_id"], renewed_acceptance["id"])
+                    self.assertEqual(renewed_acceptance["revision"], accepted_a["revision"])
+                    self.assertEqual(
+                        renewed_acceptance["revision"],
+                        renewed_acceptance["basis_revision"] + 1,
+                    )
+                    self.assertEqual(closure_a["revision"], closed_a["revision"])
+                    self.assertEqual(closure_a["revision"], accepted_a["revision"] + 1)
+                    closure_a_acceptance_id = renewed_acceptance["id"]
+                    final_result = closed_a
+                else:
+                    final_result = closed_b
+
+            persisted = json.loads(
+                (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
+            )
+            expected_accepts = 3 if flow == "interleaved" else 2
+            expected_closes = 3 if flow == "interleaved" else 2
+            expected_statuses = 1 if flow == "interleaved" else 0
+            self.assertEqual(operation_log.count("verify"), 2)
+            self.assertEqual(operation_log.count("accept"), expected_accepts)
+            self.assertEqual(operation_log.count("close"), expected_closes)
+            self.assertEqual(operation_log.count("status"), expected_statuses)
+            self.assertEqual(
+                {item["task_id"] for item in persisted["attempts"]},
+                {task_a["id"], task_b["id"]},
+            )
+            self.assertEqual(len(persisted["attempts"]), 2)
+            self.assertEqual(len(persisted["checks"]), 2)
+            self.assertEqual(len(persisted["closures"]), 2)
+            self.assertEqual(len(persisted["acceptances"]), expected_accepts)
+            self.assertEqual(
+                {item["acceptance_id"] for item in persisted["closures"]},
+                {acceptance_b["id"], closure_a_acceptance_id},
+            )
+            features = {
+                feature["id"]: feature for feature in final_result["features"]
+            }
+            self.assertEqual(features[feature_a["id"]]["status"], "CLOSED")
+            self.assertEqual(features[feature_b["id"]]["status"], "CLOSED")
+            flow_wall_seconds = time.perf_counter() - flow_started
+            if metrics_enabled:
+                print("H7_PAIRED_FLOW " + json.dumps({
+                    "flow": flow,
+                    "core_operation_calls": len(operation_log),
+                    "core_operation_counts": {
+                        operation: operation_log.count(operation)
+                        for operation in sorted(set(operation_log))
+                    },
+                    "direct_core_caller_requests": len(operation_log),
+                    "adapter_tool_invocations": 0,
+                    "input_snapshot_operations": operation_log.count("input_snapshot"),
+                    "repository_input_snapshots": derived_calls["repository_input_snapshot"],
+                    "repository_scans": derived_calls["_scan_once"],
+                    "derived_call_counts": dict(sorted(derived_calls.items())),
+                    "child_check_processes": 0,
+                    "simulated_permission_assertions": 0,
+                    "raw_protocol_stdin_bytes": None,
+                    "raw_protocol_stdout_bytes": None,
+                    "verification_checks": len(persisted["checks"]),
+                    "acceptance_receipts": len(persisted["acceptances"]),
+                    "closure_receipts": len(persisted["closures"]),
+                    "stale_f1_close_rejected": flow == "interleaved",
+                    "both_features_closed": True,
+                    "instrumented_wall_seconds": round(flow_wall_seconds, 3),
+                    "boundary": "in-process direct Core fixture; no adapter or protocol wire",
+                }, sort_keys=True))
 
     def test_uncovered_agreed_increment_blocks_acceptance_and_close_until_resolved(self) -> None:
         with self._temp() as temporary:
