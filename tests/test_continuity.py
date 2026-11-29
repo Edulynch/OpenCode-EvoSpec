@@ -110,6 +110,26 @@ class _CheckView(TypedDict):
     reused_from_prior_mandate: NotRequired[bool]
 
 
+class _AcceptanceTaskView(TypedDict):
+    evidence_ref: str
+    check_refs: list[str]
+
+
+class _AcceptanceCriterionView(TypedDict):
+    check_ref: str
+
+
+class _AcceptanceView(TypedDict):
+    id: str
+    feature_id: str
+    mandate_id: str
+    basis_revision: int
+    revision: int
+    status: str
+    tasks: list[_AcceptanceTaskView]
+    criteria: list[_AcceptanceCriterionView]
+
+
 class _CriterionView(TypedDict):
     id: str
     description: str
@@ -320,6 +340,45 @@ def _execution_view(value: object) -> TypeGuard[_ExecutionView]:
 
 def _record_views(value: object) -> TypeGuard[list[dict[str, object]]]:
     return isinstance(value, list) and all(_record(item) for item in value)
+
+
+def _acceptance_task_view(value: object) -> TypeGuard[_AcceptanceTaskView]:
+    return (
+        _record(value)
+        and _text(value.get("evidence_ref"))
+        and _text_list(value.get("check_refs"))
+    )
+
+
+def _acceptance_task_views(value: object) -> TypeGuard[list[_AcceptanceTaskView]]:
+    return isinstance(value, list) and all(_acceptance_task_view(item) for item in value)
+
+
+def _acceptance_criterion_view(value: object) -> TypeGuard[_AcceptanceCriterionView]:
+    return _record(value) and _text(value.get("check_ref"))
+
+
+def _acceptance_criterion_views(
+    value: object,
+) -> TypeGuard[list[_AcceptanceCriterionView]]:
+    return isinstance(value, list) and all(
+        _acceptance_criterion_view(item) for item in value
+    )
+
+
+def _acceptance_view(value: object) -> TypeGuard[_AcceptanceView]:
+    if not _record(value):
+        return False
+    return (
+        _text(value.get("id"))
+        and _text(value.get("feature_id"))
+        and _text(value.get("mandate_id"))
+        and type(value.get("basis_revision")) is int
+        and type(value.get("revision")) is int
+        and _text(value.get("status"))
+        and _acceptance_task_views(value.get("tasks"))
+        and _acceptance_criterion_views(value.get("criteria"))
+    )
 
 
 def _task_views(value: object) -> TypeGuard[list[_TaskView]]:
@@ -5161,8 +5220,13 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(projected, control)
             self.assertEqual(control_calls, optimized_calls + 1)
             projected_feature = _selected_feature(projected)
+            global_check_status = _criterion_check(
+                projected_feature["criteria"][0],
+            ).get("status")
+            if not _text(global_check_status):
+                raise AssertionError("expected the projected criterion status")
             self.assertEqual(
-                _criterion_check(projected_feature["criteria"][0])["status"],
+                global_check_status,
                 "FAILED",
                 "global closure projection uses the newest shared-criterion receipt",
             )
@@ -5172,7 +5236,8 @@ class ContinuityTests(unittest.TestCase):
                 "each Task still filters checks before selecting its current receipt",
             )
             blockers = projected_feature["close_readiness"]["blockers"]
-            self.assertTrue(_text_list(blockers))
+            if not _text_list(blockers):
+                raise AssertionError("expected typed close blockers")
             self.assertIn(
                 f"criteria lack current passing checks or explicit review decisions: {criterion['id']}",
                 blockers,
@@ -5192,9 +5257,7 @@ class ContinuityTests(unittest.TestCase):
                     "lifecycle_current_check_calls_with_reuse": optimized_calls,
                     "lifecycle_current_check_calls_without_reuse": control_calls,
                     "current_check_calls_avoided": control_calls - optimized_calls,
-                    "global_criterion_status": _criterion_check(
-                        projected_feature["criteria"][0],
-                    )["status"],
+                    "global_criterion_status": global_check_status,
                     "task_statuses": [
                         task["status"] for task in projected_feature["tasks"]
                     ],
@@ -5993,19 +6056,23 @@ if __name__ == "__main__":
                 result: _ContinuityView,
                 feature_id: str,
                 mandate_id: str,
-            ) -> dict[str, object]:
+            ) -> _AcceptanceView:
+                features = result.get("features")
+                if not _feature_views(features):
+                    raise AssertionError("expected projected Features")
                 feature_view = next(
-                    item for item in result["features"] if item["id"] == feature_id
+                    item for item in features if item["id"] == feature_id
                 )
                 acceptance = feature_view["acceptance"]
-                if not _record(acceptance):
-                    self.fail("expected the current explicit acceptance")
+                if not _acceptance_view(acceptance):
+                    raise AssertionError("expected the current explicit acceptance")
                 self.assertEqual(acceptance["feature_id"], feature_id)
                 self.assertEqual(acceptance["mandate_id"], mandate_id)
                 self.assertEqual(acceptance["basis_revision"] + 1, result["revision"])
                 self.assertEqual(acceptance["revision"], result["revision"])
                 acceptance_tasks = acceptance.get("tasks")
-                self.assertTrue(_record_views(acceptance_tasks))
+                if not acceptance_tasks:
+                    raise AssertionError("expected acceptance Task evidence")
                 task_view = feature_view["tasks"][0]
                 attempt_history = task_view.get("attempt_history")
                 if (
@@ -6013,18 +6080,30 @@ if __name__ == "__main__":
                     or not attempt_history
                     or not _record(attempt_history[-1])
                 ):
-                    self.fail("expected acceptance to retain its completed attempt evidence")
+                    raise AssertionError(
+                        "expected acceptance to retain its completed attempt evidence",
+                    )
+                attempt_evidence_ref = attempt_history[-1].get("evidence_ref")
+                if not _text(attempt_evidence_ref):
+                    raise AssertionError("expected completed attempt evidence reference")
+                if not acceptance["criteria"]:
+                    raise AssertionError("expected acceptance criterion evidence")
+                criterion_evidence_ref = _criterion_check(
+                    feature_view["criteria"][0],
+                ).get("evidence_ref")
+                if not _text(criterion_evidence_ref):
+                    raise AssertionError("expected current criterion evidence reference")
                 self.assertEqual(
                     acceptance_tasks[0]["evidence_ref"],
-                    attempt_history[-1]["evidence_ref"],
+                    attempt_evidence_ref,
                 )
                 self.assertEqual(
                     acceptance_tasks[0]["check_refs"],
-                    [_criterion_check(feature_view["criteria"][0]).get("evidence_ref")],
+                    [criterion_evidence_ref],
                 )
                 self.assertEqual(
                     acceptance["criteria"][0]["check_ref"],
-                    _criterion_check(feature_view["criteria"][0]).get("evidence_ref"),
+                    criterion_evidence_ref,
                 )
                 return acceptance
 
@@ -6050,12 +6129,11 @@ if __name__ == "__main__":
                 first_acceptance = assert_acceptance_links(
                     accepted_a, feature_a["id"], mandate_a,
                 )
-                if not _record(first_acceptance):
-                    self.fail("expected F1's explicit acceptance")
                 self.assertEqual(first_acceptance["status"], "CURRENT")
                 self.assertEqual(_selected_feature(accepted_a)["status"], "OPEN")
                 self.assertEqual(_selected_feature(accepted_a)["closure_history"], [])
                 closure_a_acceptance_id = first_acceptance["id"]
+                before_b = accepted_a
                 if flow == "sequential":
                     accept_a_index = len(operation_log) - 1
                     closed_a = self.close_accepted(
@@ -6073,8 +6151,8 @@ if __name__ == "__main__":
                     self.assertEqual(
                         closure_a["revision"], first_acceptance["revision"] + 1,
                     )
+                    before_b = closed_a
 
-                before_b = closed_a if flow == "sequential" else accepted_a
                 created_b = self.call(
                     root, "specify", before_b["revision"], session_b,
                     one_task_request("Feature F2"),
@@ -6094,8 +6172,6 @@ if __name__ == "__main__":
                 acceptance_b = assert_acceptance_links(
                     accepted_b, feature_b["id"], mandate_b,
                 )
-                if not _record(acceptance_b):
-                    self.fail("expected F2's explicit acceptance")
                 accept_b_index = len(operation_log) - 1
                 closed_b = self.close_accepted(
                     root, accepted_b, mandate_id=mandate_b, session=session_b,
@@ -6125,7 +6201,10 @@ if __name__ == "__main__":
                     self.assertEqual(refreshed_a["revision"], closed_b["revision"])
                     stale_feature_a = _selected_feature(refreshed_a)
                     self.assertEqual(stale_feature_a["status"], "OPEN")
-                    self.assertEqual(stale_feature_a["acceptance"]["status"], "STALE")
+                    stale_acceptance = stale_feature_a["acceptance"]
+                    if not _record(stale_acceptance):
+                        raise AssertionError("expected stale F1 acceptance")
+                    self.assertEqual(stale_acceptance.get("status"), "STALE")
                     self.assertEqual(stale_feature_a["tasks"][0]["status"], "COMPLETED")
                     self.assertTrue(_criterion_check(stale_feature_a["criteria"][0])["passed"])
                     self.assertEqual(stale_feature_a["closure_history"], [])
@@ -6136,8 +6215,6 @@ if __name__ == "__main__":
                     renewed_acceptance = assert_acceptance_links(
                         accepted_a, feature_a["id"], mandate_a,
                     )
-                    if not _record(renewed_acceptance):
-                        self.fail("expected a fresh explicit F1 acceptance after status recovery")
                     accept_a_index = len(operation_log) - 1
                     closed_a = self.close_accepted(
                         root, accepted_a, mandate_id=mandate_a, session=session_a,
@@ -6184,9 +6261,10 @@ if __name__ == "__main__":
                 {item["acceptance_id"] for item in persisted["closures"]},
                 {acceptance_b["id"], closure_a_acceptance_id},
             )
-            features = {
-                feature["id"]: feature for feature in final_result["features"]
-            }
+            final_features = final_result.get("features")
+            if not _feature_views(final_features):
+                raise AssertionError("expected final projected Features")
+            features = {feature["id"]: feature for feature in final_features}
             self.assertEqual(features[feature_a["id"]]["status"], "CLOSED")
             self.assertEqual(features[feature_b["id"]]["status"], "CLOSED")
             flow_wall_seconds = time.perf_counter() - flow_started
