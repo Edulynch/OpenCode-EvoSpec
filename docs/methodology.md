@@ -142,6 +142,8 @@ Record what someone wants to change or create. For an established capability, re
 
 Research is evidence led. It should preserve where a conclusion came from and how much confidence it deserves. Project documents and tests can inform a decision, but weak or conflicting discoveries do not silently become binding product rules.
 
+At intake, retain the user's requested outcome and explicit constraints in their original meaning, then express the outcome as observable criteria. Do not promote a suggested framework, layout, or other implementation preference into product intent. For a component-level request, consider its relevant states, behavior, accessible structure, and related surfaces without prescribing micro-steps. Keep unrelated defects outside the current scope.
+
 When a request already matches an existing capability, treat it as a change to that capability rather than creating duplicate product truth. The broader adoption path is described in [`standalone-cli.md`](standalone-cli.md), while provider integration is documented in [`opencode.md`](opencode.md).
 
 ### 2. Clarify only material questions
@@ -163,6 +165,12 @@ Unrelated work can be handled as side work. Preserve the primary context and res
 **VERIFY** records technical or other supporting evidence and whether that evidence is sufficient for the change. Verification is not product acceptance. A passing test can show that an observed behavior works under a test condition, but it cannot decide whether that behavior is the intended product behavior.
 
 If implementation changes after a review or verification checkpoint, the affected assurance is invalidated and fresh evidence is needed.
+
+Tie each check to the current criterion, its linked Task, and a method and target that actually exercise that criterion. File presence is only file-presence evidence; a failed check, stale receipt, or caller-reported review is not a functional pass. A review report needs an explicit current decision. When an accepted criterion changes, retain its history and refresh only evidence made inapplicable by that change or other current freshness rules. `/status` reports observations only; acceptance and closure remain subject to their existing explicit gates. State browser, accessibility, or native-host limits when those layers were not exercised.
+
+Before final acceptance or closure, compare the current user intent and outcome, the user's actual explicit constraints (including legitimate revisions), the current approved criteria, and the observed results with the source and method of their evidence. If material coverage is missing or differs, correct criteria only through existing revision rules within current authority and scope, or surface the unresolved gap; do not claim a pass, silently reinterpret intent, or recast a technical choice as a user constraint. Keep this a lightweight reasoning step, not a new required checklist, ritual, or state.
+
+**Separate bounded visual example — UNVERIFIED:** “At a 320px viewport, the profile card and account summary remain aligned without overlap.” A structural test for labels/status regions or a functional test that keeps the account name visible does not observe rendered spacing or overlap; a mocked receipt or unobserved review does not establish it either. Without a suitable rendered observation, this visual criterion remains unverified and must not inherit a pass from the separate functional profile checks. Existing reported-review and acceptance/closure guards can prevent premature completion, but do not validate the rendered result; revise or clarify criteria only through the existing revision and authority rules.
 
 ### 5. Converge only by explicit choice
 

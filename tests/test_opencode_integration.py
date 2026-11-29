@@ -2318,6 +2318,7 @@ let coreRevision = 10
 let inputFingerprint = "a".repeat(64)
 let mutateInputsDuringTest = false
 let driftRevisionDuringTest = false
+let testExitStatus = 0
 let scenarioOperations = []
 let scenarioCursor = 0
 let protocolCallCount = 0
@@ -2422,7 +2423,7 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
   return {
     stdout: new Blob(["focused check output"]).stream(),
     stderr: new Blob([""]).stream(),
-    exited: Promise.resolve(0),
+    exited: Promise.resolve(testExitStatus),
   }
 } })
 const context = {
@@ -2603,6 +2604,20 @@ assert(explicitReopenPermission.action === "evospec_continuity_write"
   && explicitReopenRequest.operation === "reopen"
   && explicitReopenRequest.data.feature_id === featureID,
 "an explicitly targeted reopen retains the existing permission and Core route")
+testExitStatus = 1
+beginScenario(["status", "status", "input_snapshot", "status", "input_snapshot", "verify"])
+const failed = JSON.parse((await tool.execute({
+  operation: "verify",
+  expected_revision: coreRevision,
+  data: { feature_id: featureID, criterion_id: criterionID, task_id: taskID },
+}, context)).content)
+await Promise.all(pendingReads)
+assert(failed.check.result === "CHECK_RECORDED_FAIL" && failed.check.exit_code === 1,
+  "the adapter reports a real nonzero process result as a failed check")
+const failedReceipt = protocolRequests.filter((request) => request.operation === "verify").at(-1)
+assert(failedReceipt.data.exit_code === 1
+  && permissionRequests.at(-1).action === "evospec_continuity_verify",
+"the nonzero result is forwarded only after the adapter's mocked host permission call")
 ''',
                 encoding="utf-8",
             )

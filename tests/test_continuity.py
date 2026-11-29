@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import subprocess
+import sys
 import threading
 import unittest
 from collections.abc import Mapping
@@ -5074,6 +5076,350 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, "CORRUPT_CONTINUITY")
             self.assertEqual(checked["revision"], state["revision"])
 
+    def test_related_component_intent_uses_real_checks_and_preserves_evidence_history(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            (root / "tests").mkdir()
+            (root / "tests" / "__init__.py").write_text("", encoding="utf-8")
+            component = root / "profile_component.py"
+            component.write_text(
+                '''def _status(message: str, *, transient: bool) -> str:
+    if transient:
+        return ""
+    return f'<p class="status" role="status" aria-live="polite">{message}</p>'
+
+
+def render_profile(name: str, state: str) -> str:
+    message = {
+        "idle": "Ready to save",
+        "saving": "Saving profile",
+        "saved": "Profile saved",
+        "error": "Could not save profile",
+    }[state]
+    return (
+        '<section class="surface surface--profile"><h2>Profile</h2>'
+        '<label for="display-name">Display name</label>'
+        f'<input id="display-name" value="{name}">'
+        f'{_status(message, transient=False)}</section>'
+    )
+
+
+def render_account_summary(name: str) -> str:
+    return f'<aside class="surface surface--account">{_status(name, transient=True)}</aside>'
+''',
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_profile_component.py").write_text(
+                '''import unittest
+
+from profile_component import render_profile
+
+
+class ProfileComponentTests(unittest.TestCase):
+    def test_name_states_and_accessible_status_structure(self):
+        markup = render_profile("Ari Example", "idle")
+        self.assertIn('<label for="display-name">Display name</label>', markup)
+        self.assertIn('id="display-name" value="Ari Example"', markup)
+        self.assertIn('role="status"', markup)
+        self.assertIn('aria-live="polite"', markup)
+        for state, message in (
+            ("idle", "Ready to save"),
+            ("saving", "Saving profile"),
+            ("saved", "Profile saved"),
+            ("error", "Could not save profile"),
+        ):
+            with self.subTest(state=state):
+                self.assertIn(message, render_profile("Ari Example", state))
+
+
+if __name__ == "__main__":
+    unittest.main()
+''',
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_related_surface.py").write_text(
+                '''import unittest
+
+from profile_component import render_account_summary
+
+
+class RelatedSurfaceTests(unittest.TestCase):
+    def test_account_name_remains_visible(self):
+        self.assertIn("Ari Example", render_account_summary("Ari Example"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+''',
+                encoding="utf-8",
+            )
+
+            original_request = (
+                "Show my profile's labelled display-name field with a status for "
+                "idle, saving, saved, and error states. Keep my name visible in "
+                "the account summary. Keep the current framework; don't add a "
+                "new dependency."
+            )
+            self.assertEqual(
+                original_request,
+                "Show my profile's labelled display-name field with a status for "
+                "idle, saving, saved, and error states. Keep my name visible in "
+                "the account summary. Keep the current framework; don't add a "
+                "new dependency.",
+            )
+            # This separate fixture oracle does not test model interpretation.
+            plan = (
+                "Keep the current framework and add no dependency; label the "
+                "display-name field, show each save-state status, and keep the "
+                "profile name visible in the account summary."
+            )
+            created = self.call(root, "specify", 0, data={
+                "title": "Profile save feedback and account summary",
+                "outcome": (
+                    "The profile has a labelled display-name field and a status "
+                    "for each save state; the account summary keeps the name visible."
+                ),
+                "criteria": [
+                    {
+                        "description": (
+                            "The profile display-name field is labelled, and each "
+                            "save state has its expected text in a status region."
+                        ),
+                        "check_kind": "python-unittest",
+                        "check_target": "tests.test_profile_component",
+                    },
+                    {
+                        "description": (
+                            "The related account summary continues to show the "
+                            "profile name."
+                        ),
+                        "check_kind": "python-unittest",
+                        "check_target": "tests.test_related_surface",
+                    },
+                ],
+                "increments": [],
+                "tasks": [
+                    {
+                        "title": "Expose profile save states",
+                        "description": (
+                            "Label the field and show the status for each save state."
+                        ),
+                        "criteria": [0],
+                    },
+                    {
+                        "title": "Preserve the account-summary name",
+                        "description": (
+                            "Check that the adjacent account summary keeps the "
+                            "profile name visible."
+                        ),
+                        "criteria": [1],
+                    },
+                ],
+                "plan": plan,
+            })
+            feature = _selected_feature(created)
+            self.assertEqual(
+                feature["outcome"],
+                "The profile has a labelled display-name field and a status "
+                "for each save state; the account summary keeps the name visible.",
+            )
+            self.assertEqual(feature["plan"], plan)
+            task_profile, task_related = feature["tasks"]
+            criterion_profile, criterion_related = feature["criteria"]
+            self.assertEqual(
+                [criterion["description"] for criterion in feature["criteria"]],
+                [
+                    "The profile display-name field is labelled, and each save "
+                    "state has its expected text in a status region.",
+                    "The related account summary continues to show the profile name.",
+                ],
+            )
+            self.assertEqual(
+                (criterion_profile["check_kind"], criterion_profile["check_target"]),
+                ("python-unittest", "tests.test_profile_component"),
+            )
+
+            def run_check(
+                current: _ContinuityView, task: _TaskView, criterion: _CriterionView,
+            ) -> tuple[_ContinuityView, subprocess.CompletedProcess[str]]:
+                before = self.input_snapshot(root, current["revision"])
+                command = [
+                    sys.executable, "-B", "-m", "unittest", criterion["check_target"],
+                ]
+                completed = subprocess.run(
+                    command,
+                    cwd=root,
+                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                after = self.input_snapshot(root, current["revision"])
+                self.assertEqual(
+                    before, after,
+                    f"fixture check changed inputs: {command!r}\n"
+                    f"{completed.stdout}\n{completed.stderr}",
+                )
+                checked = self.call(root, "verify", current["revision"], data={
+                    "feature_id": feature["id"],
+                    "criterion_id": criterion["id"],
+                    "check_kind": criterion["check_kind"],
+                    "check_target": criterion["check_target"],
+                    "exit_code": completed.returncode,
+                    "output_sha256": sha256(
+                        f"{completed.stdout}\n{completed.stderr}".encode(),
+                    ).hexdigest(),
+                    "task_id": task["id"],
+                    "input_snapshot_before": before,
+                    "input_snapshot_after": after,
+                })
+                return checked, completed
+
+            current = self.report_success(root, created, task_profile)
+            profile_pass, profile_run = run_check(
+                current, task_profile, criterion_profile,
+            )
+            self.assertEqual(profile_run.returncode, 0, profile_run.stderr)
+            self.assertTrue(
+                _criterion_check(_selected_feature(profile_pass)["criteria"][0])["passed"],
+            )
+
+            current = self.report_success(
+                root, profile_pass, _selected_feature(profile_pass)["tasks"][1],
+            )
+            failed, failed_run = run_check(current, task_related, criterion_related)
+            self.assertEqual(failed_run.returncode, 1, failed_run.stderr)
+            failed_feature = _selected_feature(failed)
+            failed_check = _criterion_check(failed_feature["criteria"][1])
+            self.assertEqual(failed_check.get("status"), "FAILED")
+            self.assertFalse(failed_check["passed"])
+            self.assertEqual(
+                failed_check.get("source"), "CALLER_FORWARDED_UNATTESTED",
+            )
+            self.assertEqual(failed_feature["tasks"][1]["status"], "REPORTED")
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "close", failed["revision"], data={
+                    "feature_id": feature["id"],
+                })
+            self.assertEqual(raised.exception.code, "CLOSE_BLOCKED")
+
+            state_path = root / ".evospec" / "continuity.json"
+            before_status = state_path.read_bytes()
+            pure_status = self.call(root, "status", None)
+            self.assertEqual(state_path.read_bytes(), before_status)
+            self.assertEqual(pure_status["revision"], failed["revision"])
+
+            source_file = root / "profile_component.py"
+            self.assertTrue(source_file.is_file())
+            self.assertIn("_status(name, transient=True)", source_file.read_text(encoding="utf-8"))
+            for wrong_kind, wrong_target in (
+                ("artifact-present", criterion_related["check_target"]),
+                ("python-unittest", "tests.test_unrelated"),
+            ):
+                unchanged = state_path.read_bytes()
+                with self.subTest(wrong_kind=wrong_kind, wrong_target=wrong_target):
+                    with self.assertRaises(ContinuityError) as raised:
+                        self.call(root, "verify", failed["revision"], data={
+                            "feature_id": feature["id"],
+                            "criterion_id": criterion_related["id"],
+                            "check_kind": wrong_kind,
+                            "check_target": wrong_target,
+                            "task_id": task_related["id"],
+                        })
+                    self.assertEqual(raised.exception.code, "STALE_CRITERION")
+                    self.assertEqual(state_path.read_bytes(), unchanged)
+
+            component.write_text(
+                component.read_text(encoding="utf-8").replace(
+                    "_status(name, transient=True)",
+                    "_status(name, transient=False)",
+                ),
+                encoding="utf-8",
+            )
+            current = self.call(root, "status", None)
+            stale = _selected_feature(current)
+            self.assertEqual(
+                _criterion_check(stale["criteria"][0]).get("status"), "STALE",
+            )
+            self.assertEqual(
+                _criterion_check(stale["criteria"][1]).get("status"), "STALE",
+            )
+
+            # Root-input freshness invalidates both receipts after the related fix.
+            profile_pass, profile_run = run_check(current, task_profile, criterion_profile)
+            self.assertEqual(profile_run.returncode, 0, profile_run.stderr)
+            self.assertTrue(
+                _criterion_check(_selected_feature(profile_pass)["criteria"][0])["passed"],
+            )
+            related_pass, related_run = run_check(
+                profile_pass, task_related, criterion_related,
+            )
+            self.assertEqual(related_run.returncode, 0, related_run.stderr)
+            passed_feature = _selected_feature(related_pass)
+            self.assertTrue(_criterion_check(passed_feature["criteria"][0])["passed"])
+            self.assertTrue(_criterion_check(passed_feature["criteria"][1])["passed"])
+            self.assertEqual(
+                [task["status"] for task in passed_feature["tasks"]],
+                ["COMPLETED", "COMPLETED"],
+            )
+            accepted = self.accept_feature(root, related_pass)
+            closed = self.close_accepted(root, accepted)
+            self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+
+            checks_before_change = len(json.loads(
+                state_path.read_text(encoding="utf-8"),
+            )["checks"])
+            follow_up_request = (
+                "Please make the saved state display the explicit text "
+                "'Profile saved'."
+            )
+            reopened = self.call(root, "reopen", closed["revision"], data={
+                "feature_id": feature["id"],
+                "reason": f"User follow-up: {follow_up_request}",
+            })
+            changed = self.call(root, "change", reopened["revision"], data={
+                "feature_id": feature["id"],
+                "outcome": feature["outcome"],
+                "criteria": [
+                    {
+                        "id": criterion_profile["id"],
+                        "description": (
+                            "The profile display-name field is labelled, and each "
+                            "save state exposes its current status text in a status region."
+                        ),
+                        "check_kind": criterion_profile["check_kind"],
+                        "check_target": criterion_profile["check_target"],
+                    },
+                    {
+                        "id": criterion_related["id"],
+                        "description": criterion_related["description"],
+                        "check_kind": criterion_related["check_kind"],
+                        "check_target": criterion_related["check_target"],
+                    },
+                ],
+                "task_title": "Recheck the revised profile-state criterion",
+                "task_description": "Refresh only evidence affected by the criterion change.",
+                "criteria_ids": [criterion_profile["id"]],
+            })
+            changed_feature = _selected_feature(changed)
+            self.assertEqual(changed_feature["outcome"], feature["outcome"])
+            self.assertEqual(
+                changed_feature["criteria"][0]["description"],
+                "The profile display-name field is labelled, and each "
+                "save state exposes its current status text in a status region.",
+            )
+            self.assertEqual(len(changed_feature["closure_history"]), 1)
+            self.assertEqual(len(changed_feature["reopen_history"]), 1)
+            self.assertEqual(
+                len(json.loads(state_path.read_text(encoding="utf-8"))["checks"]),
+                checks_before_change,
+                "criterion evolution preserves old receipts instead of rewriting history",
+            )
+            self.assertEqual(
+                _criterion_check(changed_feature["criteria"][0]).get("stale_reason"),
+                "criterion_changed",
+            )
+
     def test_artifact_presence_is_core_observed_exact_and_freshness_bound(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -5213,30 +5559,76 @@ class ContinuityTests(unittest.TestCase):
     def test_review_reports_remain_reported_and_descriptive_methods_do_not_execute(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
+            visual_request = (
+                "At a 320px viewport, the profile card and account summary should "
+                "remain aligned without overlap."
+            )
             result = self.call(root, "specify", 0, data={
-                **spec_request("Review is not a functional check"),
+                **spec_request("Unverified bounded visual example"),
+                "outcome": (
+                    "At a 320px viewport, the rendered profile card and account "
+                    "summary remain aligned without overlap."
+                ),
                 "criteria": [{
-                    "description": "A reviewer considers the implementation safe.",
+                    "description": (
+                        "At 320px, the rendered profile card and account summary "
+                        "remain aligned without overlap."
+                    ),
                     "check_kind": "review",
-                    "check_target": "Human review of the implementation",
+                    "check_target": "Rendered profile and account summary at 320px",
                 }],
                 "increments": [],
-                "tasks": [{"title": "Implement the behavior", "criteria": [0]}],
+                "tasks": [{
+                    "title": "Observe the bounded visual result",
+                    "description": visual_request,
+                    "criteria": [0],
+                }],
             })
             feature = _selected_feature(result)
             task, criterion = feature["tasks"][0], feature["criteria"][0]
+            self.assertEqual(task["description"], visual_request)
+            self.assertEqual(
+                feature["outcome"],
+                "At a 320px viewport, the rendered profile card and account "
+                "summary remain aligned without overlap.",
+            )
+            self.assertEqual(
+                criterion["description"],
+                "At 320px, the rendered profile card and account summary "
+                "remain aligned without overlap.",
+            )
+            state_path = root / ".evospec" / "continuity.json"
+            before_mismatched_method = state_path.read_bytes()
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "verify", result["revision"], data={
+                    "criterion_id": criterion["id"],
+                    "check_kind": "python-unittest",
+                    "check_target": criterion["check_target"],
+                    "task_id": task["id"],
+                    "exit_code": 0,
+                    "output_sha256": sha256(b"functional tests do not prove layout").hexdigest(),
+                })
+            self.assertEqual(raised.exception.code, "STALE_CRITERION")
+            self.assertEqual(state_path.read_bytes(), before_mismatched_method)
             reported = self.call(root, "verify", result["revision"], data={
                 "criterion_id": criterion["id"],
                 "check_kind": "review",
                 "check_target": criterion["check_target"],
                 "task_id": task["id"],
-                "report": "Reviewer says the change looks safe.",
+                "report": (
+                    "No rendered 320px observation was made; this visual "
+                    "obligation remains unverified."
+                ),
             })
             check = _criterion_check(_selected_feature(reported)["criteria"][0])
             self.assertEqual(check.get("status"), "REPORTED")
             self.assertFalse(check["passed"])
             self.assertEqual(check.get("source"), "CALLER_REPORTED")
-            self.assertEqual(check.get("report"), "Reviewer says the change looks safe.")
+            self.assertEqual(
+                check.get("report"),
+                "No rendered 320px observation was made; this visual "
+                "obligation remains unverified.",
+            )
             self.assertNotIn("exit_code", check)
             with self.assertRaises(ContinuityError) as raised:
                 self.call(root, "close", reported["revision"])
@@ -5244,6 +5636,7 @@ class ContinuityTests(unittest.TestCase):
             after_close = _selected_feature(self.call(root, "status", None))
             self.assertEqual(after_close["status"], "OPEN")
             self.assertEqual(after_close["closure_history"], [])
+            self.assertIsNone(after_close["acceptance"])
             blockers = after_close["close_readiness"]["blockers"]
             if not _text_list(blockers):
                 self.fail("expected close-readiness blocker messages")
@@ -5453,6 +5846,124 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(_mandate(completed)["status"], "FINISHED")
             accepted = self.accept_feature(root, completed, mandate_id=mandate_id)
             closed = self.close_accepted(root, accepted, mandate_id=mandate_id)
+            self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+
+    def test_changed_task_snapshot_blocks_prior_mandate_evidence_until_rechecked(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            request = spec_request("Changed Task snapshot requires fresh evidence")
+            increments, tasks = request["increments"], request["tasks"]
+            if not _record_views(increments) or not increments:
+                self.fail("expected the fixture's Increment")
+            if not _record_views(tasks) or not tasks:
+                self.fail("expected the fixture's Task")
+            request["increments"] = increments[:1]
+            request["tasks"] = tasks[:1]
+            created = self.call(root, "specify", 0, data=request)
+            feature = _selected_feature(created)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "PARTIAL",
+                "task_ids": [task["id"]],
+            })
+            old_mandate_id = _mandate_id(started)
+            reported = self.report_success(
+                root, started, task, mandate_id=old_mandate_id,
+            )
+            checked = self.record_check(
+                root, reported["revision"], task, criterion,
+                mandate_id=old_mandate_id, feature_id=feature["id"],
+            )
+            old_check = _criterion_check(_selected_feature(checked)["criteria"][0])
+            self.assertTrue(old_check["fresh"])
+            self.assertTrue(old_check["passed"])
+            self.assertEqual(old_check.get("task_id"), task["id"])
+            self.assertEqual(old_check.get("mandate_id"), old_mandate_id)
+
+            tasks_path = root / "specs" / feature["directory"] / "tasks.md"
+            original_tasks = tasks_path.read_text(encoding="utf-8")
+            changed_tasks = original_tasks.replace(
+                "Keep the recorded outcome distinct from its checks.",
+                "Keep this Task aligned with the accepted outcome.",
+                1,
+            )
+            self.assertNotEqual(changed_tasks, original_tasks)
+            tasks_path.write_text(changed_tasks, encoding="utf-8")
+            proposed = self.call(root, "status", None)
+            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+            reconciled = self.call(root, "reconcile", proposed["revision"], data={
+                "feature_id": feature["id"], "mandate_id": old_mandate_id,
+            })
+            self.assertEqual(_mandate(reconciled)["status"], "STALE_SCOPE")
+
+            replacement = self.call(root, "implement", reconciled["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                "replace_mandate_id": old_mandate_id,
+            })
+            new_mandate_id = _mandate_id(replacement)
+            self.assertNotEqual(new_mandate_id, old_mandate_id)
+            self.assertEqual(_mandate(replacement)["status"], "PENDING")
+            replacement_feature = _selected_feature(replacement)
+            stale_check = _criterion_check(replacement_feature["criteria"][0])
+            self.assertEqual(replacement_feature["cycle"], feature["cycle"])
+            # The Task ID survives, but the changed Task snapshot invalidates reuse.
+            self.assertEqual(replacement_feature["tasks"][0]["id"], task["id"])
+            self.assertNotEqual(
+                replacement_feature["tasks"][0]["description"], task["description"],
+            )
+            self.assertEqual(stale_check.get("task_id"), task["id"])
+            self.assertFalse(stale_check["fresh"])
+            self.assertFalse(stale_check["passed"])
+            self.assertEqual(stale_check.get("status"), "STALE")
+            self.assertEqual(replacement_feature["tasks"][0]["status"], "READY")
+
+            state_path = root / ".evospec" / "continuity.json"
+            before_blocked_acceptance = state_path.read_bytes()
+            with self.assertRaises(ContinuityError) as raised:
+                self.accept_feature(
+                    root, replacement, mandate_id=new_mandate_id,
+                )
+            self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
+            self.assertEqual(state_path.read_bytes(), before_blocked_acceptance)
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "close", replacement["revision"], data={
+                    "feature_id": feature["id"],
+                    "mandate_id": new_mandate_id,
+                    "acceptance_id": "D-" + "f" * 32,
+                })
+            self.assertEqual(raised.exception.code, "CLOSE_BLOCKED")
+            still_open = _selected_feature(self.call(root, "status", None))
+            self.assertEqual(still_open["status"], "OPEN")
+            self.assertIsNone(still_open["acceptance"])
+            self.assertEqual(still_open["closure_history"], [])
+
+            current_task = still_open["tasks"][0]
+            current_criterion = still_open["criteria"][0]
+            completed = self.report_success(
+                root, replacement, current_task, mandate_id=new_mandate_id,
+            )
+            rechecked = self.record_check(
+                root, completed["revision"], current_task, current_criterion,
+                mandate_id=new_mandate_id, feature_id=feature["id"],
+            )
+            current_check = _criterion_check(
+                _selected_feature(rechecked)["criteria"][0],
+            )
+            self.assertTrue(current_check["fresh"])
+            self.assertTrue(current_check["passed"])
+            self.assertEqual(current_check.get("mandate_id"), new_mandate_id)
+            persisted = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(persisted["checks"]), 2)
+            self.assertEqual(persisted["checks"][0]["mandate_id"], old_mandate_id)
+            self.assertEqual(persisted["checks"][1]["mandate_id"], new_mandate_id)
+
+            accepted = self.accept_feature(
+                root, rechecked, mandate_id=new_mandate_id,
+            )
+            closed = self.close_accepted(
+                root, accepted, mandate_id=new_mandate_id,
+            )
             self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
 
     def test_exact_mandate_replacement_reuses_only_proven_retained_work(self) -> None:
