@@ -1122,6 +1122,8 @@ def continuity_close_blockers(
     feature: ContinuityFeatureView,
     tasks: Sequence[ContinuityTaskView],
     coverage: ContinuityObjectiveCoverage | None = None,
+    *,
+    _current_checks: dict[str, dict[str, object]] | None = None,
 ) -> tuple[str, ...]:
     """Return objective closure blockers without treating reports as evidence."""
     objective_coverage = (
@@ -1145,7 +1147,10 @@ def continuity_close_blockers(
             "Increments have no linked Tasks: "
             + ", ".join(objective_coverage["missing_increment_task_ids"])
         )
-    checks = continuity_current_checks(state, feature, tasks=tasks)
+    checks = (
+        continuity_current_checks(state, feature, tasks=tasks)
+        if _current_checks is None else _current_checks
+    )
     missing = [
         item["id"] for item in feature["criteria"]
         if not checks.get(item["id"], {}).get("passed")

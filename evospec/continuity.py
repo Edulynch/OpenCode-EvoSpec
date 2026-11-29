@@ -3273,6 +3273,7 @@ def _project(
             {"status": feature_state["status"]},
             continuity_feature, task_views,
             objective_coverage,
+            _current_checks=current_checks,
         ))
         acceptance_consumed = bool(
             acceptance is not None

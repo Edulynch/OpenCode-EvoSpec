@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 import unittest
 from hashlib import sha256
 from pathlib import Path
@@ -137,6 +138,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         implementation_guide = " ".join(resources[IMPLEMENTATION_GUIDE].split())
         resume_command = resources[".opencode/commands/evospec.resume.md"]
         legacy_context = resources[".opencode/commands/evospec.context.md"]
+        close_command = resources[".opencode/commands/evospec.close.md"]
         self.assertIn(
             "[IMPLEMENTATION.md](../skills/evospec/IMPLEMENTATION.md)",
             resume_command,
@@ -162,6 +164,14 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         )
         self.assertIn("not acceptance", implementation_guide)
         self.assertIn("not acceptance or closure", skill)
+        self.assertIn("complete successful Core projection returned by an operation", skill)
+        self.assertIn("Always perform a read for an explicit status request", skill)
+        self.assertIn("In the legacy workflow, reload context after each Core mutation", skill)
+        self.assertIn("do not insert a redundant status call or mutation", implementation_guide)
+        self.assertIn("ACCEPTANCE_STALE` is not consent to renew", implementation_guide)
+        self.assertIn("use its exact Feature ID, `CURRENT` acceptance ID and returned revision to close directly", close_command)
+        self.assertIn("Never auto-renew stale acceptance", close_command)
+        self.assertIn("reread context again and stop at", legacy_guide)
 
         # The context hook stays generic; detailed routes live in packaged guides.
         self.assertIn("Before EvoSpec repository inspection or lifecycle action", plugin)
@@ -2628,6 +2638,8 @@ assert(failedReceipt.data.exit_code === 1
 
     def test_composed_all_plugin_executes_one_mandate_through_protocol_and_core(self) -> None:
         source_root = Path(__file__).resolve().parents[1]
+        efficiency_metrics = os.environ.get("EVOSPEC_EXECUTION_EFFICIENCY_METRICS") == "1"
+        fixture_started = time.perf_counter()
         with TemporaryDirectory(
             prefix="evospec-ac1-composed-all-",
             dir=os.environ.get("EVOSPEC_AC0_TEST_TMPDIR") or None,
@@ -2751,8 +2763,16 @@ const definitions = []
 const permissions = []
 const protocolRequests = []
 const pendingReads = []
+const pendingCoreOutputCounts = []
 const checks = []
 const nativeSpawn = Bun.spawn.bind(Bun)
+const efficiencyMetrics = process.env.EVOSPEC_EXECUTION_EFFICIENCY_METRICS === "1"
+const measurementStartedAt = performance.now()
+let scriptedToolInvocations = 0
+let coreProcessCount = 0
+let coreInputBytes = 0
+let coreOutputBytes = 0
+let nodeVerificationProcesses = 0
 const assert = (condition, message) => { if (!condition) throw new Error(message) }
 let activeSession = "ses-ac1-primary"
 let toolNumber = 0
@@ -2798,15 +2818,41 @@ const runtime = {
 }
 Object.defineProperty(Bun, "spawn", {
   value(command, options) {
+    const isCoreProtocol = Array.isArray(command)
+      && command[1] === "-m" && command[2] === "evospec.agent_protocol"
     if (options?.stdin !== undefined) {
       const slot = protocolRequests.length
       protocolRequests.push(null)
       pendingReads.push(options.stdin.text().then((text) => {
         protocolRequests[slot] = JSON.parse(text)
+        if (efficiencyMetrics && isCoreProtocol) {
+          coreInputBytes += new TextEncoder().encode(text).byteLength
+        }
       }))
     }
-    if (Array.isArray(command) && command[1] === "--test") checks.push(command.at(-1))
-    return nativeSpawn(command, options)
+    if (Array.isArray(command) && command[1] === "--test") {
+      checks.push(command.at(-1))
+      if (efficiencyMetrics) nodeVerificationProcesses += 1
+    }
+    if (!efficiencyMetrics || !isCoreProtocol) return nativeSpawn(command, options)
+    coreProcessCount += 1
+    const measuredCommand = [
+      command[0], "-m", "tests.measure_execution_efficiency",
+      "--core-worker", ...command.slice(3),
+    ]
+    const child = nativeSpawn(measuredCommand, options)
+    const [consumer, observer] = child.stdout.tee()
+    pendingCoreOutputCounts.push(
+      new Response(observer).arrayBuffer().then((bytes) => {
+        coreOutputBytes += bytes.byteLength
+      }),
+    )
+    return new Proxy(child, {
+      get(target, property) {
+        if (property === "stdout") return consumer
+        return Reflect.get(target, property, target)
+      },
+    })
   },
 })
 await plugin.setup(runtime)
@@ -2823,6 +2869,7 @@ assert(["artifact-present", "review"].every((kind) =>
 "artifact/review criteria and exact acceptance IDs are supported by the adapter schema")
 const context = () => tool.context
 const call = async (operation, expectedRevision, data = {}) => {
+  if (efficiencyMetrics) scriptedToolInvocations += 1
   const result = await continuityTool.execute({
     operation,
     ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }),
@@ -3455,8 +3502,14 @@ const acceptanceRequestA = protocolRequests.findLast((request) =>
   request.operation === "accept" && request.data.feature_id === featureID)
 const closeRequestA = protocolRequests.findLast((request) =>
   request.operation === "close" && request.data.feature_id === featureID)
+const acceptIndexA = protocolRequests.findLastIndex((request) =>
+  request.operation === "accept" && request.data.feature_id === featureID)
+const closeIndexA = protocolRequests.findLastIndex((request) =>
+  request.operation === "close" && request.data.feature_id === featureID)
 const acceptancePermissionA = JSON.parse(permissions.at(-2).resources[0])
 const closePermissionA = JSON.parse(permissions.at(-1).resources[0])
+assert(closeIndexA === acceptIndexA + 1,
+  "the complete successful accept projection flows directly to close without a redundant Core read")
 assert(acceptanceRequestA.action === "continuity"
   && JSON.stringify(Object.keys(acceptanceRequestA.data).sort()) === JSON.stringify([
     "feature_id", "mandate_id", "reason",
@@ -3839,7 +3892,7 @@ assert(closedC.selected_feature.status === "CLOSED"
   && closedC.selected_feature.tasks[0].attempts === 1
   && closedC.selected_feature.tasks[0].completion_evidence.check_refs[0] === currentCheckRefC,
 "the exact accepted Feature closes without replacing or replaying its original implementation attempt")
-await Promise.all(pendingReads)
+await Promise.all([...pendingReads, ...pendingCoreOutputCounts])
 const featureCLedger = JSON.parse(await Bun.file(".evospec/continuity.json").text())
 const featureCAttempts = featureCLedger.attempts.filter((attempt) =>
   attempt.task_id === taskC.id)
@@ -3868,7 +3921,54 @@ const writeRequests = permissions.map((request) => ({
 assert(writeRequests.every(({ resource }) => resource.repository_root === process.cwd()),
   "simulated permission requests are bound to the exact temporary project root")
 console.log(`AC1 composed ALL adapter/Core fixture and AC2/E5 lifecycle extension passed; simulated permission.assert calls=${permissions.length}; methodological confirmations=NOT_INSTRUMENTED; material clarifications=NOT_INSTRUMENTED`)
-''',
+if (efficiencyMetrics) {
+  const operationCounts = {}
+  for (const request of protocolRequests) {
+    const operation = request.operation ?? request.action ?? "unknown"
+    operationCounts[operation] = (operationCounts[operation] ?? 0) + 1
+  }
+  const profilePath = process.env.EVOSPEC_EXECUTION_EFFICIENCY_PROFILE
+  assert(typeof profilePath === "string", "measurement profile path is supplied")
+  const profileRows = (await Bun.file(profilePath).exists())
+    ? (await Bun.file(profilePath).text()).trim().split("\\n").filter(Boolean).map(JSON.parse)
+    : []
+  const derivedCalls = {}
+  for (const row of profileRows) {
+    for (const [name, count] of Object.entries(row.derived_calls ?? {})) {
+      derivedCalls[name] = (derivedCalls[name] ?? 0) + count
+    }
+  }
+  const profileInputBytes = profileRows.reduce((sum, row) => sum + row.stdin_bytes, 0)
+  const profileOutputBytes = profileRows.reduce((sum, row) => sum + row.stdout_bytes, 0)
+  assert(profileRows.length === coreProcessCount
+    && profileInputBytes === coreInputBytes
+    && profileOutputBytes === coreOutputBytes
+    && nodeVerificationProcesses === checks.length,
+  "measurement profile agrees with the observed Core and Node process boundaries")
+  console.log("COMPOSED_FIXTURE " + JSON.stringify({
+    scripted_tool_invocations: scriptedToolInvocations,
+    real_core_operations: protocolRequests.length,
+    operation_counts: operationCounts,
+    node_verification_processes: nodeVerificationProcesses,
+    simulated_permission_assertions: permissions.length,
+    input_snapshot_operations: protocolRequests.filter((request) =>
+      request.operation === "input_snapshot" || request.action === "input_snapshot").length,
+    repository_input_snapshot_calls: derivedCalls.repository_input_snapshot ?? 0,
+    repository_scan_calls: derivedCalls._scan_once ?? 0,
+    repository_scans_per_snapshot: derivedCalls.repository_input_snapshot
+      ? Number(((derivedCalls._scan_once ?? 0)
+        / derivedCalls.repository_input_snapshot).toFixed(2))
+      : null,
+    derived_call_counts: derivedCalls,
+    raw_protocol_stdin_bytes: coreInputBytes,
+    raw_protocol_stdout_bytes: coreOutputBytes,
+    profile_rows: profileRows.length,
+    fixture_wall_seconds: Number(((performance.now() - measurementStartedAt) / 1000).toFixed(3)),
+    measurement_boundary: "raw Core protocol stdin/stdout bytes; JSONL per Core subprocess; mock host permissions",
+    profile_path: profilePath,
+  }))
+}
+                ''',
                 encoding="utf-8",
             )
             environment = os.environ.copy()
@@ -3878,6 +3978,10 @@ console.log(`AC1 composed ALL adapter/Core fixture and AC2/E5 lifecycle extensio
                 if not existing_pythonpath
                 else str(source_root) + os.pathsep + existing_pythonpath
             )
+            profile_path = root.parent / f"{root.name}-profile.jsonl"
+            if efficiency_metrics:
+                self.addCleanup(profile_path.unlink, missing_ok=True)
+                environment["EVOSPEC_EXECUTION_EFFICIENCY_PROFILE"] = str(profile_path)
             completed = subprocess.run(
                 ("bun", "run", str(runner)),
                 cwd=root, capture_output=True, text=True, check=False,
@@ -3900,6 +4004,35 @@ console.log(`AC1 composed ALL adapter/Core fixture and AC2/E5 lifecycle extensio
                 r"simulated permission\.assert calls=\d+; methodological confirmations=NOT_INSTRUMENTED; material clarifications=NOT_INSTRUMENTED",
             )
             print(summary)
+            if efficiency_metrics:
+                metric = next(
+                    (
+                        line.removeprefix("COMPOSED_FIXTURE ")
+                        for line in completed.stdout.splitlines()
+                        if line.startswith("COMPOSED_FIXTURE ")
+                    ),
+                    "",
+                )
+                self.assertTrue(metric, completed.stdout)
+                profile = [
+                    json.loads(line)
+                    for line in profile_path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+                metric_data = json.loads(metric)
+                derived_calls: dict[str, int] = {}
+                for row in profile:
+                    for name, count in row.get("derived_calls", {}).items():
+                        derived_calls[name] = derived_calls.get(name, 0) + count
+                self.assertEqual(metric_data["profile_rows"], len(profile))
+                self.assertEqual(
+                    metric_data["derived_call_counts"],
+                    derived_calls,
+                )
+                metric_data["python_test_wall_seconds"] = round(
+                    time.perf_counter() - fixture_started, 3,
+                )
+                print("COMPOSED_FIXTURE " + json.dumps(metric_data, sort_keys=True))
 
     def test_composed_partial_plugin_binds_exact_task_increment_and_recovery_scope(self) -> None:
         source_root = Path(__file__).resolve().parents[1]
