@@ -294,11 +294,21 @@ def _render_remediation(
 def _render_integration(inspection: OpenCodeIntegrationInspection, output: TextIO) -> None:
     resource_states = ", ".join(
         f"{state}:{sum(1 for _, observed in inspection.resources if observed == state)}"
-        for state in ("CURRENT", "STALE", "CONFLICT", "UNREADABLE", "MISSING")
+        for state in (
+            "CURRENT", "STALE", "CONFLICT", "UNREADABLE", "MISSING",
+            "RETIRED_OWNED", "RETIRED_CONFLICT", "RETIRED_UNREADABLE",
+        )
         if any(observed == state for _, observed in inspection.resources)
     )
     summary = f"OpenCode: {inspection.state} registration:{inspection.registration} manifest:{inspection.manifest} resources:{resource_states}"
     print(summary, file=output)
+    retired = sorted(
+        (path, state) for path, state in inspection.resources
+        if state.startswith("RETIRED_")
+    )
+    if retired:
+        details = ", ".join(f"{state} {path}" for path, state in retired)
+        print(f"OpenCode retired resources: {details}", file=output)
 
 
 if __name__ == "__main__":

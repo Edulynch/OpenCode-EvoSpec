@@ -17,6 +17,28 @@ def request(action: str, **values: JsonValue) -> str:
 
 
 class AgentProtocolTests(unittest.TestCase):
+    def test_fresh_status_returns_exact_read_only_initialization_result(self) -> None:
+        with TemporaryDirectory(
+            prefix="evospec-fresh-status-protocol-",
+            dir=os.environ.get("EVOSPEC_AC0_TEST_TMPDIR") or None,
+        ) as temporary:
+            root = Path(temporary)
+            before = tuple(root.rglob("*"))
+
+            response = json.loads(execute(root, request(
+                "continuity", operation="status",
+                session_id="ses_fresh_status_protocol",
+            )))
+
+            self.assertEqual(
+                response,
+                {"error": {
+                    "code": "CONTINUITY_NOT_INITIALIZED",
+                    "detail": "only specify may opt a fresh repository into composed continuity",
+                }},
+            )
+            self.assertEqual(tuple(root.rglob("*")), before)
+
     def test_composed_protocol_routes_read_then_revision_bound_markdown_reconcile(self) -> None:
         with TemporaryDirectory(
             prefix="evospec-continuity-reconcile-protocol-",

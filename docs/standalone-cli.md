@@ -1,9 +1,11 @@
 # Standalone CLI
 
-> **Current operational target — Composed-only workflow (AC4.R1 in progress).**
-> Core/CLI source removal and final CI remain pending. This section records the
-> selected supported CLI boundary, not a final implementation or release
-> claim. See the [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md).
+> **Current CLI boundary — Composed-only (AC4.R1 draft).** State-era CLI writers
+> and both request-scoped objective variants are retired in the PR #81 draft.
+> The historical-head audit required documentation corrections; final
+> correction-SHA CI, native qualification, and release are not established. See
+> the [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md) for centralized review
+> and evidence.
 
 ## Supported CLI surface
 

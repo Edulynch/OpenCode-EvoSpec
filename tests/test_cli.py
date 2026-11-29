@@ -7,13 +7,14 @@ import os
 import subprocess
 import sys
 import unittest
+from hashlib import sha256
 from contextlib import redirect_stderr, redirect_stdout
 from importlib import metadata
 from pathlib import Path
 from unittest.mock import patch
 
 from evospec.cli import _parser, _version, main
-from evospec.opencode_integration import PLUGIN, _resource_bytes
+from evospec.opencode_integration import MANIFEST, PLUGIN, _resource_bytes
 from evospec.persistence import RecoveryError
 from evospec.workflow import WorkflowService
 from tests._tempdir import TemporaryDirectory
@@ -294,6 +295,44 @@ class CliTests(unittest.TestCase):
                 {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()},
                 before,
             )
+
+    def test_doctor_distinguishes_unowned_retired_conflict_from_owned_cleanup(self) -> None:
+        retired = ".opencode/commands/evospec.init.md"
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / retired
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"unowned retired command\n")
+            before = _files(root)
+            output = io.StringIO()
+
+            self.assertEqual(main(("--project", temporary, "doctor"), output), 2)
+
+            self.assertIn("OpenCode: CONFLICT", output.getvalue())
+            self.assertIn(f"OpenCode retired resources: RETIRED_CONFLICT {retired}", output.getvalue())
+            self.assertEqual(_files(root), before)
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _specify_composed(WorkflowService.open(root))
+            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
+            path = root / retired
+            path.write_bytes(b"owned retired command\n")
+            manifest_path = root / MANIFEST
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["resources"][retired] = sha256(path.read_bytes()).hexdigest()
+            manifest_path.write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            before = _files(root)
+            output = io.StringIO()
+
+            self.assertEqual(main(("--project", temporary, "doctor"), output), 1)
+
+            self.assertIn("OpenCode: STALE", output.getvalue())
+            self.assertIn(f"OpenCode retired resources: RETIRED_OWNED {retired}", output.getvalue())
+            self.assertEqual(_files(root), before)
 
     def test_status_renders_fresh_and_composed_projection_without_legacy_state(self) -> None:
         with TemporaryDirectory() as temporary:

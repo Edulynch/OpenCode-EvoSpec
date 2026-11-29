@@ -1,10 +1,11 @@
 # OpenCode V2 integration
 
-> **Current operational target — Composed only (AC4.R1 in progress).** The
-> selected retirement has not completed in Core/source or final CI. This guide
-> states the selected Composed-only installed workflow; it does not claim a
-> final implementation, native-host qualification, or published release. See
-> the [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md).
+> **Current operational boundary — Composed only (AC4.R1 draft).** The selected
+> State-era and request-scoped objective surfaces are retired in the PR #81
+> draft. The historical-head audit required documentation corrections; its
+> evidence does not establish CI for this correction or native-host
+> qualification. See the [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md) for
+> the centralized review and evidence record.
 
 ## Current Composed integration
 
@@ -36,11 +37,13 @@ not a reason to use another authority model.
 
 Composed workflow state is `.evospec/continuity.json` plus managed Markdown
 under `specs/`; all authority changes pass through the Core facade at the
-current revision. A `.evospec/state.json` tree is incompatible and is never
-read, recovered, converted, or removed. Preserve it unchanged; for historical
-access, make a copy manually and use an older compatible version only on that
-copy. There is no migrator. The explicit `upgrade_markdown` action concerns
-only clean older Composed JSON-in-Markdown documents.
+current revision. Feature definitions live in `specs/<feature-directory>/spec.md` and
+related managed documents; `specs/README.md` is a delimited navigation index,
+not a second authority. A `.evospec/state.json` tree is incompatible and is
+never read, recovered, converted, or removed. Preserve it unchanged; for
+historical access, make a copy manually and use an older compatible version
+only on that copy. There is no migrator. The explicit `upgrade_markdown` action
+concerns only clean older Composed JSON-in-Markdown documents.
 
 There is no `request_scoped_objective` tool, static-heading shortcut,
 personal-task browser objective, Playwright verifier, or dedicated Windows
@@ -53,8 +56,10 @@ The source installation and transactional integration registry remain:
 conflict preservation are unchanged. EvoSpec still distributes the packaged
 plugin, twelve command templates, one skill, and its Composed implementation
 companion; it does not overwrite unmanifested or foreign resources. The current
-repository remains source-only. This AC4.R1 branch has no final CI or
-independent live OpenCode qualification claim.
+repository remains source-only. The audit-attributed CI runs are historical
+evidence and do not cover this documentation correction; final correction-SHA
+CI and independent live OpenCode qualification are not established. See the
+mini-spec for the exact audit outcome and run references.
 
 Install the source package and connect the target project:
 

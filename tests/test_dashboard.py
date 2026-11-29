@@ -89,7 +89,7 @@ class _EventStream:
 
     def wait_for(self, predicate: Callable[[_SseFrame], bool], timeout: float = 2.0) -> _SseFrame:
         deadline = time.monotonic() + timeout
-        while remaining := deadline - time.monotonic():
+        while (remaining := deadline - time.monotonic()) > 0:
             readable, _, _ = select.select((self._socket,), (), (), min(remaining, 0.25))
             if not readable:
                 continue
@@ -285,6 +285,46 @@ class DashboardTests(unittest.TestCase):
                 self.assertIsNone(heartbeat.event)
                 self.assertTrue(heartbeat.comments)
                 self.assertEqual(_files(root), after_change)
+            finally:
+                stream.close()
+                self._stop_server(server, thread)
+
+    def test_same_revision_document_drift_notifies_and_refreshes_read_only_projection(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workflow = WorkflowService.open(root)
+            initial = _specify(workflow)
+            feature = initial["selected_feature"]
+            spec_path = root / "specs" / str(feature["directory"]) / "spec.md"
+            original_spec = spec_path.read_text(encoding="utf-8")
+            before = _files(root)
+            server, thread, base = self._start_server(root)
+            stream = _EventStream(DEFAULT_HOST, server.server_port)
+            try:
+                self.assertEqual(stream.open()[0], 200)
+                first = stream.wait_for(lambda frame: frame.event == "revision")
+                self.assertEqual(json.loads(first.data), {"revision": initial["revision"]})
+
+                spec_path.write_text(
+                    original_spec.replace(
+                        "The Composed status is visible.",
+                        "The Composed status remains visible after source drift.",
+                    ),
+                    encoding="utf-8",
+                )
+                changed_files = _files(root)
+                changed_frame = stream.wait_for(
+                    lambda frame: frame.event == "revision"
+                    and json.loads(frame.data) == {"revision": initial["revision"]},
+                )
+                self.assertEqual(json.loads(changed_frame.data), {"revision": initial["revision"]})
+
+                with urlopen(f"{base}/api/context") as response:
+                    changed = json.loads(response.read())
+                self.assertEqual(changed["revision"], initial["revision"])
+                self.assertEqual(changed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+                self.assertNotEqual(changed["document_changes"], initial["document_changes"])
+                self.assertEqual(_files(root), changed_files)
             finally:
                 stream.close()
                 self._stop_server(server, thread)

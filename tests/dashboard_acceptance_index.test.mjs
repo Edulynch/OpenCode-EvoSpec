@@ -244,6 +244,14 @@ test("refresh remains GET-only and revision events refetch until the signaled re
   assert.ok(app.calls.every((call) => call.url === "/api/context" && call.options.method === undefined))
 })
 
+test("same-revision projection events trigger a read-only context refresh", async () => {
+  const app = await loadedDashboard(composed({ revision: 10 }))
+  app.sources[0].emit("revision", { data: JSON.stringify({ revision: 10 }) })
+  await waitFor(() => app.calls.length === 2)
+  assert.equal(app.ids.get("revision-status").textContent, "Revision 10")
+  assert.ok(app.calls.every((call) => call.url === "/api/context" && call.options.method === undefined))
+})
+
 test("a revision event during an in-flight GET hides stale status until a coherent refetch", async () => {
   let releaseStale;
   let requests = 0;

@@ -133,6 +133,40 @@ function continuityValue(text) {
   return response.continuity
 }
 
+async function preflightSpecify(runtime, context, root, expectedRevision) {
+  const text = await rawExecuteRequest(
+    runtime,
+    continuityRequest("status", null, context.sessionID),
+    context,
+    root,
+  )
+  const response = JSON.parse(text)
+  if (response?.error) {
+    const error = response.error
+    if (Object.keys(response).length === 1 &&
+        error && typeof error === "object" && !Array.isArray(error) &&
+        Object.keys(error).sort().join(",") === "code,detail" &&
+        error.code === "CONTINUITY_NOT_INITIALIZED" &&
+        error.detail === "only specify may opt a fresh repository into composed continuity") {
+      if (expectedRevision !== 0) {
+        throw new Error("CONTINUITY_NOT_INITIALIZED: an explicit fresh specify requires expected_revision=0")
+      }
+      return
+    }
+    continuityValue(text)
+    throw new Error("EvoSpec status returned an unexpected continuity error")
+  }
+
+  const status = continuityValue(text)
+  if (status.mode !== "COMPOSED" || !Number.isSafeInteger(status.revision) ||
+      status.revision < 0 || Object.hasOwn(status, "status")) {
+    throw new Error("EvoSpec status is incomplete or blocked; specify was not authorized")
+  }
+  if (expectedRevision !== status.revision) {
+    throw new Error("STALE_REVISION: reread continuity status before specify")
+  }
+}
+
 function canonicalContinuityInputSnapshot(snapshot) {
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot) ||
       Object.keys(snapshot).sort().join(",") !== "fingerprint,policy_digest,policy_id" ||
@@ -324,6 +358,9 @@ async function executeContinuity(runtime, args, context) {
           throw new Error("STALE_REVISION: implementation Feature or mandate changed while permission was pending")
         }
       } else {
+        if (operation === "specify") {
+          await preflightSpecify(runtime, context, root, args.expected_revision)
+        }
         await authorizeContinuityWrite(runtime, context, root, operation, data, action)
       }
     }
@@ -582,7 +619,7 @@ export default {
     await runtime.session.hook("context", (event) => {
       event.system.push({
         type: "text",
-        text: "For EvoSpec repository work, read `evospec_continuity` status first. This integration exposes only the Composed continuity protocol; use its current Core projection, revision and legal operation. Missing, corrupt, mixed or ambiguous continuity is a stop. Load the packaged `IMPLEMENTATION.md` guidance only when needed. Only explicit Composed operations are available; there is no State dispatcher or legacy fallback.",
+        text: "For EvoSpec repository work, read `evospec_continuity` status first. This integration exposes only the Composed continuity protocol; use its current Core projection, revision and legal operation. Only an exact Core `CONTINUITY_NOT_INITIALIZED` result for this executing root establishes fresh continuity; then only a separate explicit user request to create a Feature may use `specify` with `expected_revision=0` and ordinary host write permission. Status is diagnostic and read-only. Missing tool/results, malformed or incomplete projections, other errors, and corrupt, mixed, divergent or ambiguous authority are stops; never initialize generically or route legacy. Load the packaged `IMPLEMENTATION.md` guidance only when needed. Only explicit Composed operations are available; there is no State dispatcher or legacy fallback.",
       })
     })
   },

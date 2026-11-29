@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -66,9 +67,18 @@ class OpenCodeIntegrationInspection:
         statuses = (self.registration, self.manifest) + tuple(
             status for _, status in self.resources
         )
-        for status in ("UNREADABLE", "CONFLICT", "STALE", "MISSING"):
+        for status in (
+            "UNREADABLE", "RETIRED_UNREADABLE",
+            "CONFLICT", "RETIRED_CONFLICT",
+            "STALE", "RETIRED_OWNED",
+            "MISSING",
+        ):
             if status in statuses:
-                return status
+                return {
+                    "RETIRED_UNREADABLE": "UNREADABLE",
+                    "RETIRED_CONFLICT": "CONFLICT",
+                    "RETIRED_OWNED": "STALE",
+                }.get(status, status)
         return "CURRENT"
 
 
@@ -101,6 +111,11 @@ class OpenCodeIntegrationProvider:
             manifest.is_symlink()
             or manifest.exists()
             or bool(_legacy_v1_conflicts(root, safe_root))
+            or any(
+                _inspect_retired_resource(root / target, safe_root, None) != "MISSING"
+                or not _safe_file(root / target, safe_root)
+                for target in _RETIRED_RESOURCES
+            )
         )
 
     def inspect(self, root: Path) -> OpenCodeIntegrationInspection:
@@ -119,6 +134,16 @@ class OpenCodeIntegrationProvider:
             for target, content in resources.items()
         )
         legacy = tuple((path, "CONFLICT") for path in _legacy_v1_conflicts(root, safe_root))
+        retired = ()
+        if manifest_state in ("MISSING", "CURRENT", "STALE"):
+            retired = tuple(
+                (target, status)
+                for target in sorted(_RETIRED_RESOURCES)
+                if (status := _inspect_retired_resource(
+                    root / target, safe_root,
+                    None if ownership is None else ownership.get(target),
+                )) != "MISSING"
+            )
         try:
             registered = self.name in load_integration_providers(root)
         except IntegrationRegistryError:
@@ -128,7 +153,7 @@ class OpenCodeIntegrationProvider:
         return OpenCodeIntegrationInspection(
             registration,
             manifest_state,
-            inspected + legacy,
+            inspected + legacy + retired,
         )
 
     def integrate(
@@ -346,6 +371,57 @@ def _inspect_resource(
     return "CURRENT" if current == expected else "STALE"
 
 
+def _inspect_retired_resource(
+    path: Path,
+    safe_root: Path,
+    recorded_hash: str | None,
+) -> str:
+    """Distinguish digest-owned cleanup from any unowned or unsafe retired residue."""
+    if recorded_hash is None:
+        return _inspect_unowned_retired_resource(path, safe_root)
+    if not _safe_file(path, safe_root):
+        return "RETIRED_CONFLICT"
+    if not path.exists():
+        return "MISSING"
+    try:
+        current = path.read_bytes()
+    except OSError:
+        return "RETIRED_UNREADABLE"
+    return (
+        "RETIRED_OWNED"
+        if sha256(current).hexdigest() == recorded_hash
+        else "RETIRED_CONFLICT"
+    )
+
+
+def _inspect_unowned_retired_resource(path: Path, safe_root: Path) -> str:
+    """Check residue with lstat only; never follow a symlink parent."""
+    try:
+        relative_path = path.relative_to(safe_root)
+    except ValueError:
+        return "RETIRED_CONFLICT"
+    candidate = safe_root
+    parts = relative_path.parts
+    for index, part in enumerate(parts):
+        candidate = candidate / part
+        try:
+            mode = candidate.lstat().st_mode
+        except FileNotFoundError:
+            return "MISSING"
+        except OSError:
+            return "RETIRED_UNREADABLE"
+        is_junction = getattr(candidate, "is_junction", None)
+        try:
+            junction = is_junction is not None and is_junction()
+        except OSError:
+            return "RETIRED_UNREADABLE"
+        if stat.S_ISLNK(mode) or junction:
+            return "RETIRED_CONFLICT" if index == len(parts) - 1 else "MISSING"
+        if index < len(parts) - 1 and not stat.S_ISDIR(mode):
+            return "MISSING"
+    return "RETIRED_CONFLICT"
+
+
 def _inspect_unowned_resource(path: Path, safe_root: Path, expected: bytes) -> str:
     """Allow exact packaged V2 bytes to be claimed without rewriting them."""
     if not _safe_file(path, safe_root):
@@ -453,8 +529,20 @@ def integrate(
     if manifest_state in ("CONFLICT", "UNREADABLE"):
         conflicts.append(MANIFEST)
     conflicts.extend(legacy)
+    manifest_or_legacy_conflict = bool(conflicts)
+    if manifest_state in ("MISSING", "CURRENT", "STALE"):
+        for target in sorted(_RETIRED_RESOURCES):
+            status = _inspect_retired_resource(
+                root / target, safe_root,
+                None if ownership is None else ownership.get(target),
+            )
+            if status == "RETIRED_OWNED":
+                if ownership is not None and not remove:
+                    operations.append(_Operation(root / target, None))
+            elif status != "MISSING":
+                conflicts.append(target)
 
-    if not conflicts and ownership is None:
+    if not manifest_or_legacy_conflict and ownership is None:
         for target, expected in resources.items():
             path = root / target
             status = _inspect_unowned_resource(path, safe_root, expected)
@@ -465,7 +553,7 @@ def integrate(
                 conflicts.append(target)
         if not conflicts and not remove:
             operations.append(_Operation(manifest_path, _manifest_content(resources)))
-    elif not conflicts and ownership is not None:
+    elif not manifest_or_legacy_conflict and ownership is not None:
         if remove:
             for target, recorded_hash in ownership.items():
                 path = root / target
@@ -490,22 +578,6 @@ def integrate(
             if not conflicts:
                 operations.append(_Operation(manifest_path, None))
         else:
-            for target in _RETIRED_RESOURCES.intersection(ownership):
-                path = root / target
-                if not _safe_file(path, safe_root):
-                    conflicts.append(target)
-                    continue
-                if not path.exists():
-                    continue
-                try:
-                    current_hash = sha256(path.read_bytes()).hexdigest()
-                except OSError:
-                    conflicts.append(target)
-                    continue
-                if current_hash != ownership[target]:
-                    conflicts.append(target)
-                else:
-                    operations.append(_Operation(path, None))
             for target, expected in resources.items():
                 status = _inspect_resource(
                     root / target, safe_root, expected, ownership.get(target),

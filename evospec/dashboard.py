@@ -124,7 +124,7 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
     def _events(self) -> None:
         server = cast(DashboardServer, self.server)
         try:
-            last_seen_revision = self._revision(server)
+            initial_revision, last_seen_projection = self._revision(server)
         except ContinuityError as error:
             self._continuity_error(error)
             return
@@ -138,37 +138,37 @@ class _DashboardRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.end_headers()
         if not self._write_sse_frame(
-            f"event: revision\ndata: {json.dumps({'revision': last_seen_revision}, separators=(',', ':'))}\n\n"
+            f"event: revision\ndata: {json.dumps({'revision': initial_revision}, separators=(',', ':'))}\n\n"
         ):
             return
 
         next_heartbeat = time.monotonic() + _HEARTBEAT_INTERVAL_SECONDS
         while not server.shutting_down.wait(_REVISION_CHECK_INTERVAL_SECONDS):
             try:
-                revision = self._revision(server)
+                revision, projection = self._revision(server)
             except (ContinuityError, RecoveryError):
                 self.close_connection = True
                 return
-            if revision != last_seen_revision:
+            if projection != last_seen_projection:
                 if not self._write_sse_frame(
                     f"event: revision\ndata: {json.dumps({'revision': revision}, separators=(',', ':'))}\n\n"
                 ):
                     return
-                last_seen_revision = revision
+                last_seen_projection = projection
             if time.monotonic() >= next_heartbeat:
                 if not self._write_sse_frame(": heartbeat\n\n"):
                     return
                 next_heartbeat = time.monotonic() + _HEARTBEAT_INTERVAL_SECONDS
         self.close_connection = True
 
-    def _revision(self, server: DashboardServer) -> int | None:
+    def _revision(self, server: DashboardServer) -> tuple[int | None, str]:
         status = _composed_status(server.root)
         if status is None:
-            return None
+            return None, "null"
         revision = status.get("revision")
         if status.get("mode") != "COMPOSED" or type(revision) is not int:
             raise ContinuityError("INVALID_STATUS_PROJECTION", "Composed status has no valid revision")
-        return revision
+        return revision, json.dumps(status, sort_keys=True, separators=(",", ":"))
 
     def _continuity_error(self, error: ContinuityError) -> None:
         status = HTTPStatus.CONFLICT if error.code in _CONFLICT_CODES else HTTPStatus.INTERNAL_SERVER_ERROR

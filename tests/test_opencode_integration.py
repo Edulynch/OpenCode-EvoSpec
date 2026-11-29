@@ -94,8 +94,12 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         clarify = resources[".opencode/commands/evospec.clarify.md"]
         resume = resources[".opencode/commands/evospec.resume.md"]
         close = resources[".opencode/commands/evospec.close.md"]
+        specify = resources[".opencode/commands/evospec.specify.md"]
         self.assertIn("call only `evospec_continuity` status", skill)
         self.assertIn("no legacy dispatcher or fallback", skill)
+        self.assertIn("exact Core `CONTINUITY_NOT_INITIALIZED` result", skill)
+        self.assertIn("expected_revision=0", skill)
+        self.assertIn("ordinary host write permission", skill)
         self.assertIn("[IMPLEMENTATION.md](IMPLEMENTATION.md)", skill)
         self.assertNotIn("LEGACY.md", skill)
         self.assertIn("publication_recovery", implementation)
@@ -111,6 +115,9 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertNotIn("evospec_context", status)
         self.assertIn('operation: "clarify"', clarify)
         self.assertNotIn("evospec_context", clarify)
+        self.assertIn("CONTINUITY_NOT_INITIALIZED", specify)
+        self.assertIn("expected_revision=0", specify)
+        self.assertIn("ordinary host write permission", specify)
         self.assertIn("IMPLEMENTATION.md", resume)
         self.assertNotIn("LEGACY.md", resume)
         self.assertIn("exact Feature ID", close)
@@ -156,6 +163,9 @@ await hooks.get("context")(event)
 assert(event.system[0] === "host text" && event.system.length === 2,
   "the generic context hook preserves host text and appends one block")
 assert(event.system[1].text.includes("evospec_continuity` status")
+  && event.system[1].text.includes("exact Core `CONTINUITY_NOT_INITIALIZED` result")
+  && event.system[1].text.includes("expected_revision=0")
+  && event.system[1].text.includes("ordinary host write permission")
   && event.system[1].text.includes("no State dispatcher or legacy fallback")
   && !event.system[1].text.includes("evospec_context"),
   "context guidance routes only through Composed continuity")
@@ -174,6 +184,119 @@ assert(JSON.stringify(requests) === JSON.stringify([{
   action: "continuity", operation: "status", expected_revision: null,
   session_id: "ses-composed", data: {},
 }]), "standalone evospec-agent receives the stable continuity envelope")
+''',
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
+
+    def test_fresh_specify_requires_exact_read_error_revision_zero_and_normal_permission(self) -> None:
+        with TemporaryDirectory(prefix="evospec-fresh-specify-") as temporary:
+            root = Path(temporary)
+            (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
+            runner = root / "fresh-specify-runner.ts"
+            runner.write_text(
+                '''import plugin from "./plugin.ts"
+
+const definitions = [], permissions = [], requests = [], pending = []
+let responses = []
+const assert = (condition, message) => { if (!condition) throw new Error(message) }
+const runtime = {
+  tool: {
+    transform: async (callback) => callback({ add: (definition) => definitions.push(definition) }),
+    list: async () => definitions.map((definition) => ({ id: definition.name })),
+  },
+  session: {
+    get: async ({ sessionID }) => ({ location: { directory: process.cwd() }, sessionID }),
+    hook: async () => {},
+  },
+  permission: { assert: async (request) => permissions.push(request) },
+}
+Object.defineProperty(Bun, "spawn", { value(command, options) {
+  assert(options.cwd === process.cwd()
+    && command.includes("--root")
+    && command[command.indexOf("--root") + 1] === process.cwd(),
+  "each preflight and write executes against this session's exact root")
+  const response = responses.shift()
+  if (response === undefined) throw new Error("unexpected Core request")
+  pending.push(options.stdin.text().then((text) => requests.push(JSON.parse(text))))
+  return {
+    stdout: new Blob([typeof response === "string" ? response : JSON.stringify(response)]).stream(),
+    stderr: new Blob([""]).stream(),
+    exited: Promise.resolve(0),
+  }
+} })
+await plugin.setup(runtime)
+const tool = definitions.find((definition) => definition.name === "evospec_continuity")
+const context = {
+  sessionID: "ses-fresh-specify", agent: "assistant",
+  messageID: "msg-fresh-specify", id: "tool-fresh-specify",
+  signal: new AbortController().signal,
+}
+const requestData = {
+  title: "Fresh Feature", outcome: "Create a new Feature only on explicit request.",
+  criteria: [], increments: [], tasks: [], plan: "",
+}
+const run = async (results, expectedRevision) => {
+  responses = [...results]
+  requests.length = 0
+  permissions.length = 0
+  pending.length = 0
+  let error = null
+  let value = null
+  try {
+    const args = { operation: "specify", data: requestData }
+    if (expectedRevision !== undefined) args.expected_revision = expectedRevision
+    value = await tool.execute(args, context)
+  } catch (caught) { error = String(caught) }
+  await Promise.all(pending)
+  assert(responses.length === 0, "the adapter issues only the scripted Core requests")
+  return { error, value, requests: [...requests], permissions: [...permissions] }
+}
+const notInitialized = {
+  error: {
+    code: "CONTINUITY_NOT_INITIALIZED",
+    detail: "only specify may opt a fresh repository into composed continuity",
+  },
+}
+const accepted = await run([notInitialized, { continuity: { mode: "COMPOSED", revision: 1 } }], 0)
+assert(accepted.error === null && JSON.parse(accepted.value.content).continuity.revision === 1,
+  "the exact fresh status result permits an explicitly requested revision-zero specify")
+assert(accepted.requests.map((item) => item.operation).join(",") === "status,specify"
+  && accepted.requests[0].expected_revision === null
+  && accepted.requests[1].expected_revision === 0,
+"the tool performs a diagnostic status read before the revision-zero write")
+assert(accepted.permissions.length === 1
+  && accepted.permissions[0].action === "evospec_continuity_write"
+  && JSON.parse(accepted.permissions[0].resources[0]).operation === "specify",
+"fresh specify uses the ordinary host write permission exactly once")
+const existing = await run([
+  { continuity: { mode: "COMPOSED", revision: 7 } },
+  { continuity: { mode: "COMPOSED", revision: 8 } },
+], 7)
+assert(existing.error === null && existing.requests.map((item) => item.operation).join(",") === "status,specify"
+  && existing.requests[1].expected_revision === 7
+  && existing.permissions.length === 1,
+"an already-composed worktree still specifies against its exact current revision")
+
+for (const [label, result, revision] of [
+  ["missing expected revision", notInitialized, undefined],
+  ["wrong expected revision", notInitialized, 1],
+  ["mixed authority", { error: { code: "MIXED_AUTHORITY", detail: "mixed" } }, 0],
+  ["wrong initialization detail", {
+    error: { code: "CONTINUITY_NOT_INITIALIZED", detail: "not a Core fresh-state result" },
+  }, 0],
+  ["missing result", {}, 0],
+  ["incomplete projection", { continuity: { mode: "COMPOSED" } }, 0],
+  ["conflicting projection", { continuity: { mode: "COMPOSED", revision: 4, status: "DOCUMENT_CONFLICT" } }, 4],
+]) {
+  const attempt = await run([result], revision)
+  assert(attempt.error !== null && attempt.permissions.length === 0
+    && attempt.requests.map((item) => item.operation).join(",") === "status",
+  `${label} fails closed before permission or specify`)
+}
 ''',
                 encoding="utf-8",
             )
@@ -2866,6 +2989,9 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
                 json.dumps(manifest, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8",
             )
+            inspection = self.provider.inspect(root)
+            self.assertEqual(inspection.state, "STALE")
+            self.assertIn((retired, "RETIRED_OWNED"), inspection.resources)
 
             result = self.registry.refresh(root, dry_run=False)
 
@@ -2877,6 +3003,93 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             self.assertEqual(
                 refreshed_manifest["resources"],
                 {path: sha256(content).hexdigest() for path, content in sorted(_resource_bytes().items())},
+            )
+
+    def test_unmanifested_retired_residue_blocks_inspection_and_refresh(self) -> None:
+        retired = ".opencode/plugins/evospec/continuation.mjs"
+        for already_integrated in (False, True):
+            with self.subTest(already_integrated=already_integrated), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                if already_integrated:
+                    self.registry.integrate(root, "opencode", dry_run=False, remove=False)
+                residue = root / retired
+                residue.parent.mkdir(parents=True, exist_ok=True)
+                residue.write_bytes(b"unowned retired resource\n")
+                before = {
+                    path.relative_to(root): path.read_bytes()
+                    for path in root.rglob("*") if path.is_file()
+                }
+
+                inspection = self.provider.inspect(root)
+                result = self.registry.refresh(root, dry_run=False)
+
+                self.assertEqual(inspection.state, "CONFLICT")
+                self.assertIn((retired, "RETIRED_CONFLICT"), inspection.resources)
+                self.assertEqual(result.changed, ())
+                self.assertIn(retired, result.conflicts)
+                self.assertEqual(
+                    {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()},
+                    before,
+                )
+
+    def test_dangling_unowned_retired_symlink_is_reported_without_following(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            retired = ".opencode/commands/evospec.init.md"
+            link = root / retired
+            link.parent.mkdir(parents=True)
+            missing_target = link.with_name("missing-retired-target.md")
+            try:
+                link.symlink_to(missing_target.name)
+            except OSError as error:
+                self.skipTest(f"dangling symlink fixture is unavailable: {error}")
+            link_target = os.readlink(link)
+
+            inspection = self.provider.inspect(root)
+            result = self.registry.refresh(root, dry_run=False)
+
+            self.assertEqual(inspection.state, "CONFLICT")
+            self.assertIn((retired, "RETIRED_CONFLICT"), inspection.resources)
+            self.assertIn(retired, result.conflicts)
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(os.readlink(link), link_target)
+            self.assertFalse(missing_target.exists())
+
+    def test_unreadable_owned_retired_resource_is_reported_and_preserved(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.registry.integrate(root, "opencode", dry_run=False, remove=False)
+            retired = ".opencode/commands/evospec.init.md"
+            retired_path = root / retired
+            retired_path.write_bytes(b"owned retired resource\n")
+            manifest_path = root / MANIFEST
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["resources"][retired] = sha256(retired_path.read_bytes()).hexdigest()
+            manifest_path.write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            before = {
+                path.relative_to(root): path.read_bytes()
+                for path in root.rglob("*") if path.is_file()
+            }
+            original_read_bytes = Path.read_bytes
+
+            def deny_retired_read(path: Path) -> bytes:
+                if path == retired_path:
+                    raise PermissionError("injected unreadable retired resource")
+                return original_read_bytes(path)
+
+            with patch.object(Path, "read_bytes", deny_retired_read):
+                inspection = self.provider.inspect(root)
+                result = self.registry.refresh(root, dry_run=False)
+
+            self.assertEqual(inspection.state, "UNREADABLE")
+            self.assertIn((retired, "RETIRED_UNREADABLE"), inspection.resources)
+            self.assertIn(retired, result.conflicts)
+            self.assertEqual(
+                {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()},
+                before,
             )
 
     def test_remove_deletes_digest_owned_retired_resources_only(self) -> None:
@@ -2923,9 +3136,12 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
 
             refreshed = self.registry.refresh(root, dry_run=False)
             removed = self.registry.integrate(root, "opencode", dry_run=False, remove=True)
+            inspection = self.provider.inspect(root)
 
             self.assertEqual(refreshed.conflicts, (retired,))
             self.assertEqual(removed.conflicts, (retired,))
+            self.assertEqual(inspection.state, "CONFLICT")
+            self.assertIn((retired, "RETIRED_CONFLICT"), inspection.resources)
             self.assertEqual({path: path.read_bytes() for path in before}, before)
 
     def test_retired_manifest_path_through_symlinked_parent_is_preserved(self) -> None:

@@ -1,10 +1,11 @@
 # EvoSpec Architecture
 
-> **Current operational target — Composed only (AC4.R1 in progress).** The
-> legacy State and request-scoped objective retirements are selected but source
-> removal and final validation are pending. This current overview does not
-> claim the retirement is complete or released; see the
-> [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md).
+> **Current operational boundary — Composed only (AC4.R1 draft).** The selected
+> legacy State and request-scoped objective surfaces are retired in the PR #81
+> draft. The historical-head audit required documentation corrections; final
+> correction-SHA CI and native-host qualification are not established. See the
+> [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md) for the review and evidence
+> record.
 
 ## Current architecture: Composed continuity
 
@@ -31,9 +32,11 @@ Composed continuity is the sole supported operational authority in the selected
 AC4.R1 target. Core owns revision checks, validation, canonical Feature and
 Task projections, publication, journaling and recovery. OpenCode is a request
 surface and supplies its executing session; it is not a second writer or state
-owner. The state index stores operational history and stable identity, while
-the managed Markdown documents hold human-readable Feature, criterion,
-Increment, Task, plan and decision definitions.
+owner. `.evospec/continuity.json` stores workflow identity and lifecycle state;
+managed Markdown under `specs/<feature-directory>/` holds human-readable Feature,
+criterion, Increment, Task, plan and decision definitions. The delimited
+`specs/README.md` index links to Feature documents but is not a separate
+authority.
 
 Only the explicit `specify` operation initializes Composed state for a fresh
 root. Read-only `status`, `tasks`, and empty `use` calls do not initialize or

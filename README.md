@@ -95,15 +95,13 @@ Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
 
 **Source/package version:** `0.5.0`. This public repository is **source-only**: a source version is not a published GitHub Release, native installer/archive or PyPI distribution. The supported installation path uses Python 3.11+ from a source checkout.
 
-**Current branch focus — AC4.R1, in progress:** the owner selected Composed-only
-workflow authority. The retirement removes the legacy State lifecycle and both
-request-scoped objective variants, including the dedicated Windows browser
-gate. This docs update records that target; Core/resource removal, final
-focused validation and final CI are still pending. The exact baseline CI run
-[46296028470](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46296028470)
-passed for `3adff3bd39e5ed9560d3ee31ca7a3d9c8c3acbcc`; it is not evidence for
-this retirement. No final SHA, native-host qualification, merge, or release is
-claimed. See the [AC4.R1 retirement mini-spec](docs/ac4-r1-legacy-retirement.md).
+**Current branch focus — AC4.R1 draft:** the owner selected Composed-only
+workflow authority, and the legacy State lifecycle and both request-scoped
+objective variants (including the dedicated Windows browser gate) are retired
+in the PR #81 draft. The audit, prior CI evidence, and the still-open
+correction-SHA CI gate are recorded in the
+[AC4.R1 retirement mini-spec](docs/ac4-r1-legacy-retirement.md). No native-host
+qualification, merge, or release is claimed.
 
 **Earlier master history (before the selected AC4.R1 retirement):**
 

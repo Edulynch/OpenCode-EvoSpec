@@ -1,9 +1,11 @@
 # AC4.R1 — Composed-only retirement mini-spec
 
-**Status:** Owner-approved AC4.R1 disposition; implementation and final
-validation are in progress. Source removal, final CI, and installed-artifact
-checks are not complete. This document records the selected target, not a
-completion or release claim.
+**Status:** Owner-approved AC4.R1 disposition; source retirement is delivered
+in the [PR #81 draft](https://github.com/Edulynch/OpenCode-EvoSpec/pull/81).
+The audit at the historical head required documentation corrections, and
+final correction-SHA CI has not run. This document records the
+selected target and review evidence, not final verification, native
+qualification, merge, or release.
 
 ## Decision and authority boundary
 
@@ -30,16 +32,20 @@ workflow state, immutable authority records, Living Specs publication, and
 State-owned Semantic Locks, autonomy, parking, receipts, and verification.
 The static and browser objective lanes are also separate State-era exceptions,
 not Composed capabilities. After retirement, the Continuity/Composed path is
-the sole supported workflow authority. It owns schema-1
-`.evospec/continuity.json`, managed
-Markdown, task/mandate identity and events, input freshness/evidence,
-decisions/review, acceptance/closure, root and permission checks, CAS,
-journaling, atomicity, and recovery. **Do not convert legacy state, fall back
-to it, or create a second runtime.** The presence of `.evospec/state.json`,
+the sole supported workflow authority. Core-managed schema-1
+`.evospec/continuity.json` carries workflow identity and lifecycle state;
+Core-validated managed Markdown under `specs/<feature-directory>/` carries human-readable
+Feature, criterion, Increment, Task, plan and decision definitions.
+`specs/README.md` is the Core-maintained navigation index, not a second
+authority. Continuity also owns task/mandate identity and events, input
+freshness/evidence, decisions/review, acceptance/closure, root and permission
+checks, CAS, journaling, atomicity, and recovery. **Do not convert legacy state,
+fall back to it, or create a second runtime.** The presence of `.evospec/state.json`,
 including an unreadable or symlink marker, blocks initialization without
 modifying that legacy tree. Only `specify` creates fresh Composed workflow
 state; reads do not initialize or recovery-write it. This is the selected
-contract, not a claim that final source removal or validation is complete.
+contract; source retirement is present in the draft, but final correction-SHA
+CI and the other remaining qualification gates are not complete.
 
 ## Capability and dependency matrix
 
@@ -77,6 +83,23 @@ contract, not a claim that final source removal or validation is complete.
   Preserve foreign, modified, symlinked, or unreadable resources; report the
   conflict and do not follow it or delete an arbitrary path.
 
+## Review and evidence status
+
+The [PR #81 audit comment](https://github.com/Edulynch/OpenCode-EvoSpec/pull/81#issuecomment-7264210686)
+reviewed historical head `97ae320c27ef0d4ab9986617b81b722b827a6cb5` and
+recorded `PASS_SCOPED_RETIREMENT`, `CORRECTIONS_REQUIRED`, and `MERGE_GO=NO`.
+That disposition is scoped to its reviewed head; it is not a final review of
+these documentation corrections.
+
+The audit attributes archived Push run
+[46320321173](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46320321173)
+and PR run
+[46320325509](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46320325509)
+to the earlier draft evidence. It notes skipped runner-smoke jobs and no
+reviewer-run tests. These historical runs do not establish CI for this
+correction; final correction-SHA CI has not run. No native-host qualification,
+merge, or release is claimed.
+
 ## Focused validation plan and baseline
 
 The exact-SHA baseline is CI run
@@ -87,18 +110,19 @@ platform bundle/installer jobs, and the release-candidate job passed. Runner
 smoke jobs were skipped; Linux real-browser behavior was not established.
 This is baseline evidence only, not retirement validation.
 
-AC4.R1 source removal, focused regressions, installed-artifact checks, and final
-CI remain pending. Preserve stable Composed tests and relationship checks;
-replace only assertions specific to obsolete State/objective contracts, with
-justified negative or surviving-path coverage. Focused evidence should cover
-fresh Composed creation and routes/writers; legacy-only, mixed, stale-marker,
-and corrupt-state fail-closed non-mutation; read purity; digest-guarded
+The source retirement is present in the draft. Preserve stable Composed tests
+and relationship checks; final correction-SHA CI remains pending. Replace only
+assertions specific to obsolete State/objective contracts, with justified
+negative or surviving-path coverage. Focused evidence should cover fresh
+Composed creation and routes/writers; legacy-only, mixed, stale-marker, and
+corrupt-state fail-closed non-mutation; read purity; digest-guarded
 integration-manifest tombstones; removal of both objective variants and the
 dedicated browser extra/gate; and installed route/writer absence. Relevant
 surviving coverage includes `test_continuity.py`,
 `test_persistence_atomic.py`, `test_opencode_integration.py`, `test_cli.py`,
 `test_dashboard.py`, `installed_runtime_smoke.py`, and platform
-installer/bundle tests. **No AC4.R1 tests or final CI are claimed as run.**
+installer/bundle tests. The audit-attributed archived runs above are prior CI
+evidence; no final correction-SHA CI result is available.
 
 Native OpenCode host behavior remains **NOT_QUALIFIED** unless verified on a
 legitimate stable host version and commit using the user's already selected

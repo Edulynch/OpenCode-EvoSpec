@@ -28,9 +28,10 @@ none overrides Core authority or grants permission to write.
 | --- | --- | --- |
 | Python domain, workflow, protocol and persistence implementation | `evospec/` | `docs/`, `specs/`, generated `.evospec/` files |
 | Packaged OpenCode plugin, commands, skill and UI assets | `evospec/resources/` | Manually edited local `.opencode/` copies |
-| Runtime Feature/Slice/Task authority, decisions, evidence and checkpoints | Core-managed project-local `.evospec/` through supported operations | `AGENTS.md`, chat history, arbitrary Markdown, direct JSON edits |
-| Accepted Product Truth | Core-published immutable Living Specs under project-local `.evospec/living-specs/` | Draft specs, tests, source-code comments |
-| Source repository design history and proposals | `specs/` and `docs/`, with their respective scopes | Runtime authority records |
+| Composed workflow authority (Feature identity, lifecycle, revisions, evidence and checkpoints) | Core-managed project-local `.evospec/continuity.json` through supported operations, paired with managed Feature documents under `specs/` | `AGENTS.md`, chat history, arbitrary Markdown, direct JSON edits |
+| Composed Feature definitions (outcomes, criteria, Increments, Tasks, plans and decisions) | Core-validated managed Markdown in `specs/<feature-directory>/spec.md` and sibling documents; edits are adopted through the revision-bound Core operation | Legacy `.evospec/living-specs/` publication, tests, source-code comments |
+| Composed Feature navigation index | Core-maintained delimited index in `specs/README.md`; it points to Feature documents but is not workflow authority | Manual or independent claims about current Feature authority |
+| Source repository design history and proposals (outside Core-managed project Feature documents) | `specs/` and `docs/`, with their respective scopes | Runtime authority records |
 | Executable regression checks and isolated fixtures | `tests/` | Production state or user-owned repositories |
 | Release construction and installation logic | `packaging/` and `scripts/` | Project-local runtime state |
 | CI automation and operations | `.github/` and `ops/` | Product specifications |
@@ -43,4 +44,4 @@ must not receive a generated `AGENTS.md`; its content is managed by Core.
 Do not duplicate operational rules or feature decisions across multiple files.
 Reference the authoritative owner and update adjacent documentation only when
 the underlying contract really changed. `AGENTS.md` files are instructions
-for agents, not a storage schema, a permission gate, or Product Truth.
+for agents, not a storage schema, permission gate, or workflow authority.

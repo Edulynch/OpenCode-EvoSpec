@@ -8,17 +8,17 @@ description: Use for EvoSpec Composed Feature work, natural-language status or r
 
 ## Route by current canonical state
 
-For a natural-language status or recovery question, call only `evospec_continuity` status for the executing session/worktree. This integration has no legacy dispatcher or fallback: if Composed continuity is missing, corrupt, mixed, diverged, cross-root, or ambiguous, explain the exact uncertainty and stop. A status question never authorizes initialization, selection, continuation, acceptance, repair, or another mutation. Answer only from the returned projection. An accepted initial checkpoint is not completed work; a report/check is not acceptance or closure. Never substitute memory, an old conversation, another repository, or a guess.
+For a natural-language status or recovery question, call only `evospec_continuity` status for the executing session/worktree. This integration has no legacy dispatcher or fallback. Only the exact Core `CONTINUITY_NOT_INITIALIZED` result for that executing root establishes fresh continuity; status remains diagnostic and read-only, and a status question never authorizes initialization, selection, continuation, acceptance, repair, or another mutation. Missing tool/results, malformed or incomplete projections, other errors, and corrupt, mixed, divergent, cross-root, or ambiguous authority are stops. Answer only from the returned projection. An accepted initial checkpoint is not completed work; a report/check is not acceptance or closure. Never substitute memory, an old conversation, another repository, or a guess.
 
 When no Task is active, show Core-projected parked work as inactive; an accepted parked Task is not the current Task. If more than one item could resume or the queue projection is incomplete, report the choices/limitation and ask only the clarification needed. Never select or reactivate parked work from a status question.
 
-For an explicit work request, read `evospec_continuity` status before inspecting files or tests. This integration supports Composed continuity only; if its projection is missing, corrupt, mixed, or ambiguous, stop rather than selecting another workflow. Use only the canonical result; a guide is not a state probe. Load the on-demand companion only when its procedures are needed:
+For an explicit work request, read `evospec_continuity` status before inspecting files or tests. This integration supports Composed continuity only; if its result is missing, malformed, incomplete, or anything other than a valid projection or the exact Core `CONTINUITY_NOT_INITIALIZED` error for the executing root, stop rather than selecting another workflow. A clear, separate user request to create a new Feature may use `specify` with `expected_revision=0` only after that exact fresh result, subject to ordinary host write permission. Do not initialize generically. Use only the canonical result; a guide is not a state probe. Load the on-demand companion only when its procedures are needed:
 
 - [IMPLEMENTATION.md](IMPLEMENTATION.md) — Composed continuity implementation, checks, and recovery.
 
 This is a companion document for this skill, not a separate skill or command. A missing/invalid/ambiguous projection is a stop, not permission to choose a mode.
 
-A clear explicit request for a new Feature may use the existing `specify` operation only when current Core context permits it. Do not initialize implicitly or impose a one-line request limit.
+A clear explicit request for a new Feature may use `specify` only when current Core context permits it: use `expected_revision=0` after the exact fresh-root result, or the exact current revision for an already-composed worktree. The host still applies ordinary write permission. Do not infer user intent, initialize implicitly, or impose a one-line request limit.
 
 ## Common interaction rules
 
