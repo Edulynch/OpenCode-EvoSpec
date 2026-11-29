@@ -5155,31 +5155,43 @@ if __name__ == "__main__":
             )
 
             original_request = (
-                "Make the profile card feel consistent with the rest of the app. "
-                "Keep the current framework; don't add a new dependency."
+                "Show my profile's labelled display-name field with a status for "
+                "idle, saving, saved, and error states. Keep my name visible in "
+                "the account summary. Keep the current framework; don't add a "
+                "new dependency."
             )
             self.assertEqual(
                 original_request,
-                "Make the profile card feel consistent with the rest of the app. "
-                "Keep the current framework; don't add a new dependency.",
+                "Show my profile's labelled display-name field with a status for "
+                "idle, saving, saved, and error states. Keep my name visible in "
+                "the account summary. Keep the current framework; don't add a "
+                "new dependency.",
             )
             # This separate fixture oracle does not test model interpretation.
-            plan = "Preserve the current framework and add no dependency."
+            plan = (
+                "Keep the current framework and add no dependency; label the "
+                "display-name field, show each save-state status, and keep the "
+                "profile name visible in the account summary."
+            )
             created = self.call(root, "specify", 0, data={
-                "title": "Profile card consistency",
-                "outcome": "A coherent profile card preserves the account experience.",
+                "title": "Profile save feedback and account summary",
+                "outcome": (
+                    "The profile has a labelled display-name field and a status "
+                    "for each save state; the account summary keeps the name visible."
+                ),
                 "criteria": [
                     {
                         "description": (
-                            "The profile name is labelled and idle, saving, saved, "
-                            "and error states are conveyed accessibly."
+                            "The profile display-name field is labelled, and each "
+                            "save state has its expected text in a status region."
                         ),
                         "check_kind": "python-unittest",
                         "check_target": "tests.test_profile_component",
                     },
                     {
                         "description": (
-                            "The related account summary continues to show its name."
+                            "The related account summary continues to show the "
+                            "profile name."
                         ),
                         "check_kind": "python-unittest",
                         "check_target": "tests.test_related_surface",
@@ -5188,13 +5200,18 @@ if __name__ == "__main__":
                 "increments": [],
                 "tasks": [
                     {
-                        "title": "Make the profile card coherent",
-                        "description": "Preserve the stated outcome and constraint.",
+                        "title": "Expose profile save states",
+                        "description": (
+                            "Label the field and show the status for each save state."
+                        ),
                         "criteria": [0],
                     },
                     {
-                        "title": "Protect the related account summary",
-                        "description": "Check the adjacent surface affected by shared presentation.",
+                        "title": "Preserve the account-summary name",
+                        "description": (
+                            "Check that the adjacent account summary keeps the "
+                            "profile name visible."
+                        ),
                         "criteria": [1],
                     },
                 ],
@@ -5203,7 +5220,8 @@ if __name__ == "__main__":
             feature = _selected_feature(created)
             self.assertEqual(
                 feature["outcome"],
-                "A coherent profile card preserves the account experience.",
+                "The profile has a labelled display-name field and a status "
+                "for each save state; the account summary keeps the name visible.",
             )
             self.assertEqual(feature["plan"], plan)
             task_profile, task_related = feature["tasks"]
@@ -5211,9 +5229,9 @@ if __name__ == "__main__":
             self.assertEqual(
                 [criterion["description"] for criterion in feature["criteria"]],
                 [
-                    "The profile name is labelled and idle, saving, saved, and error "
-                    "states are conveyed accessibly.",
-                    "The related account summary continues to show its name.",
+                    "The profile display-name field is labelled, and each save "
+                    "state has its expected text in a status region.",
+                    "The related account summary continues to show the profile name.",
                 ],
             )
             self.assertEqual(
@@ -5351,12 +5369,13 @@ if __name__ == "__main__":
             checks_before_change = len(json.loads(
                 state_path.read_text(encoding="utf-8"),
             )["checks"])
+            follow_up_request = (
+                "Please make the saved state display the explicit text "
+                "'Profile saved'."
+            )
             reopened = self.call(root, "reopen", closed["revision"], data={
                 "feature_id": feature["id"],
-                "reason": (
-                    "The explicit follow-up request requires visible current "
-                    "saved-state status text."
-                ),
+                "reason": f"User follow-up: {follow_up_request}",
             })
             changed = self.call(root, "change", reopened["revision"], data={
                 "feature_id": feature["id"],
@@ -5365,8 +5384,8 @@ if __name__ == "__main__":
                     {
                         "id": criterion_profile["id"],
                         "description": (
-                            "The profile name is labelled and all save states have "
-                            "current accessible status text."
+                            "The profile display-name field is labelled, and each "
+                            "save state exposes its current status text in a status region."
                         ),
                         "check_kind": criterion_profile["check_kind"],
                         "check_target": criterion_profile["check_target"],
@@ -5383,6 +5402,12 @@ if __name__ == "__main__":
                 "criteria_ids": [criterion_profile["id"]],
             })
             changed_feature = _selected_feature(changed)
+            self.assertEqual(changed_feature["outcome"], feature["outcome"])
+            self.assertEqual(
+                changed_feature["criteria"][0]["description"],
+                "The profile display-name field is labelled, and each "
+                "save state exposes its current status text in a status region.",
+            )
             self.assertEqual(len(changed_feature["closure_history"]), 1)
             self.assertEqual(len(changed_feature["reopen_history"]), 1)
             self.assertEqual(
@@ -5534,30 +5559,76 @@ if __name__ == "__main__":
     def test_review_reports_remain_reported_and_descriptive_methods_do_not_execute(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
+            visual_request = (
+                "At a 320px viewport, the profile card and account summary should "
+                "remain aligned without overlap."
+            )
             result = self.call(root, "specify", 0, data={
-                **spec_request("Review is not a functional check"),
+                **spec_request("Unverified bounded visual example"),
+                "outcome": (
+                    "At a 320px viewport, the rendered profile card and account "
+                    "summary remain aligned without overlap."
+                ),
                 "criteria": [{
-                    "description": "A reviewer considers the implementation safe.",
+                    "description": (
+                        "At 320px, the rendered profile card and account summary "
+                        "remain aligned without overlap."
+                    ),
                     "check_kind": "review",
-                    "check_target": "Human review of the implementation",
+                    "check_target": "Rendered profile and account summary at 320px",
                 }],
                 "increments": [],
-                "tasks": [{"title": "Implement the behavior", "criteria": [0]}],
+                "tasks": [{
+                    "title": "Observe the bounded visual result",
+                    "description": visual_request,
+                    "criteria": [0],
+                }],
             })
             feature = _selected_feature(result)
             task, criterion = feature["tasks"][0], feature["criteria"][0]
+            self.assertEqual(task["description"], visual_request)
+            self.assertEqual(
+                feature["outcome"],
+                "At a 320px viewport, the rendered profile card and account "
+                "summary remain aligned without overlap.",
+            )
+            self.assertEqual(
+                criterion["description"],
+                "At 320px, the rendered profile card and account summary "
+                "remain aligned without overlap.",
+            )
+            state_path = root / ".evospec" / "continuity.json"
+            before_mismatched_method = state_path.read_bytes()
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "verify", result["revision"], data={
+                    "criterion_id": criterion["id"],
+                    "check_kind": "python-unittest",
+                    "check_target": criterion["check_target"],
+                    "task_id": task["id"],
+                    "exit_code": 0,
+                    "output_sha256": sha256(b"functional tests do not prove layout").hexdigest(),
+                })
+            self.assertEqual(raised.exception.code, "STALE_CRITERION")
+            self.assertEqual(state_path.read_bytes(), before_mismatched_method)
             reported = self.call(root, "verify", result["revision"], data={
                 "criterion_id": criterion["id"],
                 "check_kind": "review",
                 "check_target": criterion["check_target"],
                 "task_id": task["id"],
-                "report": "Reviewer says the change looks safe.",
+                "report": (
+                    "No rendered 320px observation was made; this visual "
+                    "obligation remains unverified."
+                ),
             })
             check = _criterion_check(_selected_feature(reported)["criteria"][0])
             self.assertEqual(check.get("status"), "REPORTED")
             self.assertFalse(check["passed"])
             self.assertEqual(check.get("source"), "CALLER_REPORTED")
-            self.assertEqual(check.get("report"), "Reviewer says the change looks safe.")
+            self.assertEqual(
+                check.get("report"),
+                "No rendered 320px observation was made; this visual "
+                "obligation remains unverified.",
+            )
             self.assertNotIn("exit_code", check)
             with self.assertRaises(ContinuityError) as raised:
                 self.call(root, "close", reported["revision"])
@@ -5565,6 +5636,7 @@ if __name__ == "__main__":
             after_close = _selected_feature(self.call(root, "status", None))
             self.assertEqual(after_close["status"], "OPEN")
             self.assertEqual(after_close["closure_history"], [])
+            self.assertIsNone(after_close["acceptance"])
             blockers = after_close["close_readiness"]["blockers"]
             if not _text_list(blockers):
                 self.fail("expected close-readiness blocker messages")
