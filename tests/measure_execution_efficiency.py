@@ -14,12 +14,14 @@ import unittest
 from collections import Counter
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
+H7_TEST_METHOD = "test_sequential_feature_acceptance_close_and_stale_recovery"
+H7_FLOW_PREFIX = "H7_PAIRED_FLOW "
+H7_FLOWS = {"interleaved", "sequential"}
 PROFILE_FUNCTIONS = (
     "repository_input_snapshot",
     "_scan_once",
@@ -30,6 +32,11 @@ PROFILE_FUNCTIONS = (
     "continuity_objective_coverage",
 )
 METRIC_PREFIXES = ("C4_MATCHED_CONTROL ", "COMPOSED_FIXTURE ")
+C4_MEASUREMENT_SCOPE = (
+    "current-check counts include only calls intercepted at the patched "
+    "evospec.lifecycle.continuity_current_checks symbol; calls through imported "
+    "aliases are not counted"
+)
 
 
 def _profile_counts() -> tuple[Counter[str], Any]:
@@ -53,10 +60,47 @@ def _parse_metric_lines(output: str) -> dict[str, Any]:
     return parsed
 
 
+def _validate_h7_metric(metric: Any, expected_flow: str) -> dict[str, Any]:
+    if not isinstance(expected_flow, str) or expected_flow not in H7_FLOWS:
+        raise RuntimeError(f"unknown requested H7 flow: {expected_flow!r}")
+    if not isinstance(metric, dict):
+        raise RuntimeError("H7_PAIRED_FLOW marker must contain a JSON object")
+    observed_flow = metric.get("flow")
+    if not isinstance(observed_flow, str) or observed_flow not in H7_FLOWS:
+        raise RuntimeError(f"H7_PAIRED_FLOW has unknown flow: {observed_flow!r}")
+    if observed_flow != expected_flow:
+        raise RuntimeError(
+            f"H7_PAIRED_FLOW observed flow {observed_flow!r} does not match "
+            f"requested flow {expected_flow!r}"
+        )
+    return metric
+
+
+def _parse_h7_metric(output: str, expected_flow: str) -> dict[str, Any]:
+    markers = [
+        line[len(H7_FLOW_PREFIX):]
+        for line in output.splitlines()
+        if line.startswith(H7_FLOW_PREFIX)
+    ]
+    if not markers:
+        raise RuntimeError("H7_PAIRED_FLOW marker is missing")
+    if len(markers) != 1:
+        raise RuntimeError(
+            f"conflicting H7_PAIRED_FLOW markers: expected one, found {len(markers)}"
+        )
+    try:
+        metric = json.loads(markers[0])
+    except json.JSONDecodeError as error:
+        raise RuntimeError("H7_PAIRED_FLOW marker contains malformed JSON") from error
+    return _validate_h7_metric(metric, expected_flow)
+
+
 def _run_test(
     test_class: type[unittest.TestCase],
     method: str,
     environment: dict[str, str],
+    *,
+    expected_h7_flow: str | None = None,
 ) -> dict[str, Any]:
     previous = {key: os.environ.get(key) for key in environment}
     os.environ.update(environment)
@@ -65,23 +109,6 @@ def _run_test(
     counts, profile = _profile_counts()
     suite = unittest.TestSuite([test_class(method)])
     started = time.perf_counter()
-    operation_counts: Counter[str] = Counter()
-    module_patch = None
-    if method == "test_sequential_feature_acceptance_close_and_stale_recovery":
-        test_module = sys.modules[test_class.__module__]
-        original_execute = test_module.execute
-
-        def count_execute(*arguments, **keywords):
-            operation = (
-                arguments[1]
-                if len(arguments) > 1
-                else keywords.get("operation", "unknown")
-            )
-            operation_counts[str(operation)] += 1
-            return original_execute(*arguments, **keywords)
-
-        module_patch = patch.object(test_module, "execute", count_execute)
-        module_patch.start()
     try:
         sys.setprofile(profile)
         with contextlib.redirect_stdout(captured):
@@ -91,8 +118,6 @@ def _run_test(
             ).run(suite)
     finally:
         sys.setprofile(None)
-        if module_patch is not None:
-            module_patch.stop()
         for key, value in previous.items():
             if value is None:
                 os.environ.pop(key, None)
@@ -105,22 +130,15 @@ def _run_test(
             f"{runner_output.getvalue()}\n{captured.getvalue()}"
         )
     fixture_metrics = _parse_metric_lines(captured.getvalue())
-    if method == "test_sequential_feature_acceptance_close_and_stale_recovery":
-        fixture_metrics["h7_sequential"] = {
-            "flow": "sequential",
-            "core_operations": sum(operation_counts.values()),
-            "operation_counts": dict(sorted(operation_counts.items())),
-            "input_snapshot_operations": operation_counts["input_snapshot"],
-            "verification_checks": operation_counts["verify"],
-            "explicit_accept_operations": operation_counts["accept"],
-            "close_attempts": operation_counts["close"],
-            "scenario_assertions": "PASS",
-            "node_verification_processes": 0,
-            "simulated_permission_assertions": 0,
-            "raw_protocol_stdin_bytes": None,
-            "raw_protocol_stdout_bytes": None,
-            "measurement_boundary": "in-process Core fixture; no adapter/protocol wire",
-        }
+    if method == H7_TEST_METHOD:
+        if expected_h7_flow is None:
+            raise RuntimeError("H7 fixture requires an explicitly requested flow")
+        fixture_metrics["h7_paired_flow"] = _parse_h7_metric(
+            captured.getvalue(),
+            expected_h7_flow,
+        )
+    elif expected_h7_flow is not None:
+        raise RuntimeError("expected_h7_flow is only valid for the H7 fixture")
     return {
         "test": f"{test_class.__module__}.{test_class.__name__}.{method}",
         "result": "PASS",
@@ -194,16 +212,21 @@ def main() -> int:
     from tests.test_continuity import ContinuityTests
     from tests.test_opencode_integration import OpenCodeIntegrationTests
 
-    h7_sequential = _run_test(
+    h7 = _run_test(
         ContinuityTests,
-        "test_sequential_feature_acceptance_close_and_stale_recovery",
-        {},
+        H7_TEST_METHOD,
+        {"EVOSPEC_EXECUTION_EFFICIENCY_FLOW": "sequential"},
+        expected_h7_flow="sequential",
     )
     c4 = _run_test(
         ContinuityTests,
         "test_project_reuses_global_checks_without_changing_task_scoped_checks",
         {},
     )
+    c4_metric = c4["fixture_metrics"].get("c4_matched_control")
+    if not isinstance(c4_metric, dict):
+        raise RuntimeError("C4 matched control did not emit its measurement record")
+    c4_metric["current_check_measurement_scope"] = C4_MEASUREMENT_SCOPE
     composed = _run_test(
         OpenCodeIntegrationTests,
         "test_composed_all_plugin_executes_one_mandate_through_protocol_and_core",
@@ -216,6 +239,10 @@ def main() -> int:
         "raw_protocol_stdout_bytes": composed_metric.get("raw_protocol_stdout_bytes"),
         "derived_call_counts": composed_metric.get("derived_call_counts", {}),
     }
+    h7_metric = _validate_h7_metric(
+        h7["fixture_metrics"].get("h7_paired_flow"),
+        "sequential",
+    )
 
     report = {
         "schema": "evospec.execution-efficiency.v1",
@@ -225,7 +252,7 @@ def main() -> int:
             "fixture_temp": str(temp_root),
             "instrumentation": "sys.setprofile + raw Core protocol stdio; instrumented timings",
         },
-        "h7_sequential_fixture": h7_sequential,
+        f"h7_{h7_metric['flow']}_fixture": h7,
         "c4_same_flow_control": c4,
         "composed_core_plugin_fixture": composed,
         "limits": [
@@ -233,7 +260,7 @@ def main() -> int:
             "no model tokens, host turns, or native OpenCode behavior are measured",
             "H7 direct Core fixture has no adapter wire bytes, Node process, or permission boundary",
             "composed-fixture profile is current candidate evidence, not a matched C1 rerun",
-            "matched interleaved-versus-sequential H7 comparison remains pending",
+            "the standalone driver emits one requested H7 flow; the paired H7 comparison is a separate focused fixture run",
         ],
     }
     print(json.dumps(report, sort_keys=True, separators=(",", ":")))

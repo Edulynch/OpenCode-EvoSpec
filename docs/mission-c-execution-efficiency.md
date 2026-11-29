@@ -98,6 +98,10 @@ exactly one additional current-check derivation for the one Feature view.
 Task 1 remains `COMPLETED` from its own passing receipt while the newer failed
 Task 2 receipt makes the global criterion blocker and Task 2 `REPORTED`.
 This demonstrates the narrow benefit without changing Task-scoped semantics.
+The reported 7/8 counts are calls intercepted at the patched
+`evospec.lifecycle.continuity_current_checks` symbol only; calls through
+imported aliases are not counted. They are not totals of every invocation of
+that function. The report labels this instrumentation boundary.
 
 ## C5 — regression coverage and executed checks
 
@@ -144,9 +148,9 @@ Vera reviewed the candidate and reported no implementation defect.
 
 ## C6 — reproducible measurements and current evidence
 
-The test-only driver runs the sequential H7 fixture, matched C4 control and
-composed Python/Bun fixture from the repository root. On Windows, the full
-reproduction command is:
+The test-only driver runs one explicitly requested sequential H7 fixture, the
+matched C4 control and the composed Python/Bun fixture from the repository
+root. On Windows, the full reproduction command is:
 
 ```powershell
 $env:EVOSPEC_AC0_TEST_TMPDIR='C:\Users\eduma\AppData\Local\Temp\opencode'; $env:PYTHONDONTWRITEBYTECODE='1'; python -m tests.measure_execution_efficiency; exit $LASTEXITCODE
@@ -154,20 +158,25 @@ $env:EVOSPEC_AC0_TEST_TMPDIR='C:\Users\eduma\AppData\Local\Temp\opencode'; $env:
 
 `python tests/measure_execution_efficiency.py` is also supported. The method is
 `tests.measure_execution_efficiency.main`; it emits schema
-`evospec.execution-efficiency.v1` with H7, C4 and composed-fixture sections.
-The observed full driver run exited 0; Nox independently repeated the assigned
-measurement on the candidate with exit 0. Do not set
-`EVOSPEC_EXECUTION_EFFICIENCY_FLOW` for the full driver: its JSON section name
-`h7_sequential_fixture` is fixed. In an earlier completed driver run, before
-the paired H7 control existed, the default test flow was interleaved stale
-recovery despite that sequential label. The current test's metrics-mode
-default is sequential, but explicitly overriding the flow to `interleaved`
-while running the driver would again make the fixed label inaccurate. The
-focused commands below select each flow truthfully. This is a reporting-label
-limitation; the driver was not changed in this docs-only publication task.
+`evospec.execution-efficiency.v1` with a single H7 section named from the
+observed `H7_PAIRED_FLOW.flow` marker (`h7_<flow>_fixture`), C4 and
+composed-fixture sections. The driver explicitly sets
+`EVOSPEC_EXECUTION_EFFICIENCY_FLOW=sequential` for its H7 invocation, so an
+inherited `interleaved` value cannot silently change the measured scenario.
+It fails rather than publishing a fallback label if the H7 marker is missing,
+duplicated/conflicting, malformed, has an unknown flow, or disagrees with the
+requested flow. An earlier pre-correction driver run did label an interleaved
+stale-recovery flow as sequential; that is historical output, not the current
+reporting behavior.
 
-The matched H7 candidate control uses the same fixture and safety oracles in
-both modes. The interleaved mode preserves stale-close rejection, status
+The previously recorded full-driver and Nox measurement runs were completed
+before this reporting correction. They remain observations of those fixture
+runs, but do not validate the corrected marker parsing; this follow-up does not
+rerun the composed fixture.
+
+The separately executed matched H7 candidate control uses the same fixture and
+safety oracles in both modes; both focused flow runs passed. The interleaved
+mode preserves stale-close rejection, status
 recovery, explicit reacceptance and close; sequential mode accepts and closes
 F1 before accepting and closing F2. Both passed with both Features closed,
 two completed Task attempts/check receipts, acceptance evidence links and
@@ -188,11 +197,12 @@ direct-Core fixture: no adapter invocation, child verification process,
 simulated permission assertion, or protocol bytes are measured.
 
 The matched C4 control reported `projection_equal=true`,
-`persistent_state_unchanged=true`, and equal blockers. It called current checks
-7 times with reuse versus 8 without; global status remained `FAILED` and
-Task-filtered statuses remained `COMPLETED` / `REPORTED`. This control changes
-the reuse calculation in memory only; no production snapshots or authority
-state were altered.
+`persistent_state_unchanged=true`, and equal blockers. Its patched-symbol
+counter observed 7 calls with reuse versus 8 without; calls through imported
+aliases are outside that count. Global status remained `FAILED` and Task-filtered
+statuses remained `COMPLETED` / `REPORTED`. This control changes the reuse
+calculation in memory only; no production snapshots or authority state were
+altered.
 
 The composed candidate fixture was measured separately and **not compared as a
 paired C1 before/after**. It reported 214 Core protocol operations, 88 scripted
