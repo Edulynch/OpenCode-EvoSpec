@@ -3,6 +3,9 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
+import subprocess
+import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from importlib import metadata
@@ -154,6 +157,48 @@ class CliTests(unittest.TestCase):
             self.assertEqual(main(("--project", temporary, "doctor"), output), 0)
             self.assertIn("Authority: COMPOSED revision 1", output.getvalue())
             self.assertIn("OpenCode: CURRENT", output.getvalue())
+
+    def test_doctor_default_stdout_preserves_unicode_under_legacy_pipe_encoding(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repository cafe\u0301 \u6f22\u5b57"
+            root.mkdir()
+            _ = _specify_composed(WorkflowService.open(root))
+            self.assertEqual(main(("--project", str(root), "integrate", "opencode"), io.StringIO()), 0)
+            before = _files(root)
+            repo = Path(__file__).resolve().parents[1]
+            environment = os.environ.copy()
+            _ = environment.pop("PYTHONUTF8", None)
+            environment.update(PYTHONIOENCODING="cp1252", PYTHONDONTWRITEBYTECODE="1")
+
+            # Prove the child process uses the intended legacy codec, regardless of the runner.
+            encoding = subprocess.run(
+                (sys.executable, "-c", "import sys; print(sys.stdout.encoding)"),
+                capture_output=True,
+                check=True,
+                cwd=repo,
+                env=environment,
+            )
+            self.assertEqual(encoding.stdout.splitlines(), [b"cp1252"])
+
+            doctor = subprocess.run(
+                (sys.executable, "-m", "evospec.cli", "--project", str(root), "doctor"),
+                capture_output=True,
+                check=False,
+                cwd=repo,
+                env=environment,
+            )
+
+            self.assertEqual(_files(root), before)
+            self.assertEqual(
+                doctor.returncode, 0,
+                f"stdout={doctor.stdout!r}; stderr={doctor.stderr!r}",
+            )
+            doctor_output = doctor.stdout.decode("utf-8")
+            resolved_project = str(root.resolve())
+            self.assertIn("\u0301", resolved_project)
+            self.assertIn("\u6f22\u5b57", resolved_project)
+            self.assertIn(f"Project: USABLE {resolved_project}", doctor_output.splitlines())
+            self.assertIn("Authority: COMPOSED revision 1", doctor_output)
 
     def test_doctor_rejects_corrupt_composed_authority_without_mutation(self) -> None:
         with TemporaryDirectory() as temporary:

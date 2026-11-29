@@ -511,17 +511,43 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
         env=context.environment,
         text=True,
     )
-    if cli_help.returncode == 0 and "doctor" in cli_help.stdout:
-        doctor = subprocess.run(
-            (str(cli), "--project", str(root), "doctor"),
-            capture_output=True,
-            check=False,
-            cwd=workspace,
-            env=context.environment,
-            text=True,
+    if cli_help.returncode != 0 or "doctor" not in cli_help.stdout:
+        raise AssertionError("installed console CLI did not expose doctor")
+    legacy_environment = dict(context.environment)
+    _ = legacy_environment.pop("PYTHONUTF8", None)
+    legacy_environment["PYTHONIOENCODING"] = "cp1252"
+    legacy_encoding = subprocess.run(
+        (str(python), "-c", "import sys; print(sys.stdout.encoding)"),
+        capture_output=True,
+        check=False,
+        cwd=workspace,
+        env=legacy_environment,
+    )
+    if legacy_encoding.returncode != 0 or legacy_encoding.stdout.splitlines() != [b"cp1252"]:
+        raise AssertionError(
+            f"installed Python did not use cp1252 stdout: returncode={legacy_encoding.returncode}, stdout={legacy_encoding.stdout!r}, stderr={legacy_encoding.stderr!r}"
         )
-        if doctor.returncode != 0 or "Authority: COMPOSED" not in doctor.stdout:
-            raise AssertionError(f"installed Composed doctor smoke failed: {doctor.stdout}{doctor.stderr}")
+    doctor_before = _snapshot_files(root)
+    doctor = subprocess.run(
+        (str(cli), "--project", str(root), "doctor"),
+        capture_output=True,
+        check=False,
+        cwd=workspace,
+        env=legacy_environment,
+    )
+    doctor_after = _snapshot_files(root)
+    if doctor_after != doctor_before:
+        raise AssertionError("installed Composed doctor changed fixture files")
+    doctor_output = doctor.stdout.decode("utf-8", errors="backslashreplace")
+    expected_project = f"Project: USABLE {root.resolve()}"
+    if (
+        doctor.returncode != 0
+        or expected_project not in doctor_output.splitlines()
+        or "Authority: COMPOSED" not in doctor_output
+    ):
+        raise AssertionError(
+            f"installed Composed doctor smoke failed under cp1252: returncode={doctor.returncode}, stdout={doctor.stdout!r}, stderr={doctor.stderr!r}, expected_project={ascii(expected_project)}"
+        )
 
 
 if __name__ == "__main__":

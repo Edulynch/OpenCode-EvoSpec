@@ -78,6 +78,11 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
     """Run one supported standalone command and return a stable process status."""
     arguments = _parser().parse_args(argv)
     target = output if output is not None else sys.stdout
+    if output is None:
+        # Keep default CLI output UTF-8 when pipes inherit a legacy Windows codec.
+        reconfigure = getattr(target, "reconfigure", None)
+        if callable(reconfigure) and getattr(target, "encoding", None) != "utf-8":
+            reconfigure(encoding="utf-8")
     if arguments.command == "integrate":
         if arguments.refresh and arguments.target is not None:
             _parser().error("--refresh cannot be combined with an integration provider")
