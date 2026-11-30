@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import evospec.domain as domain
 import evospec.persistence as persistence
-import evospec.services as services
+import evospec.workflow as workflow
 
 
 class AcceptanceTests(unittest.TestCase):
@@ -26,6 +27,7 @@ class AcceptanceTests(unittest.TestCase):
                 "cli.py",
                 "continuity.py",
                 "continuity_documents.py",
+                "continuity_status.py",
                 "opencode_integration.py",
                 "dashboard.py",
                 "discovery.py",
@@ -33,7 +35,6 @@ class AcceptanceTests(unittest.TestCase):
                 "input_fingerprint.py",
                 "lifecycle.py",
                 "persistence.py",
-                "services.py",
                 "workflow.py",
             },
         )
@@ -61,8 +62,31 @@ class AcceptanceTests(unittest.TestCase):
 
         self.assertEqual(
             {
-                name for name in vars(services.CoreService)
+                name for name in vars(workflow.WorkflowService)
                 if not name.startswith("_")
             },
-            {"open", "composed_continuity"},
+            {"open", "continuity"},
         )
+
+    def test_workflow_facade_preserves_root_operations_and_per_call_data(self) -> None:
+        root = Path(".")
+        operations = persistence.FileOperations()
+        supplied_data: dict[str, object] = {"unchanged": []}
+        calls: list[tuple[object, ...]] = []
+
+        with patch.object(
+            workflow, "execute_continuity",
+            side_effect=lambda *args: calls.append(args) or {},
+        ):
+            service = workflow.WorkflowService.open(root, operations)
+            service.continuity("status", None, "session", supplied_data)
+            service.continuity("status", None, "session")
+            service.continuity("status", None, "session")
+
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[0][0], root.resolve())
+        self.assertIs(calls[0][4], supplied_data)
+        self.assertIs(calls[0][5], operations)
+        self.assertEqual(calls[1][4], {})
+        self.assertEqual(calls[2][4], {})
+        self.assertIsNot(calls[1][4], calls[2][4])

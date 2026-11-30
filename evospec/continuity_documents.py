@@ -26,6 +26,8 @@ from .lifecycle import (
     ContinuityFeatureView,
     ContinuityStateView,
     ContinuityTaskView,
+    _continuity_digest,
+    _continuity_mandate_scope_matches,
     continuity_task_status,
 )
 
@@ -1133,11 +1135,6 @@ def _mandate_scope_current(
     criteria = cast(list[dict[str, object]], feature["criteria"])
     increments = cast(list[dict[str, object]], feature["increments"])
 
-    def digest(value: object) -> str:
-        return sha256(json.dumps(
-            value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-        ).encode("utf-8")).hexdigest()
-
     mandate_criteria = cast(
         list[dict[str, object]], mandate.get("criteria", []),
     )
@@ -1146,18 +1143,12 @@ def _mandate_scope_current(
     )
     criterion_ids = {item.get("id") for item in mandate_criteria}
     increment_ids = {item.get("id") for item in mandate_increments}
-    if mandate.get("outcome_digest") != digest(feature["outcome"]):
+    if mandate.get("outcome_digest") != _continuity_digest(feature["outcome"]):
         return False
     if mandate.get("mode") == "ALL":
-        if mandate_criteria != [
-            {"id": item["id"], "digest": digest(item)} for item in criteria
-        ] or mandate_increments != [
-            {
-                "id": item["id"],
-                "digest": digest({"id": item["id"], "outcome": item["outcome"]}),
-            }
-            for item in increments
-        ]:
+        if not _continuity_mandate_scope_matches(
+            "ALL", mandate_criteria, mandate_increments, criteria, increments,
+        ):
             return False
         return all(
             (task["increment_id"] is None or task["increment_id"] in increment_ids)
@@ -1166,28 +1157,9 @@ def _mandate_scope_current(
         )
     if mandate.get("mode") != "PARTIAL":
         return False
-    current_criteria = {item["id"]: item for item in criteria}
-    current_increments = {item["id"]: item for item in increments}
-    if mandate_criteria != [
-        {
-            "id": identity,
-            "digest": digest(current_criteria[identity]),
-        }
-        for identity in current_criteria
-        if identity in criterion_ids
-    ]:
-        return False
-    if mandate_increments != [
-        {
-            "id": identity,
-            "digest": digest({
-                "id": identity,
-                "outcome": current_increments[identity]["outcome"],
-            }),
-        }
-        for identity in current_increments
-        if identity in increment_ids
-    ]:
+    if not _continuity_mandate_scope_matches(
+        "PARTIAL", mandate_criteria, mandate_increments, criteria, increments,
+    ):
         return False
     task_ids = mandate.get("task_ids")
     selected_increment_ids = mandate.get("increment_ids")
@@ -1210,7 +1182,7 @@ def _mandate_scope_current(
         and set(task_references) == {task["id"] for task in scoped_tasks}
         and set(task_ids) <= set(task_references)
         and all(
-            task_references[task["id"]] == digest(task)
+            task_references[task["id"]] == _continuity_digest(task)
             and set(task["criteria_ids"]) <= criterion_ids
             and (
                 task["increment_id"] is None

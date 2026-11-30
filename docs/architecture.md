@@ -19,10 +19,13 @@ OpenCode skill / twelve Composed commands
         provider-neutral protocol
                  |
                  v
- WorkflowService -> CoreService -> continuity.execute
-                 |
-                 v
-        ContinuityPersistence
+            WorkflowService
+                  |
+                  v
+         continuity.execute
+                  |
+                  v
+         ContinuityPersistence
            /             \
           v               v
 .evospec/continuity.json  managed Markdown in specs/
@@ -37,6 +40,13 @@ managed Markdown under `specs/<feature-directory>/` holds human-readable Feature
 criterion, Increment, Task, plan and decision definitions. The delimited
 `specs/README.md` index links to Feature documents but is not a separate
 authority.
+
+`WorkflowService` is the single application facade. It resolves the repository
+root and forwards each operation, including injected `FileOperations`, to
+`continuity.execute`. The continuity module retains dispatch and persistence
+orchestration; `continuity_status.py` owns read-side status, document diagnostics
+and mandate projections; `continuity_documents.py` owns Markdown codecs;
+`lifecycle.py` owns lifecycle rules and shared mandate-definition digests.
 
 Only the explicit `specify` operation initializes Composed state for a fresh
 root. Read-only `status`, `tasks`, and empty `use` calls do not initialize or

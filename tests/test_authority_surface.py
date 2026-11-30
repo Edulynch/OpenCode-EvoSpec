@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 
 import evospec.persistence as persistence
-import evospec.services as services
+import evospec.workflow as workflow
 
 
 class AuthoritySurfaceTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class AuthoritySurfaceTests(unittest.TestCase):
         }
 
         # When/Then: callers cannot import a reusable generic writer
-        for module in (persistence, services):
+        for module in (persistence, workflow):
             with self.subTest(module=module.__name__):
                 self.assertTrue(forbidden.isdisjoint(vars(module)))
 
