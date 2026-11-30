@@ -64,6 +64,34 @@ Relationship to the active feature is explicit: a **correction** satisfies alrea
 
 Examples that defeat size-based routing: a one-line permission change is high risk; a thousand-line mechanical rename may still be low semantic risk if reversible and bounded; a tiny deletion that removes observed offline behavior needs a material decision; passing tests do not resolve whether a game mechanic is fun. These are method examples, not deterministic classification guarantees.
 
+### From a direct correction to staged Increments
+
+In Composed, an Increment is a Slice. A genuinely direct correction needs only
+its bounded Task and focused evidence; the Task can belong directly to the
+Feature with zero Increments. Do not invent an Increment, detour, or mini-spec
+just to record it.
+
+If attributable evidence reveals a material related opportunity, state what was
+observed, where, and what would change. Add the smallest useful Increments to
+the same Feature only when the proposed outcomes and boundaries have explicit,
+attributable human agreement and still fit that Feature's identity. A clear
+human request can supply that agreement for the scope it actually states. If
+evidence is inadequate, agreement is missing, or the target is ambiguous, stop
+the expansion and resolve only the material gap. Keep unrelated work separate.
+
+For example, keep the Task that restores the **Add** button direct. If the
+owner then agrees to consistent create/edit behavior and responsive validation,
+plan those as two new Increments, in that order, with their own criteria and
+checks. Do not recast or repeat the original Task. Preserve Feature identity
+and correction origin, decisions, untouched definitions, attempts, receipts,
+checkpoints and closure history. Carry earlier evidence forward only while it
+remains applicable and current; check new or affected criteria separately.
+
+Product agreement is not execution authority. Recording a decision or adopting
+documents through Composed does not authenticate agreement, expand an `ALL` or
+`PARTIAL` mandate, or grant permission to execute, accept, close or publish.
+Use the existing revision, scope, evidence and permission gates.
+
 ## Approved E0 command behavior (not an implementation contract)
 
 These slash-command names describe user-visible operations only. Arguments refine the operation; they never authorize extra scope. A no-prompt command uses context only when the repository/worktree and active feature are unambiguous and valid. Missing, closed, invalid, or multiple candidates produce a concise conflict and the minimum selection request; never choose the most recent feature automatically.

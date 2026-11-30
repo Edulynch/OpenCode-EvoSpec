@@ -5264,6 +5264,172 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(_selected_feature(resumed)["decisions"], [])
             self.assertEqual(_selected_feature(resumed)["increments"], [])
 
+    def test_direct_add_correction_evolves_into_two_linked_increments(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            seeded = self.call(root, "specify", 0, data=spec_request("Unrelated Feature"))
+            unrelated = _selected_feature(seeded)
+            self.assertEqual(seeded["revision"], 1)
+            correction = self.call(root, "change", seeded["revision"], data={
+                "title": "Restore the Add button",
+                "outcome": "The Add button opens the entry form.",
+                "criteria": [{
+                    "description": "Add opens the entry form.",
+                    "check_kind": "python-unittest",
+                    "check_target": "tests.test_continuity",
+                }],
+                "task_title": "Restore Add",
+            })
+            feature = _selected_feature(correction)
+            feature_id = feature["id"]
+            task, = feature["tasks"]
+            criterion, = feature["criteria"]
+            self.assertEqual(correction["revision"], 2)
+            self.assertEqual(feature["kind"], "CORRECTION")
+            self.assertEqual(feature["increments"], [])
+            self.assertIsNone(task["increment_id"])
+            target = {"feature_id": feature_id, "task_id": task["id"]}
+            started = self.call(root, "implement", correction["revision"], data={
+                **target, "phase": "begin",
+            })
+            self.assertEqual(started["revision"], 3)
+            reported = self.call(root, "implement", started["revision"], data={
+                **target, "phase": "report", "result": "SUCCEEDED", "report": "Add restored in fixture.",
+            })
+            self.assertEqual(reported["revision"], 4)
+            verified = self.record_check(
+                root, reported["revision"], task, criterion, feature_id=feature_id,
+            )
+            self.assertEqual(verified["revision"], 5)
+            direct = _selected_feature(verified)
+            self.assertEqual(direct["increments"], [])
+            self.assertEqual(direct["tasks"][0]["status"], "COMPLETED")
+            check = _criterion_check(direct["criteria"][0])
+            self.assertTrue(check["fresh"] and check["passed"])
+            self.assertEqual(check["task_id"], task["id"])
+            store = ContinuityPersistence(root)
+            before = store.load()
+            assert before is not None
+            self.assertEqual(len(before["attempts"]), 1)
+            self.assertEqual(before["attempts"][0]["status"], "REPORTED")
+            self.assertEqual(len(before["checks"]), 1)
+
+            # Fixture approval is caller input, not a Core authentication or execution grant.
+            decision = "Approve create/edit first, responsive validation second; fixture:form-observation."
+            clarified = self.call(root, "clarify", verified["revision"], data={
+                "feature_id": feature_id, "question": "Expand the form behavior?", "decision": decision,
+            })
+            self.assertEqual(clarified["revision"], 6)
+            agreed = _selected_feature(clarified)
+            decision_record, = agreed["decisions"]
+            self.assertEqual(decision_record["decision"], decision)
+            self.assertEqual(agreed["increments"], [])
+
+            folder = root / "specs" / feature["directory"]
+            spec_path, tasks_path = folder / "spec.md", folder / "tasks.md"
+            decisions_path = folder / "decisions.md"
+            decisions_bytes = decisions_path.read_bytes()
+            criteria: list[str] = []
+            increments: list[str] = []
+            tasks: list[str] = []
+            predecessor = task["id"]
+            for alias, title, outcome in (
+                ("create-edit", "Consistent create/edit", "Create and edit use the same form behavior."),
+                ("responsive", "Responsive validation", "Validation stays visible on narrow layouts."),
+            ):
+                criteria.append(
+                    f"- `C-{alias}` — {outcome}\n"
+                    "  - Check: `python-unittest`\n  - Target: `tests.test_continuity`\n"
+                )
+                increments.append(f"- `S-{alias}` — **{title}**\n  Outcome: {outcome}")
+                tasks.append(
+                    f"### `T-{alias}` — {title}\n- Increment: `S-{alias}`\n"
+                    f"- Criteria: `C-{alias}`\n- Depends on: `{predecessor}`\n"
+                    f"- Description:\n  {outcome}\n\n"
+                )
+                predecessor = f"T-{alias}"
+            spec = spec_path.read_text(encoding="utf-8")
+            marker = "\n\n## Increments (optional Slices)"
+            spec_path.write_text(
+                spec.replace(marker, f"\n\n{''.join(criteria)}\n{marker[2:]}", 1).replace(
+                    "_No increments; Tasks belong directly to this Feature._", "\n".join(increments), 1,
+                ),
+                encoding="utf-8",
+            )
+            generated = "<!-- evospec-generated:start -->"
+            definitions, checklist = tasks_path.read_text(encoding="utf-8").split(generated, 1)
+            tasks_path.write_text(
+                definitions.rstrip() + "\n\n" + "".join(tasks) + generated + checklist,
+                encoding="utf-8",
+            )
+            proposed_bytes = _tree_snapshot(root)
+            proposed = self.call(root, "status", None)
+            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+            self.assertEqual(proposed["revision"], clarified["revision"])
+            self.assertEqual(set(_document_changes(proposed)["semantic"]), {
+                spec_path.relative_to(root).as_posix(), tasks_path.relative_to(root).as_posix(),
+            })
+            self.assertEqual(_tree_snapshot(root), proposed_bytes)
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "reconcile", verified["revision"], data={"feature_id": feature_id})
+            self.assertEqual(raised.exception.code, "STALE_REVISION")
+            self.assertEqual(_tree_snapshot(root), proposed_bytes)
+
+            adopted = self.call(root, "reconcile", proposed["revision"], data={"feature_id": feature_id})
+            self.assertEqual(adopted["revision"], 7)
+            adopted_bytes = _tree_snapshot(root)
+            status = self.call(root, "status", None)
+            self.assertEqual(status["revision"], adopted["revision"])
+            self.assertEqual(_document_changes(status), {
+                "semantic": [], "format_notes": [], "generated": [], "identity_ref_conflicts": [],
+            })
+            self.assertEqual(_tree_snapshot(root), adopted_bytes)
+            current = _selected_feature(status)
+            for key in ("id", "directory", "kind", "cycle", "outcome", "status", "closure_history"):
+                self.assertEqual(current[key], direct[key])
+            self.assertEqual(current["decisions"], [decision_record])
+            self.assertEqual(decisions_path.read_bytes(), decisions_bytes)
+            self.assertEqual(current["criteria"][0], direct["criteria"][0])
+            self.assertEqual(current["tasks"][0], direct["tasks"][0])
+            first_increment, second_increment = current["increments"]
+            self.assertEqual(
+                [first_increment["title"], second_increment["title"]],
+                ["Consistent create/edit", "Responsive validation"],
+            )
+            _, first_criterion, second_criterion = current["criteria"]
+            _, first_task, second_task = current["tasks"]
+            for increment, added_criterion, added_task, dependency in (
+                (first_increment, first_criterion, first_task, task["id"]),
+                (second_increment, second_criterion, second_task, first_task["id"]),
+            ):
+                self.assertEqual(added_task["increment_id"], increment["id"])
+                self.assertEqual(added_task["criteria_ids"], [added_criterion["id"]])
+                self.assertEqual(added_task["depends_on"], [dependency])
+                self.assertEqual(added_task["attempts"], 0)
+                self.assertIsNone(added_criterion["check"])
+            self.assertEqual([item["id"] for item in current["tasks"] if item["eligible"]], [first_task["id"]])
+            self.assertIsNone(status["execution"])
+            after = store.load()
+            assert after is not None
+            self.assertEqual(after["schema"], 1)
+            self.assertEqual(after["attempts"], before["attempts"])
+            self.assertEqual(after["checks"], before["checks"])
+            self.assertFalse(after.get("mandates"))
+            self.assertEqual(after["features"][unrelated["id"]], before["features"][unrelated["id"]])
+
+            # A copied ledger is not authority in another worktree.
+            with self._temp() as other_temporary:
+                other = Path(other_temporary)
+                ledger = other / ".evospec" / "continuity.json"
+                ledger.parent.mkdir()
+                ledger.write_bytes((root / ".evospec" / "continuity.json").read_bytes())
+                wrong_root_bytes = _tree_snapshot(other)
+                with self.assertRaises(ContinuityError) as raised:
+                    self.call(other, "status", None)
+                self.assertEqual(raised.exception.code, "CORRUPT_CONTINUITY")
+                self.assertEqual(_tree_snapshot(other), wrong_root_bytes)
+                self.assertEqual(_tree_snapshot(root), adopted_bytes)
+
     def test_criterion_checks_gate_close_and_reopening_preserves_historical_closure(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
