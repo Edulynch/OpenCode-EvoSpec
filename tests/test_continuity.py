@@ -20,6 +20,7 @@ from unittest.mock import patch
 import evospec.continuity as continuity
 import evospec.lifecycle as lifecycle
 import evospec.persistence as persistence
+import evospec.continuity_status as continuity_status
 from evospec.continuity import ContinuityError, execute
 from evospec.continuity_documents import parse_all as parse_all_documents
 from evospec.domain import ContinuityStateData
@@ -5452,7 +5453,7 @@ class ContinuityTests(unittest.TestCase):
 
             current_check_count = 0
             original_current_checks = lifecycle.continuity_current_checks
-            original_close_blockers = continuity.continuity_close_blockers
+            original_close_blockers = continuity_status.continuity_close_blockers
             state_path = root / ".evospec" / "continuity.json"
             state_before_projection = state_path.read_bytes()
 
@@ -5472,7 +5473,7 @@ class ContinuityTests(unittest.TestCase):
                 projected = self.call(root, "status", None)
                 optimized_calls = current_check_count
                 with patch(
-                    "evospec.continuity.continuity_close_blockers",
+                    "evospec.continuity_status.continuity_close_blockers",
                     side_effect=recompute_close_checks,
                 ):
                     control = self.call(root, "status", None)

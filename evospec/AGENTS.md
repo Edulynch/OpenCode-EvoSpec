@@ -2,8 +2,8 @@
 
 This directory contains EvoSpec's implementation, **not** a consumer project's working records. Inherit the repository-root `AGENTS.md`.
 
-- Put domain identities, types and state validation in `domain.py`; phase and transition logic in `lifecycle.py`; application orchestration in `workflow.py` and `services.py`.
-- Put serialization, atomic writes, revision checks and read/recovery behavior in `persistence.py`. Do not create an alternate state store or bypass that layer with direct writes.
+- Put the public application facade in `workflow.py`; Composed synchronization, dispatch, mutations, reconciliation, and orchestrated publication in `continuity.py`; read-side status and diagnostics in `continuity_status.py`; pure lifecycle rules and domain digests in `lifecycle.py`; and Markdown codecs in `continuity_documents.py`.
+- Put persisted effects and coordination—revision/CAS checks, atomicity, pending journals, and recovery—in `persistence.py`. Do not create an alternate state store or bypass that layer with direct writes.
 - Put provider-neutral agent contracts in `agent_protocol.py` and `agent_protocol_schema.py`; put CLI and OpenCode integration only in their corresponding adapters.
 - Preserve accepted agreement and receipt identity, immutable history, exact schema contracts, expected revisions, explicit permissions and the difference between evidence, acceptance and publication.
 - When introducing durable data, decide its canonical model/serializer/reader, schema and migration/compatibility boundary first. Add negative tests for stale revisions, wrong roots and unauthorized transitions.

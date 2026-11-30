@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from typing import NotRequired, TypedDict, cast
 
@@ -959,3 +959,34 @@ def _continuity_digest(value: object) -> str:
     return sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
+
+
+def _continuity_mandate_scope_matches(
+    mode: str,
+    mandate_criteria: Sequence[Mapping[str, object]],
+    mandate_increments: Sequence[Mapping[str, object]],
+    criteria: Sequence[Mapping[str, object]],
+    increments: Sequence[Mapping[str, object]],
+) -> bool:
+    """Compare a mandate's exact current Outcome/criterion/Increment references."""
+    criterion_ids = {item.get("id") for item in mandate_criteria}
+    increment_ids = {item.get("id") for item in mandate_increments}
+    criteria_scope = [
+        {"id": item["id"], "digest": _continuity_digest(item)}
+        for item in criteria
+        if mode == "ALL" or item["id"] in criterion_ids
+    ]
+    increment_scope = [
+        {
+            "id": item["id"],
+            "digest": _continuity_digest({
+                "id": item["id"], "outcome": item["outcome"],
+            }),
+        }
+        for item in increments
+        if mode == "ALL" or item["id"] in increment_ids
+    ]
+    return (
+        mandate_criteria == criteria_scope
+        and mandate_increments == increment_scope
+    )

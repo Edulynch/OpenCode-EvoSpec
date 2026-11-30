@@ -4,30 +4,35 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .continuity import execute as execute_continuity
 from .persistence import FileOperations
-from .services import CoreService
 
 
 class WorkflowService:
-    """Keep adapters on the single Core-to-continuity operation path."""
+    """Route adapter calls through the single continuity authority."""
 
-    __slots__ = ("__root", "__core")
+    __slots__ = ("__root", "__operations")
+    __root: Path
+    __operations: FileOperations | None
 
-    def __init__(self, root: Path, core: CoreService) -> None:
-        self.__root = root
-        self.__core = core
+    def __init__(
+        self, root: Path, operations: FileOperations | None = None,
+    ) -> None:
+        self.__root = root.resolve()
+        self.__operations = operations
 
     @classmethod
     def open(
         cls, root: Path, operations: FileOperations | None = None,
     ) -> WorkflowService:
-        return cls(root, CoreService.open(root, operations))
+        return cls(root, operations)
 
     def continuity(
         self, operation: str, expected_revision: int | None,
         session_id: str, data: dict[str, object] | None = None,
     ) -> dict[str, object]:
-        """Run one Composed operation through Core and ContinuityPersistence."""
-        return self.__core.composed_continuity(
-            operation, expected_revision, session_id, {} if data is None else data,
+        """Run one Composed operation through continuity and its persistence layer."""
+        return execute_continuity(
+            self.__root, operation, expected_revision, session_id,
+            {} if data is None else data, self.__operations,
         )

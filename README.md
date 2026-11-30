@@ -95,13 +95,18 @@ Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
 
 **Source/package version:** `0.5.0`. This public repository is **source-only**: a source version is not a published GitHub Release, native installer/archive or PyPI distribution. The supported installation path uses Python 3.11+ from a source checkout.
 
-**Current branch focus — AC4.R1 draft:** the owner selected Composed-only
-workflow authority, and the legacy State lifecycle and both request-scoped
-objective variants (including the dedicated Windows browser gate) are retired
-in the PR #81 draft. The audit, prior CI evidence, and the still-open
-correction-SHA CI gate are recorded in the
-[AC4.R1 retirement mini-spec](docs/ac4-r1-legacy-retirement.md). No native-host
-qualification, merge, or release is claimed.
+**Current branch focus — AC4.R2 documentation follow-up, Draft PR #82:** the
+AC4.R1 retirement was merged at `b5c352083ea474de0a2e57e301fa70b633e1af60`;
+its post-merge `phase4c-validation.yml` push run on `master`
+[46330816787](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46330816787)
+completed successfully for that merge SHA, not the former PR head
+`3a7f5ba773d9fd6885dc5d0c17e4581ea60bc46d`. PR #82's prior head passed its
+head-specific CI, but the audit requires documentation corrections and CI for
+this follow-up SHA is pending. The owner review records
+`AC4_R2_PRODUCT_REVIEW=PASS_SCOPED`,
+`AC4_R2_REVIEW=DOCUMENTATION_CORRECTIONS_REQUIRED`, and `MERGE_GO=NO`.
+`NATIVE_E2E=NOT_QUALIFIED`; no release is claimed. See the
+[AC4.R2 mini-spec](docs/ac4-r2-core-modularization.md) for exact-head evidence.
 
 **Earlier master history (before the selected AC4.R1 retirement):**
 

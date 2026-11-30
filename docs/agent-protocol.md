@@ -1,10 +1,10 @@
 # Agent Protocol
 
-> **Current operational target — Composed only (AC4.R1 in progress).** The
-> owner-selected protocol removes State-era actions and both request-scoped
-> objective variants. Core/protocol source removal and final validation are
-> pending, so this is not a completed-retirement or release claim. See the
-> [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md).
+> **Current operational target — Composed only.** The AC4.R1 retirement is
+> merged. AC4.R2 is the current documentation follow-up in Draft PR #82; CI for
+> this follow-up SHA is pending. `NATIVE_E2E=NOT_QUALIFIED`; no release is
+> claimed. See the [AC4.R2 mini-spec](ac4-r2-core-modularization.md) for
+> head-specific review and CI evidence.
 
 ## Composed continuity wire contract
 

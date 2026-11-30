@@ -8,30 +8,40 @@ record. It records the source implementation and acceptance areas from the
 it does not own consumer Feature or Task state. See
 [OpenCode V2 integration](opencode.md) for the host boundary.
 
-> **AC4.R1 status:** The owner-selected target is Composed-only authority.
-> Retirement of legacy State and the static/browser request-scoped objective
-> lanes is in progress; source removal, focused validation and final CI are
-> pending. This document describes the Composed contract, not a completed
-> retirement or release. See the [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md).
+> **AC4.R1 status:** The owner-selected Composed-only target was merged in
+> [PR #81](https://github.com/Edulynch/OpenCode-EvoSpec/pull/81) at merge SHA
+> `b5c352083ea474de0a2e57e301fa70b633e1af60`. Its post-merge
+> `phase4c-validation.yml` push run on `master`
+> [46330816787](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46330816787)
+> completed successfully for that merge SHA, not former PR head
+> `3a7f5ba773d9fd6885dc5d0c17e4581ea60bc46d`.
+>
+> **AC4.R2 status:** Draft PR #82 received `AC4_R2_PRODUCT_REVIEW=PASS_SCOPED`
+> and `AC4_R2_REVIEW=DOCUMENTATION_CORRECTIONS_REQUIRED`; `MERGE_GO=NO`.
+> CI passed for its prior head `58f4e869b5ddd7d593909642eb97d8767bf4b8a9`
+> (run [46348194932](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46348194932));
+> CI for this documentation-follow-up SHA is pending. `NATIVE_E2E=NOT_QUALIFIED`;
+> no release is claimed. See the [AC4.R2 mini-spec](ac4-r2-core-modularization.md).
 
 ## ADR — Composed as the sole supported workflow authority
 
-**Status:** Composed is implemented in source; the AC4.R1 retirement is in
-progress and final validation is pending. Native-host qualification remains
-separate.
+**Status:** Composed is implemented in source and the selected AC4.R1
+retirement is merged. Native-host qualification remains separate. The current
+AC4.R2 documentation follow-up is in Draft PR #82; see its mini-spec for
+head-specific review and CI evidence.
 
-**Context.** The existing lifecycle path already routes requests through the
-provider-neutral protocol, `WorkflowService`, and `CoreService` into
-persistence. AC0 also needs readable Markdown artifacts, revision-bound
-updates, safe interrupted-publication recovery, and exclusion between
-concurrent processes. A writer in a command, plugin, or a second service would
-create another authority and could bypass Core's checks and persistence
-coordination.
+**Context.** The existing lifecycle path routes requests through the
+provider-neutral protocol and the public `WorkflowService` facade into
+`continuity.execute` and persistence. AC0 also needs readable Markdown
+artifacts, revision-bound updates, safe interrupted-publication recovery, and
+exclusion between concurrent processes. A writer in a command, plugin, or a
+second service would create another authority and could bypass Core's checks
+and persistence coordination.
 
 | Before this decision | Decision and resulting contract |
 | --- | --- |
 | Earlier releases also contained legacy `.evospec/state.json` authority and separate static/browser request-scoped objective lanes. | The supported workflow target is Composed continuity in `.evospec/continuity.json`; no State reader/writer, objective shortcut, fallback, mode switch, or migration. Existing legacy bytes are preserved, not rewritten. |
-| Adapter-owned state changes would duplicate lifecycle and revision rules. | All supported composed operations follow `protocol → WorkflowService → CoreService → continuity.execute → ContinuityPersistence`. The adapter supplies the executing host session and enforces its ordinary permission boundary; Core owns validation, revision checks and durable changes. |
+| Adapter-owned state changes would duplicate lifecycle and revision rules. | All supported composed operations follow `protocol → WorkflowService → continuity.execute → ContinuityPersistence`. The adapter supplies the executing host session and enforces its ordinary permission boundary; Core owns validation, revision checks and durable changes. |
 | A multi-document update can be interrupted between file replacements. | Core records a bounded pending journal before publishing Markdown. Recovery preflights the journal read set and every destination before replacing documents, resumes only missing writes, and stops on any third version. A second read-set check runs before state publication. |
 | Thread-only synchronization would not coordinate separate host processes, and an editor does not honor Core's lock. | Continuity operations hold the root-keyed shared persistence lock across load, validation and commit, with an expected-revision check under that lock. Core compares observed document digests before journaling and during recovery; a noncooperating editor can still race the final check/replace boundary, so any detected conflict remains journaled for inspection rather than being overwritten. |
 
@@ -518,15 +528,20 @@ that a human approved it.
 
 - Provider-neutral dispatch: [`agent_protocol.py`](../evospec/agent_protocol.py)
   and [`agent_protocol_schema.py`](../evospec/agent_protocol_schema.py).
-- Application and Core boundary:
-  [`workflow.py`](../evospec/workflow.py) →
-  [`services.py`](../evospec/services.py).
-- Composed transition, projection, and state validation:
-  [`continuity.py`](../evospec/continuity.py),
-  [`domain.py`](../evospec/domain.py), and
-  [`lifecycle.py`](../evospec/lifecycle.py).
-- Canonical Markdown codec and transactional persistence:
-  [`continuity_documents.py`](../evospec/continuity_documents.py) and
+- Public application facade:
+  [`workflow.py`](../evospec/workflow.py).
+- Composed synchronization, dispatch, mutations, reconciliation, and
+  orchestrated publication:
+  [`continuity.py`](../evospec/continuity.py).
+- Read-side status and diagnostic projections:
+  [`continuity_status.py`](../evospec/continuity_status.py).
+- Pure lifecycle rules and domain digests:
+  [`lifecycle.py`](../evospec/lifecycle.py); state validation:
+  [`domain.py`](../evospec/domain.py).
+- Markdown codecs:
+  [`continuity_documents.py`](../evospec/continuity_documents.py).
+- Persisted effects and coordination (revision/CAS checks, atomicity, pending
+  journals, and recovery):
   [`persistence.py`](../evospec/persistence.py).
 - Packaged OpenCode route and user guidance:
   [`plugin`](../evospec/resources/opencode/plugins/evospec/index.ts),
