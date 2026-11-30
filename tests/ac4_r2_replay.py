@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from typing import cast
 import uuid
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -120,11 +121,21 @@ def _assert_unchanged(
         raise AssertionError(f"{name}: fixture tree changed during a read/rejection")
 
 
+def _object_field(parent: dict[str, object], key: str) -> dict[str, object]:
+    # Protocol responses are parsed JSON; this preserves the existing wire value.
+    return cast(dict[str, object], parent[key])
+
+
+def _revision(response: dict[str, object]) -> int:
+    # The continuity response schema already supplies an integer revision.
+    return cast(int, response["revision"])
+
+
 def _continuity(response: dict[str, object], label: str) -> dict[str, object]:
     value = response.get("continuity")
     if not isinstance(value, dict):
         raise AssertionError(f"{label}: expected a continuity protocol result")
-    return value
+    return cast(dict[str, object], value)
 
 
 def _error(response: dict[str, object], label: str, expected: str) -> None:
@@ -200,7 +211,7 @@ def _run(
             decoded = json.loads(response_wire)
             if not isinstance(decoded, dict):
                 raise AssertionError(f"{label}: protocol response is not an object")
-            return decoded
+            return cast(dict[str, object], decoded)
 
         empty_before = _entries(workflow_root)
         fresh = call("fresh-status", "status")
@@ -297,19 +308,19 @@ def _run(
             raise AssertionError("direct Markdown edit was not exposed as reconciliation work")
         reconciled = _continuity(call(
             "revision-bound-reconcile", "reconcile",
-            expected_revision=proposed["revision"],
+            expected_revision=_revision(proposed),
             data={"feature_id": feature_id},
         ), "revision-bound-reconcile")
-        if reconciled["revision"] != proposed["revision"] + 1:
+        if _revision(reconciled) != _revision(proposed) + 1:
             raise AssertionError("reconcile did not advance exactly one revision")
-        if reconciled["selected_feature"]["title"] != "AC4 R2 replay feature — human display title":
+        if _object_field(reconciled, "selected_feature")["title"] != "AC4 R2 replay feature — human display title":
             raise AssertionError("reconcile did not adopt the direct human title")
         checkpoints["after_reconcile"] = _managed_snapshot(workflow_root, feature_directory)
 
         before_stale_cas = _tree_snapshot(workflow_root)
         stale_cas = call(
             "stale-plan-cas", "plan",
-            expected_revision=created["revision"],
+            expected_revision=_revision(created),
             data={"feature_id": feature_id, "plan": "This stale write must not publish."},
         )
         _error(stale_cas, "stale-plan-cas", "STALE_REVISION")
@@ -318,7 +329,7 @@ def _run(
 
         paused = _continuity(call(
             "external-detour-pause", "pause",
-            expected_revision=reconciled["revision"],
+            expected_revision=_revision(reconciled),
             data={
                 "feature_id": feature_id,
                 "reason": "Record the external dependency before returning.",
@@ -334,12 +345,12 @@ def _run(
         ), "paused-fresh-session-status")
         after_paused_read = _tree_snapshot(workflow_root)
         _assert_unchanged(checks, "paused_fresh_session_status", before_paused_read, after_paused_read)
-        if not paused_read["selected_feature"]["paused"]:
+        if not _object_field(paused_read, "selected_feature")["paused"]:
             raise AssertionError("fresh-session status lost the paused Feature projection")
         resumed_detour = _continuity(call(
             "external-detour-resume", "resume",
             session_id=RECOVERY_SESSION,
-            expected_revision=paused["revision"],
+            expected_revision=_revision(paused),
             data={
                 "feature_id": feature_id,
                 "detour_summary": "The replay dependency was resolved.",
@@ -350,7 +361,7 @@ def _run(
         before_bad_reference = _tree_snapshot(workflow_root)
         bad_reference = call(
             "partial-unknown-task-reference", "implement",
-            expected_revision=resumed_detour["revision"],
+            expected_revision=_revision(resumed_detour),
             data={
                 "feature_id": feature_id,
                 "phase": "start",
@@ -364,7 +375,7 @@ def _run(
 
         partial = _continuity(call(
             "partial-mandate-start", "implement",
-            expected_revision=resumed_detour["revision"],
+            expected_revision=_revision(resumed_detour),
             data={
                 "feature_id": feature_id,
                 "phase": "start",
@@ -372,7 +383,10 @@ def _run(
                 "task_ids": [task_id],
             },
         ), "partial-mandate-start")
-        partial_mandate = partial["selected_feature"]["mandate"]
+        partial_mandate = _object_field(
+            _object_field(partial, "selected_feature"),
+            "mandate",
+        )
         partial_mandate_id = partial_mandate["id"]
         if partial_mandate["mode"] != "PARTIAL" or partial_mandate["task_ids"] != [task_id]:
             raise AssertionError("PARTIAL mandate did not preserve the exact Task bound")
@@ -380,7 +394,7 @@ def _run(
 
         checkpointed = _continuity(call(
             "partial-task-begin", "implement",
-            expected_revision=partial["revision"],
+            expected_revision=_revision(partial),
             data={
                 "feature_id": feature_id,
                 "task_id": task_id,
@@ -397,14 +411,14 @@ def _run(
         ), "unknown-effect-fresh-session-status")
         after_unknown_read = _tree_snapshot(workflow_root)
         _assert_unchanged(checks, "unknown_effect_status", before_unknown_read, after_unknown_read)
-        if unknown_read["active_attempt"]["task_id"] != task_id:
+        if _object_field(unknown_read, "active_attempt")["task_id"] != task_id:
             raise AssertionError("status did not expose the exact checkpointed Task")
 
         before_wrong_mandate = _tree_snapshot(workflow_root)
         wrong_mandate = call(
             "wrong-mandate-resume", "resume",
             session_id=RECOVERY_SESSION,
-            expected_revision=checkpointed["revision"],
+            expected_revision=_revision(checkpointed),
             data={
                 "feature_id": feature_id,
                 "task_id": task_id,
@@ -420,7 +434,7 @@ def _run(
         incomplete = _continuity(call(
             "exact-incomplete-resume", "resume",
             session_id=RECOVERY_SESSION,
-            expected_revision=checkpointed["revision"],
+            expected_revision=_revision(checkpointed),
             data={
                 "feature_id": feature_id,
                 "task_id": task_id,
@@ -433,7 +447,7 @@ def _run(
 
         all_started = _continuity(call(
             "all-mandate-replaces-partial", "implement",
-            expected_revision=incomplete["revision"],
+            expected_revision=_revision(incomplete),
             data={
                 "feature_id": feature_id,
                 "phase": "start",
@@ -441,7 +455,10 @@ def _run(
                 "replace_mandate_id": partial_mandate_id,
             },
         ), "all-mandate-replaces-partial")
-        all_mandate = all_started["selected_feature"]["mandate"]
+        all_mandate = _object_field(
+            _object_field(all_started, "selected_feature"),
+            "mandate",
+        )
         all_mandate_id = all_mandate["id"]
         mandate_history = json.loads(
             (workflow_root / ".evospec" / "continuity.json").read_bytes(),
@@ -454,7 +471,7 @@ def _run(
 
         begun = _continuity(call(
             "all-task-begin", "implement",
-            expected_revision=all_started["revision"],
+            expected_revision=_revision(all_started),
             data={
                 "feature_id": feature_id,
                 "task_id": task_id,
@@ -464,7 +481,7 @@ def _run(
         ), "all-task-begin")
         reported = _continuity(call(
             "all-task-success-report", "implement",
-            expected_revision=begun["revision"],
+            expected_revision=_revision(begun),
             data={
                 "feature_id": feature_id,
                 "task_id": task_id,
@@ -478,11 +495,11 @@ def _run(
 
         before_snapshot = _continuity(call(
             "input-snapshot-before-check", "input_snapshot",
-            expected_revision=reported["revision"],
+            expected_revision=_revision(reported),
         ), "input-snapshot-before-check")["input_snapshot"]
         after_snapshot = _continuity(call(
             "input-snapshot-after-check", "input_snapshot",
-            expected_revision=reported["revision"],
+            expected_revision=_revision(reported),
         ), "input-snapshot-after-check")["input_snapshot"]
         if before_snapshot != after_snapshot:
             raise AssertionError("fixture input changed across the check snapshot pair")
@@ -490,7 +507,7 @@ def _run(
         before_bad_check = _tree_snapshot(workflow_root)
         stale_check = call(
             "stale-criterion-target", "verify",
-            expected_revision=reported["revision"],
+            expected_revision=_revision(reported),
             data={
                 "feature_id": feature_id,
                 "criterion_id": criterion_id,
@@ -510,7 +527,7 @@ def _run(
 
         checked = _continuity(call(
             "verified-criterion-receipt", "verify",
-            expected_revision=reported["revision"],
+            expected_revision=_revision(reported),
             data={
                 "feature_id": feature_id,
                 "criterion_id": criterion_id,
@@ -526,7 +543,7 @@ def _run(
         ), "verified-criterion-receipt")
         review_reported = _continuity(call(
             "review-report", "verify",
-            expected_revision=checked["revision"],
+            expected_revision=_revision(checked),
             data={
                 "feature_id": feature_id,
                 "criterion_id": review_criterion_id,
@@ -546,7 +563,7 @@ def _run(
         )
         decided = _continuity(call(
             "explicit-review-decision", "review_decision",
-            expected_revision=review_reported["revision"],
+            expected_revision=_revision(review_reported),
             data={
                 "feature_id": feature_id,
                 "criterion_id": review_criterion_id,
@@ -560,17 +577,20 @@ def _run(
 
         accepted = _continuity(call(
             "explicit-feature-acceptance", "accept",
-            expected_revision=decided["revision"],
+            expected_revision=_revision(decided),
             data={
                 "feature_id": feature_id,
                 "mandate_id": all_mandate_id,
                 "reason": "Both current criterion records and the completed Task are explicit.",
             },
         ), "explicit-feature-acceptance")
-        acceptance = accepted["selected_feature"]["acceptance"]
+        acceptance = _object_field(
+            _object_field(accepted, "selected_feature"),
+            "acceptance",
+        )
         closed = _continuity(call(
             "explicit-feature-close", "close",
-            expected_revision=accepted["revision"],
+            expected_revision=_revision(accepted),
             data={
                 "feature_id": feature_id,
                 "mandate_id": all_mandate_id,

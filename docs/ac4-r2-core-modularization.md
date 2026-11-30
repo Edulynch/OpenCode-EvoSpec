@@ -210,10 +210,39 @@ latency/token benchmark was performed. Do not treat local evidence or this
 publication as audit-ready until hosted CI for the final head has been
 observed.
 
-### Hosted gates pending for the final head
+### Typed replay follow-up and hosted results by head
 
-No hosted result is asserted here. After publication, the final commit SHA
-still requires the repository's Phase 4C pull-request gates:
+The initial candidate at `c3ca4206b69415d735204c516578ac388a7bcb3a` had hosted
+run `46345075332`. Its results are historical and apply only to that SHA:
+source tests and dashboard passed on Linux and Windows; Typecheck failed on
+both; wheel/sdist smoke was skipped; ZIP artifact creation passed on Linux and
+Windows; and `release-candidate` passed. The ZIP and release-candidate results
+do not imply that all native or packaging checks passed.
+
+The follow-up changes only the replay test's Python typing: 27 local
+BasedPyright 1.39.10 errors were reduced to 0 using casts/narrowing; the
+`diff --check` exit code was 0. No product code or observable product behavior
+changed. Vera accepted the focused correction without findings.
+
+Nox ran the baseline archive (`b5c...`) and candidate imported from the
+repository root with the same fixture path. Both replay exit codes were 0.
+Each captured 28 events, 76 file-byte images, and 11 non-mutation checks. The
+696,226-byte stdout streams were identical with SHA-256
+`e58d1e7a0288bbac249fad0da94a4261b4af2b8c69305e24b4a8f5552de686a6`; both
+stderr streams were identically empty. No normalization was applied. This pair
+is not byte-compared with the earlier 696,214-byte capture
+(`6166a079002c0e7d9492cbadeb7daf8527e0ed09ec5c5b286f7699a7520d7f45`), which
+used a different fixture path.
+
+An auxiliary comparator exited 1 because it counted four directories as
+images; diagnosis of those same captures confirmed 76 image files plus four
+directories. The replay executions and stream comparison passed, and the
+replay was not rerun. No hosted result for the follow-up SHA has been observed;
+its CI status remains pending.
+
+### Hosted gates pending for the follow-up head
+
+The new commit SHA still requires the repository's Phase 4C pull-request gates:
 
 - **`validate`** on Ubuntu 22.04 and Windows 2022 with Python 3.11, including
   source tests, composed dashboard contract, Typecheck, wheel/sdist build, and
