@@ -126,6 +126,43 @@ checks. Do not silently add a detour to accepted Feature scope. Related and
 external detours are single-depth; preserve unrelated changes. A durable pause
 is bookkeeping, not host cancellation.
 
+## Evolving a direct correction
+
+Apply the [method's direct-correction and expansion policy](https://github.com/Edulynch/OpenCode-EvoSpec/blob/master/docs/methodology.md)
+before adopting a material change. For the Add-button example:
+
+1. Read `status` in the executing session's initialized repository/worktree.
+   Use `change` at that revision to record the standalone correction, without
+   targeting an existing Feature. Keep the Add Task directly under the
+   resulting `CORRECTION` Feature and use its exact ID for subsequent calls.
+   Within current authority, checkpoint and report the Task with `implement`,
+   then `verify` its linked criterion. This example has no mandate; do not
+   bypass an existing one. Use the current `expected_revision` for each mutation.
+2. After the method's agreement gate, record the attributable decision and
+   evidence reference in `clarify` at the current revision for that exact
+   open Feature. If closed, stop at the existing [explicit reopening
+   rules](#markdown-publication-and-recovery) rather than using the open-cycle
+   example. Core records caller-supplied text; it does not authenticate the
+   agreement. In the same Feature directory, add two Increment Outcomes and
+   criteria in `spec.md`. In `tasks.md`, link one new Task to each Increment
+   and its criterion with typed aliases; make create/edit depend on the
+   original Add Task and responsive validation depend on create/edit. Leave
+   the original Task and its definitions in place.
+3. Read `status` to inspect drift, then use `reconcile` at its exact revision
+   with the exact Feature ID and current mandate ID when present. Stay in the
+   same root and session; stop on stale or conflicting context, and resolve
+   any in-flight checkpoint before adoption. Refresh status to check the
+   resolved links and retained evidence. Stop the example there: eligibility
+   in this unmandated projection is not readiness under a mandate or
+   permission to start work.
+
+A later first `ALL` mandate would leave the unmandated Add attempt and
+receipt in history, not current under that mandate. Core would project Add
+as `READY` and create/edit as ineligible because its dependency is no longer
+complete in that scope. If later work would require redoing Add, stop and
+report the blocker. Do not replay Add, reinterpret the receipt, or skip the
+dependency.
+
 ## Markdown, publication and recovery
 
 Task definitions and dependencies remain in canonical Markdown and are adopted
