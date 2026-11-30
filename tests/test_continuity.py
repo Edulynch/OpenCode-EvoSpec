@@ -7228,6 +7228,252 @@ if __name__ == "__main__":
             self.assertEqual(_mandate(verified)["status"], "PENDING")
             self.assertNotEqual(mandate_id, old_mandate_id)
 
+    def test_partial_input_drift_requires_current_attempt_but_not_product_rewrite(self) -> None:
+        self._exercise_greeting_revalidation("complete")
+
+    def test_partial_input_drift_rejects_report_only_and_failed_revalidation(self) -> None:
+        for scenario in ("report_only", "material_regression"):
+            with self.subTest(scenario=scenario):
+                self._exercise_greeting_revalidation(scenario)
+
+    def _exercise_greeting_revalidation(self, scenario: str) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            product = root / "greeting.py"
+            cases = root / "greeting-cases.txt"
+            cases.write_bytes(b"Ada|Hello, Ada!\n")
+            (root / "tests").mkdir()
+            (root / "tests" / "__init__.py").write_bytes(b"")
+            (root / "tests" / "test_greeting.py").write_text(
+                "import unittest\n"
+                "from pathlib import Path\n"
+                "from greeting import greet\n\n"
+                "class GreetingTest(unittest.TestCase):\n"
+                "    def test_greeting_cases(self):\n"
+                "        for case in Path('greeting-cases.txt').read_text().splitlines():\n"
+                "            name, expected = case.split('|')\n"
+                "            self.assertEqual(greet(name), expected)\n",
+                encoding="utf-8",
+            )
+            created = self.call(root, "specify", 0, data={
+                "title": "Personalized greeting",
+                "outcome": "Greet the person named by the caller.",
+                "increments": [{"title": "Greeting", "outcome": "Render a named greeting."}],
+                "tasks": [{
+                    "title": "Provide the named greeting",
+                    "increment_index": 0, "criteria": [0],
+                }],
+                "criteria": [{
+                    "description": "The greeting addresses the supplied name.",
+                    "check_kind": "python-unittest", "check_target": "tests.test_greeting",
+                }],
+            })
+            feature = _selected_feature(created)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            feature_scope = {"feature_id": feature["id"]}
+            ledger = root / ".evospec" / "continuity.json"
+
+            def greeting_check(
+                revision: int, mandate_id: str, *, expected_exit: int = 0,
+            ) -> dict[str, object]:
+                before = self.input_snapshot(root, revision)
+                result = subprocess.run(
+                    [sys.executable, "-B", "-m", "unittest", criterion["check_target"]],
+                    cwd=root, capture_output=True, timeout=15, check=False,
+                )
+                self.assertEqual(result.returncode, expected_exit, result.stderr.decode(errors="replace"))
+                if expected_exit:
+                    self.assertIn(b"AssertionError: 'Hello, Ada!' != 'Hello, Grace!'", result.stderr)
+                after = self.input_snapshot(root, revision)
+                self.assertEqual(before, after)
+                return {
+                    **feature_scope, "mandate_id": mandate_id, "task_id": task["id"],
+                    "criterion_id": criterion["id"], "check_kind": criterion["check_kind"],
+                    "check_target": criterion["check_target"], "exit_code": result.returncode,
+                    "output_sha256": sha256(result.stdout + result.stderr).hexdigest(),
+                    "input_snapshot_before": before, "input_snapshot_after": after,
+                }
+
+            partial = self.call(root, "implement", created["revision"], data={
+                **feature_scope, "phase": "start", "mode": "PARTIAL", "task_ids": [task["id"]],
+            })
+            partial_id = _mandate_id(partial)
+            task_scope = {**feature_scope, "task_id": task["id"], "mandate_id": partial_id}
+            begun = self.call(root, "implement", partial["revision"], data={
+                **task_scope, "phase": "begin", "report": "Implement the named greeting.",
+            })
+            product.write_bytes(b'def greet(name):\n    return f"Hello, {name}!"\n')
+            product_before = (product.read_bytes(), product.stat().st_mtime_ns)
+            reported = self.call(root, "implement", begun["revision"], data={
+                **task_scope, "phase": "report", "result": "SUCCEEDED",
+                "report": "Implemented greeting.py to format the supplied name.",
+            })
+            checked = self.call(
+                root, "verify", reported["revision"],
+                data=greeting_check(reported["revision"], partial_id),
+            )
+            self.assertEqual(_selected_feature(checked)["tasks"][0]["status"], "COMPLETED")
+            self.assertEqual(_mandate(checked)["status"], "FINISHED")
+            original = json.loads(ledger.read_bytes())
+            old_attempt, = original["attempts"]
+            old_check, = original["checks"]
+            self.assertEqual(old_attempt["reported_input_scope"], old_check["observed_input_scope"])
+
+            # Add coverage under the same criterion; only the verifier's case data drifts.
+            cases.write_bytes(b"Ada|Hello, Ada!\nGrace|Hello, Grace!\n")
+            replacement = self.call(root, "implement", checked["revision"], data={
+                **feature_scope, "phase": "start", "mode": "ALL", "close_feature": True,
+                "replace_mandate_id": partial_id,
+            })
+            current_id = _mandate_id(replacement)
+            self.assertNotEqual(current_id, partial_id)
+            current_task_scope = {**task_scope, "mandate_id": current_id}
+            close_scope = {**feature_scope, "mandate_id": current_id}
+            incomplete = f"Tasks are not complete: {task['id']}"
+            missing_check = (
+                "criteria lack current passing checks or explicit review decisions: "
+                f"{criterion['id']}"
+            )
+
+            def assert_close_blocked(view: _ContinuityView, message: str) -> None:
+                before = _tree_snapshot(root)
+                with self.assertRaises(ContinuityError) as raised:
+                    self.call(root, "close", view["revision"], data=close_scope)
+                self.assertEqual(raised.exception.code, "CLOSE_BLOCKED")
+                self.assertEqual(str(raised.exception), message)
+                self.assertEqual(_tree_snapshot(root), before)
+
+            def revalidate(
+                ready: _ContinuityView, *, expected_exit: int = 0,
+            ) -> tuple[_ContinuityView, dict[str, object]]:
+                begun = self.call(root, "implement", ready["revision"], data={
+                    **current_task_scope, "phase": "begin",
+                    "report": "Revalidate the existing greeting against both current cases without editing it.",
+                })
+                evidence = greeting_check(begun["revision"], current_id, expected_exit=expected_exit)
+                reported = self.call(root, "implement", begun["revision"], data={
+                    **current_task_scope, "phase": "report",
+                    "result": "BLOCKED" if expected_exit else "SUCCEEDED",
+                    "report": (
+                        "tests.test_greeting failed for Grace; no product files changed."
+                        if expected_exit else
+                        "tests.test_greeting passed for Ada and Grace; no product files changed."
+                    ),
+                })
+                return reported, evidence
+
+            if scenario == "report_only":
+                reported, _ = revalidate(replacement)
+                current = _selected_feature(reported)
+                self.assertEqual(current["tasks"][0]["status"], "REPORTED")
+                self.assertFalse(_criterion_check(current["criteria"][0])["fresh"])
+                assert_close_blocked(reported, f"{missing_check}; {incomplete}")
+                return
+
+            if scenario == "material_regression":
+                # Simulate a separate regression: Ada still passes, but Grace does not.
+                broken = b'def greet(name):\n    return "Hello, Ada!"\n'
+                product.write_bytes(broken)
+                reported, evidence = revalidate(replacement, expected_exit=1)
+                failed = self.call(root, "verify", reported["revision"], data=evidence)
+                current = _selected_feature(failed)
+                self.assertEqual(current["tasks"][0]["status"], "BLOCKED")
+                check = _criterion_check(current["criteria"][0])
+                self.assertTrue(check["fresh"])
+                self.assertEqual(check.get("status"), "FAILED")
+                assert_close_blocked(failed, f"{missing_check}; {incomplete}")
+                self.assertEqual(product.read_bytes(), broken)
+
+                # Even a fresh pass after an external repair cannot waive a blocked attempt.
+                product.write_bytes(product_before[0])
+                passed = self.call(
+                    root, "verify", failed["revision"],
+                    data=greeting_check(failed["revision"], current_id),
+                )
+                current = _selected_feature(passed)
+                self.assertTrue(_criterion_check(current["criteria"][0])["passed"])
+                self.assertEqual(current["tasks"][0]["status"], "BLOCKED")
+                self.assertEqual(current["tasks"][0]["id"], task["id"])
+                self.assertEqual(current["criteria"][0]["id"], criterion["id"])
+                self.assertEqual(json.loads(ledger.read_bytes())["attempts"][0], old_attempt)
+                assert_close_blocked(passed, incomplete)
+                return
+
+            verified = self.call(
+                root, "verify", replacement["revision"],
+                data=greeting_check(replacement["revision"], current_id),
+            )
+            current = _selected_feature(verified)
+            check = _criterion_check(current["criteria"][0])
+            self.assertTrue(check["fresh"])
+            self.assertTrue(check["passed"])
+            self.assertEqual(check.get("status"), "VERIFIED")
+            self.assertEqual(check["task_id"], task["id"])
+            self.assertEqual(check.get("mandate_id"), current_id)
+            self.assertEqual(_mandate(verified)["status"], "PENDING")
+            self.assertEqual(current["tasks"][0]["status"], "READY")
+            self.assertEqual(current["tasks"][0]["attempts"], 1)
+            blocked = json.loads(ledger.read_bytes())
+            self.assertEqual(blocked["attempts"], [old_attempt])
+            current_check = blocked["checks"][-1]
+            self.assertEqual(current_check["criterion_digest"], old_check["criterion_digest"])
+            self.assertEqual(current_check["task_digest"], old_attempt["task_digest"])
+            self.assertNotEqual(
+                current_check["observed_input_scope"]["fingerprint"],
+                old_attempt["reported_input_scope"]["fingerprint"],
+            )
+            assert_close_blocked(verified, incomplete)
+
+            before = _tree_snapshot(root)
+            for revision, mandate_id, code in (
+                (verified["revision"] - 1, current_id, "STALE_REVISION"),
+                (verified["revision"], partial_id, "MANDATE_MISMATCH"),
+            ):
+                with self.subTest(code=code), self.assertRaises(ContinuityError) as raised:
+                    self.call(root, "implement", revision, data={
+                        **current_task_scope, "phase": "begin", "mandate_id": mandate_id,
+                    })
+                self.assertEqual(raised.exception.code, code)
+                self.assertEqual(_tree_snapshot(root), before)
+
+            reported, evidence = revalidate(verified)
+            revalidated = self.call(root, "verify", reported["revision"], data=evidence)
+            self.assertEqual(_mandate(revalidated)["status"], "FINISHED")
+            self.assertEqual(_selected_feature(revalidated)["tasks"][0]["status"], "COMPLETED")
+            accepted = self.accept_feature(root, revalidated, mandate_id=current_id)
+            before = _tree_snapshot(root)
+            for data in (close_scope, {**close_scope, "acceptance_id": partial_id}):
+                with self.assertRaises(ContinuityError) as raised:
+                    self.call(root, "close", accepted["revision"], data=data)
+                self.assertEqual(raised.exception.code, "ACCEPTANCE_REQUIRED")
+                self.assertEqual(_tree_snapshot(root), before)
+            closed = self.close_accepted(root, accepted, mandate_id=current_id)
+            final_feature = _selected_feature(closed)
+            self.assertEqual(final_feature["status"], "CLOSED")
+            self.assertEqual(final_feature["id"], feature["id"])
+            self.assertEqual(final_feature["cycle"], feature["cycle"])
+            self.assertEqual(final_feature["tasks"][0]["id"], task["id"])
+            self.assertEqual(final_feature["criteria"][0]["id"], criterion["id"])
+            self.assertEqual((product.read_bytes(), product.stat().st_mtime_ns), product_before)
+
+            final = json.loads(ledger.read_bytes())
+            preserved, new_attempt = final["attempts"]
+            self.assertEqual(preserved, old_attempt)
+            self.assertEqual((new_attempt["attempt"], new_attempt["mandate_id"]), (2, current_id))
+            self.assertEqual(new_attempt["reported_input_scope"], current_check["observed_input_scope"])
+            self.assertEqual(len(final["checks"]), 3)
+            self.assertEqual(final["checks"][:2], [old_check, current_check])
+            revalidation_check = final["checks"][-1]
+            self.assertGreater(revalidation_check["recorded_revision"], new_attempt["reported_revision"])
+            self.assertEqual(revalidation_check["output_sha256"], evidence["output_sha256"])
+            acceptance = final["acceptances"][-1]
+            self.assertEqual(acceptance["mandate_id"], current_id)
+            accepted_task, = acceptance["tasks"]
+            accepted_criterion, = acceptance["criteria"]
+            self.assertEqual(accepted_task["evidence_ref"], new_attempt["evidence_ref"])
+            self.assertEqual(accepted_task["check_refs"], [revalidation_check["evidence_ref"]])
+            self.assertEqual(accepted_criterion["check_ref"], revalidation_check["evidence_ref"])
+
     def test_close_journal_recovers_admitted_closure_after_unmanaged_input_drift(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
