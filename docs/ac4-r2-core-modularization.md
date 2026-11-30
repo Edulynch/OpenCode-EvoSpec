@@ -1,14 +1,21 @@
 # AC4.R2 — Core modularization mini-spec and replay contract
 
-**Status:** Prepared before candidate observation. This fixes the bounded
-comparison target; it is not an implementation result, review, merge decision,
-release, or native-host qualification.
+**Status:** AC4.R2 is in Draft PR #82. The owner review records
+`AC4_R2_PRODUCT_REVIEW=PASS_SCOPED`,
+`AC4_R2_REVIEW=DOCUMENTATION_CORRECTIONS_REQUIRED`, and `MERGE_GO=NO`
+([review comment](https://github.com/Edulynch/OpenCode-EvoSpec/pull/82#issuecomment-7268653499)).
+Hosted CI passed for the prior head
+`58f4e869b5ddd7d593909642eb97d8767bf4b8a9` (run
+[46348194932](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46348194932));
+CI for this documentation-follow-up SHA is pending. `NATIVE_E2E=NOT_QUALIFIED`;
+no merge or release is claimed. The fixed comparison target and historical
+observations below remain scoped to their recorded SHAs.
 
 ## Decision context and boundary
 
 This increment follows the owner direction in [#70](https://github.com/Edulynch/OpenCode-EvoSpec/issues/70),
 the current context in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72),
-and [GO 7266068892](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72#issuecomment-7266068892).
+and [GO 7266068892](https://github.com/Edulynch/OpenCode-EvoSpec/issues/70#issuecomment-7266068892).
 It retains the composed-only architecture and the AC4.R1 retirement boundary
 recorded in [AC4.R1](ac4-r1-legacy-retirement.md). The target is internal Core
 ownership and maintainability, not a change to workflow policy, state schema,
@@ -95,34 +102,76 @@ non-mutation around the named operations.
 
 ### Replay controls and interpretation
 
-PowerShell invocation (use the same empty fixture path for each independent
-baseline/candidate process; Nox resets only that isolated fixture between
-runs):
+The baseline snapshot `b5c352083ea474de0a2e57e301fa70b633e1af60` predates
+`tests/ac4_r2_replay.py`. Freeze exactly one unchanged copy of that script from
+the candidate at an operator-owned absolute path outside both import roots and
+any Git working tree; use it for both runs. Do not copy the harness into the
+baseline. `--import-root` selects the source and `tests.test_agent_protocol`
+imported by each process. Use an archive or isolated checkout of the exact
+baseline SHA that includes `evospec/` and `tests/`, and the candidate root with
+those same trees.
+
+Use absolute paths throughout. The one `$FixtureRoot` must exist, be empty at
+the start of each run, remain the same path for both runs, and be outside both
+import roots and every Git working tree. The existing `$TempRoot` must also be
+absolute, disjoint from both import roots and the fixture, and outside Git. Use
+the same `$RunCwd`, environment, and system clock/time-zone for both independent
+Python processes; the frozen harness fixes its request data and UUID sequence.
+Set the temporary-directory controls identically:
 
 ```powershell
-$ImportRoot = 'D:\path\to\baseline-or-candidate'
-$FixtureRoot = 'D:\path\to\isolated-empty-fixture'
-$TempRoot = 'C:\Users\eduma\AppData\Local\Temp\opencode\replay-temp'
+$Harness = 'C:\evidence\ac4_r2_replay.py'
+$BaselineRoot = 'C:\source\baseline-b5c'
+$CandidateRoot = 'C:\source\candidate'
+$FixtureRoot = 'C:\evidence\shared-empty-fixture'
+$TempRoot = 'C:\evidence\replay-temp'
+$RunCwd = 'C:\evidence'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:TEMP = $TempRoot
 $env:TMP = $TempRoot
 $env:EVOSPEC_AC0_TEST_TMPDIR = $TempRoot
-& python (Join-Path $ImportRoot 'tests/ac4_r2_replay.py') --import-root $ImportRoot --fixture-root $FixtureRoot
-$exitCode = $LASTEXITCODE
-Write-Output "REPLAY_EXIT_CODE=$exitCode"
-exit $exitCode
+
+# Reuse this capture code, but launch it once per source root and use distinct
+# stdout/stderr paths for each run. The child process writes raw bytes.
+$CaptureCode = @'
+import os, subprocess, sys
+from pathlib import Path
+harness, root, fixture, cwd, stdout_path, stderr_path = sys.argv[1:]
+p = subprocess.run(
+    [sys.executable, harness, "--import-root", root, "--fixture-root", fixture],
+    cwd=cwd, env=os.environ.copy(), stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE, check=False)
+Path(stdout_path).write_bytes(p.stdout)
+Path(stderr_path).write_bytes(p.stderr)
+print(f"REPLAY_EXIT_CODE={p.returncode}")
+raise SystemExit(p.returncode)
+'@
+
+$ImportRoot = $BaselineRoot
+& python -c $CaptureCode $Harness $ImportRoot $FixtureRoot $RunCwd `
+  'C:\evidence\baseline.stdout.bin' 'C:\evidence\baseline.stderr.bin'
+$BaselineExitCode = $LASTEXITCODE
 ```
 
-The reported exit code must be present and zero for a successful replay. The
-complete stdout JSON is the comparison artifact; do not save it inside either
-repository or the fixture.
+After the baseline process ends, clear only `$FixtureRoot\composed` if you can
+positively identify it as the fixture created by that run; do not clean the
+fixture root, source roots, or any other path. The fixture root must again be
+empty. Then launch a second independent process using the same capture code,
+`$FixtureRoot`, `$RunCwd`, and environment, but set `$ImportRoot =
+$CandidateRoot` and use distinct `candidate.stdout.bin` / `candidate.stderr.bin`
+paths. These command examples describe the procedure; they are not part of this
+documentation change's executed checks.
 
-Run with required explicit `--import-root` and `--fixture-root`. The source
-modules and reused request builder are checked to originate beneath the import
-root. The fixture root must be empty, outside and non-overlapping with the
-import root, and not below a Git working tree; the workflow root is a fixed
-child of that fixture root. This guard is not a product wrong-root test. Do not
-point it at a real consumer or source repository.
+The harness never resets a populated fixture and does not compare runs. Capture
+stdout and stderr to separate files without text redirection or recoding, record
+each child exit code, and require `0/0`, byte-identical complete stdout and
+stderr streams, and byte-identical decoded checkpoint images for
+`.evospec/continuity.json`, `specs/README.md`, and the emitted Feature Markdown.
+Do not normalize, filter, ignore fields, or regenerate expected output. Keep all
+captures distinct and outside Git. The harness verifies that the product
+modules and reused request builder came from the explicit import root; its
+fixture-root containment guard is not a product wrong-root test. Never point it
+at a real consumer or source repository.
 
 The replay patches `uuid.uuid4` **before importing Core** with a named,
 monotonic 32-hex counter generator. Session IDs, protocol input, fixture root,
@@ -134,12 +183,13 @@ not by filtering output or tuning against candidate results.
 
 The outer JSON is compact and key-sorted; lists keep operation and evidence
 order. Each protocol request and exact response string is included, along with
-full base64/sha256 images of managed bytes at checkpoints and byte/tree equality
-checks (including symlink targets) around read-only/negative operations. There
-is no comparator, output file, baseline write, secret/log capture, host
-simulation, or result normalization.
-Nox owns separate baseline and candidate processes, resets only the isolated
-fixture between them, and compares complete outputs and exact bytes.
+full base64/SHA-256 images of managed bytes at checkpoints and byte/tree
+equality checks (including symlink targets) around read-only/negative
+operations. There is no built-in comparator, fixture reset, baseline write,
+secret/log capture, host simulation, or result normalization. Request/receipt
+values with fixed exit codes and digests and the fixture review report/decision
+are synthetic inputs; they do not execute the referenced unittest, constitute
+a human review, or establish native OpenCode behavior.
 
 The focused replay is Core/protocol evidence only. `NATIVE_E2E=NOT_QUALIFIED`;
 no dogfood, release, merge, tag, or migration is authorized by this mini-spec.
@@ -148,8 +198,9 @@ no dogfood, release, merge, tag, or migration is authorized by this mini-spec.
 
 This section records the observed local evidence for the AC4.R2 candidate. It
 does not qualify native-host behavior or establish hosted CI results. The
-independent patch review returned SUCCESS with no material findings. The local
-evidence below is limited to the named fixtures, probes, and focused tests.
+earlier independent implementation patch review returned SUCCESS with no
+material findings. The local evidence below is limited to the named fixtures,
+probes, and focused tests.
 
 ### Three cuts and maintainability
 
@@ -168,7 +219,8 @@ evidence below is limited to the named fixtures, probes, and focused tests.
 
 These ownership changes are visible in the candidate diff and its focused
 regressions; no hypothetical policy change or reduction target is claimed.
-The historical AC4.R1 documentation remains unchanged.
+The historical AC4.R1 evidence record below is retained without retrospective
+edits; current status notices are updated separately.
 
 ### Local observations
 
@@ -206,9 +258,9 @@ The historical AC4.R1 documentation remains unchanged.
   product defect nor a green suite.
 
 `NATIVE_E2E=NOT_QUALIFIED`: no dogfood, native OpenCode qualification, or
-latency/token benchmark was performed. Do not treat local evidence or this
-publication as audit-ready until hosted CI for the final head has been
-observed.
+latency/token benchmark was performed. Local evidence and a prior-head CI result
+do not establish native qualification or audit closure. CI for this
+documentation-follow-up SHA remains pending.
 
 ### Typed replay follow-up and hosted results by head
 
@@ -237,12 +289,23 @@ used a different fixture path.
 An auxiliary comparator exited 1 because it counted four directories as
 images; diagnosis of those same captures confirmed 76 image files plus four
 directories. The replay executions and stream comparison passed, and the
-replay was not rerun. No hosted result for the follow-up SHA has been observed;
-its CI status remains pending.
+replay was not rerun. At the time of that observation, no hosted result for the
+typed-replay follow-up SHA had been observed; the later exact-head CI result is
+recorded below.
 
-### Hosted gates pending for the follow-up head
+### Hosted results by head and remaining gates
 
-The new commit SHA still requires the repository's Phase 4C pull-request gates:
+The typed-replay follow-up head
+`58f4e869b5ddd7d593909642eb97d8767bf4b8a9` has a successful pull-request run
+[46348194932](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46348194932).
+Linux and Windows source tests, dashboard checks, Typecheck, wheel/sdist
+installed-artifact smoke, bundles, and internal `release-candidate` checks
+passed for that exact SHA. This is not `NATIVE_E2E` qualification. CI for the
+new documentation-follow-up commit SHA is still pending and must be observed
+separately.
+
+The documentation-follow-up SHA still requires the repository's Phase 4C
+pull-request gates:
 
 - **`validate`** on Ubuntu 22.04 and Windows 2022 with Python 3.11, including
   source tests, composed dashboard contract, Typecheck, wheel/sdist build, and

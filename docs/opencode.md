@@ -1,11 +1,10 @@
 # OpenCode V2 integration
 
-> **Current operational boundary — Composed only (AC4.R1 draft).** The selected
-> State-era and request-scoped objective surfaces are retired in the PR #81
-> draft. The historical-head audit required documentation corrections; its
-> evidence does not establish CI for this correction or native-host
-> qualification. See the [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md) for
-> the centralized review and evidence record.
+> **Current operational boundary — Composed only.** The AC4.R1 retirement is
+> merged. AC4.R2 is the current documentation follow-up in Draft PR #82; CI for
+> this follow-up SHA is pending. `NATIVE_E2E=NOT_QUALIFIED`; no release is
+> claimed. See the [AC4.R2 mini-spec](ac4-r2-core-modularization.md) for
+> head-specific review and CI evidence.
 
 ## Current Composed integration
 
@@ -56,10 +55,10 @@ The source installation and transactional integration registry remain:
 conflict preservation are unchanged. EvoSpec still distributes the packaged
 plugin, twelve command templates, one skill, and its Composed implementation
 companion; it does not overwrite unmanifested or foreign resources. The current
-repository remains source-only. The audit-attributed CI runs are historical
-evidence and do not cover this documentation correction; final correction-SHA
-CI and independent live OpenCode qualification are not established. See the
-mini-spec for the exact audit outcome and run references.
+repository remains source-only. CI results apply only to their recorded SHAs;
+`NATIVE_E2E=NOT_QUALIFIED`, and no release is claimed. See the mini-spec for the
+AC4.R1 post-merge result and AC4.R2's prior-head CI and pending documentation-
+follow-up gate.
 
 Install the source package and connect the target project:
 

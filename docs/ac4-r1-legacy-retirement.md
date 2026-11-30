@@ -1,11 +1,14 @@
 # AC4.R1 — Composed-only retirement mini-spec
 
-**Status:** Owner-approved AC4.R1 disposition; source retirement is delivered
-in the [PR #81 draft](https://github.com/Edulynch/OpenCode-EvoSpec/pull/81).
-The audit at the historical head required documentation corrections, and
-final correction-SHA CI has not run. This document records the
-selected target and review evidence, not final verification, native
-qualification, merge, or release.
+**Status:** Owner-approved AC4.R1 disposition; source retirement was merged
+through [PR #81](https://github.com/Edulynch/OpenCode-EvoSpec/pull/81) at merge
+SHA `b5c352083ea474de0a2e57e301fa70b633e1af60`. The owner-selected post-merge
+`phase4c-validation.yml` push run on `master`
+[46330816787](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46330816787)
+completed successfully for that merge SHA, not former PR head
+`3a7f5ba773d9fd6885dc5d0c17e4581ea60bc46d`. The historical review and
+correction-SHA statements below retain their original scope. This does not
+establish native-host qualification or a release.
 
 ## Decision and authority boundary
 
