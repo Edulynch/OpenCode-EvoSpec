@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from typing import BinaryIO, Callable, NamedTuple
+from typing import BinaryIO, Callable, NamedTuple, cast
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -295,7 +295,13 @@ class DashboardTests(unittest.TestCase):
             workflow = WorkflowService.open(root)
             initial = _specify(workflow)
             feature = initial["selected_feature"]
-            spec_path = root / "specs" / str(feature["directory"]) / "spec.md"
+            if not isinstance(feature, dict):
+                raise AssertionError("specify response must select a Feature object")
+            feature_data = cast(dict[str, object], feature)
+            directory = feature_data.get("directory")
+            if not isinstance(directory, str):
+                raise AssertionError("selected Feature must include its directory")
+            spec_path = root / "specs" / directory / "spec.md"
             original_spec = spec_path.read_text(encoding="utf-8")
             before = _files(root)
             server, thread, base = self._start_server(root)

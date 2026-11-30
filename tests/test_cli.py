@@ -449,6 +449,19 @@ class CliTests(unittest.TestCase):
             self.assertFalse((unrelated / ".evospec" / "integrations.json").exists())
             self.assertEqual(arbitrary_config.read_bytes(), config_before)
 
+    def test_refresh_does_not_adopt_clean_root_through_parent_alias(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            alias = root.parent / "missing-parent" / ".." / root.name
+            self.assertEqual(alias.resolve(), root.resolve())
+            output = io.StringIO()
+
+            self.assertEqual(main(("--project", str(alias), "integrate", "--refresh"), output), 0)
+
+            self.assertEqual(output.getvalue().strip(), "CURRENT")
+            self.assertFalse((root / ".evospec" / "integrations.json").exists())
+            self.assertFalse((root / ".opencode").exists())
+
     def test_integrate_rejects_provider_with_refresh(self) -> None:
         # Given: the public CLI facade
         output = io.StringIO()

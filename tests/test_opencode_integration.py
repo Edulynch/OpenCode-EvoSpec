@@ -3060,7 +3060,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             root = Path(temporary)
             self.registry.integrate(root, "opencode", dry_run=False, remove=False)
             retired = ".opencode/commands/evospec.init.md"
-            retired_path = root / retired
+            retired_path = root.resolve() / retired
             retired_path.write_bytes(b"owned retired resource\n")
             manifest_path = root / MANIFEST
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

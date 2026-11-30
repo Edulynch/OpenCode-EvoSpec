@@ -112,8 +112,8 @@ class OpenCodeIntegrationProvider:
             or manifest.exists()
             or bool(_legacy_v1_conflicts(root, safe_root))
             or any(
-                _inspect_retired_resource(root / target, safe_root, None) != "MISSING"
-                or not _safe_file(root / target, safe_root)
+                _inspect_retired_resource(safe_root / target, safe_root, None) != "MISSING"
+                or not _safe_file(safe_root / target, safe_root)
                 for target in _RETIRED_RESOURCES
             )
         )
