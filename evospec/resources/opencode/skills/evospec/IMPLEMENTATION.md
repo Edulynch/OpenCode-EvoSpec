@@ -102,6 +102,18 @@ forward only when Core still projects them as attributable and current for the
 same Feature cycle, Task definitions, and repository inputs. If the exact
 transition is not legal from current Core status, stop at its blocker.
 
+For revalidation after input or mandate drift, refresh Core `status`. Proceed
+only if the same previously completed Task is now `READY` and Core allows it
+under the current mandate. This is not the `REOPENED` path. `begin` a new
+checkpointed attempt before running real, sufficient validation; leave the
+product unchanged if no edit is needed. `report` the observed result, then use
+`verify` to record evidence bound to the current Task, criterion and mandate,
+with matching current Core input snapshots. Neither `READY` nor `PASS` grants
+completion; do not infer `FIRST_MANDATE_CONTINUATION`. Use separate explicit
+`accept` and `close` only when required coverage and authority hold. If scope
+is incompatible, evidence is insufficient, or Core offers no eligible path,
+report the blocker and stop.
+
 Display-title, notes, formatting and technical plan-only changes do not stale a
 mandate. A changed Feature Outcome, criterion definition or Increment Outcome
 does. Explicitly reconcile human Markdown first, then replace only by naming
