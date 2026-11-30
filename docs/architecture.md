@@ -1,5 +1,72 @@
 # EvoSpec Architecture
 
+> **Current operational boundary — Composed only (AC4.R1 draft).** The selected
+> legacy State and request-scoped objective surfaces are retired in the PR #81
+> draft. The historical-head audit required documentation corrections; final
+> correction-SHA CI and native-host qualification are not established. See the
+> [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md) for the review and evidence
+> record.
+
+## Current architecture: Composed continuity
+
+```text
+OpenCode skill / twelve Composed commands
+                 |
+                 v
+       evospec_continuity tool
+                 |
+                 v
+        provider-neutral protocol
+                 |
+                 v
+ WorkflowService -> CoreService -> continuity.execute
+                 |
+                 v
+        ContinuityPersistence
+           /             \
+          v               v
+.evospec/continuity.json  managed Markdown in specs/
+```
+
+Composed continuity is the sole supported operational authority in the selected
+AC4.R1 target. Core owns revision checks, validation, canonical Feature and
+Task projections, publication, journaling and recovery. OpenCode is a request
+surface and supplies its executing session; it is not a second writer or state
+owner. `.evospec/continuity.json` stores workflow identity and lifecycle state;
+managed Markdown under `specs/<feature-directory>/` holds human-readable Feature,
+criterion, Increment, Task, plan and decision definitions. The delimited
+`specs/README.md` index links to Feature documents but is not a separate
+authority.
+
+Only the explicit `specify` operation initializes Composed state for a fresh
+root. Read-only `status`, `tasks`, and empty `use` calls do not initialize or
+recovery-write. Corrupt, mixed, diverged, cross-root or ambiguous authority
+fails closed. An old `.evospec/state.json` tree is preserved byte-for-byte and
+is never read, recovered, converted or deleted by the Composed runtime. There
+is no migrator; historical inspection requires a manually preserved copy and
+a compatible old version run against that copy. `upgrade_markdown` is a
+separate explicit operation only for clean older Composed JSON-in-Markdown
+documents.
+
+The installed OpenCode route is `evospec_continuity` with twelve Composed
+commands; it has no legacy dispatcher or State fallback. The standalone CLI
+keeps read-only `status` and `doctor`, the read-only `ui` dashboard, and
+integration install/refresh/remove. It does not provide Composed lifecycle
+mutation parity. The two request-scoped objective variants and their dedicated
+browser verifier are not Composed features and are retired by the selected
+scope. See [OpenCode integration](opencode.md), the
+[agent protocol](agent-protocol.md), and the
+[Composed MVP contract](ac0-consolidated-mvp.md).
+
+---
+
+## Historical State-era architecture snapshot
+
+> The material below is retained for historical traceability and is not current
+> architecture or operating guidance. It describes the pre-AC4.R1 State
+> runtime, including surfaces selected for retirement. Use the Composed
+> sections above and the linked current documents instead.
+
 EvoSpec has a simple responsibility split:
 
 ```text

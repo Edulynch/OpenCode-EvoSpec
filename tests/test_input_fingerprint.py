@@ -45,7 +45,7 @@ class InputFingerprintTests(unittest.TestCase):
         (self.root / ".git").mkdir()
         (self.root / ".git" / "ignored-by-policy").write_text("git metadata")
         (self.root / ".evospec").mkdir()
-        (self.root / ".evospec" / "state.json").write_text("managed state")
+        (self.root / ".evospec" / "continuity.json").write_text("managed Continuity state")
         (self.root / ".gitignore").write_text("ignored.txt\n")
         (self.root / "ignored.txt").write_text("still an input")
         (self.root / "z.txt").write_bytes(b"z")

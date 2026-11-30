@@ -1,7 +1,5 @@
-"""Public Core Bootstrap domain surface."""
+"""Public Composed workflow facade."""
 
-from .domain import State, WorkingContext
-from .lifecycle import LifecycleState, Phase
 from .workflow import WorkflowService
 
-__all__ = ("LifecycleState", "Phase", "State", "WorkflowService", "WorkingContext")
+__all__ = ("WorkflowService",)

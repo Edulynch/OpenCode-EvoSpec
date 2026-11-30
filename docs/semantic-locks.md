@@ -1,5 +1,12 @@
 # Semantic Locks
 
+> **Historical State-era mechanism — not part of the current Composed
+> workflow.** This page is retained for traceability only. The selected AC4.R1
+> target retires State-owned Semantic Locks; no Composed lock operation or
+> standalone CLI command is specified here. Do not use this page as current
+> operational guidance. See the [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md)
+> and [current architecture](architecture.md).
+
 Semantic Locks protect named aspects of accepted Product Truth while a later change is being assessed. They are Core-owned records attached to a Feature. A lock protects the aspect names and the accepted baseline recorded in its current revision. The names are generic. EvoSpec does not interpret the meaning of a product domain automatically.
 
 ## Plain-language example

@@ -8,9 +8,17 @@ record. It records the source implementation and acceptance areas from the
 it does not own consumer Feature or Task state. See
 [OpenCode V2 integration](opencode.md) for the host boundary.
 
-## ADR — one composed writer, separate legacy authority
+> **AC4.R1 status:** The owner-selected target is Composed-only authority.
+> Retirement of legacy State and the static/browser request-scoped objective
+> lanes is in progress; source removal, focused validation and final CI are
+> pending. This document describes the Composed contract, not a completed
+> retirement or release. See the [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md).
 
-**Status:** implemented in source; native-host qualification remains separate.
+## ADR — Composed as the sole supported workflow authority
+
+**Status:** Composed is implemented in source; the AC4.R1 retirement is in
+progress and final validation is pending. Native-host qualification remains
+separate.
 
 **Context.** The existing lifecycle path already routes requests through the
 provider-neutral protocol, `WorkflowService`, and `CoreService` into
@@ -22,17 +30,19 @@ coordination.
 
 | Before this decision | Decision and resulting contract |
 | --- | --- |
-| Existing projects may use legacy `.evospec/state.json` and its established lifecycle. | Composed work is a separate, explicit opt-in for a fresh root, stored in `.evospec/continuity.json`; it is never silently mixed with or migrated from legacy state. |
+| Earlier releases also contained legacy `.evospec/state.json` authority and separate static/browser request-scoped objective lanes. | The supported workflow target is Composed continuity in `.evospec/continuity.json`; no State reader/writer, objective shortcut, fallback, mode switch, or migration. Existing legacy bytes are preserved, not rewritten. |
 | Adapter-owned state changes would duplicate lifecycle and revision rules. | All supported composed operations follow `protocol → WorkflowService → CoreService → continuity.execute → ContinuityPersistence`. The adapter supplies the executing host session and enforces its ordinary permission boundary; Core owns validation, revision checks and durable changes. |
 | A multi-document update can be interrupted between file replacements. | Core records a bounded pending journal before publishing Markdown. Recovery preflights the journal read set and every destination before replacing documents, resumes only missing writes, and stops on any third version. A second read-set check runs before state publication. |
 | Thread-only synchronization would not coordinate separate host processes, and an editor does not honor Core's lock. | Continuity operations hold the root-keyed shared persistence lock across load, validation and commit, with an expected-revision check under that lock. Core compares observed document digests before journaling and during recovery; a noncooperating editor can still race the final check/replace boundary, so any detected conflict remains journaled for inspection rather than being overwritten. |
 
-**Why not add another writer:** the OpenCode adapter and commands are request
-surfaces, not state owners. The single composed entry point reuses Core's
-revision and publication boundary; adding a direct JSON/Markdown writer would
-make those paths disagree about authority, recovery, and stale requests.
-Composed persistence is a distinct schema from legacy `state.json`, but it is
-still reached through the Core facade.
+**Why not add another writer or compatibility lane:** the OpenCode adapter and
+commands are request surfaces, not state owners. The single Composed entry
+point reuses Core's revision and publication boundary; a State writer,
+objective-specific shortcut, or fallback would create a second authority or
+weaken fail-closed behavior. For old State-era history, preserve a copy
+manually and use a compatible old version only on that copy; no migrator is
+provided. The explicit `upgrade_markdown` operation remains only for clean
+older Composed JSON-in-Markdown documents and never converts `.evospec/state.json`.
 
 ## Product mini-spec: M1–M7
 
@@ -42,11 +52,10 @@ does not establish that every user journey has passed in a live OpenCode host.
 
 ### M1 — Command and natural-language entry; read purity
 
-- The packaged integration provides the `/evospec.*` commands and skill; both
-  guide requests through the composed Core operations. The intended user
-  experience does not require a fixed command sequence. The skill keeps common
-  guidance short and packages separate on-demand composed and legacy guides;
-  actual Core mode selects which companion applies.
+- The packaged integration provides twelve Composed `/evospec.*` commands and
+  one skill with an on-demand Composed implementation companion. There is no
+  State-mode dispatcher, legacy companion guide, or objective-specific tool.
+  The intended user experience does not require a fixed command sequence.
 - `status`, `tasks`, and `use` without an argument are reads. The Core fixture
   [`test_specify_writes_stable_composed_markdown_and_reads_without_writing`](../tests/test_continuity.py)
   confirms that these reads leave fixture files byte-identical.
@@ -331,11 +340,12 @@ claimed here.
 
 ## Cross-cutting mode, document, and persistence contract
 
-- `specify` is the explicit opt-in for a fresh root. A legacy
-  `.evospec/state.json` blocks composed mode and a composed marker blocks
-  legacy recovery; there is no automatic migration, mode switch, or mixed
-  authority. Managed paths are repository-bound and reject symlink/escaping
-  targets.
+- `specify` is the only initializer for a fresh root. The presence of legacy
+  `.evospec/state.json`, including a corrupt or symlink marker, blocks
+  initialization without reading, rewriting, recovering, or deleting the
+  legacy tree. There is no State fallback, migration, mode switch, or mixed
+  authority. Composed state that is corrupt or mixed also fails closed.
+  Managed paths are repository-bound and reject symlink/escaping targets.
 - `.evospec/continuity.json` (schema 1) owns operational state: revision,
   Feature directory/status/cycle, selection, Task-attempt state/history,
   active checkpoint, checks, close/reopen history, pauses, stable IDs,
@@ -367,9 +377,9 @@ claimed here.
   reused. Semantic edits to a closed Feature require
   `reopen_feature_id` equal to that Feature ID and append normal reopen
   history. Read-only status never triggers reconciliation.
-- A clean schema-1 JSON-in-Markdown fixture can transition only on explicit
-  `upgrade_markdown`. It refuses dirty or mixed document formats and never
-  migrates legacy `.evospec/state.json`. It preserves attempts, checkpoints,
+- A clean older Composed JSON-in-Markdown fixture can transition only on
+  explicit `upgrade_markdown`. It refuses dirty or mixed document formats and
+  never migrates legacy `.evospec/state.json`. It preserves attempts, checkpoints,
   checks, decisions and closure history. Historical checks lacking a
   task-definition digest remain historical and not fresh; reverify before
   relying on them.
@@ -428,10 +438,10 @@ The packaged OpenCode V2 integration exposes the dedicated
 | `/evospec.implement` | `implement` | Default to all agreed eligible work; a natural target narrows scope. Checkpoint before effects, report afterward, and re-query scoped Tasks dynamically. |
 | `/evospec.use` | `use` | Read selection (empty request) or explicitly change session/worktree Feature selection. |
 | `/evospec.change` | `change` | Amend a Feature or create a correction. |
-| `/evospec.status` | `status` | Read the composed projection; legacy fallback stays read-only. |
+| `/evospec.status` | `status` | Read the Composed projection; there is no legacy fallback. |
 | `/evospec.verify` | `verify` | Run and record one criterion's supported check. |
 | `/evospec.pause` | `pause` | Persist a pause, optionally with a detour/return Task. |
-| `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Resume or recover; explicitly adopt human Markdown edits or explicitly upgrade clean legacy JSON-in-Markdown. |
+| `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Resume or recover; explicitly adopt human Markdown edits or explicitly upgrade clean older Composed JSON-in-Markdown. |
 | `/evospec.close` | `close` | Request closure when Core's current guards pass. |
 
 All operations use the same provider-neutral request envelope:

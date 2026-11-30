@@ -1,5 +1,60 @@
 # Agent Protocol
 
+> **Current operational target — Composed only (AC4.R1 in progress).** The
+> owner-selected protocol removes State-era actions and both request-scoped
+> objective variants. Core/protocol source removal and final validation are
+> pending, so this is not a completed-retirement or release claim. See the
+> [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md).
+
+## Composed continuity wire contract
+
+The installed OpenCode integration exposes one typed tool,
+`evospec_continuity`, backed by the provider-neutral Composed operation. A
+request has this shape:
+
+```json
+{
+  "action": "continuity",
+  "operation": "status",
+  "expected_revision": null,
+  "session_id": "<host-supplied session>",
+  "data": {}
+}
+```
+
+The Composed operation set is `specify`, `clarify`, `plan`, `tasks`,
+`implement`, `use`, `change`, `status`, `verify`, `review_decision`, `accept`,
+`pause`, `resume`, `close`, `reopen`, `reconcile`, and `upgrade_markdown`.
+Requests return the canonical `continuity` projection. Use exact IDs and the
+revision read from Core for every mutation; stale revisions are rejected, not
+rebound or automatically retried. The host supplies the executing session and
+enforces its ordinary tool permission boundary.
+
+`status`, `tasks` with no requested change, and `use` with no target are reads.
+They do not initialize state or write through recovery. Only `specify` creates
+fresh Composed state. Missing, corrupt, mixed, diverged, cross-root or
+ambiguous authority fails closed. A legacy `.evospec/state.json` marker is not
+read or converted. Preserve that tree; if historical inspection is needed,
+make a copy manually and use a compatible older version only against the copy.
+There is no migrator. Explicit `upgrade_markdown` applies only to clean older
+Composed JSON-in-Markdown documents and is not a State converter.
+
+The OpenCode command-to-operation mapping and installation boundary are in the
+[OpenCode guide](opencode.md); state, persistence and recovery guarantees are
+in the [Composed MVP contract](ac0-consolidated-mvp.md). The static-heading and
+personal-task request-objective actions and their dedicated host/browser
+verifiers are not part of the Composed protocol.
+
+---
+
+## Historical State-era agent protocol snapshot
+
+> The material below is retained for historical traceability, not as current
+> API or operating instructions. It describes the pre-AC4.R1 provider-neutral
+> State protocol, including actions selected for retirement. Do not use its
+> State actions, request-scoped objective actions, schema-upgrade procedures,
+> or retired slash-command names. Use the Composed contract above.
+
 The agent protocol is a provider-neutral JSON boundary over `WorkflowService`. An agent sends one JSON request on standard input and receives one JSON response on standard output. The protocol is separate from the standalone lifecycle CLI and does not bypass Core.
 
 > **E0 V2 boundary:** The E0-approved `/specify`, `/clarify`, `/plan`, `/implement`, `/status`, and `/change` method-level UX in [`methodology.md`](methodology.md) is not implemented by this JSON action surface and is not an approved API. This guide documents the existing protocol only; E0 selected no engine or schema.

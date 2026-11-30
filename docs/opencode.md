@@ -1,5 +1,91 @@
 # OpenCode V2 integration
 
+> **Current operational boundary — Composed only (AC4.R1 draft).** The selected
+> State-era and request-scoped objective surfaces are retired in the PR #81
+> draft. The historical-head audit required documentation corrections; its
+> evidence does not establish CI for this correction or native-host
+> qualification. See the [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md) for
+> the centralized review and evidence record.
+
+## Current Composed integration
+
+EvoSpec's supported OpenCode workflow uses the `evospec_continuity` tool and
+twelve Composed slash commands:
+
+| Command | Operation | Use |
+| --- | --- | --- |
+| `/evospec.specify` | `specify` | Initialize Composed continuity on a fresh root or add a Feature. |
+| `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
+| `/evospec.plan` | `plan` | Record a selected Feature's plan. |
+| `/evospec.tasks` | `tasks` | Read or update the current Task list. |
+| `/evospec.implement` | `implement` | Checkpoint, perform, and report eligible Task work. |
+| `/evospec.use` | `use` | Read or explicitly change Feature selection. |
+| `/evospec.change` | `change` | Record a correction or Feature change. |
+| `/evospec.status` | `status` | Read the Composed projection. |
+| `/evospec.verify` | `verify` | Run a supported criterion check and record its observed result. |
+| `/evospec.pause` | `pause` | Persist a pause and optional detour. |
+| `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Recover, explicitly reconcile Markdown, or explicitly upgrade clean older Composed JSON-in-Markdown. |
+| `/evospec.close` | `close` | Request separately guarded closure. |
+
+The plugin exposes no State-era dispatcher or fallback. It does not install
+`/evospec.init`, `/evospec.start`, `/evospec.continue`, `/evospec.review`,
+`/evospec.converge`, `/evospec.context`, or a slash-command `doctor`. Status and
+clarification always use Composed authority. Only `/evospec.specify` initializes
+Composed state; reads never initialize, select, resume, or recovery-write.
+Missing, corrupt, mixed, diverged, cross-root, or ambiguous state is a stop,
+not a reason to use another authority model.
+
+Composed workflow state is `.evospec/continuity.json` plus managed Markdown
+under `specs/`; all authority changes pass through the Core facade at the
+current revision. Feature definitions live in `specs/<feature-directory>/spec.md` and
+related managed documents; `specs/README.md` is a delimited navigation index,
+not a second authority. A `.evospec/state.json` tree is incompatible and is
+never read, recovered, converted, or removed. Preserve it unchanged; for
+historical access, make a copy manually and use an older compatible version
+only on that copy. There is no migrator. The explicit `upgrade_markdown` action
+concerns only clean older Composed JSON-in-Markdown documents.
+
+There is no `request_scoped_objective` tool, static-heading shortcut,
+personal-task browser objective, Playwright verifier, or dedicated Windows
+browser gate in the selected workflow. Use ordinary Composed criteria and the
+supported verification contract; do not claim a browser result unless that
+layer was actually exercised by an appropriate check.
+
+The source installation and transactional integration registry remain:
+`evospec integrate opencode`, provider refresh, manifest-owned removal, and
+conflict preservation are unchanged. EvoSpec still distributes the packaged
+plugin, twelve command templates, one skill, and its Composed implementation
+companion; it does not overwrite unmanifested or foreign resources. The current
+repository remains source-only. The audit-attributed CI runs are historical
+evidence and do not cover this documentation correction; final correction-SHA
+CI and independent live OpenCode qualification are not established. See the
+mini-spec for the exact audit outcome and run references.
+
+Install the source package and connect the target project:
+
+```sh
+git clone https://github.com/Edulynch/OpenCode-EvoSpec.git
+cd OpenCode-EvoSpec
+python -m pip install .
+```
+
+```text
+cd <target-project>
+evospec integrate opencode
+```
+
+After refresh, restart OpenCode if its current session has not loaded the
+updated local resources. These are source-install instructions; no native
+bundle, installer asset, or PyPI release is published.
+
+---
+
+## Historical dual-mode OpenCode integration snapshot
+
+> The material below preserves the earlier integration guide for traceability.
+> It is not current command, tool, migration, objective, or browser-gate
+> guidance. Use the Composed-only section above and the linked AC4.R1 contract.
+
 EvoSpec integrates with **OpenCode V2** through a dependency-free local plugin, nineteen native commands, and the `evospec` skill. The plugin registers typed tools that call EvoSpec's provider-neutral protocol or CLI for the current OpenCode session. It also adds a session-context hook that directs EvoSpec lifecycle work to the skill and canonical context.
 
 > **E0 V2 boundary:** This page describes the source integration and its nineteen `/evospec.*` commands. The unprefixed `/specify`, `/clarify`, `/plan`, `/implement`, `/status`, and `/change` names in [`methodology.md`](methodology.md) remain method-level UX; they are not installed by this integration.

@@ -1,5 +1,67 @@
 # Standalone CLI
 
+> **Current CLI boundary — Composed-only (AC4.R1 draft).** State-era CLI writers
+> and both request-scoped objective variants are retired in the PR #81 draft.
+> The historical-head audit required documentation corrections; final
+> correction-SHA CI, native qualification, and release are not established. See
+> the [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md) for centralized review
+> and evidence.
+
+## Supported CLI surface
+
+The CLI is not a second Composed lifecycle writer. The retained commands are:
+
+- `evospec status` — read the Composed status projection.
+- `evospec doctor` — read-only local integration diagnostic.
+- `evospec ui` — local read-only dashboard.
+- `evospec integrate opencode`, `evospec integrate --refresh`, and
+  `evospec integrate opencode --remove` — manage manifest-owned OpenCode
+  resources while preserving unowned or modified files.
+- `evospec --version` — display package version.
+
+There is no standalone CLI mutation parity for Composed workflow operations.
+Use the installed OpenCode Composed integration for authority changes.
+`/evospec.specify` is the only Composed initializer for a fresh root; status,
+doctor, and dashboard reads do not initialize or recovery-write. Do not use
+legacy lifecycle or schema-upgrade CLI instructions from the historical
+section below.
+
+If `.evospec/state.json` is present, including a corrupt or symlink marker,
+stop and preserve its bytes/tree. The Composed runtime does not read, recover,
+convert, or delete it. For historical access, make a preserved copy manually
+and use a compatible older version only against that copy; no migrator exists.
+The explicit Composed `upgrade_markdown` operation is not a State converter:
+it only handles clean older Composed JSON-in-Markdown documents. There is no
+dedicated static-heading or personal-task browser objective CLI path.
+
+Install from the source checkout with Python 3.11 or newer:
+
+```sh
+git clone https://github.com/Edulynch/OpenCode-EvoSpec.git
+cd OpenCode-EvoSpec
+python -m pip install .
+```
+
+Then run retained read-only commands against the target project:
+
+```text
+cd <target-project>
+evospec --version
+evospec status
+evospec doctor
+```
+
+No published PyPI package, native archive, or installer release is claimed.
+
+---
+
+## Historical State-era CLI guide
+
+> The material below is retained as a record of the earlier CLI contract. It
+> is not current command or migration guidance: its lifecycle writers,
+> schema-upgrade commands, and State-specific procedures are outside the
+> selected AC4.R1 target. Use only the supported surface above.
+
 The standalone CLI is a thin local adapter around EvoSpec's workflow service. It reads and writes the selected repository's `.evospec` state. It does not replace the Core workflow or publish Product Truth by itself.
 
 > **E0 V2 boundary:** This guide describes the existing standalone CLI. The E0-approved command table in [`methodology.md`](methodology.md) is a method-level UX contract, not a CLI/API implementation or a decision to change the current command surface.

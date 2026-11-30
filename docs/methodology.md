@@ -4,7 +4,13 @@
 
 EvoSpec defines how project intent, decisions, tasks, acceptance, evidence, and continuity are kept understandable across interruptions. It does **not** orchestrate agents, measure or benchmark models, provide a sandbox, scheduler, network service, or Docker/runtime requirement. A host and its agents execute the work; project permission systems authorize actual effects.
 
-The detailed desktop walkthroughs and E1 authorization boundary are in [`e0-v2-validation.md`](e0-v2-validation.md). Existing runtime documentation is retained at the end of this page and is explicitly distinguished from the approved E0 method contract.
+The detailed desktop walkthroughs and E1 authorization boundary are in
+[`e0-v2-validation.md`](e0-v2-validation.md). The installed workflow's
+selected operational target is Composed-only; AC4.R1 source retirement and
+final validation are still pending. The runtime snapshot retained at the end
+of this page is historical and is not current command guidance. See the
+[AC4.R1 mini-spec](ac4-r1-legacy-retirement.md) and
+[Composed MVP contract](ac0-consolidated-mvp.md).
 
 ## Core terms and boundaries
 
@@ -123,9 +129,15 @@ E0 specifies the behavior and record responsibilities only. It does not select a
 
 ---
 
-## Existing published methodology (runtime baseline, not E0 implementation evidence)
+## Historical State-era runtime documentation (not current operating guidance)
 
-> The following describes the previously published workflow documentation retained for continuity. Its presence is not evidence that the approved E0 V2 method has been implemented in runtime, verified as Product Truth, or released.
+> The following text is retained as a historical documentation snapshot. It
+> describes pre-AC4.R1 State-era workflow and is not current command, protocol,
+> CLI, or migration guidance. Its presence is not evidence that the approved E0
+> V2 method has been implemented, verified as Product Truth, or released.
+> Current runtime guidance is in [architecture](architecture.md),
+> [OpenCode](opencode.md), [Agent Protocol](agent-protocol.md), and
+> [Standalone CLI](standalone-cli.md).
 
 ### The current documented workflow in brief
 

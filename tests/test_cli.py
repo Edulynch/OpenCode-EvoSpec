@@ -3,28 +3,67 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
+import subprocess
+import sys
 import unittest
 from hashlib import sha256
-from contextlib import chdir, redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from importlib import metadata
 from pathlib import Path
 from unittest.mock import patch
 
 from evospec.cli import _parser, _version, main
-from evospec.domain import ExpectedRevision, ReviewResult, VerificationEvidence
-from evospec.lifecycle import ReviewVerdict
-from evospec.opencode_integration import PLUGIN, _resource_bytes
-from evospec.services import (
-    CoreService,
-    SessionRequestEvidence,
-    UserAcceptance,
-    slice_acceptance_statement,
-)
+from evospec.opencode_integration import MANIFEST, PLUGIN, _resource_bytes
+from evospec.persistence import RecoveryError
 from evospec.workflow import WorkflowService
 from tests._tempdir import TemporaryDirectory
 
 
+def _files(root: Path) -> dict[Path, bytes]:
+    return {
+        path.relative_to(root): path.read_bytes()
+        for path in root.rglob("*") if path.is_file()
+    }
+
+def _specify_composed(workflow: WorkflowService) -> dict[str, object]:
+    return workflow.continuity("specify", 0, "cli-test-session", {
+        "title": "CLI Composed Feature",
+        "outcome": "The Composed status is authoritative.",
+        "criteria": [{
+            "description": "The focused CLI checks pass.",
+            "check_kind": "python-unittest",
+            "check_target": "tests.test_cli",
+        }],
+        "increments": [{"title": "Read status", "outcome": "Show current authority."}],
+        "tasks": [{
+            "title": "Render the status projection",
+            "description": "Keep status read-only.",
+            "increment_index": 0,
+            "criteria": [0],
+        }],
+        "plan": "Read Composed authority without recovery writes.",
+    })
+
 class CliTests(unittest.TestCase):
+    def test_cli_exposes_only_retained_standalone_commands(self) -> None:
+        parser = _parser()
+        action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
+        self.assertEqual(set(action.choices), {"status", "doctor", "ui", "integrate"})
+
+        with TemporaryDirectory(prefix="evospec-retired-cli-") as temporary:
+            root = Path(temporary)
+            before = _files(root)
+            for command in (
+                "init", "new", "change", "clarify", "continue", "review",
+                "accept-slice", "upgrade-e1-schema",
+            ):
+                with self.subTest(command=command):
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
+                        main(("--project", temporary, command), io.StringIO())
+                    self.assertEqual(exited.exception.code, 2)
+            self.assertEqual(_files(root), before)
+
     def test_cli_version_option_prints_resolved_version(self) -> None:
         # Given: installed package metadata with a distinct release version
         output = io.StringIO()
@@ -81,57 +120,26 @@ class CliTests(unittest.TestCase):
         # Then: the canonical project metadata remains the source fallback
         self.assertEqual(version, "0.5.0")
 
-    def test_cli_reports_uninitialized_authority_without_treating_it_as_a_workflow_error(self) -> None:
-        # Given: an integrated project whose lifecycle authority was never initialized
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            output = io.StringIO()
-            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), output), 0)
-
-            # When: status and intake commands use the standalone CLI surface
-            status = main(("--project", temporary, "status"), output)
-            new = main(("--project", temporary, "new", "Add export capability"), output)
-            change = main(("--project", temporary, "change", "Change export capability"), output)
-
-            # Then: integration is separate, status succeeds, and intake requests recovery with exit 2
-            self.assertTrue((root / ".evospec" / "integrations.json").is_file())
-            self.assertFalse((root / ".evospec" / "state.json").exists())
-            self.assertEqual((status, new, change), (0, 2, 2))
-            self.assertEqual(output.getvalue().count("INIT_REQUIRED"), 2)
-            self.assertNotIn("ERROR init must establish repository authority first", output.getvalue())
-
-    def test_cli_preserves_lifecycle_commands_and_exposes_doctor(self) -> None:
-        # Given: the supported parser
-        parser = _parser()
-
-        # When: its subcommands are inspected
-        action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
-
-        # Then: the public command surface remains intentionally narrow
-        self.assertEqual(
-            tuple(name for name in action.choices if name not in ("integrate", "doctor")),
-            ("init", "new", "change", "clarify", "continue", "status", "accept-slice", "accept-next-slice", "adopt-provisional-slice", "complete-feature", "reopen-feature", "revise-slice-criteria", "upgrade-e1-schema", "upgrade-r3-schema", "upgrade-r3-outcome-schema", "renew-r3b-coverage", "review", "ui"),
-        )
-        self.assertIn("doctor", action.choices)
-
     def test_doctor_reports_recovery_and_integration_states_without_mutation(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             output = io.StringIO()
-            before = tuple(root.rglob("*"))
+            before = _files(root)
 
             self.assertEqual(main(("--project", temporary, "doctor"), output), 1)
-            self.assertEqual(tuple(root.rglob("*")), before)
-            self.assertIn("Authority: UNINITIALIZED revision 0", output.getvalue())
+            self.assertEqual(_files(root), before)
+            self.assertIn("Authority: UNINITIALIZED", output.getvalue())
+            self.assertNotIn("revision 0", output.getvalue())
             self.assertIn("CLI: ACTION_REQUIRED", output.getvalue())
             self.assertIn("OpenCode: MISSING", output.getvalue())
             self.assertIn("OpenCode readiness: REFRESH_REQUIRED", output.getvalue())
 
-            WorkflowService.open(root).init()
+            _specify_composed(WorkflowService.open(root))
             output = io.StringIO()
             self.assertEqual(main(("--project", temporary, "doctor"), output), 1)
-            self.assertIn("Authority: INITIALIZED", output.getvalue())
+            self.assertIn("Authority: COMPOSED revision 1", output.getvalue())
             self.assertIn("CLI: READY", output.getvalue())
+            self.assertIn("Workflow: CLI Composed Feature / OPEN", output.getvalue())
             self.assertIn("OpenCode: MISSING", output.getvalue())
             self.assertIn("OpenCode readiness: REFRESH_REQUIRED", output.getvalue())
             self.assertIn("Remediation: evospec integrate --refresh", output.getvalue())
@@ -141,31 +149,91 @@ class CliTests(unittest.TestCase):
             integrated_before = {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
             self.assertEqual(main(("--project", temporary, "doctor"), output), 0)
             self.assertEqual({path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}, integrated_before)
-            self.assertIn("Authority: INITIALIZED", output.getvalue())
+            self.assertIn("Authority: COMPOSED revision 1", output.getvalue())
             self.assertIn("CLI: READY", output.getvalue())
             self.assertIn("OpenCode: CURRENT", output.getvalue())
             self.assertIn("OpenCode readiness: READY", output.getvalue())
 
             output = io.StringIO()
             self.assertEqual(main(("--project", temporary, "doctor"), output), 0)
-            self.assertIn("Authority: INITIALIZED", output.getvalue())
+            self.assertIn("Authority: COMPOSED revision 1", output.getvalue())
             self.assertIn("OpenCode: CURRENT", output.getvalue())
 
-    def test_doctor_marks_corrupt_authority_as_recovery_required_without_mutation(self) -> None:
+    def test_doctor_default_stdout_preserves_unicode_under_legacy_pipe_encoding(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary) / "repository cafe\u0301 \u6f22\u5b57"
+            root.mkdir()
+            _ = _specify_composed(WorkflowService.open(root))
+            self.assertEqual(main(("--project", str(root), "integrate", "opencode"), io.StringIO()), 0)
+            before = _files(root)
+            repo = Path(__file__).resolve().parents[1]
+            environment = os.environ.copy()
+            _ = environment.pop("PYTHONUTF8", None)
+            environment.update(PYTHONIOENCODING="cp1252", PYTHONDONTWRITEBYTECODE="1")
+
+            # Prove the child process uses the intended legacy codec, regardless of the runner.
+            encoding = subprocess.run(
+                (sys.executable, "-c", "import sys; print(sys.stdout.encoding)"),
+                capture_output=True,
+                check=True,
+                cwd=repo,
+                env=environment,
+            )
+            self.assertEqual(encoding.stdout.splitlines(), [b"cp1252"])
+
+            doctor = subprocess.run(
+                (sys.executable, "-m", "evospec.cli", "--project", str(root), "doctor"),
+                capture_output=True,
+                check=False,
+                cwd=repo,
+                env=environment,
+            )
+
+            self.assertEqual(_files(root), before)
+            self.assertEqual(
+                doctor.returncode, 0,
+                f"stdout={doctor.stdout!r}; stderr={doctor.stderr!r}",
+            )
+            doctor_output = doctor.stdout.decode("utf-8")
+            resolved_project = str(root.resolve())
+            self.assertIn("\u0301", resolved_project)
+            self.assertIn("\u6f22\u5b57", resolved_project)
+            self.assertIn(f"Project: USABLE {resolved_project}", doctor_output.splitlines())
+            self.assertIn("Authority: COMPOSED revision 1", doctor_output)
+
+    def test_doctor_rejects_corrupt_composed_authority_without_mutation(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            state = root / ".evospec" / "state.json"
+            state = root / ".evospec" / "continuity.json"
             state.parent.mkdir()
-            state.write_text("not json", encoding="utf-8")
-            before = state.read_bytes()
+            state.write_bytes(b"not json composed authority")
+            before = _files(root)
             output = io.StringIO()
 
             self.assertEqual(main(("--project", temporary, "doctor"), output), 2)
 
-            self.assertEqual(state.read_bytes(), before)
-            self.assertIn("Authority: RECOVERY_REQUIRED", output.getvalue())
+            self.assertEqual(_files(root), before)
+            self.assertIn("Authority: REJECTED (CORRUPT_CONTINUITY)", output.getvalue())
             self.assertIn("CLI: BLOCKED", output.getvalue())
             self.assertIn("Readiness: BLOCKED", output.getvalue())
+
+    def test_doctor_preserves_integration_diagnostics_when_composed_read_fails(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _specify_composed(WorkflowService.open(root))
+            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
+            before = _files(root)
+            output = io.StringIO()
+
+            with patch("evospec.cli._composed_status", side_effect=RecoveryError("injected read failure")):
+                result = main(("--project", temporary, "doctor"), output)
+
+            self.assertEqual(result, 2)
+            self.assertIn("Authority: RECOVERY_REQUIRED", output.getvalue())
+            self.assertIn("OpenCode: CURRENT", output.getvalue())
+            self.assertIn("OpenCode readiness: READY", output.getvalue())
+            self.assertIn("Workflow: UNAVAILABLE - Composed authority rejected (RECOVERY_REQUIRED)", output.getvalue())
+            self.assertEqual(_files(root), before)
 
     def test_doctor_identifies_integrated_but_uninitialized_project(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -181,7 +249,7 @@ class CliTests(unittest.TestCase):
         # Given: an initialized integration whose manifest-owned plugin is an older packaged version
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            WorkflowService.open(root).init()
+            _specify_composed(WorkflowService.open(root))
             self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
             before = {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
             output = io.StringIO()
@@ -206,7 +274,7 @@ class CliTests(unittest.TestCase):
         # Given: initialized authority with an OpenCode resource that becomes conflicting
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            WorkflowService.open(root).init()
+            _specify_composed(WorkflowService.open(root))
             self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
             plugin = root / PLUGIN
             plugin.write_bytes(plugin.read_bytes() + b"\nstale\n")
@@ -228,131 +296,77 @@ class CliTests(unittest.TestCase):
                 before,
             )
 
-    def test_status_renders_exact_flow_and_canonical_recovery_action(self) -> None:
+    def test_doctor_distinguishes_unowned_retired_conflict_from_owned_cleanup(self) -> None:
+        retired = ".opencode/commands/evospec.init.md"
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            workflow = WorkflowService.open(root)
-            output = io.StringIO()
-            self.assertEqual(main(("--project", temporary, "status"), output), 0)
-            self.assertIn("Health: UNINITIALIZED", output.getvalue())
-            self.assertIn("Next: init (USER)", output.getvalue())
-
-            workflow.init()
-            workflow.new("Export capability")
-            workflow.record_progress("implement", "export", (), "write export", (), "test")
-            workflow.pause()
-            output = io.StringIO()
-            self.assertEqual(main(("--project", temporary, "status"), output), 0)
-            self.assertIn("Flow: PAUSED / IMPLEMENT", output.getvalue())
-            self.assertIn("Current: write export", output.getvalue())
-            self.assertIn("Next: continue (AUTOMATIC)", output.getvalue())
-
-            workflow.continue_work()
-            workflow.record_review(ReviewResult(ReviewVerdict.PASS, (), True))
-            workflow.record_verification(VerificationEvidence(("tests",), True))
-            workflow.invalidate_assurance()
-            output = io.StringIO()
-            self.assertEqual(main(("--project", temporary, "status"), output), 0)
-            self.assertIn("Flow: IN_PROGRESS / IMPLEMENT", output.getvalue())
-            self.assertIn("Next: review (AUTOMATIC)", output.getvalue())
-
-    def test_status_labels_session_request_without_changing_tty_display(self) -> None:
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            workflow = WorkflowService.open(root)
-            initialized = workflow.init()
-            text = "A short task-list request."
-            evidence = SessionRequestEvidence(
-                "ses_cli1234", "msg_cli1234", text,
-                sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16],
-            )
-            workflow.accept_first_slice_session(
-                evidence, expected_revision=ExpectedRevision(initialized.revision),
-            )
+            path = root / retired
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"unowned retired command\n")
+            before = _files(root)
             output = io.StringIO()
 
-            self.assertEqual(main(("--project", temporary, "status"), output), 0)
+            self.assertEqual(main(("--project", temporary, "doctor"), output), 2)
 
-            self.assertIn(
-                "Acceptance source: SESSION_REQUEST (original session request; not a TTY approval)",
-                output.getvalue(),
-            )
-            self.assertIn("Slice criteria: NOT_RECORDED", output.getvalue())
-
-        with TemporaryDirectory() as temporary:
-            workflow = WorkflowService.open(Path(temporary))
-            initialized = workflow.init()
-            statement = slice_acceptance_statement("Feature", "Slice", "Task", "Checkpoint", None)
-            workflow.accept_first_slice(
-                "Feature", "Slice", "Task", "Checkpoint",
-                UserAcceptance(statement, f"tty:{sha256(statement.encode('utf-8')).hexdigest()[:12]}"),
-                expected_revision=ExpectedRevision(initialized.revision),
-            )
-            output = io.StringIO()
-
-            self.assertEqual(main(("--project", temporary, "status"), output), 0)
-
-            self.assertIn("Accepted Slice: Slice | Task ID:", output.getvalue())
-            self.assertNotIn("Acceptance source:", output.getvalue())
-
-    def test_cli_uses_explicit_project_for_workflow_commands(self) -> None:
-        # Given: an empty repository and output capture
-        with TemporaryDirectory() as temporary:
-            output = io.StringIO()
-
-            # When: the thin commands are invoked
-            init_code = main(("--project", temporary, "init"), output)
-            status_code = main(("--project", temporary, "status"), output)
-
-            # Then: facade results are rendered with stable success codes
-            self.assertEqual(init_code, 0)
-            self.assertEqual(status_code, 0)
-            self.assertIn("INITIALIZED", output.getvalue())
-            self.assertTrue((Path(temporary) / ".evospec" / "state.json").is_file())
-
-    def test_natural_cli_recovers_one_bounded_project_capability_or_stops_without_work(self) -> None:
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            for index in range(129):
-                (root / f"evidence-{index:03}.py").write_text(
-                    "export delivery" if index < 2 else "unrelated", encoding="utf-8"
-                )
-            output = io.StringIO()
-            self.assertEqual(main(("--project", temporary, "init"), output), 0)
-
-            succeeded = main(("--project", temporary, "change", "Change export delivery"), output)
-            state = CoreService.open(root).recover()
-            self.assertEqual(succeeded, 0)
-            self.assertIn("PROPOSED", output.getvalue())
-            self.assertEqual(state.features[-1].title, "export delivery")
+            self.assertIn("OpenCode: CONFLICT", output.getvalue())
+            self.assertIn(f"OpenCode retired resources: RETIRED_CONFLICT {retired}", output.getvalue())
+            self.assertEqual(_files(root), before)
 
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for index in range(129):
-                (root / f"evidence-{index:03}.py").write_text(
-                    "export delivery" if index == 0 else "unrelated", encoding="utf-8"
-                )
-            self.assertEqual(main(("--project", temporary, "init"), io.StringIO()), 0)
-            before = CoreService.open(root).recover()
-
-            stopped = main(("--project", temporary, "change", "Change export delivery"), output)
-
-            self.assertEqual(stopped, 0)
-            self.assertIn("DISCOVERY_LIMIT", output.getvalue())
-            self.assertEqual(CoreService.open(root).recover(), before)
-
-    def test_cli_uses_current_directory_when_project_is_omitted(self) -> None:
-        # Given: an empty directory as the public CLI working directory
-        with TemporaryDirectory() as temporary:
+            _specify_composed(WorkflowService.open(root))
+            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
+            path = root / retired
+            path.write_bytes(b"owned retired command\n")
+            manifest_path = root / MANIFEST
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["resources"][retired] = sha256(path.read_bytes()).hexdigest()
+            manifest_path.write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            before = _files(root)
             output = io.StringIO()
 
-            # When: init is invoked without a project selector
-            with chdir(temporary):
-                exit_code = main(("init",), output)
+            self.assertEqual(main(("--project", temporary, "doctor"), output), 1)
 
-            # Then: authority state is created in the current directory
-            self.assertEqual(exit_code, 0)
-            self.assertTrue((Path(temporary) / ".evospec" / "state.json").is_file())
+            self.assertIn("OpenCode: STALE", output.getvalue())
+            self.assertIn(f"OpenCode retired resources: RETIRED_OWNED {retired}", output.getvalue())
+            self.assertEqual(_files(root), before)
+
+    def test_status_renders_fresh_and_composed_projection_without_legacy_state(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = io.StringIO()
+            self.assertEqual(main(("--project", temporary, "status"), output), 0)
+            self.assertIn("Authority: UNINITIALIZED", output.getvalue())
+            self.assertIn("Status: no Composed authority exists", output.getvalue())
+            self.assertNotIn("Revision: 0", output.getvalue())
+
+            composed = _specify_composed(WorkflowService.open(root))
+            self.assertEqual(composed["mode"], "COMPOSED")
+            output = io.StringIO()
+            self.assertEqual(main(("--project", temporary, "status"), output), 0)
+            self.assertIn("Authority: COMPOSED", output.getvalue())
+            self.assertIn(f"Revision: {composed['revision']}", output.getvalue())
+            self.assertIn("Selected Feature: CLI Composed Feature", output.getvalue())
+            self.assertIn("Feature acceptance: NOT_RECORDED", output.getvalue())
+            self.assertIn("Criterion evidence:", output.getvalue())
+            self.assertFalse((root / ".evospec" / "state.json").exists())
+
+    def test_status_rejects_legacy_or_mixed_authority_without_mutation(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            legacy = root / ".evospec" / "state.json"
+            legacy.parent.mkdir()
+            legacy.write_bytes(b"historical marker bytes")
+            before = _files(root)
+            output = io.StringIO()
+
+            self.assertEqual(main(("--project", temporary, "status"), output), 2)
+
+            self.assertIn("Authority: REJECTED (MIXED_AUTHORITY)", output.getvalue())
+            self.assertEqual(_files(root), before)
 
     def test_cli_exposes_project_help_and_rejects_root(self) -> None:
         # Given: the public CLI parser and captured usage output
@@ -434,6 +448,19 @@ class CliTests(unittest.TestCase):
             self.assertFalse((root / ".evospec" / "integrations.json").exists())
             self.assertFalse((unrelated / ".evospec" / "integrations.json").exists())
             self.assertEqual(arbitrary_config.read_bytes(), config_before)
+
+    def test_refresh_does_not_adopt_clean_root_through_parent_alias(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            alias = root.parent / "missing-parent" / ".." / root.name
+            self.assertEqual(alias.resolve(), root.resolve())
+            output = io.StringIO()
+
+            self.assertEqual(main(("--project", str(alias), "integrate", "--refresh"), output), 0)
+
+            self.assertEqual(output.getvalue().strip(), "CURRENT")
+            self.assertFalse((root / ".evospec" / "integrations.json").exists())
+            self.assertFalse((root / ".opencode").exists())
 
     def test_integrate_rejects_provider_with_refresh(self) -> None:
         # Given: the public CLI facade

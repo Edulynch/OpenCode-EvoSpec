@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -20,22 +21,23 @@ from .persistence import (
 )
 
 PLUGIN = ".opencode/plugins/evospec/index.ts"
-CONTINUATION = ".opencode/plugins/evospec/continuation.mjs"
 MANIFEST = ".evospec/opencode-resources.json"
 SKILL = ".opencode/skills/evospec/SKILL.md"
 IMPLEMENTATION_GUIDE = ".opencode/skills/evospec/IMPLEMENTATION.md"
-LEGACY_GUIDE = ".opencode/skills/evospec/LEGACY.md"
 COMMANDS = (
     "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md",
     "evospec.tasks.md", "evospec.implement.md", "evospec.use.md",
     "evospec.change.md", "evospec.status.md", "evospec.verify.md",
     "evospec.pause.md", "evospec.resume.md", "evospec.close.md",
-    "evospec.init.md", "evospec.start.md", "evospec.continue.md",
-    "evospec.review.md", "evospec.converge.md", "evospec.context.md",
-    "evospec.doctor.md",
 )
 AGENT_COMMAND_PLACEHOLDER = "__EVOSPEC_AGENT_COMMAND__"
-CLI_COMMAND_PLACEHOLDER = "__EVOSPEC_CLI_COMMAND__"
+_RETIRED_RESOURCES = frozenset({
+    ".opencode/plugins/evospec/continuation.mjs",
+    ".opencode/skills/evospec/LEGACY.md",
+    *(f".opencode/commands/evospec.{name}.md" for name in (
+        "init", "start", "continue", "review", "converge", "context", "doctor",
+    )),
+})
 LEGACY_V1_ONLY_RESOURCES = (
     ".opencode/tools/evospec.ts",
     ".opencode/instructions/evospec.md",
@@ -65,9 +67,18 @@ class OpenCodeIntegrationInspection:
         statuses = (self.registration, self.manifest) + tuple(
             status for _, status in self.resources
         )
-        for status in ("UNREADABLE", "CONFLICT", "STALE", "MISSING"):
+        for status in (
+            "UNREADABLE", "RETIRED_UNREADABLE",
+            "CONFLICT", "RETIRED_CONFLICT",
+            "STALE", "RETIRED_OWNED",
+            "MISSING",
+        ):
             if status in statuses:
-                return status
+                return {
+                    "RETIRED_UNREADABLE": "UNREADABLE",
+                    "RETIRED_CONFLICT": "CONFLICT",
+                    "RETIRED_OWNED": "STALE",
+                }.get(status, status)
         return "CURRENT"
 
 
@@ -96,12 +107,22 @@ class OpenCodeIntegrationProvider:
         """Select only a V2 manifest or detectable V1 residue for safe preflight."""
         safe_root = root.resolve()
         manifest = root / MANIFEST
-        return manifest.exists() or bool(_legacy_v1_conflicts(root, safe_root))
+        return (
+            manifest.is_symlink()
+            or manifest.exists()
+            or bool(_legacy_v1_conflicts(root, safe_root))
+            or any(
+                _inspect_retired_resource(safe_root / target, safe_root, None) != "MISSING"
+                or not _safe_file(safe_root / target, safe_root)
+                for target in _RETIRED_RESOURCES
+            )
+        )
 
     def inspect(self, root: Path) -> OpenCodeIntegrationInspection:
         """Inspect manifest ownership and packaged resources without remediation."""
         resources = _resource_bytes()
-        safe_root = root.resolve()
+        root = root.resolve()
+        safe_root = root
         manifest_state, ownership = _read_manifest(root, safe_root, resources)
         if manifest_state == "CURRENT" and ownership is not None:
             manifest_state = "CURRENT" if ownership == _resource_hashes(resources) else "STALE"
@@ -113,6 +134,16 @@ class OpenCodeIntegrationProvider:
             for target, content in resources.items()
         )
         legacy = tuple((path, "CONFLICT") for path in _legacy_v1_conflicts(root, safe_root))
+        retired = ()
+        if manifest_state in ("MISSING", "CURRENT", "STALE"):
+            retired = tuple(
+                (target, status)
+                for target in sorted(_RETIRED_RESOURCES)
+                if (status := _inspect_retired_resource(
+                    root / target, safe_root,
+                    None if ownership is None else ownership.get(target),
+                )) != "MISSING"
+            )
         try:
             registered = self.name in load_integration_providers(root)
         except IntegrationRegistryError:
@@ -122,7 +153,7 @@ class OpenCodeIntegrationProvider:
         return OpenCodeIntegrationInspection(
             registration,
             manifest_state,
-            inspected + legacy,
+            inspected + legacy + retired,
         )
 
     def integrate(
@@ -221,10 +252,8 @@ def _resource_templates() -> dict[str, str]:
     source = files("evospec").joinpath("resources", "opencode")
     paths = {
         PLUGIN: "plugins/evospec/index.ts",
-        CONTINUATION: "plugins/evospec/continuation.mjs",
         SKILL: "skills/evospec/SKILL.md",
         IMPLEMENTATION_GUIDE: "skills/evospec/IMPLEMENTATION.md",
-        LEGACY_GUIDE: "skills/evospec/LEGACY.md",
     }
     paths.update({f".opencode/commands/{name}": f"commands/{name}" for name in COMMANDS})
     return {target: source.joinpath(template).read_text(encoding="utf-8") for target, template in paths.items()}
@@ -234,9 +263,6 @@ def _resources() -> dict[str, str]:
     resources = _resource_templates()
     resources[PLUGIN] = resources[PLUGIN].replace(
         AGENT_COMMAND_PLACEHOLDER, json.dumps(_agent_command()),
-    )
-    resources[PLUGIN] = resources[PLUGIN].replace(
-        CLI_COMMAND_PLACEHOLDER, json.dumps(_cli_command()),
     )
     return resources
 
@@ -252,18 +278,15 @@ def _agent_command() -> tuple[str, ...]:
     return (sys.executable, "-m", "evospec.agent_protocol")
 
 
-def _cli_command() -> tuple[str, ...]:
-    if getattr(sys, "frozen", False):
-        suffix = ".exe" if sys.platform == "win32" else ""
-        return (str(Path(sys.executable).with_name(f"evospec{suffix}")),)
-    return (sys.executable, "-m", "evospec.cli")
-
-
 def _safe_file(path: Path, root: Path) -> bool:
     try:
+        relative_path = path.relative_to(root)
+        candidate = root
+        for part in relative_path.parts:
+            candidate = candidate / part
+            if candidate.is_symlink():
+                return False
         path.resolve().relative_to(root)
-        if path.is_symlink():
-            return False
         if not path.exists():
             return True
         return path.is_file() and path.stat().st_nlink <= 1
@@ -316,7 +339,7 @@ def _read_manifest(
     raw_resources = value["resources"]
     if not isinstance(raw_resources, dict):
         return "UNREADABLE", None
-    allowed = set(resources)
+    allowed = set(resources) | _RETIRED_RESOURCES
     ownership: dict[str, str] = {}
     for target, digest in cast(dict[object, object], raw_resources).items():
         if not isinstance(target, str) or target not in allowed:
@@ -346,6 +369,57 @@ def _inspect_resource(
     if sha256(current).hexdigest() != recorded_hash:
         return "CONFLICT"
     return "CURRENT" if current == expected else "STALE"
+
+
+def _inspect_retired_resource(
+    path: Path,
+    safe_root: Path,
+    recorded_hash: str | None,
+) -> str:
+    """Distinguish digest-owned cleanup from any unowned or unsafe retired residue."""
+    if recorded_hash is None:
+        return _inspect_unowned_retired_resource(path, safe_root)
+    if not _safe_file(path, safe_root):
+        return "RETIRED_CONFLICT"
+    if not path.exists():
+        return "MISSING"
+    try:
+        current = path.read_bytes()
+    except OSError:
+        return "RETIRED_UNREADABLE"
+    return (
+        "RETIRED_OWNED"
+        if sha256(current).hexdigest() == recorded_hash
+        else "RETIRED_CONFLICT"
+    )
+
+
+def _inspect_unowned_retired_resource(path: Path, safe_root: Path) -> str:
+    """Check residue with lstat only; never follow a symlink parent."""
+    try:
+        relative_path = path.relative_to(safe_root)
+    except ValueError:
+        return "RETIRED_CONFLICT"
+    candidate = safe_root
+    parts = relative_path.parts
+    for index, part in enumerate(parts):
+        candidate = candidate / part
+        try:
+            mode = candidate.lstat().st_mode
+        except FileNotFoundError:
+            return "MISSING"
+        except OSError:
+            return "RETIRED_UNREADABLE"
+        is_junction = getattr(candidate, "is_junction", None)
+        try:
+            junction = is_junction is not None and is_junction()
+        except OSError:
+            return "RETIRED_UNREADABLE"
+        if stat.S_ISLNK(mode) or junction:
+            return "RETIRED_CONFLICT" if index == len(parts) - 1 else "MISSING"
+        if index < len(parts) - 1 and not stat.S_ISDIR(mode):
+            return "MISSING"
+    return "RETIRED_CONFLICT"
 
 
 def _inspect_unowned_resource(path: Path, safe_root: Path, expected: bytes) -> str:
@@ -455,8 +529,20 @@ def integrate(
     if manifest_state in ("CONFLICT", "UNREADABLE"):
         conflicts.append(MANIFEST)
     conflicts.extend(legacy)
+    manifest_or_legacy_conflict = bool(conflicts)
+    if manifest_state in ("MISSING", "CURRENT", "STALE"):
+        for target in sorted(_RETIRED_RESOURCES):
+            status = _inspect_retired_resource(
+                root / target, safe_root,
+                None if ownership is None else ownership.get(target),
+            )
+            if status == "RETIRED_OWNED":
+                if ownership is not None and not remove:
+                    operations.append(_Operation(root / target, None))
+            elif status != "MISSING":
+                conflicts.append(target)
 
-    if not conflicts and ownership is None:
+    if not manifest_or_legacy_conflict and ownership is None:
         for target, expected in resources.items():
             path = root / target
             status = _inspect_unowned_resource(path, safe_root, expected)
@@ -467,7 +553,7 @@ def integrate(
                 conflicts.append(target)
         if not conflicts and not remove:
             operations.append(_Operation(manifest_path, _manifest_content(resources)))
-    elif not conflicts and ownership is not None:
+    elif not manifest_or_legacy_conflict and ownership is not None:
         if remove:
             for target, recorded_hash in ownership.items():
                 path = root / target

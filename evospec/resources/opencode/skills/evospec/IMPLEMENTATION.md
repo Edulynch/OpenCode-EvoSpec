@@ -2,10 +2,8 @@
 
 <!-- EvoSpec-managed: opencode-v2 -->
 
-Load this companion only when current `evospec_continuity` status identifies
-composed mode. It is documentation for the existing `evospec` skill, not a
-separate skill or command. Use [LEGACY.md](LEGACY.md) only when canonical
-context identifies the legacy workflow.
+Load this companion when working through the `evospec` skill. It documents the
+Composed-only OpenCode integration and is not a separate skill or command.
 
 ## Authority and command use
 
@@ -34,7 +32,7 @@ The twelve composed commands map to the same Core operations:
 | `/evospec.implement` | `implement` | Checkpoint, implement and report eligible Tasks. |
 | `/evospec.use` | `use` | Read or change session/worktree Feature selection. |
 | `/evospec.change` | `change` | Record a correction or amend a Feature. |
-| `/evospec.status` | `status` | Read the composed projection; legacy fallback is read-only. |
+| `/evospec.status` | `status` | Read the Composed projection. |
 | `/evospec.verify` | `verify` | Run one supported criterion check and record its result. |
 | `/evospec.pause` | `pause` | Persist a pause and optional related/external detour. |
 | `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Resume/recover or explicitly adopt/upgrade Markdown. |
@@ -88,8 +86,8 @@ already-bound Increment; it cannot expand the normative Outcome.
 Before starting a PARTIAL mandate with an Increment bound, every explicitly
 selected Increment must already have an admitted Task. If one is empty, use the
 existing `tasks` operation to plan and add a Task under that exact Increment
-first; selecting it alongside other IDs does not bypass this guard. The legacy
-`--all` spelling never widens or replaces a current PARTIAL mandate.
+first; selecting it alongside other IDs does not bypass this guard. The
+compatibility `--all` spelling never widens or replaces a current PARTIAL mandate.
 
 A clear request to handle an exact priority first and then continue the remaining
 agreed work is a two-stage scope: start `PARTIAL` with the exact current Task or
@@ -108,7 +106,7 @@ Display-title, notes, formatting and technical plan-only changes do not stale a
 mandate. A changed Feature Outcome, criterion definition or Increment Outcome
 does. Explicitly reconcile human Markdown first, then replace only by naming
 that Feature's exact stale mandate ID; prior attempt/check attribution remains
-in history. A legacy mandate without a normative Outcome binding is stale for
+in history. A mandate without a normative Outcome binding is stale for
 new effects: recover only its exact checkpoint with the exact Feature,
 mandate, Task, session and evidence, then replace it before new effects.
 
@@ -214,7 +212,6 @@ status. Never close implicitly from completed work, passing checks, a mandate
 or host permission. Only a closed Feature can be reopened; reopening starts a
 new cycle and retains history, while old-cycle evidence is no longer current.
 
-The legacy `/evospec.init`, `/evospec.start`, `/evospec.continue`,
-`/evospec.review`, `/evospec.converge`, `/evospec.context` and
-`/evospec.doctor` commands remain separate. Composed and legacy authority never
-share state or silently authorize each other.
+The OpenCode integration exposes only this Composed protocol. It has no legacy
+State dispatcher or fallback; missing, corrupt, mixed, or ambiguous continuity
+must stop at the exact Core response.

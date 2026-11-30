@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import evospec.continuity as continuity
 import evospec.lifecycle as lifecycle
+import evospec.persistence as persistence
 from evospec.continuity import ContinuityError, execute
 from evospec.continuity_documents import parse_all as parse_all_documents
 from evospec.domain import ContinuityStateData
@@ -30,10 +31,23 @@ from evospec.persistence import (
     AtomicFailure,
     ContinuityPersistence,
     FileOperations,
-    RecoveryError,
-    StateStore,
 )
 from tests._tempdir import TemporaryDirectory
+
+
+@contextmanager
+def _without_state_lock(_root: Path):
+    yield
+
+
+def _tree_snapshot(root: Path) -> dict[Path, tuple[str, bytes | None]]:
+    return {
+        path.relative_to(root): (
+            "directory" if path.is_dir() else "file",
+            None if path.is_dir() else path.read_bytes(),
+        )
+        for path in root.rglob("*")
+    }
 
 
 _EFFICIENCY_PROFILE_FUNCTIONS = {
@@ -887,6 +901,14 @@ class ContinuityTests(unittest.TestCase):
             "fingerprint": fingerprint,
         }
 
+    def _specify_without_state_lock(
+        self, root: Path, request: dict[str, object] | None = None,
+    ) -> _ContinuityView:
+        with patch.object(persistence, "_continuity_publish_lock", _without_state_lock):
+            return self.call(
+                root, "specify", 0, data=spec_request() if request is None else request,
+            )
+
     def record_check(
         self, root: Path, revision: int, task: _TaskView,
         criterion: _CriterionView, *, mandate_id: str | None = None,
@@ -1063,8 +1085,247 @@ class ContinuityTests(unittest.TestCase):
                 for path in root.rglob("*") if path.is_file()
             }
             self.assertEqual(before, after)
-            with self.assertRaises(RecoveryError):
-                StateStore(root).load_state()
+
+    def test_fresh_read_operations_do_not_create_project_or_lock_artifacts(self) -> None:
+        with self._temp() as temporary, self._temp() as lock_temporary:
+            root = Path(temporary)
+            lock_scope = Path(lock_temporary)
+            with patch(
+                "evospec.persistence.tempfile.gettempdir",
+                return_value=str(lock_scope),
+            ):
+                before = (_tree_snapshot(root), _tree_snapshot(lock_scope))
+                for operation in ("status", "input_snapshot", "tasks", "use"):
+                    with self.subTest(operation=operation):
+                        with self.assertRaises(ContinuityError) as raised:
+                            self.call(root, operation, None)
+                        self.assertEqual(
+                            raised.exception.code, "CONTINUITY_NOT_INITIALIZED",
+                        )
+                self.assertEqual(
+                    (_tree_snapshot(root), _tree_snapshot(lock_scope)), before,
+                )
+
+    def test_initialized_read_queries_do_not_create_a_lock(self) -> None:
+        with self._temp() as temporary, self._temp() as lock_temporary:
+            root = Path(temporary)
+            lock_scope = Path(lock_temporary)
+            with patch(
+                "evospec.persistence.tempfile.gettempdir",
+                return_value=str(lock_scope),
+            ):
+                created = self._specify_without_state_lock(root)
+                feature = _selected_feature(created)
+                lock_path = persistence._continuity_lock_identity(root)[1]
+                self.assertFalse(lock_path.exists())
+                before = (_tree_snapshot(root), _tree_snapshot(lock_scope))
+
+                for operation, data in (
+                    ("status", None),
+                    ("input_snapshot", None),
+                    ("tasks", None),
+                    ("tasks", {"feature_id": feature["id"]}),
+                    ("use", None),
+                ):
+                    with self.subTest(operation=operation, data=data):
+                        self.call(root, operation, created["revision"], data=data)
+
+                self.assertEqual(
+                    (_tree_snapshot(root), _tree_snapshot(lock_scope)), before,
+                )
+                self.assertFalse(lock_path.exists())
+
+    def test_pending_read_operations_do_not_recover_or_change_lock_scope(self) -> None:
+        with self._temp() as temporary, self._temp() as lock_temporary:
+            root = Path(temporary)
+            lock_scope = Path(lock_temporary)
+            with patch(
+                "evospec.persistence.tempfile.gettempdir",
+                return_value=str(lock_scope),
+            ):
+                with self.assertRaises(ContinuityError) as raised:
+                    self.call(
+                        root, "specify", 0, data=spec_request(),
+                        operations=FailReplace(3),
+                    )
+                self.assertEqual(raised.exception.code, "RECOVERY_INCOMPLETE")
+                before = (_tree_snapshot(root), _tree_snapshot(lock_scope))
+
+                for operation in ("status", "tasks", "use"):
+                    with self.subTest(operation=operation):
+                        result = self.call(root, operation, None)
+                        self.assertEqual(result["status"], "RECOVERY_REQUIRED")
+                with self.assertRaises(ContinuityError) as raised:
+                    self.call(root, "input_snapshot", None)
+                self.assertEqual(raised.exception.code, "RECOVERY_REQUIRED")
+
+                self.assertEqual(
+                    (_tree_snapshot(root), _tree_snapshot(lock_scope)), before,
+                )
+
+    def test_legacy_and_mixed_authority_reads_fail_without_artifacts(self) -> None:
+        for initialized in (False, True):
+            with self.subTest(initialized=initialized):
+                with self._temp() as temporary, self._temp() as lock_temporary:
+                    root = Path(temporary)
+                    lock_scope = Path(lock_temporary)
+                    with patch(
+                        "evospec.persistence.tempfile.gettempdir",
+                        return_value=str(lock_scope),
+                    ):
+                        if initialized:
+                            self.call(root, "specify", 0, data=spec_request())
+                        marker = root / ".evospec" / "state.json"
+                        marker.parent.mkdir(parents=True, exist_ok=True)
+                        marker.write_bytes(b"legacy marker")
+                        before = (_tree_snapshot(root), _tree_snapshot(lock_scope))
+
+                        for operation in ("status", "input_snapshot", "tasks", "use"):
+                            with self.subTest(operation=operation):
+                                with self.assertRaises(ContinuityError) as raised:
+                                    self.call(root, operation, None)
+                                self.assertEqual(raised.exception.code, "MIXED_AUTHORITY")
+
+                        self.assertEqual(
+                            (_tree_snapshot(root), _tree_snapshot(lock_scope)), before,
+                        )
+
+    def test_existing_unusable_lock_fails_closed(self) -> None:
+        with self._temp() as temporary, self._temp() as lock_temporary:
+            root = ContinuityPersistence(Path(temporary)).root
+            lock_scope = Path(lock_temporary)
+            with patch(
+                "evospec.persistence.tempfile.gettempdir",
+                return_value=str(lock_scope),
+            ):
+                lock_path = persistence._continuity_lock_identity(root)[1]
+                lock_path.parent.mkdir(parents=True)
+                lock_path.mkdir()
+                before = (_tree_snapshot(root), _tree_snapshot(lock_scope))
+
+                with self.assertRaises(OSError):
+                    self.call(root, "status", None)
+
+                self.assertEqual(
+                    (_tree_snapshot(root), _tree_snapshot(lock_scope)), before,
+                )
+
+    def test_unlocked_status_discards_stale_projection_after_writer_appears(self) -> None:
+        with self._temp() as temporary, self._temp() as lock_temporary:
+            root = ContinuityPersistence(Path(temporary)).root
+            lock_scope = Path(lock_temporary)
+            with patch(
+                "evospec.persistence.tempfile.gettempdir",
+                return_value=str(lock_scope),
+            ):
+                initial = self._specify_without_state_lock(root)
+                lock_path = persistence._continuity_lock_identity(root)[1]
+                self.assertFalse(lock_path.exists())
+                projected = threading.Event()
+                release_reader = threading.Event()
+                reader_id: list[int] = []
+                original_project = continuity._project
+
+                def pause_after_projection(
+                    store: ContinuityPersistence,
+                    state: ContinuityStateData,
+                    session_id: str,
+                ) -> dict[str, object]:
+                    result = original_project(store, state, session_id)
+                    if (
+                        reader_id
+                        and threading.get_ident() == reader_id[0]
+                        and not projected.is_set()
+                    ):
+                        projected.set()
+                        if not release_reader.wait(timeout=30):
+                            raise AssertionError("reader was not released")
+                    return result
+
+                def read_status() -> _ContinuityView:
+                    reader_id.append(threading.get_ident())
+                    return self.call(root, "status", None)
+
+                with patch.object(continuity, "_project", pause_after_projection):
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        pending_read = pool.submit(read_status)
+                        try:
+                            self.assertTrue(projected.wait(timeout=10))
+                            written = self.call(
+                                root, "plan", initial["revision"],
+                                data={"plan": "published while status was unlocked"},
+                            )
+                        finally:
+                            release_reader.set()
+                        result = pending_read.result(timeout=30)
+
+                self.assertEqual(result["revision"], written["revision"])
+                self.assertEqual(
+                    _selected_feature(result)["plan"],
+                    "published while status was unlocked",
+                )
+                self.assertTrue(lock_path.is_file())
+
+    def test_unlocked_status_discards_stale_read_error_after_writer_appears(self) -> None:
+        with self._temp() as temporary, self._temp() as lock_temporary:
+            root = ContinuityPersistence(Path(temporary)).root
+            lock_scope = Path(lock_temporary)
+            with patch(
+                "evospec.persistence.tempfile.gettempdir",
+                return_value=str(lock_scope),
+            ):
+                initial = self._specify_without_state_lock(root)
+                lock_path = persistence._continuity_lock_identity(root)[1]
+                self.assertFalse(lock_path.exists())
+                load_started = threading.Event()
+                release_reader = threading.Event()
+                reader_id: list[int] = []
+                original_load = ContinuityPersistence.load
+                first_read = True
+
+                def fail_once_on_reader(
+                    store: ContinuityPersistence,
+                ) -> ContinuityStateData | None:
+                    nonlocal first_read
+                    if (
+                        reader_id
+                        and threading.get_ident() == reader_id[0]
+                        and first_read
+                    ):
+                        first_read = False
+                        load_started.set()
+                        if not release_reader.wait(timeout=30):
+                            raise AssertionError("reader was not released")
+                        raise ContinuityError(
+                            "CORRUPT_CONTINUITY", "stale unlocked read failure",
+                        )
+                    return original_load(store)
+
+                def read_status() -> _ContinuityView:
+                    reader_id.append(threading.get_ident())
+                    return self.call(root, "status", None)
+
+                with patch.object(
+                    ContinuityPersistence, "load", fail_once_on_reader,
+                ):
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        pending_read = pool.submit(read_status)
+                        try:
+                            self.assertTrue(load_started.wait(timeout=10))
+                            written = self.call(
+                                root, "plan", initial["revision"],
+                                data={"plan": "published after the stale read error"},
+                            )
+                        finally:
+                            release_reader.set()
+                        result = pending_read.result(timeout=30)
+
+                self.assertEqual(result["revision"], written["revision"])
+                self.assertEqual(
+                    _selected_feature(result)["plan"],
+                    "published after the stale read error",
+                )
+                self.assertTrue(lock_path.is_file())
 
     def test_manual_filtering_edit_is_read_only_then_reconciles_and_reverifies(self) -> None:
         with self._temp() as temporary:
