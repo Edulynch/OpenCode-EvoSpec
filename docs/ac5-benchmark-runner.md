@@ -331,6 +331,37 @@ The [release tag][tag] identifies source commit
 `4e517ca4987fd57daffef1b47dd16c31c165b114`. These pins do not establish a
 native runtime result.
 
+### Native smoke preflight: BLOCKED before launch
+
+The [smoke GO][smoke-go] covers one disposable Build session using
+`openai/gpt-6.2-sol` (`high`), with a five-minute wall limit and a stop at
+the first accounted nonzero step or first observation of at least 10,000
+tokens excluding `cache.read`, whichever comes first. It is not a campaign.
+
+- **Observed locally:** `opencode --version` exited `0` and reported `2.4.3`;
+  `opencode serve --help` exited `0` and listed host, port, CORS, service,
+  and stdio options, but no retry or isolation switch. The official stable
+  [tag commit][tag] above does not attest the installed build.
+- **Transport blocker:** The tagged [retry runner][retry-runner] and
+  [retry policy][retry-policy] show default retries for selected errors and
+  a veto through the `session.retry` hook. Reacting to
+  `session.retry.scheduled` cannot guarantee that a retry is prevented.
+  No already-authorized, verified isolated hook and normal-auth path was
+  available for this preflight. An isolated DB does not inherit DB-stored
+  auth. Global settings were not inspected, and actual credentials and
+  provider availability were not verified.
+- **NOT OBSERVED:** No lab, server, session, or prompt was created; zero
+  requests were submitted. The `input`, `output`, `reasoning`, `cache.read`,
+  and `cache.write` counters are unknown, not measured zeros. Live model
+  identity, active cancellation, and final usage were not observed.
+  An interrupt is not a guarantee of complete usage accounting.
+- **Separate CI failure:** The [Windows/Python 3.11 job][windows-ci]
+  observed `UNSAFE_PATH` in source tests; see the earlier trace in
+  [#68][issue-68]. No cause was proved. The runner, tests, and benchmark plan
+  were left unchanged because transport proof precedes runner work.
+  Focused regressions, real Chromium, native runtime, and post-fix CI were
+  not run for this update.
+
 Reproduce in PowerShell with existing Node and each Windows Python 3.11
 and 3.12 interpreter selected as `python`. The type checks use cached
 basedpyright (`--offline`):
@@ -430,3 +461,8 @@ evidence. Synthetic PASS alone does not qualify any native gate.
 [retro]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-7303100699
 [release]: https://github.com/anomalyco/opencode/releases/tag/v2.4.3
 [tag]: https://github.com/anomalyco/opencode/tree/4e517ca4987fd57daffef1b47dd16c31c165b114
+[smoke-go]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-7323729409
+[retry-runner]: https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/session/runner/retry.ts
+[retry-policy]: https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/model-retry.ts
+[windows-ci]: https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46730258310/job/142939343446
+[issue-68]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/68
