@@ -286,6 +286,9 @@ def checked_plugins(plugins, workspace, expected):
     return approved
 
 
+_ConfigSnapshot = tuple[list[list[str | None]], dict[str, Any] | None]
+
+
 class Native:
     attached = False
     model_free = False
@@ -513,20 +516,24 @@ class Native:
         return observed
 
     def inspect_settings(self, expectation, profile, probe, *, diagnostic=False):
-        ordinary = isinstance(self, AttachedNative) and self.ordinary_global
+        attached_native = self if isinstance(self, AttachedNative) else None
+        ordinary = attached_native if attached_native is not None and attached_native.ordinary_global else None
         project = None
-        if isinstance(self, AttachedNative):
-            if probe("source_scope", self.config_roots) is None:
+        if attached_native is not None:
+            if probe("source_scope", attached_native.config_roots) is None:
                 return None
-            project = probe("workspace", self.workspace_project)
+            project = probe("workspace", attached_native.workspace_project)
             if project is None:
                 return None
-        if ordinary:
-            snapshot = probe("config", self.config_sources)
-            config_hash = None if snapshot is None else ordinary_config_projection(*snapshot, probe, diagnostic)
+        if ordinary is not None:
+            snapshot: _ConfigSnapshot | None = probe("config", ordinary.config_sources)
+            config_hash = None
+            if snapshot is not None:
+                sources, info = snapshot
+                config_hash = ordinary_config_projection(sources, info, probe, diagnostic)
         else:
             config_hash = probe("config", lambda: self.config_inventory(profile))
-        agent = (self.ordinary_build(expectation, probe) if ordinary else
+        agent = (self.ordinary_build(expectation, probe) if ordinary is not None else
                  probe("agents", lambda: self.selected_agent(expectation)))
         if self.attached and project is not None:
             probe("saved_permissions", lambda: self.saved_permissions(projectID=project))
@@ -794,7 +801,7 @@ class AttachedNative(Native):
         sources, _ = self.config_sources()
         return sha(canonical(sources))
 
-    def config_sources(self):
+    def config_sources(self) -> _ConfigSnapshot:
         lab, system, leading, trailing = self.config_roots()
         entries = self.scoped_json("/api/config")
         require(isinstance(entries, list), "UNPINNED_CONFIG_SOURCE")
@@ -1013,7 +1020,7 @@ def managed_entries(system):
     return system, dict(reversed(tuple(preceding.items()))), trailing
 
 
-def attached_connection():
+def attached_connection() -> tuple[int, str]:
     url = os.environ.get("AC5_OPENCODE_SERVER_URL")
     require(url, "ATTACHED_HOST_URL_REQUIRED")
     match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", url or "")
@@ -1040,7 +1047,7 @@ def attached_lab_config():
 @dataclass(frozen=True)
 class OrdinaryGlobalConfig:
     document: Path
-    identity: tuple
+    identity: tuple[tuple[tuple[int, int], tuple[int, int]], int, int, int, int, int]
 
 
 def exact_path(value, path):
@@ -2530,7 +2537,8 @@ def evidence_identity(folder):
     require(all(entry.st_ino > 0 and stat.S_ISDIR(entry.st_mode)
                 and not getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
                 for entry in entries), "EVIDENCE_DIRECTORY_DRIFT")
-    return tuple((entry.st_dev, entry.st_ino) for entry in entries)
+    parent, current = ((entry.st_dev, entry.st_ino) for entry in entries)
+    return parent, current
 
 
 def check_evidence_directory(folder, identity):
@@ -2681,7 +2689,7 @@ def attached_preflight(parent, deadline, report, lock, cancelled, ordinary_globa
 
     root = check("preparation", lambda: attached_parent(parent))
     lab = check("lab_config", lambda: attached_lifecycle_config(ordinary_global_config))
-    connection = check("connection_input", attached_connection)
+    connection: tuple[int, str] | None = check("connection_input", attached_connection)
 
     def check_managed():
         system = attached_system_path()
@@ -2702,7 +2710,8 @@ def attached_preflight(parent, deadline, report, lock, cancelled, ordinary_globa
         if ordinary_global_config is not None and connection is not None and (lab is None or managed is None):
             # /api/info is independent of scratch and does not initialize a requested Location.
             def host_only():
-                native = Native(*connection, parent)
+                port, password = connection
+                native = Native(port, password, parent)
                 native.model_free = True
                 return attached_host_pid(native, challenge=True)
 
