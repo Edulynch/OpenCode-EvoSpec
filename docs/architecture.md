@@ -40,6 +40,44 @@ criterion, Increment, Task, plan and decision definitions. The delimited
 `specs/README.md` index links to Feature documents but is not a separate
 authority.
 
+Scoped clarification is additive. `specs/decisions.md` is first claimed only
+when a project decision is explicitly admitted; neither an unowned file nor
+an agreed artifact target at or beneath that path is adopted. Feature decision
+content stays in the Feature's `decisions.md`.
+The same revision-bound journal commits Markdown and an admission record
+(content digest, provenance, message/session IDs, committed revision and
+supersession link). Historic three-field decisions, including detours, retain
+their old view and are not eligible for scoped supersession. Status exposes
+revision-bound current or history pages (one record per dedicated page) for
+the project and selected Feature. Follow `decision_next_offset` until null and
+check `decision_total`; a decision-only first page can establish the revision
+when mixed status is too large. No other Feature's decisions or pending
+decision previews are exposed. Scoped writes return a compact ID/revision
+receipt. A replacement appends; it never edits the original. Decision
+admission does not change requirements, Tasks,
+mandates, or check validity. The existing global revision and exact-revision
+gates (including a pending close) still apply.
+Pre-admission state needs no migration. Older Core versions do not understand
+the optional admission history or the managed project decision path; do not
+downgrade a ledger after adding scoped decisions.
+
+OpenCode reads the executing session's active V2 transcript and requires an
+exact, separate user-role confirmation after the matching direct tool proposal
+and before the recording call. The reply includes the canonical terms (scope,
+Feature, decision, question, superseded ID, and basis revision), not just a
+binding token, and is rechecked after permission. Compaction, missing tool
+history or unsupported message shapes fail closed; obtain a fresh proposal
+rather than reconstructing agreement. This uses V2 session context, not a legacy message endpoint or a
+Code Mode transcript wrapper. `OPENCODE_SESSION_CONTEXT` describes what the
+adapter observed, not human authentication: a client can submit a programmatic
+user-role prompt.
+Provider-neutral callers may explicitly supply a matching confirmation and
+message identifier; Core labels these `CALLER_SUPPLIED`, never host-observed
+on the ordinary protocol route. The adapter's local subprocess boundary is
+not a signature or protection against arbitrary code running as the same OS
+user. Model-free adapter tests are not evidence of host execution or a real
+permission dialog.
+
 `WorkflowService` is the single application facade. It resolves the repository
 root and forwards each operation, including injected `FileOperations`, to
 `continuity.execute`. The continuity module retains dispatch and persistence

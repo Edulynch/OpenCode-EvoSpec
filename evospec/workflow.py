@@ -30,9 +30,11 @@ class WorkflowService:
     def continuity(
         self, operation: str, expected_revision: int | None,
         session_id: str, data: dict[str, object] | None = None,
+        *, opencode_observed: bool = False,
     ) -> dict[str, object]:
         """Run one Composed operation through continuity and its persistence layer."""
         return execute_continuity(
             self.__root, operation, expected_revision, session_id,
             {} if data is None else data, self.__operations,
+            opencode_observed=opencode_observed,
         )

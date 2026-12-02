@@ -377,9 +377,11 @@ class ContinuityPersistence:
         if not conflicts:
             return None
 
-        def preview(content: bytes | None) -> tuple[str | None, bool]:
+        def preview(content: bytes | None, redact: bool) -> tuple[str | None, bool]:
             if content is None:
                 return "<missing>", False
+            if redact:
+                return "<redacted>", False
             text = content.decode("utf-8", errors="replace")
             return text[:4096], len(text) > 4096
 
@@ -388,10 +390,11 @@ class ContinuityPersistence:
         writes = {item["path"]: item for item in pending["writes"]}
         visible: list[dict[str, object]] = []
         for relative in conflicts[:8]:
-            current_preview, current_truncated = preview(current[relative])
             write = writes.get(relative)
             intended = None if write is None else write["content"].encode("utf-8")
-            intended_preview, intended_truncated = preview(intended)
+            redact = relative.endswith("/decisions.md")
+            current_preview, current_truncated = preview(current[relative], redact)
+            intended_preview, intended_truncated = preview(intended, redact)
             visible.append({
                 "path": relative,
                 "current": current_preview,
@@ -440,12 +443,25 @@ class ContinuityPersistence:
         pending = state["pending"]
         if pending is None:
             raise ContinuityError("NO_RECOVERY", "there is no pending document transaction")
+        selected = set(paths)
+        next_state = cast(ContinuityStateData, cast(object, pending["next_state"]))
+        written = {item["path"] for item in pending["writes"]}
+        for admission in next_state.get("decision_admissions", []):
+            feature_id = admission["feature_id"]
+            if feature_id is None:
+                continue
+            directory = next_state["features"][feature_id]["directory"]
+            relative = f"specs/{directory}/decisions.md"
+            if relative in selected and relative not in written:
+                raise ContinuityError(
+                    "PENDING_RESOLUTION_UNSAFE",
+                    f"{relative}: restore the exact admitted Feature decision document before resuming",
+                )
         replacement = deepcopy(state)
         replacement_pending = cast(
             ContinuityPending,
             cast(object, deepcopy(pending)),
         )
-        selected = set(paths)
         replacement_pending["writes"] = [
             item for item in replacement_pending["writes"]
             if item["path"] not in selected
@@ -494,8 +510,7 @@ class ContinuityPersistence:
             expected = read_set.get(
                 relative, None if write is None else write["before"],
             )
-            intended = None if write is None else write["sha256"]
-            if digest != expected and digest != intended:
+            if digest != expected and (write is None or digest != write["sha256"]):
                 conflicts.append(relative)
         material = json.dumps(
             {
@@ -552,17 +567,7 @@ class ContinuityPersistence:
                 "path": relative, "before": before_hash,
                 "content": text, "sha256": digest,
             })
-        for relative, expected in observed.items():
-            actual = self.__document_hash(relative)
-            intended = next(
-                (item["sha256"] for item in pending_writes if item["path"] == relative),
-                None,
-            )
-            if actual != expected and actual != intended:
-                raise ContinuityError(
-                    "DOCUMENT_DIVERGED",
-                    f"{relative} changed after it was read; state was not published",
-                )
+        self.__check_read_set(observed, pending_writes, "after it was read; state was not published")
         next_state["documents"] = documents
         next_state["revision"] = candidate["revision"]
         next_state["pending"] = None
@@ -620,20 +625,9 @@ class ContinuityPersistence:
         read_set = pending.get("read_set", {})
         if not isinstance(read_set, dict):
             raise ContinuityError("CORRUPT_CONTINUITY", "recovery read set is invalid")
-        for relative, expected in read_set.items():
-            actual = self.__document_hash(relative)
-            intended = next(
-                (
-                    item["sha256"] for item in pending["writes"]
-                    if item["path"] == relative
-                ),
-                None,
-            )
-            if actual != expected and actual != intended:
-                raise ContinuityError(
-                    "DOCUMENT_DIVERGED",
-                    f"{relative} changed before document publication; manual reconciliation is required",
-                )
+        self.__check_read_set(
+            read_set, pending["writes"], "before document publication; manual reconciliation is required",
+        )
         prepared_writes: list[tuple[str, Path, bytes]] = []
         for item in pending["writes"]:
             relative = item["path"]
@@ -680,22 +674,11 @@ class ContinuityPersistence:
                     "RECOVERY_INCOMPLETE",
                     f"publication for {relative} remains journaled; reconcile again after inspecting it",
                 ) from error
-        # Keep the final check: a noncooperating editor can race the preflight
-        # while a multi-document journal is being applied.
-        for relative, expected in read_set.items():
-            actual = self.__document_hash(relative)
-            intended = next(
-                (
-                    item["sha256"] for item in pending["writes"]
-                    if item["path"] == relative
-                ),
-                None,
-            )
-            if actual != expected and actual != intended:
-                raise ContinuityError(
-                    "DOCUMENT_DIVERGED",
-                    f"{relative} changed before state publication; manual reconciliation is required",
-                )
+        # Only intended writes and unchanged read dependencies can finalize the journal.
+        self.__check_read_set(
+            {**read_set, **{item["path"]: item["sha256"] for item in pending["writes"]}},
+            [], "before state publication; manual reconciliation is required",
+        )
         try:
             _atomic_replace(
                 _artifact_path(self.__root, "continuity.json"),
@@ -708,6 +691,15 @@ class ContinuityPersistence:
                 "PUBLICATION_UNCERTAIN",
                 "documents are published but the journal may still be pending; reread before retrying",
             ) from error
+
+    def __check_read_set(
+        self, read_set: dict[str, str | None], writes: list[ContinuityPendingWrite], detail: str,
+    ) -> None:
+        intended = {item["path"]: item["sha256"] for item in writes}
+        for relative, expected in read_set.items():
+            actual = self.__document_hash(relative)
+            if actual != expected and (relative not in intended or actual != intended[relative]):
+                raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} changed {detail}")
 
     def __document_hash(self, relative: object) -> str | None:
         path = self.__safe_document_path(relative)
@@ -722,7 +714,7 @@ class ContinuityPersistence:
 
     def __safe_document_path(self, relative: object) -> Path:
         if type(relative) is not str or re.fullmatch(
-            r"(?:\.evospec/continuity\.json|specs/README\.md|"
+            r"(?:\.evospec/continuity\.json|specs/(?:README|decisions)\.md|"
             r"specs/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*/"
             r"(?:spec|plan|tasks|decisions)\.md)",
             relative,

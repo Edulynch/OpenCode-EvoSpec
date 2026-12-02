@@ -192,6 +192,237 @@ assert(JSON.stringify(requests) === JSON.stringify([{
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
 
+    def test_scoped_clarify_binds_a_fresh_host_message_through_the_real_core(self) -> None:
+        with TemporaryDirectory(prefix="evospec-ac5-adapter-") as temporary:
+            root = Path(temporary)
+            (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
+            runner = root / "scoped-clarify.ts"
+            runner.write_text(
+                '''import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import plugin from "./plugin.ts"
+
+const definitions = [], permissions = []
+let transcript = [], readDuringPermission = null, rejectPermission = false
+const runtime = {
+  tool: {
+    transform: async (fn) => fn({ add: (tool) => definitions.push(tool) }),
+    list: async () => definitions.map((tool) => ({ id: tool.name })),
+  },
+  session: {
+    get: async () => ({ location: { directory: process.cwd() } }),
+    hook: async () => {},
+    context: async ({ sessionID }) => sessionID === "ses_first" ? transcript : [],
+  },
+  permission: { assert: async (request) => {
+    permissions.push(request)
+    if (readDuringPermission !== null) transcript = readDuringPermission
+    if (rejectPermission) throw new Error("fixture denied ordinary write permission")
+  } },
+}
+await plugin.setup(runtime)
+const tool = definitions[0]
+const invoke = async (operation, revision, data, sessionID = "ses_first") =>
+  (await tool.execute({ operation, expected_revision: revision, data }, {
+    sessionID, agent: "build", messageID: "msg_invocation", id: "call_write",
+    signal: new AbortController().signal,
+  })).content
+const initial = JSON.parse(await invoke("specify", 0, {
+  title: "Scoped decisions fixture", outcome: "界".repeat(2100),
+  criteria: [{ description: "界".repeat(675), check_kind: "artifact-present", check_target: "receipt.txt" }],
+  tasks: [{ title: "Produce receipt" }],
+})).continuity
+const proposal = {
+  decision_phase: "propose", decision_scope: "PROJECT",
+  question: "Which policy applies?", decision: "Use A across this project",
+}
+const record = { ...proposal, decision_phase: "record" }
+const state = Bun.file(".evospec/continuity.json")
+const before = await state.text()
+const proposalText = await invoke("clarify", initial.revision, proposal)
+const { confirmation } = JSON.parse(proposalText).continuity.decision_proposal
+const tokenOnly = confirmation.split(" ").slice(0, 4).join(" ")
+assert.deepEqual(JSON.parse(confirmation.slice(tokenOnly.length + 1)), {
+  basis_revision: initial.revision, decision: proposal.decision, decision_scope: "PROJECT",
+  feature_id: null, question: proposal.question, supersedes: null,
+})
+assert.equal(permissions.length, 1, "proposal does not request write permission")
+assert.equal(await state.text(), before, "proposal does not change Core state")
+
+const proposalMessage = {
+  type: "assistant", id: "msg_proposal", content: [{
+    type: "tool", name: tool.name, id: "call_proposal",
+    state: {
+      status: "completed", input: { operation: "clarify", data: proposal },
+      content: [{ type: "text", text: proposalText }],
+    },
+  }],
+}
+const user = { type: "user", id: "msg_agreement", text: confirmation }
+const invocation = {
+  type: "assistant", id: "msg_invocation", content: [{
+    type: "tool", name: tool.name, id: "call_write",
+    state: { status: "running", input: { operation: "clarify", data: record } },
+  }],
+}
+const valid = [proposalMessage, user, invocation]
+for (const history of [
+  [proposalMessage, invocation],
+  [user, proposalMessage, invocation],
+  [proposalMessage, { ...user, type: "synthetic" }, invocation],
+  [proposalMessage, { ...user, text: "yes" }, invocation],
+  [proposalMessage, { ...user, text: tokenOnly }, invocation],
+  [proposalMessage, { ...user, text: confirmation.replace(proposal.decision, "Changed terms") }, invocation],
+  [proposalMessage, { ...user, text: confirmation.replace('"PROJECT"', '"FEATURE"') }, invocation],
+  [proposalMessage, { ...user, text: confirmation.replace('"basis_revision":1', '"basis_revision":0') }, invocation],
+  [proposalMessage, { ...user, files: [{}] }, invocation],
+  [{ ...proposalMessage, content: [{ type: "text", text: proposalText }] }, user, invocation],
+  [proposalMessage, user, { ...invocation, id: "msg_earlier_attempt" }, invocation],
+]) {
+  transcript = history
+  await assert.rejects(invoke("clarify", initial.revision, record), /DECISION_AGREEMENT_REQUIRED/)
+}
+transcript = valid
+await assert.rejects(invoke("clarify", initial.revision, { ...record, decision: "Changed" }),
+  /DECISION_AGREEMENT_REQUIRED/)
+await assert.rejects(invoke("clarify", initial.revision, { ...record,
+  decision_agreement: { confirmation, message_id: user.id },
+}), /observed by the adapter/)
+assert.equal(permissions.length, 1)
+assert.equal(await state.text(), before)
+
+readDuringPermission = [
+  proposalMessage, { ...user, text: confirmation.replace(proposal.question, "Changed after permission") }, invocation,
+]
+await assert.rejects(invoke("clarify", initial.revision, record), /DECISION_AGREEMENT_REQUIRED/)
+assert.equal(await state.text(), before)
+readDuringPermission = null
+transcript = valid
+rejectPermission = true
+await assert.rejects(invoke("clarify", initial.revision, record), /fixture denied/)
+assert.equal(await state.text(), before)
+rejectPermission = false
+
+const saved = JSON.parse(await invoke("clarify", initial.revision, record)).continuity
+const permission = permissions.at(-1)
+assert.equal(permission.source.id, "call_write")
+assert.equal(JSON.parse(permission.resources[0]).decision_scope, "PROJECT")
+assert.equal(saved.revision, initial.revision + 1)
+const recovered = JSON.parse(await invoke("status", null, { decision_view: "current" }, "ses_later")).continuity
+const [decision] = recovered.current_decisions
+assert.equal(decision.id, saved.recorded_decision_id)
+assert.equal(decision.source, "OPENCODE_SESSION_CONTEXT")
+assert.equal(decision.message_id, "msg_agreement")
+assert.equal(decision.session_id, "ses_first")
+assert.equal(decision.decision, proposal.decision)
+assert.equal(decision.revision, saved.revision)
+assert.ok(!(await state.text()).includes(confirmation), "agreement text is not copied into the ledger")
+await assert.rejects(invoke("clarify", initial.revision, record), /STALE_REVISION/)
+assert.equal(permissions.length, 4, "stale requests never reach permission")
+
+// Seed a large but valid Core fixture without launching dozens of writer processes.
+const sha = (text) => createHash("sha256").update(text).digest("hex")
+const projectPath = "specs/decisions.md"
+const notes = "<!-- evospec-notes:start -->"
+const ledger = await state.json()
+const ids = [decision.id]
+const del = String.fromCharCode(0x7f)
+const maxEscapedText = del.repeat(2048)
+const maxEscapedSession = "😀".repeat(256)
+const seedCount = 12
+let rows = ""
+for (let i = 0; i < seedCount; i += 1) {
+  const id = "D-" + (i + 400).toString(16).padStart(32, "0")
+  const question = maxEscapedText
+  const answer = maxEscapedText
+  const content = { decision: answer, id, question }
+  ledger.ids.push(id)
+  ids.push(id)
+  ledger.decision_admissions.push({
+    id, feature_id: null, supersedes: null, content_digest: sha(JSON.stringify(content)),
+    source: "CALLER_SUPPLIED", message_id: String(i).padStart(2, "0") + del.repeat(254),
+    session_id: maxEscapedSession, revision: ++ledger.revision,
+  })
+  rows += "### `" + id + "` — " + question + "\\n\\n" + answer + "\\n\\n"
+}
+assert.ok(seedCount * 2 * maxEscapedText.length * 6 > 262144, "unpaged escaped JSON would overflow adapter capture")
+const projectText = (await Bun.file(projectPath).text()).replace(notes, rows + notes)
+ledger.documents[projectPath] = sha(projectText)
+await Bun.write(projectPath, projectText)
+await Bun.write(".evospec/continuity.json", JSON.stringify(ledger))
+
+const newProposal = { ...proposal, decision: "Append to the large history" }
+const newRecord = { ...newProposal, decision_phase: "record" }
+const largeProposalText = await invoke("clarify", ledger.revision, newProposal)
+transcript = [
+  { ...proposalMessage, content: [{
+    ...proposalMessage.content[0], state: {
+      ...proposalMessage.content[0].state,
+      input: { operation: "clarify", data: newProposal },
+      content: [{ type: "text", text: largeProposalText }],
+    },
+  }] },
+  { ...user, id: "msg_new_agreement", text: JSON.parse(largeProposalText).continuity.decision_proposal.confirmation },
+  { ...invocation, content: [{
+    ...invocation.content[0], state: { status: "running", input: { operation: "clarify", data: newRecord } },
+  }] },
+]
+const last = JSON.parse(await invoke("clarify", ledger.revision, newRecord)).continuity
+ids.push(last.recorded_decision_id)
+assert.equal(last.revision, ledger.revision + 1)
+const mixedRaw = await invoke("status", null, {}, "ses_later")
+const mixed = JSON.parse(mixedRaw).continuity
+assert.ok(Buffer.byteLength(mixedRaw, "utf8") < 51200, `mixed status: ${Buffer.byteLength(mixedRaw)} bytes`)
+assert.deepEqual(mixed.current_decisions, [], "large mixed status explicitly defers to a dedicated page")
+assert.equal(mixed.decision_next_offset, 0)
+const firstPage = JSON.parse(await invoke("status", null, { decision_view: "current" }, "ses_later")).continuity
+assert.equal(firstPage.decision_total, ids.length)
+assert.equal(firstPage.revision, last.revision)
+assert.ok(!Object.hasOwn(firstPage, "decision_history"))
+const seen = firstPage.current_decisions.map((item) => item.id)
+let offset = firstPage.decision_next_offset
+assert.equal(offset, 1)
+while (offset !== null) {
+  const raw = await invoke("status", last.revision, { decision_view: "current", decision_offset: offset }, "ses_later")
+  const bytes = Buffer.byteLength(raw, "utf8")
+  assert.ok(bytes <= 32768, `one-record wire JSON: ${bytes} bytes`)
+  const page = JSON.parse(raw).continuity
+  assert.equal(page.decision_total, ids.length)
+  assert.equal(page.revision, last.revision)
+  assert.equal(page.current_decisions.length, 1)
+  const [entry] = page.current_decisions
+  if (offset <= seedCount) {
+    assert.ok(bytes > 25600, "two max-escaped entries would exceed 51200 wire bytes")
+    assert.equal(entry.question, maxEscapedText)
+    assert.equal(entry.decision, maxEscapedText)
+    assert.equal(entry.session_id, maxEscapedSession)
+    assert.equal(entry.message_id, String(offset - 1).padStart(2, "0") + del.repeat(254))
+  }
+  seen.push(entry.id)
+  offset = page.decision_next_offset
+}
+assert.deepEqual(seen, ids, "every active rule, including the last commit, is recoverable")
+assert.equal(JSON.parse(await invoke("status", null, {
+  decision_view: "current", decision_offset: 1,
+}, "ses_later")).error.code, "INVALID_REQUEST")
+assert.equal(JSON.parse(await invoke("status", ledger.revision, {
+  decision_view: "current", decision_offset: 1,
+}, "ses_later")).error.code, "STALE_REVISION")
+
+Object.defineProperty(Bun, "spawn", { value: () => ({
+  stdout: new Blob([JSON.stringify({ continuity: { oversize: "x".repeat(262145) } })]).stream(),
+  stderr: new Blob([""]).stream(), exited: Promise.resolve(0),
+}) })
+assert.equal(JSON.parse(await invoke("status", null, {})).error.code, "PROTOCOL_RESPONSE_TOO_LARGE")
+''',
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False,
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+            )
+            self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
+
     def test_fresh_specify_requires_exact_read_error_revision_zero_and_normal_permission(self) -> None:
         with TemporaryDirectory(prefix="evospec-fresh-specify-") as temporary:
             root = Path(temporary)

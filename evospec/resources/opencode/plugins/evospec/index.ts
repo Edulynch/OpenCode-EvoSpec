@@ -93,14 +93,22 @@ async function spawnCommand(command, root, context, input, env, maximumCharacter
   return capture(process, maximumCharacters)
 }
 
-async function rawExecuteRequest(runtime, request, context, rootOverride) {
+async function rawExecuteRequest(runtime, request, context, rootOverride, opencodeObserved = false) {
   const root = rootOverride ?? await sessionRoot(runtime, context)
   const payload = typeof request === "string" ? request : JSON.stringify(request)
   const result = await spawnCommand(
-    [...AGENT_COMMAND, "--root", root], root, context, payload,
+    [...AGENT_COMMAND, "--root", root, ...(opencodeObserved ? ["--opencode-observed-decision"] : [])],
+    root, context, payload,
     undefined, MAX_PROTOCOL_RESPONSE_CHARACTERS,
   )
-  return outcome(result)
+  const text = outcome(result)
+  if (text.endsWith("\n[diagnostics truncated]")) {
+    return JSON.stringify({ error: {
+      code: "PROTOCOL_RESPONSE_TOO_LARGE",
+      detail: "Core response exceeded transport capacity; reread status with decision_view for scoped decisions. Do not replay a write.",
+    } })
+  }
+  return text
 }
 
 function protocolTool(name, description, input, execute, options = undefined) {
@@ -203,6 +211,86 @@ function continuityWrites(operation, data) {
   if (operation === "tasks") return data.task_title !== undefined || data.task_event !== undefined
   if (operation === "implement") return ["start", "begin", "report"].includes(data.phase)
   return false
+}
+
+function scopedDecisionCall(part, phase) {
+  return part?.type === "tool" && part.name === "evospec_continuity" &&
+    part.state?.input?.operation === "clarify" && part.state.input.data?.decision_phase === phase
+}
+
+async function observedDecisionAgreement(runtime, context, proposalText, confirmation) {
+  const missing = () => new Error(
+    "DECISION_AGREEMENT_REQUIRED: show the exact proposal, then obtain its separate confirmation in this session",
+  )
+  if (typeof runtime.session.context !== "function") {
+    throw new Error("DECISION_OBSERVATION_UNAVAILABLE: OpenCode does not expose session context")
+  }
+  const messages = await runtime.session.context({ sessionID: context.sessionID })
+  if (!Array.isArray(messages)) throw missing()
+  const current = messages.findIndex((message) => message?.id === context.messageID)
+  if (current < 0 || messages[current]?.type !== "assistant" ||
+      messages.slice(current + 1).some((message) =>
+        ["user", "location-switched", "compaction"].includes(message?.type))) throw missing()
+
+  const before = messages.slice(0, current)
+  const index = before.findLastIndex((message) => message?.type === "user")
+  const user = before[index]
+  if (!user || typeof user.id !== "string" || !user.id.trim() || user.text !== confirmation ||
+      [user.files, user.agents, user.skills].some((items) =>
+        items !== undefined && (!Array.isArray(items) || items.length !== 0))) throw missing()
+  const priorUser = before.slice(0, index).findLastIndex((message) => message?.type === "user")
+  const assistants = (history) => history.flatMap(
+    (message) => message?.type === "assistant" && Array.isArray(message.content) ? message.content : [],
+  )
+  const turn = before.slice(priorUser + 1)
+  if (turn.some((message) => ["location-switched", "compaction"].includes(message?.type)) ||
+      assistants(before.slice(index + 1)).some((part) => scopedDecisionCall(part, "record"))) throw missing()
+  const currentCalls = assistants([messages[current]]).filter((part) => scopedDecisionCall(part, "record"))
+  if (currentCalls.length !== 1 || currentCalls[0].id !== context.id) throw missing()
+
+  const proposal = assistants(before.slice(priorUser + 1, index)).findLast(
+    (part) => scopedDecisionCall(part, "propose"),
+  )
+  const output = proposal?.state.content
+  if (proposal?.state.status !== "completed" || !Array.isArray(output) || output.length !== 1 ||
+      output[0]?.type !== "text" || output[0].text !== proposalText) throw missing()
+  return { confirmation: user.text, message_id: user.id }
+}
+
+async function executeScopedClarify(runtime, args, context, root) {
+  const data = args.data
+  if (!["propose", "record"].includes(data.decision_phase)) {
+    throw new Error("Scoped clarify requires decision_phase propose or record")
+  }
+  const propose = continuityRequest("clarify", args.expected_revision ?? null, context.sessionID, {
+    ...data, decision_phase: "propose",
+  })
+  const proposalText = await rawExecuteRequest(runtime, propose, context, root)
+  if (data.decision_phase === "propose") return proposalText
+
+  const { decision_proposal: proposal } = continuityValue(proposalText)
+  if (!proposal || proposal.basis_revision !== args.expected_revision ||
+      typeof proposal.confirmation !== "string" ||
+      !/^CONFIRM EVOSPEC DECISION [0-9a-f]{64} \{.+\}$/.test(proposal.confirmation)) {
+    throw new Error("Core did not return the exact scoped decision proposal")
+  }
+  const agreement = await observedDecisionAgreement(runtime, context, proposalText, proposal.confirmation)
+  const requester = await authorizeContinuityWrite(
+    runtime, context, root, "clarify", proposal, "evospec_continuity_write", {
+      decision_scope: proposal.decision_scope,
+      expected_revision: proposal.basis_revision,
+      question: proposal.question,
+      supersedes: proposal.supersedes,
+    },
+  )
+  const fresh = await observedDecisionAgreement(runtime, context, proposalText, proposal.confirmation)
+  if (fresh.message_id !== agreement.message_id || !sameRequester(context, requester) ||
+      resolve(await sessionRoot(runtime, context)) !== resolve(root)) {
+    throw new Error("OpenCode decision agreement, requester, or repository changed while permission was pending")
+  }
+  return rawExecuteRequest(runtime, continuityRequest("clarify", args.expected_revision, requester.sessionID, {
+    ...data, decision_agreement: fresh,
+  }), context, root, true)
 }
 
 function sameRequester(context, requester) {
@@ -320,6 +408,12 @@ async function executeContinuity(runtime, args, context) {
   }
   const operation = args.operation
   const data = args.data ?? {}
+  if (Object.hasOwn(data, "decision_agreement")) {
+    throw new Error("OpenCode decision provenance is observed by the adapter, not supplied by the caller")
+  }
+  if (operation === "clarify" && (Object.hasOwn(data, "decision_scope") || Object.hasOwn(data, "decision_phase"))) {
+    return executeScopedClarify(runtime, args, context, root)
+  }
   if (operation === "reopen" &&
       (typeof data.feature_id !== "string" || !data.feature_id.trim())) {
     throw new Error("Explicit Feature reopening requires a nonblank feature_id")
@@ -557,6 +651,11 @@ const continuityData = object({
   reopen_feature_id: string,
   question: string,
   decision: string,
+  decision_scope: { type: "string", enum: ["PROJECT", "FEATURE"] },
+  decision_phase: { type: "string", enum: ["propose", "record"] },
+  decision_view: { type: "string", enum: ["current", "history"] },
+  decision_offset: nonnegativeInteger,
+  supersedes: string,
   task_title: string,
   task_description: string,
   increment_id: string,
@@ -619,7 +718,7 @@ export default {
     await runtime.session.hook("context", (event) => {
       event.system.push({
         type: "text",
-        text: "For EvoSpec repository work, read `evospec_continuity` status first. This integration exposes only the Composed continuity protocol; use its current Core projection, revision and legal operation. Only an exact Core `CONTINUITY_NOT_INITIALIZED` result for this executing root establishes fresh continuity; then only a separate explicit user request to create a Feature may use `specify` with `expected_revision=0` and ordinary host write permission. Status is diagnostic and read-only. Missing tool/results, malformed or incomplete projections, other errors, and corrupt, mixed, divergent or ambiguous authority are stops; never initialize generically or route legacy. Load the packaged `IMPLEMENTATION.md` guidance only when needed. Only explicit Composed operations are available; there is no State dispatcher or legacy fallback.",
+        text: "For EvoSpec repository work, read `evospec_continuity` status first. This integration exposes only the Composed continuity protocol; use its current Core projection, revision and legal operation. Recover applicable decisions from `current_decisions`, not historical records. A decision does not grant implementation authority. Only an exact Core `CONTINUITY_NOT_INITIALIZED` result for this executing root establishes fresh continuity; then only a separate explicit user request to create a Feature may use `specify` with `expected_revision=0` and ordinary host write permission. Status is diagnostic and read-only. Missing tool/results, malformed or incomplete projections, other errors, and corrupt, mixed, divergent or ambiguous authority are stops; never initialize generically or route legacy. Load the packaged `IMPLEMENTATION.md` guidance for scoped clarify and other implementation procedures. Only explicit Composed operations are available; there is no State dispatcher or legacy fallback.",
       })
     })
   },
