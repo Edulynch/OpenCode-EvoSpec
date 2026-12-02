@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import shutil
 import sys
-import tempfile
 import threading
 import time
 from typing import Any
@@ -97,10 +96,13 @@ def run_attached(deadline):
         "host_shutdown_sent": False, "db_os_isolation": ac5.NOT_OBSERVED, "blocker": None,
     }
     try:
-        open_native = ac5.attached_opener()
-        # Resolve the selected process temp directory before allocating (Windows can use 8.3 spelling).
-        parent = ac5.real(Path(tempfile.gettempdir()).resolve(strict=True), "directory")
-        ac5.require(not parent.is_relative_to(Path(__file__).resolve().parents[1]), "ATTACHED_SCRATCH_IN_CHECKOUT")
+        scratch_parent = os.environ.get("AC5_LAB_ROOT")
+        if not scratch_parent:
+            raise ac5.Blocked("ATTACHED_SCRATCH_PARENT_REQUIRED")
+        connection = ac5.attached_connection()
+        lab = ac5.attached_lab_config()
+        parent = ac5.attached_staging(Path(scratch_parent), lab)
+        open_native = ac5.attached_opener(connection=connection, lab_config=lab)
         with ac5.run_scratch(parent, report) as root:
             reference, workspace = root / "reference", root / "work"
             ac5.allocate_attached_lab(reference)
@@ -108,13 +110,11 @@ def run_attached(deadline):
             empty_hash = ac5.tree_sha({})
             # Auto inventory is current model-free evidence, not a release hash or a prior approval.
             # Reference data is never collected from the session on which the prompt will run.
+            ac5.same_tree(reference, {})
             with open_native(reference, None, host, launch_deadline=run_until) as native:
                 report["host"] = native.provenance
                 native.unused_workspace()
-                reference_settings = native.settings_inventory(EXPECTATION, None)
-            ac5.require(reference_settings["config_sha256"] in {
-                            ac5.sha(ac5.canonical([])), ac5.sha(ac5.canonical([["workspace", ".", "directory", None]]))},
-                        "ATTACHED_REFERENCE_CONFIG_NOT_EMPTY")
+                reference_settings = native.settings_inventory({**EXPECTATION, "empty_control": True}, None)
             expectation = {**EXPECTATION, **{k: reference_settings[k]
                            for k in ("config_sha256", "permission_sha256", "plugin_sha256")}}
             ac5.settings_recipe(expectation)
@@ -147,12 +147,11 @@ def run_attached(deadline):
             report.update(qualification_manifest=recipe, qualification_manifest_sha256=manifest_sha,
                           inventory_source="SEPARATE_EMPTY_ROOT_CURRENT_MODEL_FREE")
             with open_native(workspace, None, host, launch_deadline=run_until) as native:
-                ac5.require(native.verify_settings(expectation, None) == reference_settings,
-                            "ATTACHED_REFERENCE_SETTINGS_DRIFT")
                 guard()
                 report["cleanup"] = ac5.NOT_OBSERVED
                 try:
-                    exercise(native, None, expectation=expectation, run_until=run_until, report=report,
+                    exercise(native, None, expectation={**expectation, "empty_control": True},
+                             run_until=run_until, report=report,
                              before_dispatch=before_dispatch)
                 finally:
                     if report.get("native", {}).get("control") == ac5.PASS:

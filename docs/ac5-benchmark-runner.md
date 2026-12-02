@@ -159,8 +159,13 @@ pins may differ for the approved local EvoSpec plugin, but the ordered
 built-in inventory must match independently. It rechecks the selected arm
 before use. External config sources, saved grants, unexpected
 MCP servers, and unpinned integrations block rather than being adopted. The
-URL and authentication are process context only, as described in the owner
-qualification below. There is no private-process fallback.
+same exact lab configuration directory, URL, and authentication context are
+required as in the model-free command below. Attached config pins use `lab`
+and any observed `system` directory as additional regions, each with
+relative path `.`. Authorized, static managed documents use their exact
+basename and original bytes' digest; the native leading policy and trailing
+settings documents use `system-policy` and `system`, respectively. There
+is no private-process fallback.
 
 The lab server is already running and owned by the operator. The client
 rechecks the authenticated, reported version and PID against preflight
@@ -347,17 +352,94 @@ The [release tag][tag] identifies commit
 `4e517ca4987fd57daffef1b47dd16c31c165b114`. These are input pins, not proof of
 which host successfully ran.
 
-### One owner-only, non-measured attached qualification
+### Owner command: model-free lab preparation and preflight (attach)
 
-Only the owner runs this once, under explicit native authorization, from the
-repository root with Python 3.11+. The process context must already contain:
+Run from the repository root with Python 3.11+ only against an existing,
+operator-authorized, stock OpenCode V2.4.3 lab listener on the same machine.
+`$env:AC5_LAB_ROOT` in this example is the owner's absolute path to an
+existing, dedicated, alias-free scratch parent outside checkouts, ambient
+project config, and the host's config and runtime state. Scratch and evidence
+paths must not overlap the declared lab or canonical native system config
+root, even when the system directory does not exist yet. The command
+allocates an exclusive workspace only after these checks pass.
 
-- `AC5_OPENCODE_SERVER_URL`: the deliberately selected, authorized lab
-  listener as `http://127.0.0.1:<port>` (no credentials, path, query or fragment).
-- `OPENCODE_PASSWORD`, or legacy `OPENCODE_SERVER_PASSWORD` if the first is
-  absent or empty: the existing server password. The client sends it only in
-  HTTP Basic to that literal origin; it does not follow redirects, use a
-  proxy, discover a service, read credential stores or start a host.
+```powershell
+python -B scripts/ac5_benchmark_runner/runner.py preflight --attached-host "$env:AC5_LAB_ROOT"
+```
+
+The owner also supplies these existing values in the invoking process:
+
+- `AC5_OPENCODE_SERVER_URL`: the authorized lab listener as
+  `http://127.0.0.1:<port>` (no credentials, path, query or fragment).
+- `OPENCODE_PASSWORD`, or legacy `OPENCODE_SERVER_PASSWORD`: the existing
+  server password. It is sent only by HTTP Basic to that literal origin.
+- `AC5_OPENCODE_LAB_CONFIG_DIR`: the canonical path of the **already-empty**
+  lab global configuration directory that the **running server** uses. It
+  is a declaration for comparison, not a configuration override. A
+  directory entry is not a document; the declaration never authorizes
+  files, subdirectories, aliases, or any other external source.
+- If the native system directory contains configuration documents:
+  `AC5_OPENCODE_MANAGED_CONFIG_DIR` explicitly authorizes inspection of its
+  recognized `opencode.json` and/or `opencode.jsonc`. It must match the
+  native platform directory (`%ProgramData%\opencode`, falling back to
+  `C:\ProgramData\opencode` on Windows; `/etc/opencode` on Linux). This
+  does not authorize a user-global source. The runner only supports
+  static, deny-only policy documents there, plus optional `$schema`.
+
+There is no config, manifest or hash for the owner to author. The runner
+stages a neutral `{}` project document exclusively in its new workspace,
+then resolves the workspace through native OpenCode and verifies that same
+document appears in the live configuration inventory. The command is
+GET-only: no session creation, prompt, command execution, model/provider
+probe, permission reply, saved-grant change, reload, or benchmark. It
+does not launch the host, set OpenCode config variables, or access or copy
+its credential store. GET can initialize native location services; it is
+not a guarantee of zero internal host activity or DB writes. Only use a
+trusted, already-authorized lab listener with known startup and policy context.
+
+The redacted JSON reports independent session, config, Build rules,
+saved-grant, agent, plugin, command and MCP checks. Local path, source, and
+connection-input checks are recorded independently before the first
+allocation or request. Rejected local prerequisites leave dependent host
+checks `NOT_RUN`, not “unreachable.” Exit `0` requires
+all checks to pass, including cleanup; `1` means at least one failed,
+was unobservable, or was blocked by a prerequisite. A 20-second bound
+applies to the command. Interruption or expiry preserves completed checks;
+in-flight checks, unconfirmed worker completion, and unconfirmed cleanup
+are `NOT_OBSERVED`, not `NOT_RUN`. Scratch can remain: do not retry until
+the original execution and its scratch are accounted for.
+This is a snapshot of the current host, not a policy approval, an
+auth/provider test, proof of how the listener was launched, or permission
+to reuse the receipt for a later run. The attached smoke and campaign
+repeat the shared guards and their own inventory/parity checks.
+
+`OPENCODE_CONFIG_DIR` affects native discovery at **server launch**, not
+attachment; it does not move the normal data/auth store. That fact alone
+does not prove existing policy was retained. Do not redirect or empty an
+existing config root, discard policies, or restart/change any existing
+service to try to make this command pass. If prior setup and applicable
+policy preservation are unknown, stop. The command checks the exact
+native system path and safe file kinds before location initialization, then
+checks that the live ordered policy and settings layers match the authorized
+files and that the policy enforcement plugins are active. Other system
+entries, dynamic substitutions, unverified macOS managed preferences, and
+pathless/remote/injected config entries block. No policies are disabled;
+do not remove a source to get past a blocker.
+
+**Owned launch is blocked.** `runner.py preflight` without `--attached-host`
+reports `OWNED_SERVE_REGULAR_DB_SIDE_EFFECTS_UNCONTROLLED` without launching
+or staging anything. Tagged V2.4.3 [starts automations and the session search
+build even in foreground `serve`][serve-boot], and [file-backed database
+startup applies migrations and can import legacy credentials][db-layer].
+[Credentials use that database][credential-db]. A scratch DB would change
+the credential, policy and grant context rather than preserve it. No
+supported state-neutral foreground startup was established, so the runner
+does not launch against normal state or fall back to private auth.
+
+### Separate owner-only attached cancellation qualification
+
+This older smoke **does invoke inference**. Only run it under separate
+explicit authorization, with the process context described above.
 
 The owner must already have the approved **Build / `openai/gpt-6.2-sol` /
 `high`** route selected and usable on the lab host. HTTP server authentication
@@ -370,11 +452,13 @@ provider/model switch, automatic retry, or global policy change.
 python -B tests/ac5_benchmark_runner_native_smoke.py --attached-host
 ```
 
-No recipe, inventory, hashes or scratch path are supplied. The command makes
-two fresh roots under the canonical process temp directory outside Git
-worktrees. It checks the authenticated V2.4.3 server and captures model-free
-settings in the empty reference root: no config documents, saved grants,
-local plugins, MCP or undeclared commands. This is current evidence from a
+No recipe, inventory or hashes are supplied. The attached smoke requires
+an explicit `AC5_LAB_ROOT` subject to the same staging checks; it never
+discovers or falls back to a process temp directory. It makes two fresh
+workspaces and requires the stock Build rules in **both**; matching two
+altered rule sets is not enough.
+There are no workspace config documents, saved grants, local plugins, MCP
+servers or undeclared commands. This is current evidence from a
 separate root, not an earlier approval or a release binary digest. The runner
 generates a qualification manifest and input pin, verifies them, then matches
 the effective inventory in the new execution root before dispatch. The JSON
@@ -445,4 +529,7 @@ owner's native receipt. Synthetic PASS alone does not qualify a native gate.
 [tag]: https://github.com/anomalyco/opencode/tree/4e517ca4987fd57daffef1b47dd16c31c165b114
 [session-wire]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/protocol/src/groups/session.ts
 [session-handler]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/server/src/handlers/session.ts
+[serve-boot]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/server/src/process.ts
+[db-layer]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/core/src/database/database.ts
+[credential-db]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/core/src/credential.ts
 [windows-ci]: https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46730258310/job/142939343446

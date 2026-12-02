@@ -573,13 +573,17 @@ class TransportTests(unittest.TestCase):
 class AttachedWire:
     """In-process HTTP transport; rejects every unexpected route and origin."""
 
-    rules = [{"action": "*", "resource": "*", "effect": "ask"}]
+    rules = ac5.CONTROL_BUILD_RULES
     env = {"AC5_OPENCODE_SERVER_URL": "http://127.0.0.1:8765", "OPENCODE_PASSWORD": "synthetic-smoke-secret"}
     builtins = [{"id": name, "source": {"type": "builtin"}, "state": {"status": "active"}}
-                for name in ("builtin-1", "builtin-2")]
+                for name in sorted(ac5.POLICY_PLUGINS)]
 
     def __init__(self, root, fault=None, mode="form", host_fault=None):
         self.root, self.fault, self.mode = root, fault, mode
+        scratch = ac5._ATTACHED_SCRATCH.get()
+        self.lab_config = (scratch.root.parent if scratch else root) / "native-global"
+        self.lab_config.mkdir(exist_ok=True)
+        self.env = {**AttachedWire.env, ac5.LAB_CONFIG_ENV: str(self.lab_config)}
         self.host_fault, self.info_reads = host_fault, 0
         self.requests: list[tuple[str, str]] = []
         self.list_queries: list[tuple[dict[str, str], int]] = []
@@ -654,24 +658,37 @@ class AttachedWire:
         if path == "/api/event":
             return (200, b'data: {"type":"session.created","data":{"sessionID":"ses_foreign"}}\n\n',
                     {"Content-Type": "text/event-stream"})
-        if path in {"/api/config", "/api/agent", "/api/plugin", "/api/mcp", "/api/command",
+        if path in {"/api/location", "/api/config", "/api/agent", "/api/plugin", "/api/mcp", "/api/command",
                     "/api/permission/saved", "/api/form"}:
             directory, = query["location[directory]"]
             ws = Path(directory)
             assert ws.is_relative_to(self.root)
             local = [native for native in self.runs.values() if native.workspace == ws]
             data: Any = []
+            if path == "/api/location":
+                return 200, {"directory": directory, "project": {
+                    "id": "lab", "directory": directory, "canonical": directory}}, {}
             if path == "/api/config":
+                data = [{"type": "directory", "path": str(self.lab_config)}]
                 if self.fault == "external":
-                    data = [{"type": "document", "path": str(self.root / "unapproved.json")}]
-                elif (ws / "opencode.json").is_file():
-                    data = [{"type": "document", "path": str(ws / "opencode.json")}]
+                    data.append({"type": "document", "path": str(self.root / "unapproved.json"), "info": {}})
+                for name in ac5.ATTACHED_CONFIG_PATHS:
+                    candidate = ws / name
+                    if candidate.is_file():
+                        data.append({"type": "document", "path": str(candidate),
+                                     "info": ac5.checked_config(candidate)})
+                    elif candidate.is_dir():
+                        data.append({"type": "directory", "path": str(candidate)})
                 return 200, data, {}
+            if path == "/api/permission/saved":
+                assert query["projectID"] == ["lab"]
+                return 200, {"data": []}, {}
             if path == "/api/agent":
-                drift = ((self.fault == "policy" and ws.name == "work")
+                drift = (self.fault == "policy_both" or (self.fault == "policy" and ws.name == "work")
                          or (self.fault == "second_arm" and ws.parent.name == "arm-two"))
                 rules = [{**r, "effect": "deny"} for r in self.rules] if drift else self.rules
-                data = [{"id": "build", "permissions": rules}]
+                data = [{"id": "build", "mode": "primary", "hidden": False, "permissions": rules,
+                         "request": {"settings": {}, "headers": {}, "body": {}}}]
             elif path == "/api/plugin":
                 data = self.builtins[::-1] if self.fault == "builtin_order" and ws.parent.name == "arm-two" \
                     else list(self.builtins)
@@ -790,11 +807,321 @@ class AttachedWire:
         raise AssertionError((method, path))
 
 
+def fixture_presence(root):
+    present = ac5.present
+    return patch.object(ac5, "present", side_effect=lambda path: path.is_relative_to(root) and present(path))
+
+
 class AttachedSmokeTests(unittest.TestCase):
+    def preflight(self, alter=lambda _route, _query, data: data, *, declare=True, managed=None, local=None):
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(parent).resolve()
+            wire = AttachedWire(root)
+            staging = root / "staging"
+            staging.mkdir()
+            env = dict(wire.env)
+            if not declare:
+                del env[ac5.LAB_CONFIG_ENV]
+            if local == "equal":
+                staging = wire.lab_config
+            elif local == "ancestor":
+                staging = root
+            elif local == "nested":
+                staging = wire.lab_config / "nested"
+                staging.mkdir()
+            elif local == "independent":
+                (staging / ".opencode").mkdir()
+                (wire.lab_config / "foreign.txt").write_text("private-config-marker", encoding="utf-8")
+                env["AC5_OPENCODE_SERVER_URL"] = "http://user:private-config-marker@127.0.0.1:8765"
+            elif local == "alias":
+                link = root / "staging-alias"
+                try:
+                    link.symlink_to(staging, target_is_directory=True)
+                except OSError as error:
+                    if os.name == "nt" and getattr(error, "winerror", None) in {5, 1314}:
+                        self.skipTest("directory symlinks unavailable without changing Windows permissions")
+                    raise
+                staging = link
+            system = root / "system" / "opencode"
+            system.parent.mkdir()
+            env["ProgramData"] = str(system.parent)
+            if isinstance(managed, (dict, str)):
+                system.mkdir()
+                if isinstance(managed, str):
+                    (system / "opencode.json").write_text(managed, encoding="utf-8")
+                else:
+                    ac5.write_json(system / "opencode.json", managed)
+                if local != "unapproved_managed":
+                    env[ac5.MANAGED_CONFIG_ENV] = str(system)
+            before = sorted(path.relative_to(root) for path in root.rglob("*"))
+            out = io.StringIO()
+            dispatch = wire.dispatch
+
+            def read_only(method, url, body, headers):
+                self.assertEqual((method, body), ("GET", None))
+                status, data, out_headers = dispatch(method, url, body, headers)
+                parsed = urlsplit(url)
+                if parsed.path == "/api/config" and isinstance(managed, dict):
+                    path = str(system / "opencode.json")
+                    data = [{"type": "document", "path": path, "info": {"policies": managed["policies"]}},
+                            *data, {"type": "document", "path": path, "info": {"$schema": managed["$schema"]}},
+                            {"type": "directory", "path": str(system)}]
+                return status, alter(parsed.path, parse_qs(parsed.query), data), out_headers
+
+            connect = OSError("private-config-marker") if local == "down" else wire.connect
+            system_discovery = (managed if isinstance(managed, Exception) else
+                                ac5.attached_system_path if os.name == "nt" else None)
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(ac5, "HTTPConnection", side_effect=connect) as transport, \
+                    patch.object(ac5, "attached_system_path", side_effect=system_discovery, return_value=system), \
+                    fixture_presence(root), patch.object(ac5, "run_scratch", wraps=ac5.run_scratch) as allocate, \
+                    patch.object(wire, "dispatch", side_effect=read_only), redirect_stdout(out):
+                code = ac5.main(["preflight", "--attached-host", str(staging)])
+            raw = out.getvalue()
+            for private in ("synthetic-smoke-secret", "private-config-marker", "ses_foreign", str(root)):
+                self.assertNotIn(private, raw)
+            report = json.loads(raw)
+            if report["checks"]["staging"]["status"] == ac5.NOT_RUN:
+                allocate.assert_not_called()
+                transport.assert_not_called()
+            self.assertEqual(sorted(path.relative_to(root) for path in root.rglob("*")), before)
+            self.assertFalse(wire.runs)
+            return code, report, wire.requests
+
+    def test_preflight_prepares_native_workspace_and_only_reads(self):
+        def check_source(route, query, data):
+            if route == "/api/config":
+                self.assertEqual([entry["type"] for entry in data], ["directory", "document"])
+                workspace = Path(query["location[directory]"][0])
+                self.assertEqual(data[1], {"type": "document", "path": str(workspace / "opencode.json"), "info": {}})
+            return data
+
+        code, report, requests = self.preflight(check_source)
+        self.assertEqual((code, report["status"]), (0, ac5.PASS))
+        self.assertEqual(report["worker_completion"], ac5.PASS)
+        self.assertEqual({row["status"] for row in report["checks"].values()}, {ac5.PASS})
+        self.assertEqual({path for _, path in requests}, {
+            "/api/info", "/api/session", "/api/session/active", "/api/session/ses_foreign", "/api/location",
+            "/api/config", "/api/agent", "/api/permission/saved", "/api/plugin", "/api/command", "/api/mcp"})
+        native = ac5.Native(8765, None, Path("."))
+        native.model_free = True
+        with patch.object(ac5, "HTTPConnection") as connect:
+            for method, path in (("POST", "/api/session"), ("GET", "/api/model"),
+                                 ("POST", "/api/permission/saved"), ("POST", f"/api/session/{SID}/prompt")):
+                with self.assertRaisesRegex(ac5.Blocked, "^PREFLIGHT_ROUTE_NOT_READ_ONLY$"):
+                    native.json(path, method=method)
+            connect.assert_not_called()
+
+    def test_preflight_collects_independent_failures_and_redacts_native_values(self):
+        secret = "private-config-marker"
+
+        def failures(route, _query, data):
+            if route == "/api/config":
+                data.append({"type": "document", "path": str(Path(data[0]["path"]).parent / (secret + ".json")),
+                             "info": {"providers": {secret: {"apiKey": secret}}}})
+            elif route == "/api/permission/saved":
+                data["data"] = [{"action": "read", "resource": secret}]
+            elif route == "/api/agent":
+                data["data"][0]["permissions"] = [{"action": "*", "resource": "*", "effect": "allow"}]
+            elif route == "/api/plugin":
+                data["data"].pop()
+            elif route == "/api/command":
+                data["data"].append({"name": secret})
+            elif route == "/api/mcp":
+                return b'{not JSON "private-config-marker"'
+            return data
+
+        code, report, _ = self.preflight(failures)
+        self.assertEqual((code, report["status"]), (1, "BLOCKED"))
+        expected = {"config": (ac5.FAIL, "EXTERNAL_CONFIG_SOURCE"),
+                    "saved_permissions": (ac5.FAIL, "UNEXPECTED_SAVED_PERMISSION"),
+                    "effective_permissions": (ac5.FAIL, "CONTROL_BUILD_PERMISSION_DRIFT"),
+                    "plugins": (ac5.FAIL, "MANAGED_POLICY_PLUGIN_UNVERIFIED"),
+                    "commands": (ac5.FAIL, "UNAPPROVED_COMMAND_INVENTORY"),
+                    "mcp": (ac5.NOT_OBSERVED, "NATIVE_SCHEMA_OR_LOCAL_IO_UNVERIFIED")}
+        self.assertEqual({name: (row["status"], row["blocker"]) for name, row in report["checks"].items()
+                          if row["status"] != ac5.PASS}, expected)
+
+    def test_preflight_requires_exact_typed_source_and_live_safe_content(self):
+        def mutate(mode):
+            def alter(route, _query, entries):
+                if route == "/api/config":
+                    if mode == "directory_as_document":
+                        entries[0].update(type="document", info={})
+                    elif mode == "undeclared_directory":
+                        entries[0]["path"] = str(Path(entries[0]["path"]).with_name("private-config-marker"))
+                    elif mode == "unreported":
+                        entries.pop()
+                    elif mode == "virtual":
+                        entries.append({"type": "document", "info": {"policies": []}})
+                    elif mode == "unsafe_policy":
+                        entries[1]["info"] = {"policies": [{"action": "tool.use", "resource": "private-config-marker",
+                                                            "effect": "allow"}]}
+                    else:
+                        entries[1]["info"] = {"update": "notify"}
+                return entries
+
+            return alter
+
+        for mode, reason in (("directory_as_document", "CONFIG_SOURCE_KIND_OR_DUPLICATE"),
+                             ("undeclared_directory", "EXTERNAL_CONFIG_SOURCE"),
+                             ("unreported", "CONFIG_SOURCE_INVENTORY_INCOMPLETE"),
+                             ("virtual", "CONFIG_PROVENANCE_UNVERIFIED"),
+                             ("unsafe_policy", "UNAPPROVED_CONFIG_CONTENT"), ("drift", "LIVE_CONFIG_CONTENT_MISMATCH")):
+            with self.subTest(mode=mode):
+                code, report, _ = self.preflight(mutate(mode))
+                self.assertEqual((code, report["checks"]["config"]["blocker"]), (1, reason))
+        code, report, requests = self.preflight(declare=False)
+        self.assertEqual((code, report["checks"]["lab_config"]["blocker"], requests),
+                         (1, "LAB_CONFIG_DIRECTORY_REQUIRED", []))
+
+    def test_preflight_blocks_unverified_project_and_managed_policy_context(self):
+        def mismatch(route, _query, data):
+            if route == "/api/location":
+                data["project"]["canonical"] = str(Path(data["directory"]).parent)
+            return data
+
+        code, report, requests = self.preflight(mismatch)
+        self.assertEqual((code, report["checks"]["workspace"]["blocker"]), (1, "WORKSPACE_SCOPE_UNVERIFIED"))
+        self.assertEqual(report["checks"]["sessions"]["status"], ac5.PASS)
+        self.assertNotIn(("GET", "/api/permission/saved"), requests)
+        self.assertEqual(report["checks"]["saved_permissions"]["status"], ac5.NOT_RUN)
+
+        code, report, requests = self.preflight(managed=ac5.Blocked("MANAGED_POLICY_PROVENANCE_UNVERIFIED"))
+        self.assertEqual((code, report["checks"]["managed_config"]["blocker"]),
+                         (1, "MANAGED_POLICY_PROVENANCE_UNVERIFIED"))
+        self.assertFalse(requests)
+
+    def test_preflight_rejects_overlapping_or_aliased_roots_before_effects(self):
+        for fault in ("equal", "ancestor", "nested", "alias"):
+            with self.subTest(fault=fault):
+                code, report, requests = self.preflight(local=fault)
+                check, blocker = ("preparation", "FILESYSTEM_ALIAS") if fault == "alias" \
+                    else ("lab_config", "LAB_CONFIG_DIRECTORY_NOT_EMPTY") if fault == "nested" \
+                    else ("target_scope", "LAB_CONFIG_WORKSPACE_OVERLAP")
+                self.assertEqual((code, report["checks"][check]["blocker"], requests), (1, blocker, []))
+
+    def test_preflight_reports_local_source_and_connection_input_before_io(self):
+        code, report, requests = self.preflight(local="independent")
+        self.assertEqual((code, requests), (1, []))
+        checks = report["checks"]
+        self.assertEqual((checks["preparation"]["blocker"], checks["lab_config"]["blocker"],
+                          checks["connection_input"]["blocker"], checks["host"]["status"]),
+                         ("AMBIENT_CONFIG_DISCOVERY", "LAB_CONFIG_DIRECTORY_NOT_EMPTY",
+                          "ATTACHED_HOST_LOOPBACK_ORIGIN_REQUIRED", ac5.NOT_RUN))
+        code, report, requests = self.preflight(local="down")
+        self.assertEqual((code, report["checks"]["host"]["blocker"], requests),
+                         (1, "ATTACHED_HOST_UNREACHABLE", []))
+        self.assertEqual({report["checks"][key]["status"] for key in
+                          ("preparation", "lab_config", "managed_config", "connection_input", "cleanup")}, {ac5.PASS})
+
+    def test_preflight_keeps_completed_checks_when_wait_ends_before_worker(self):
+        for stop, phase in ((KeyboardInterrupt, "preparation"), (ac5.Empty, "cleanup")):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as parent:
+                root = Path(parent).resolve()
+                wire = AttachedWire(root)
+                staging = root / "staging"
+                staging.mkdir()
+                reached, release = threading.Event(), threading.Event()
+                jobs = []
+                spawn, read_lab, rmtree = ac5.spawn_job, ac5.attached_lab_config, shutil.rmtree
+                out = io.StringIO()
+
+                def pause():
+                    reached.set()
+                    self.assertTrue(release.wait(5))
+
+                def lab():
+                    if phase == "preparation":
+                        pause()
+                    return read_lab()
+
+                def remove(path):
+                    if phase == "cleanup":
+                        pause()
+                    return rmtree(path)
+
+                def stop_wait(*, timeout):
+                    self.assertGreater(timeout, 0)
+                    self.assertTrue(reached.wait(5))
+                    raise stop
+
+                def launch(func):
+                    jobs.append(spawn(func))
+                    return SimpleNamespace(get=stop_wait)
+
+                with patch.dict(os.environ, wire.env, clear=True), fixture_presence(root), \
+                        patch.object(ac5, "attached_system_path", return_value=root / "system" / "opencode"), \
+                        patch.object(ac5, "attached_lab_config", side_effect=lab), \
+                        patch.object(shutil, "rmtree", side_effect=remove), \
+                        patch.object(ac5, "HTTPConnection", side_effect=OSError("private-config-marker")), \
+                        patch.object(ac5, "spawn_job", side_effect=launch), redirect_stdout(out):
+                    try:
+                        self.assertEqual(ac5.main(["preflight", "--attached-host", str(staging)]), 1)
+                        snapshot = out.getvalue()
+                    finally:
+                        release.set()
+                        job, = jobs
+                        self.assertTrue(job.get(timeout=5)[0])
+                self.assertNotIn("private-config-marker", snapshot)
+                self.assertNotIn(str(root), snapshot)
+                report = json.loads(snapshot)
+                self.assertEqual((report["blocker"], report["worker_completion"], report["status"]),
+                                 ("PREFLIGHT_INTERRUPTED_OR_DEADLINE", ac5.NOT_OBSERVED, "BLOCKED"))
+                checks = report["checks"]
+                self.assertEqual(checks["preparation"]["status"], ac5.PASS)
+                if phase == "preparation":
+                    self.assertEqual((checks["lab_config"]["status"], checks["staging"]["status"],
+                                      checks["host"]["status"], checks["cleanup"]["status"]),
+                                     (ac5.NOT_OBSERVED, ac5.NOT_RUN, ac5.NOT_RUN, ac5.NOT_RUN))
+                else:
+                    self.assertEqual((checks["staging"]["status"], checks["host"]["blocker"],
+                                      checks["sessions"]["status"], checks["cleanup"]["status"]),
+                                     (ac5.PASS, "ATTACHED_HOST_UNREACHABLE", ac5.NOT_RUN, ac5.NOT_OBSERVED))
+                self.assertEqual(list(staging.iterdir()), [])
+
+    def test_preflight_accepts_only_exact_managed_policy_projection(self):
+        config = {"$schema": "https://opencode.ai/config.json", "policies": [
+            {"action": "tool.use", "resource": "shell:private-config-marker*", "effect": "deny"}]}
+        code, report, _ = self.preflight(managed=config)
+        self.assertEqual((code, report["checks"]["config"]["status"]), (0, ac5.PASS))
+
+        def drift(route, _query, data):
+            if route == "/api/config":
+                data[0] = {**data[0], "info": {"policies": []}}
+            return data
+
+        code, report, _ = self.preflight(drift, managed=config)
+        self.assertEqual((code, report["checks"]["config"]["blocker"]), (1, "MANAGED_CONFIG_PROJECTION_MISMATCH"))
+        code, report, requests = self.preflight(managed={**config, "plugins": ["not-approved"]})
+        self.assertEqual((code, report["checks"]["managed_config"]["blocker"], requests),
+                         (1, "UNAPPROVED_CONFIG_CONTENT", []))
+        code, report, requests = self.preflight(managed=config, local="unapproved_managed")
+        self.assertEqual((code, report["checks"]["managed_config"]["blocker"], requests),
+                         (1, "MANAGED_CONFIG_DIRECTORY_AUTHORIZATION_REQUIRED", []))
+        code, report, requests = self.preflight(managed="/* {file:private-config-marker} */ {}")
+        self.assertEqual((code, report["checks"]["managed_config"]["blocker"], requests),
+                         (1, "DYNAMIC_CONFIG_SOURCE_UNAPPROVED", []))
+
+    def test_owned_preflight_does_not_launch_or_change_native_state(self):
+        out = io.StringIO()
+        with patch.object(ac5, "owned_process") as launch, patch.object(ac5, "HTTPConnection") as connect, \
+                patch.object(ac5, "run_scratch") as allocate, redirect_stdout(out):
+            self.assertEqual(ac5.main(["preflight"]), 1)
+        report = json.loads(out.getvalue())
+        self.assertEqual((report["mode"], report["blocker"]),
+                         ("owned_model_free_preflight", "OWNED_SERVE_REGULAR_DB_SIDE_EFFECTS_UNCONTROLLED"))
+        launch.assert_not_called()
+        connect.assert_not_called()
+        allocate.assert_not_called()
+
     @contextmanager
     def attached_lab(self):
         with tempfile.TemporaryDirectory(prefix="ac5 & fixture ") as parent:
-            with ac5.run_scratch(Path(parent).resolve(), {"cleanup": ac5.NOT_RUN}) as root:
+            fixture = Path(parent).resolve()
+            with fixture_presence(fixture), \
+                    patch.object(ac5, "attached_system_path", return_value=fixture / "system" / "opencode"), \
+                    ac5.run_scratch(fixture, {"cleanup": ac5.NOT_RUN}) as root:
                 workspace = root / "work"
                 ac5.allocate_attached_lab(workspace)
                 yield workspace
@@ -805,11 +1132,29 @@ class AttachedSmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as parent:
             root = Path(parent).resolve()
             wire = AttachedWire(root, fault, mode, host_fault)
+            staging = root / "staging"
+            staging.mkdir()
+            if fault == "ambient":
+                (staging / ".opencode").mkdir()
+            process_env = dict(wire.env if env is None else {ac5.LAB_CONFIG_ENV: str(wire.lab_config), **env})
+            if fault != "scratch_missing":
+                process_env["AC5_LAB_ROOT"] = str(staging)
+            if fault == "scratch_relative":
+                process_env["AC5_LAB_ROOT"] = "relative"
+            elif fault == "scratch_overlap":
+                process_env["AC5_LAB_ROOT"] = str(wire.lab_config)
             out = io.StringIO()
-            with patch.dict(os.environ, AttachedWire.env if env is None else env, clear=True), \
-                    patch.object(tempfile, "tempdir", str(root)), \
-                    patch.object(ac5, "HTTPConnection", side_effect=wire.connect), redirect_stdout(out):
+            with patch.dict(os.environ, process_env, clear=True), \
+                    patch.object(ac5, "attached_system_path", return_value=root / "system" / "opencode"), \
+                    fixture_presence(root), patch.object(tempfile, "gettempdir") as temp_discovery, \
+                    patch.object(ac5, "run_scratch", wraps=ac5.run_scratch) as allocate, \
+                    patch.object(ac5, "HTTPConnection", side_effect=wire.connect) as transport, redirect_stdout(out):
                 code = smoke.main(["--attached-host"])
+            temp_discovery.assert_not_called()
+            if fault in {"scratch_missing", "scratch_relative", "scratch_overlap"}:
+                allocate.assert_not_called()
+                transport.assert_not_called()
+                self.assertFalse(list(wire.lab_config.iterdir()))
             raw = out.getvalue()
             self.assertNotIn("synthetic-smoke-secret", raw)
             self.assertNotIn("ses_foreign", raw)
@@ -822,10 +1167,28 @@ class AttachedSmokeTests(unittest.TestCase):
                 self.assertEqual(manifest["input"]["sha256"], ac5.sha(smoke.PROMPT.encode()))
                 self.assertEqual(manifest["token_limit"], 10_000)
             if report["cleanup"] == ac5.PASS:
-                self.assertEqual(list(root.iterdir()), [])
+                self.assertEqual(list(staging.iterdir()), [])
             if "retained_scratch_root" in report:
                 self.assertTrue(Path(report["retained_scratch_root"]).is_dir())
         return code, report, wire
+
+    def test_smoke_has_no_temp_discovery_or_effects_for_rejected_scratch(self):
+        for fault, reason in (("scratch_missing", "ATTACHED_SCRATCH_PARENT_REQUIRED"),
+                              ("scratch_relative", "PREFLIGHT_LAB_ROOT_REQUIRED"),
+                              ("scratch_overlap", "LAB_CONFIG_WORKSPACE_OVERLAP")):
+            with self.subTest(fault=fault):
+                code, report, wire = self.smoke(fault=fault)
+                self.assertEqual((code, report["blocker"], report["cleanup"], wire.requests),
+                                 (1, reason, ac5.NOT_RUN, []))
+
+    def test_smoke_rejects_ambient_discovery_and_identical_control_policy_drift(self):
+        code, report, wire = self.smoke(fault="ambient")
+        self.assertEqual((code, report["blocker"], report["cleanup"], wire.requests),
+                         (1, "AMBIENT_CONFIG_DISCOVERY", ac5.NOT_RUN, []))
+        code, report, wire = self.smoke(fault="policy_both")
+        self.assertEqual((code, report["blocker"]), (1, "CONTROL_BUILD_PERMISSION_DRIFT"))
+        self.assertFalse(any(method == "POST" for method, _ in wire.requests))
+        self.assertNotIn("qualification_manifest", report)
 
     def test_owner_entrypoint_pins_current_reference_before_new_session_and_only_interrupts_own(self):
         env = {"AC5_OPENCODE_SERVER_URL": AttachedWire.env["AC5_OPENCODE_SERVER_URL"],
@@ -850,7 +1213,7 @@ class AttachedSmokeTests(unittest.TestCase):
             wire.history.extend({**wire.foreign, "id": f"ses_history_{i}"} for i in range(3300))
             wire.history.append({"id": "ses_nested", "location": {"directory": str(workspace / "nested")}})
             before = ac5.canonical(wire.history)
-            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+            with patch.dict(os.environ, wire.env, clear=True), \
                     patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
                 # The old attached route used this same unfiltered paginator.
                 with self.assertRaisesRegex(ac5.Blocked, "^NATIVE_PAGINATION_LIMIT$"):
@@ -875,7 +1238,7 @@ class AttachedSmokeTests(unittest.TestCase):
     def test_attached_unclassifiable_active_session_blocks_dispatch(self):
         with self.attached_lab() as workspace:
             wire = AttachedWire(workspace, mode="normal")
-            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+            with patch.dict(os.environ, wire.env, clear=True), \
                     patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
                 with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
                     sid = native.bootstrap(time.monotonic() + 5, EXPECT)
@@ -890,7 +1253,7 @@ class AttachedSmokeTests(unittest.TestCase):
     def test_attached_preflight_lookup_error_interrupts_only_verified_active_root(self):
         with self.attached_lab() as workspace:
             wire = AttachedWire(workspace)
-            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+            with patch.dict(os.environ, wire.env, clear=True), \
                     patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
                 with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
                     sid = native.bootstrap(time.monotonic() + 5, EXPECT)
@@ -920,7 +1283,7 @@ class AttachedSmokeTests(unittest.TestCase):
                     wire.history.append({**wire.foreign, "id": sid})
                 if kind == "occupied":
                     wire.history.append({"id": "ses_occupant", "location": {"directory": str(workspace)}})
-                with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                with patch.dict(os.environ, wire.env, clear=True), \
                         patch.object(ac5, "HTTPConnection", side_effect=wire.connect), \
                         patch.object(ac5, "uuid4", return_value=SimpleNamespace(hex=sid[4:])):
                     with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
@@ -950,7 +1313,7 @@ class AttachedSmokeTests(unittest.TestCase):
                     wire.titles[sid] = title
                 return status, data, out_headers
 
-            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+            with patch.dict(os.environ, wire.env, clear=True), \
                     patch.object(ac5, "HTTPConnection", side_effect=wire.connect), \
                     patch.object(ac5, "uuid4", return_value=SimpleNamespace(hex=sid[4:])), \
                     patch.object(wire, "dispatch", side_effect=dispatch):
@@ -969,7 +1332,7 @@ class AttachedSmokeTests(unittest.TestCase):
     def test_attached_interrupt_rechecks_lab_duplicates_and_never_targets_foreign_id(self):
         with self.attached_lab() as workspace:
             wire = AttachedWire(workspace)
-            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+            with patch.dict(os.environ, wire.env, clear=True), \
                     patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
                 with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
                     sid = native.bootstrap(time.monotonic() + 5, EXPECT)
@@ -992,7 +1355,7 @@ class AttachedSmokeTests(unittest.TestCase):
                 with self.assertRaises(FileExistsError), ac5.run_scratch(parent, {"cleanup": ac5.NOT_RUN}):
                     self.fail("a colliding scratch root was accepted")
             wire = AttachedWire(parent)
-            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+            with patch.dict(os.environ, wire.env, clear=True), \
                     patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
                 with self.assertRaisesRegex(ac5.Blocked, "^ATTACHED_FRESH_LAB_REQUIRED$"), \
                         ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5):
@@ -1015,7 +1378,8 @@ class AttachedSmokeTests(unittest.TestCase):
             workspace.rename(workspace.with_name("original"))
             workspace.mkdir()
             self.assertNotEqual(ac5.evidence_identity(workspace), original)
-            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+            wire = AttachedWire(workspace)
+            with patch.dict(os.environ, wire.env, clear=True), \
                     patch.object(ac5, "HTTPConnection") as connect:
                 with self.assertRaisesRegex(ac5.Blocked, "^EVIDENCE_DIRECTORY_DRIFT$"), \
                         ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5):
@@ -1025,7 +1389,7 @@ class AttachedSmokeTests(unittest.TestCase):
     def test_attached_workspace_cannot_be_reopened_after_bootstrap(self):
         with self.attached_lab() as workspace:
             wire = AttachedWire(workspace)
-            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+            with patch.dict(os.environ, wire.env, clear=True), \
                     patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
                 with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
                     native.unused_workspace()
@@ -1048,7 +1412,7 @@ class AttachedSmokeTests(unittest.TestCase):
                 foreign_id = "ses_case_alias"
                 wire.history.append({"id": foreign_id, "location": {"directory": str(alias)}})
                 before = ac5.canonical(wire.history)
-                with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                with patch.dict(os.environ, wire.env, clear=True), \
                         patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
                     with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
                         # Linux emulates only Windows path equivalence, not the wire's exact filter.
@@ -1099,7 +1463,7 @@ class AttachedSmokeTests(unittest.TestCase):
                 self.assertTrue(all(route == ("GET", "/api/info") for route in wire.requests))
 
     def test_settings_source_inventory_and_staged_input_drift_fail_before_dispatch(self):
-        for fault, blocker in (("external", "EXTERNAL_CONFIG_SOURCE"), ("policy", "EFFECTIVE_PERMISSION_RULES_UNVERIFIED"),
+        for fault, blocker in (("external", "EXTERNAL_CONFIG_SOURCE"), ("policy", "CONTROL_BUILD_PERMISSION_DRIFT"),
                                ("unexpected_command", "UNAPPROVED_COMMAND_INVENTORY"), ("input_drift", "PINNED_INPUT_DRIFT")):
             with self.subTest(fault=fault):
                 code, report, wire = self.smoke(fault=fault)
@@ -1421,7 +1785,9 @@ class CampaignTests(unittest.TestCase):
     def test_attached_run_verifies_all_arm_pins_before_any_dispatch_then_uses_own_session(self):
         self.config["host"] = {"version": ac5.VERSION, "tag_commit": ac5.TAG_COMMIT}
         builtin_sha = ac5.sha(ac5.canonical(AttachedWire.builtins))
-        self.config["settings"] = {**EXPECT, "config_sha256": ac5.sha(ac5.canonical([])),
+        lab_source = ["lab", ".", "directory", None]
+        workspace_source = ["workspace", ".opencode", "directory", None]
+        self.config["settings"] = {**EXPECT, "config_sha256": ac5.sha(ac5.canonical([lab_source])),
                                    "permission_sha256": ac5.sha(ac5.canonical(AttachedWire.rules)),
                                    "plugin_sha256": builtin_sha}
         self.config["budgets"]["total_tokens"] = 13
@@ -1431,10 +1797,14 @@ class CampaignTests(unittest.TestCase):
         speckit = self.integration(second, "speckit")
         self.integration(third, "evospec")
         second["config_sha256"] = ac5.sha(ac5.canonical([
-            ["workspace", "opencode.json", "file", ac5.file_sha(speckit / "opencode.json")]]))
+            lab_source, ["workspace", "opencode.json", "file", ac5.file_sha(speckit / "opencode.json")],
+            workspace_source]))
+        third["config_sha256"] = ac5.sha(ac5.canonical([lab_source, workspace_source]))
         third["plugin_sha256"] = ac5.sha(ac5.canonical([*AttachedWire.builtins,
             {"id": "evospec", "source": {"type": "local", "path": ac5.EVOSPEC_PLUGIN},
              "state": {"status": "active"}, "features": {"server": True}}]))
+        staging = self.root / "attach-staging"
+        staging.mkdir()
         for fault, blocker in (("second_arm", "EFFECTIVE_PERMISSION_RULES_UNVERIFIED"),
                                ("builtin_order", "ATTACHED_BUILTIN_PLUGIN_PARITY_UNVERIFIED"), (None, None)):
             with self.subTest(fault=fault):
@@ -1443,9 +1813,11 @@ class CampaignTests(unittest.TestCase):
                 else:
                     second.pop("plugin_sha256", None)
                 self.write(self.manifest, json.dumps(self.config))
-                output = self.root / ("attached-" + str(fault))
+                output = staging / ("attached-" + str(fault))
                 wire = AttachedWire(self.root, fault, "exact")
-                with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                with patch.dict(os.environ, wire.env, clear=True), \
+                        patch.object(ac5, "attached_system_path", return_value=self.root / "system" / "opencode"), \
+                        fixture_presence(self.root), \
                         patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
                     self.assertEqual(ac5.main(["run", str(self.manifest), str(output), "--attached-host"]), 1)
                 result = json.loads((output / "results.json").read_text())
@@ -1461,11 +1833,40 @@ class CampaignTests(unittest.TestCase):
                     self.assertEqual(result["arms"][1]["blocker"], "CAMPAIGN_BUDGET_EXHAUSTED")
                     self.assertEqual(result["arms"][2]["blocker"], "CAMPAIGN_BUDGET_EXHAUSTED")
                     created = wire.requests.index(("POST", "/api/session"))
-                    self.assertEqual(wire.requests[:created].count(("GET", "/api/plugin")), 3)
+                    self.assertEqual(wire.requests[:created].count(("GET", "/api/plugin")), 4)
                     self.assertEqual({arm["model_free_settings"]["builtin_plugin_sha256"] for arm in result["arms"]},
                                      {builtin_sha})
                     sid, = wire.runs
                     self.assertEqual(wire.runs[sid].calls, [("prompt", sid), ("interrupt", sid), ("wait", sid)])
+        (staging / ".opencode").mkdir()
+        output = staging / "blocked-before-effects"
+        wire = AttachedWire(self.root)
+        with patch.dict(os.environ, wire.env, clear=True), fixture_presence(self.root), \
+                patch.object(ac5, "attached_system_path", return_value=self.root / "system" / "opencode"), \
+                patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
+            with self.assertRaisesRegex(ac5.Blocked, "^AMBIENT_CONFIG_DISCOVERY$"):
+                ac5.campaign(self.manifest, output, attached=True)
+        self.assertFalse(wire.requests)
+        self.assertFalse(output.exists())
+
+    def test_attached_evidence_cannot_create_absent_system_config_path(self):
+        self.config["host"] = {"version": ac5.VERSION, "tag_commit": ac5.TAG_COMMIT}
+        self.write(self.manifest, json.dumps(self.config))
+        wire = AttachedWire(self.root)
+        system_base = self.root / "system"
+        system_base.mkdir()
+        output = system_base / "opencode"
+        self.assertFalse(output.exists())
+        env = {**wire.env, "ProgramData": str(system_base)}
+        system_discovery = ac5.attached_system_path if os.name == "nt" else None
+        with patch.dict(os.environ, env, clear=True), fixture_presence(self.root), \
+                patch.object(ac5, "attached_system_path", side_effect=system_discovery, return_value=output), \
+                patch.object(Path, "mkdir") as mkdir, patch.object(ac5, "HTTPConnection") as transport:
+            with self.assertRaisesRegex(ac5.Blocked, "^MANAGED_CONFIG_WORKSPACE_OVERLAP$"):
+                ac5.campaign(self.manifest, output, attached=True)
+        mkdir.assert_not_called()
+        transport.assert_not_called()
+        self.assertFalse(output.exists())
 
     def test_evidence_exclusively_writes_under_unchanged_directory(self):
         self.config["budgets"]["total_tokens"] = 13
