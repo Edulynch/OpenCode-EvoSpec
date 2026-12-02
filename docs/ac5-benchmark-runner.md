@@ -1,7 +1,7 @@
 # AC5 local benchmark runner
 
 This development utility is separate from EvoSpec Core, installed OpenCode
-resources, and existing sessions. The [owner GO][go] authorizes construction
+resources, and existing sessions. The [owner GO][go] authorizes adaptation
 and synthetic/disposable qualification only. It does **not** authorize a
 measured campaign, an A/B/C pilot, or acceptance of B0 results. See the
 [retrospective][retro] for the original telemetry and integrity gaps.
@@ -10,7 +10,7 @@ measured campaign, an A/B/C pilot, or acceptance of B0 results. See the
 
 The runner supplies the approved agent and `model:{providerID,id,variant?}`
 on private OpenCode V2.4.3 session creation. It verifies the native selection
-and checks the route reported on each inference step and projected assistant.
+and checks the route reported on each projected assistant step.
 Mismatch or missing identity invalidates the arm and triggers an interrupt if
 execution is active. Reported usage still counts, even for a rejected route.
 This is **host-reported identity**, not provider-side attestation: a call
@@ -30,7 +30,10 @@ python -B scripts/ac5_benchmark_runner/runner.py run <recipe.json> <new-evidence
 
 Argument paths are local. Input paths in the recipe are relative to its
 directory; the native executable is absolute. The output directory must not
-exist and its parent must exist. Use a staged, clean filesystem snapshot of the
+exist and its parent must be a canonical, alias-free lab directory. The runner
+uses a fresh disposable sibling under that same parent, not the system default
+`TEMP`; the parent must also meet the ambient config constraints below. Use a
+staged, clean filesystem snapshot of the
 same product revision for all arms, without `.git`, links, junctions, or
 external paths. Record that revision in the local objective if useful; the
 tree digest, not a claimed Git revision, binds the actual bytes. No active
@@ -182,61 +185,63 @@ stop.
   Normal teardown still requires zero active Job members before advancing.
   Abrupt owner exit closes its non-inherited Job handle. There is no
   PID-based cleanup fallback, and unverifiable closure blocks continuation.
-- **Native control and accounting:** owned `opencode serve --hostname
-  127.0.0.1 --port 0`; version/PID read from `/api/info` and executable bytes
-  checked. The [V2.4.3 tag][tag] supplies the source commit; `/api/info` does
-  not attest it. Subscribe to volatile SSE before creating a root and bind
-  `session.created` to the create response and fresh stored root. Both
-  per-session log modes omit `after` to read from the beginning. Their
-  `log.synced` sequence is a watermark, not a promise the payload exists:
-  V2.4.3 can advance a sequence without persisting the event. Only the
-  independently proved creation at sequence zero is bridged; any later
-  required gap is unresolved. `after`, when used by clients, is exclusive.
-  The synthetic execution path verifies native permission requests without
-  replies; an API request is not UI evidence. Capture loss, late conflicting
-  duplicates, or volatile overflow block control even if an independent
-  replay reconciles usage. Already queued observations are checked before
-  every dispatch, including the first.
-- **Budget gates:** terminal elapsed time (`seconds`) is measured from first
-  dispatch to the last verified live terminal, not to idle settlement or the
-  end of reconciliation. Without a verified terminal, `seconds` and
-  `time_overshoot` are `null`. `observation_window_seconds` separately measures
-  the runner's observation and reconciliation window. The duration subtotal
-  (`observed_session_seconds`) sums only measured terminal durations;
-  `session_duration_coverage` shows measured versus attempted arms and
-  whether coverage is incomplete. Business time also bounds ordinary
-  campaign/evaluator work; bounded shutdown/replay can extend past it. The
-  first observed `>=` time or token limit sends a native interrupt even
-  when an SSE read is stalled. An acknowledgement is not termination.
-  A native command's HTTP 204 is admission only. Its single delivered user
-  input is bound to the private session and stored turn. The next action
-  cannot launch until the predecessor succeeds and its live/replayed terminal,
-  delivered input, idle projection and usage reconcile, with no outstanding
-  inbox or family activity. Actions share the root, live stream and budgets.
-  At an exact limit the runner requests interruption; in-flight steps can
-  add usage before cancellation. `native_derived_total` sums `input`,
-  `output`, `reasoning`, `cache_read`, and `cache_write`; there is no
-  serialized native total. The budget excludes only `cache_read`.
-  Steps are bound by
-  assistant message ID and their durable sequence; streamed boundaries and
-  volatile usage totals are not counted. Compaction totals are counted once
-  via `session.usage.recorded` and checked against the completion event
-  and projection. Observed title/generate usage has no attributable model
-  identity on that event and blocks comparison; failed steps without usage
-  are unresolved. Trace rows may include byte lengths of supported complete
-  text events, not raw text or a context/token-cost attribution. No exact
-  intrastep/provider cap or monetary cost is claimed. Any observed
-  `session.retry.scheduled` invalidates the run and requests interruption
-  if it is still active. Rate limits retain their own classification.
-  `admitted_submissions`, `observed_step_count`, and `retry_scheduled_events`
-  are separate counts, not provider attempt counts. An already in-flight
-  retry may run before interruption. The runner does not retry or change
-  routes. Unknown or exhausted remaining balance
-  prevents the next launch. A stopped arm need not finish implementation,
-  but must pass post-run settings, pinned-input and authorized-diff checks
-  before another arm starts. `observed_counters` carries available counters
-  even when final usage is incomplete; `tokens` is non-null only when
-  usage reconciles. Rejected route counters do not qualify the arm.
+- **Native control:** the owned process runs `opencode serve --hostname
+  127.0.0.1 --port 0`. The runner reads the generated server password only
+  from its private startup pipe and uses HTTP Basic (`opencode`); it never
+  prints the password or copies provider credentials. `/api/info` binds the
+  live version and PID, not the tag commit. The [tagged protocol][session-wire]
+  and [handler][session-handler] define the resource flow: create and read back the
+  fresh root, POST the prompt with `delivery: "queue", resume: true`, then
+  poll session info, session inventory, paged messages, active sessions,
+  pending permissions and forms. No permission or form reply is sent.
+  Interrupt uses `resume=true`; the runner's queued submissions aren't
+  steering input. An unexpectedly active owned root is interrupted even
+  before dispatch. Only verified same-workspace descendants may be
+  interrupted, under the same teardown deadline as the root. An
+  acknowledgement is not termination. `POST .../wait` returns
+  HTTP 204 at idle but supplies no outcome: the status must agree with the
+  newly delivered turn and terminal `idle` message, with no active family
+  member, pending permission, form or inbox item. A command HTTP 204 is
+  admission only; exactly one new delivered user input in the private root
+  must bind to that command's turn. No successor is dispatched before the
+  preceding turn reconciles. If termination cannot be confirmed, the runner
+  closes the owned host without a post-run settings request.
+- **Accounting:** each unique assistant message contributes its five token
+  counters and cost once. A completed compaction with an attributable
+  model contributes once if it exposes its own counters and cost. The
+  session-level cumulative counters and cost are a separate cross-check,
+  not extra usage to add. They can include title/generate work or retry
+  usage not represented by the final per-step projection; unexplained
+  differences, missing counters, ambiguous identity and incomplete receipts
+  block continuation. `native_derived_total` includes input, output,
+  reasoning, cache read and cache write. `without_cache_read` excludes only
+  cache read. `observed_counters` are per-component observed maxima, not a
+  reconciled account; `tokens` is only populated when final usage agrees.
+  The report does not claim provider-side billing or attempt counts.
+- **Budgets:** one monotonic window spans all actions in the root, including
+  blocked I/O and between-action checks. `seconds` is the elapsed time at the
+  first session-info or owned inventory observation of the last subsequently
+  verified terminal (or cancellation settlement if not seen sooner).
+  Missing terminal evidence leaves `seconds` and `time_overshoot` null.
+  `observation_window_seconds` includes reconciliation; the report counts
+  how many attempted arm durations are actually known. If the wall limit
+  wins, or session info, the owned inventory row, or message counters first
+  show `>=` the limit, the runner requests interruption, then bounds wait
+  and reconciliation separately. The two session projections are not added.
+  Some V2.4.3 usage appears only after the provider step or interruption.
+  An overshoot or detection after natural completion is possible; **this is
+  not an intrastep or hard provider token cap**. A natural or failed terminal
+  following a stop does not qualify as an attributable cancellation or
+  free the next arm to launch. Unknown or exhausted campaign balance blocks
+  the next launch. A reconciled budget stop also needs post-run settings,
+  pinned-input and authorized-diff checks before continuing.
+- **Retry visibility:** a projected `assistant.retry` or observed
+  `session.retry.scheduled` invalidates the run; rate limiting is classified
+  separately. Volatile SSE is a supplemental signal only: readiness, missing
+  events, stream loss or silence are never used to prove progress, usage,
+  termination, or absence of retries. The runner does not resend a prompt,
+  assume native retries were vetoed, choose a different route, or assert
+  that every provider attempt was observable.
 - **Evaluation:** the frozen oracle and original suite are distinct pinned
   files **outside** the arms. `node-oracle` invokes the existing
   `node <oracle.mjs> <product-copy>` interface: exits 0/1/2 mean scoped
@@ -271,11 +276,15 @@ stop.
   browser worker has its own scratch, home and temp outside the product copy.
 
 Evidence is a redacted `manifest.json` with the original recipe digest,
-`results.json`, `results.md` from the same result, per-arm reduced
+`results.json`, `results.md` from the same result, per-arm reduced resource
 `*.events.jsonl`, and `sha256.json` over the output files. It omits prompts,
 raw messages/reasoning, credentials, and response bodies. Keep the original
-manifest private to reproduce the run. Files are created exclusively, not
-overwritten or reused; retain the checksum receipt separately to detect
+manifest private to reproduce the run. Before creating evidence, the runner
+checks the original filesystem identities of the evidence directory and its
+parent and rejects aliased ancestry. Files are created exclusively, not
+overwritten or reused. This is a check followed by a pathname open, not an
+atomic directory-handle operation; use an operator-controlled lab without
+concurrent renames. Retain the checksum receipt separately to detect
 post-run modification. `PASS` means the gate was positively observed;
 `FAIL` means a qualified check failed (including an observed budget stop);
 `NOT_OBSERVED` means insufficient evidence, and `NOT_RUN` means not attempted.
@@ -285,155 +294,81 @@ arm did not pass, and `2` means input or evidence setup could not complete.
 
 ## Qualification evidence and commands
 
-Historical observations below predate the reviewed correction:
-
 | Gate | Recorded evidence |
 | --- | --- |
-| Model-free regressions | Covers synthetic native transport and local evaluator fixtures. Does not qualify native execution or real Chromium. |
-| Initial V2.4.3 probe | Observed private PID, loopback `/api/info`, location and volatile SSE. The old candidate rejected the real marker-only durable bootstrap; deterministic regressions cover the cursor correction. |
-| Corrected route-free native smoke | `CANCELLED` before any terminal exit code or bootstrap receipt. Descendant and cleanup state is unconfirmed. Do not rerun or reuse the cancelled job or its resources. |
-| Real Chromium | Prior live observation: positive and negative checks ran and the browser fixture was removed before cancellation of the separate native job. This is not a terminal qualification round `PASS` or final-revision verification. |
-| Native execution, usage and interruption | `BLOCKED` / `NOT_OBSERVED`: no inference dispatched and no live counters or execution cancellation qualified. No measured campaign or pilot ran. |
+| Direct Build, not the runner | [Owner-reported][direct-build] standalone OpenCode V2.4.3, Build/Sol `high`: active session, pending question, interrupt acknowledgement and final interrupted state. Session and message matched at 4,528 input + 72 output + 56 reasoning = **4,656 tokens**, both cache counters zero; **66.055 s** of reported active execution. SSE missed transitions. Usage arrived during interruption settlement, not as a live cutoff; absence of retries was not established. No independent transcript inspection or runner qualification is implied. |
+| Model-free runner tests | Synthetic resource lifecycle, budgets and accounting; local evaluator and process fixtures. Independent final-candidate validation is separate. |
+| Windows source CI | [Historical job][windows-ci] recorded 14 errors at `real(Path(temporary), "directory")`, not an evaluator failure. Its log doesn't show the resolved path. Local Windows regression reproduces the exact failing comparison with a real NTFS short-name `TEMP` parent, while the adapted runner stages under the verified evidence parent. This demonstrates the failure mode, not the spelling of the hosted worker path. Exact candidate Windows/Linux CI is pending. |
+| Real Chromium | Independent `RealBrowserTests.test_real_chromium_fresh_profile_dom_edit_reload_and_runtime_failure` passed on the prior transport candidate (Windows/Python 3.12.10, pinned Node 26.13.0, Playwright Core 1.65.1, Chromium headless 159.0.8154.6). This correction did not change the exercised browser/evaluator path, config, or test. This evidence does not qualify the native runner. |
+| Owned native runner | Pending owner execution. The old runner helper was blocked before launch by `AMBIENT_CONFIG_DISCOVERY`; an older in-progress probe was cancelled without a terminal cleanup receipt. Neither is an auth, transport or native-runner PASS. |
 
-### Reviewed correction in Draft PR #85
-
-The [owner review][review] and [GO][go] cover the correction, not a campaign.
-Independent static re-review accepted all five findings as addressed.
-
-- **Model-free PASS:** On Windows Python 3.11 and 3.12, each focused run
-  passed 50 tests with the one real Chromium test skipped. Fixtures exercised
-  all three arm recipes, Node/Playwright pin rejection, an unchanged frozen
-  Node suite passing the good evaluator mirror and failing the bad one, and
-  Windows Job kill-on-close after abrupt owner exit. Basedpyright reported
-  zero errors locally and for the scoped Linux/Python 3.11 target; the latter
-  was not a Linux runtime test.
-- **Native bootstrap BLOCKED:** One owned Python 3.13 `--bootstrap-only`
-  invocation took 1,073 ms and exited `1` with `AMBIENT_CONFIG_DISCOVERY`
-  before creating an OpenCode process or Job. The receipt does not identify
-  which path triggered the guard. V2.4.3 has no supported `serve` option
-  to disable both ancestor and system discovery; the guard remains in place.
-  No session or prompt was created. Only the positively identified inputs
-  and scratch for this invocation were removed. The separate direct version
-  probe exited `0` without an observed version; descendant termination for
-  that probe was not confirmed and its resources were retained. Live
-  transport, runtime version, and logs remain unqualified.
-- **NOT RUN:** Real Chromium on this candidate, native Spec Kit/EvoSpec
-  arms, and inferential smoke. `OPENAI_API_KEY` was absent in the validation
-  shell; no shared OAuth credentials were copied and no fallback was used.
-  Live identity, tokens, and active interruption remain unqualified.
-
-The official [immutable V2.4.3 release][release] (ID `462612441`) lists
+The official [immutable V2.4.3 release][release] lists
 `opencode-windows-x64.zip` at SHA-256
 `4b78df40b66b70bb1f7c02690294d4a0467c38f4563b2f35309b402bc77ad92d`.
-The verified Windows executable SHA-256 was
+The previously verified executable SHA-256 was
 `fe1f4ea81aae4936aa0c0a8f83c921fe8284aedc50ab23e64c987e2c65b00f1a`.
-The [release tag][tag] identifies source commit
-`4e517ca4987fd57daffef1b47dd16c31c165b114`. These pins do not establish a
-native runtime result.
+The [release tag][tag] identifies commit
+`4e517ca4987fd57daffef1b47dd16c31c165b114`. These are input pins, not proof of
+which host successfully ran.
 
-### Native smoke preflight: BLOCKED before launch
+### One owner-only, non-measured runner qualification
 
-The [smoke GO][smoke-go] covers one disposable Build session using
-`openai/gpt-6.2-sol` (`high`), with a five-minute wall limit and a stop at
-the first accounted nonzero step or first observation of at least 10,000
-tokens excluding `cache.read`, whichever comes first. It is not a campaign.
+Only the owner runs this once, under explicit native authorization, from the
+candidate checkout on Windows with Python 3.11+ and private Job Objects
+available. Use a private recipe outside the new scratch root with the `host`
+and `settings` objects from the example above. Pin the official executable
+and an empty, non-secret profile blueprint (`SHA-256` of canonical `{}`).
+The owner-approved route must already be **Build / `openai/gpt-6.2-sol` /
+`high`**, matching the selected host route. `host_environment` may be `[]`
+or `["OPENAI_API_KEY"]` only if that named variable was already provisioned
+and authorized for this route. The private DB does not inherit shared OAuth
+or stored credentials. If the approved route cannot authenticate in the
+isolated host, report BLOCKED; no copying credentials, no provider/model
+switch, no retry, and no global or ambient policy changes.
 
-- **Observed locally:** `opencode --version` exited `0` and reported `2.4.3`;
-  `opencode serve --help` exited `0` and listed host, port, CORS, service,
-  and stdio options, but no retry or isolation switch. The official stable
-  [tag commit][tag] above does not attest the installed build.
-- **Transport blocker:** The tagged [retry runner][retry-runner] and
-  [retry policy][retry-policy] show default retries for selected errors and
-  a veto through the `session.retry` hook. Reacting to
-  `session.retry.scheduled` cannot guarantee that a retry is prevented.
-  No already-authorized, verified isolated hook and normal-auth path was
-  available for this preflight. An isolated DB does not inherit DB-stored
-  auth. Global settings were not inspected, and actual credentials and
-  provider availability were not verified.
-- **NOT OBSERVED:** No lab, server, session, or prompt was created; zero
-  requests were submitted. The `input`, `output`, `reasoning`, `cache.read`,
-  and `cache.write` counters are unknown, not measured zeros. Live model
-  identity, active cancellation, and final usage were not observed.
-  An interrupt is not a guarantee of complete usage accounting.
-- **Separate CI failure:** The [Windows/Python 3.11 job][windows-ci]
-  observed `UNSAFE_PATH` in source tests; see the earlier trace in
-  [#68][issue-68]. No cause was proved. The runner, tests, and benchmark plan
-  were left unchanged because transport proof precedes runner work.
-  Focused regressions, real Chromium, native runtime, and post-fix CI were
-  not run for this update.
+Use the approved model-free inventory digests for `config_sha256`,
+`permission_sha256`, and `plugin_sha256` for **this empty workspace/profile
+and exact host** (ordered sources/rules and active built-ins, no saved grants,
+local plugins, MCP or extra commands). Missing pins block qualification.
+The unchanged native policy must permit the built-in question tool without
+requiring an operator reply to a permission request. Use an absent scratch
+root under an existing real lab parent with no ambient discovery candidates
+in its ancestry or the Windows system config location; use a suitable
+isolated lab, not a bypass of the guard.
 
-Reproduce in PowerShell with existing Node and each Windows Python 3.11
-and 3.12 interpreter selected as `python`. The type checks use cached
-basedpyright (`--offline`):
+```powershell
+python -B tests/ac5_benchmark_runner_native_smoke.py "<absolute private host-and-settings.json>" --scratch-root "<absolute new disposable lab root>" --disposable-native-only
+```
+
+This calls the same owned host, authenticated `prepare`, resource observer,
+interrupt/wait/accounting, post-settings check and Job teardown as the
+runner. It submits one harmless question prompt (never answers it) and
+requests active interruption at the first visible pending form or nonzero
+projected usage, or an earlier budget/control stop. The stop ceiling is five
+minutes wall including cleanup and 10,000 first-observed tokens excluding
+cache reads. The Python watchdog exits `124` at the wall ceiling; that
+provides no terminal or cleanup receipt. Leave uncertain scratch in place.
+
+Native qualification requires exit `0` and a redacted receipt showing the
+pinned version and executable, verified fresh root/effective settings,
+active execution, at least one reconciled assistant Build step receipt
+with nonzero budgeted usage on the approved model/effort (compaction alone
+does not qualify), positive interrupt acknowledgement,
+empty active/pending resources after wait, matching interrupted terminal
+and all five reconciled counters, unchanged fixture/settings, zero owned
+Job members and scratch removal. A late or missing receipt, permission
+request, detected retry/rate limit, or natural completion is not PASS.
+Even on PASS, retries hidden by the transport and a live token-threshold
+cutoff are not qualified unless those boundaries are actually observed.
+This qualifies the adapter lifecycle only, not any measured arm, evaluator,
+Spec Kit/EvoSpec integration, B0 rerun or Feature C acceptance.
+
+For focused model-free regression evidence:
 
 ```powershell
 $env:AC5_VERIFY_BROWSER = '0'
 python -B -m unittest discover -s tests -p test_ac5_benchmark_runner.py -v
-python -B -c "from pathlib import Path; ps=('scripts/ac5_benchmark_runner/runner.py','tests/test_ac5_benchmark_runner.py','tests/ac5_benchmark_runner_native_smoke.py'); [compile(Path(p).read_bytes(),p,'exec') for p in ps]"
-uvx --offline --from basedpyright basedpyright
-uvx --offline --from basedpyright basedpyright --pythonplatform Linux --pythonversion 3.11 scripts/ac5_benchmark_runner/runner.py tests/test_ac5_benchmark_runner.py tests/ac5_benchmark_runner_native_smoke.py
 ```
-
-For separately authorized Nox qualification use **one** new scratch root.
-Put the example `host` object under `host` in a private recipe outside that
-root. Pin the actual executable and an empty profile directory.
-`--bootstrap-only` uses `host_environment: []` and sends no prompt.
-`--disposable-native-only` selects **`openai/gpt-6.2-sol` variant `high`**
-for exactly one new Build session; `host_environment` may name only an
-already provisioned `OPENAI_API_KEY` if authorized for that route. Do not
-copy auth or change the orchestrating session model. Auth is a prerequisite,
-not established by the recipe; if the approved route is unavailable, stop.
-
-Run once from the repo root with Windows Python 3.11+ and PowerShell 7.
-Use an exact private recipe and a nonexistent scratch root whose parent
-already exists. The PowerShell wait gives the Python owner its own outer
-300-second deadline, without a detached process or PID lookup:
-
-```powershell
-$start = [Diagnostics.ProcessStartInfo]::new()
-$start.FileName = '<absolute existing python.exe>'
-$start.UseShellExecute = $false
-$argv = @('-B', (Join-Path $PWD 'tests/ac5_benchmark_runner_native_smoke.py'),
-          '<absolute private host-recipe.json>', '--scratch-root', '<absolute new owned root>',
-          '--disposable-native-only')
-foreach ($arg in $argv) { $start.ArgumentList.Add($arg) }
-$wall = [Diagnostics.Stopwatch]::StartNew()
-$owner = [Diagnostics.Process]::Start($start)
-try {
-    if (-not $owner.WaitForExit([int][Math]::Max(0, 300000 - $wall.ElapsedMilliseconds))) {
-        if (-not $owner.HasExited) {
-            try { $owner.Kill() } catch [InvalidOperationException] { if (-not $owner.HasExited) { throw } }
-        }
-        Write-Warning 'Wall deadline reached; teardown and scratch cleanup NOT_OBSERVED.'
-        exit 124
-    }
-    exit $owner.ExitCode
-} finally {
-    $owner.Dispose()
-}
-```
-
-The harness copies an executable to `<new-owned-root>/opencode.exe`, uses
-`work/smoke.txt` as a harmless read fixture, and keeps its private profile,
-DB and temp under `host/`. It binds loopback on an OS-assigned port and
-reports sanitized JSON to stdout. Only the new owned Job and scratch root
-are eligible for cleanup; leave an uncertain root in place and report it.
-Do not reuse the cancelled smoke or run both modes as retries.
-
-The smoke requests active interruption on the first accounted nonzero step,
-the first observation of at least 10,000 non-`cache.read` tokens, or an
-earlier control error or deadline. Within the 300-second wall limit it
-reserves a tail for cancellation, replay and normal Job closure. Python's
-watchdog also exits abruptly with code `124` if the run does not return.
-An abrupt exit is a last resort, **not** an observed native cancellation,
-zero-member check, or cleanup receipt. Leave uncertain scratch in place.
-The first observed accounting boundary can exceed the token threshold.
-`interrupted:false`, natural completion before interruption, a scheduled
-retry, or missing usage/termination evidence cannot qualify the smoke.
-Record status/exit, observed and
-reconciled counters (including cache read), reported identities, overshoot,
-termination, Job closure and scratch cleanup. This is not an EvoSpec
-workflow, Feature C acceptance, or a benchmark arm.
 
 For future, separately scoped browser qualification with existing Chromium,
 an existing pinned Node.js executable, and cached `playwright-core`, set these pins for the test
@@ -452,17 +387,14 @@ $env:AC5_CHROMIUM_VERSION = '159.0.8154.6'
 python -B -m unittest discover -s tests -p test_ac5_benchmark_runner.py -k RealBrowserTests -v
 ```
 
-Record the release/tag, local executable SHA-256, native reported version,
-actual exit status, both bootstrap watermarks, and distinct browser
-evidence. Synthetic PASS alone does not qualify any native gate.
+Record source revision and actual browser exit/status separately from the
+owner's native receipt. Synthetic PASS alone does not qualify a native gate.
 
-[go]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-7320911306
-[review]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-7320729806
+[go]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-7325609720
+[direct-build]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-7325563647
 [retro]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-7303100699
 [release]: https://github.com/anomalyco/opencode/releases/tag/v2.4.3
 [tag]: https://github.com/anomalyco/opencode/tree/4e517ca4987fd57daffef1b47dd16c31c165b114
-[smoke-go]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-7323729409
-[retry-runner]: https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/session/runner/retry.ts
-[retry-policy]: https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/model-retry.ts
+[session-wire]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/protocol/src/groups/session.ts
+[session-handler]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/server/src/handlers/session.ts
 [windows-ci]: https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46730258310/job/142939343446
-[issue-68]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/68

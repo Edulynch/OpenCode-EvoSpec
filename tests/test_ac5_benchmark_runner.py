@@ -2,19 +2,20 @@
 # unittest initializes fixture attributes in setUp.
 # pyright: reportUninitializedInstanceVariable=false
 
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
-from queue import Full, Queue
 import shutil
 import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from typing import Any
+from urllib.parse import quote
 from unittest.mock import patch
 
 from scripts.ac5_benchmark_runner import runner as ac5
@@ -37,138 +38,150 @@ def node_ref(path):
 
 
 class FakeNative:
-    """Wire-shaped synthetic events; cancellation, SSE and control endpoints progress independently."""
+    """Resource projections advance separately from HTTP admission and wait."""
 
-    def __init__(self, workspace, mode: str = "normal", sid=SID, mutate=None):
+    def __init__(self, workspace, mode="normal", sid=SID, mutate=None):
         self.workspace, self.mode, self.sid, self.mutate = workspace, mode, sid, mutate
-        self.launched, self.finished, self.canceled, self.closed = (
-            threading.Event(), threading.Event(), threading.Event(), threading.Event())
-        self.calls, self.records = [], []
-        self.outcome = None
-        self.settle_at = 0
-        self.make("session.created", location={"directory": str(workspace)})
-
-    def make(self, kind, **data) -> dict[str, Any]:
-        seq = len(self.records)
-        event = {"type": kind, "id": f"evt_{seq}", "created": seq,
-                 "durable": {"aggregateID": self.sid, "seq": seq, "version": 1},
-                 "data": {"sessionID": self.sid, **data}}
-        self.records.append(event)
-        return event
+        self.model, self.provenance = MODEL, None
+        self.closed = threading.Event()
+        self.notify = lambda _: None
+        self.calls, self.rows, self.steps = [], [], []
+        self.running, self.outcome, self.busy, self.idle = False, None, 0, None
 
     def prepare(self, expected, _profile, *, launch_deadline):
         return self.sid, expected
 
     def confirm_bootstrap(self, sid):
-        assert sid == self.sid and not self.launched.is_set()
+        assert sid == self.sid and not self.rows
+
+    def check_identity(self, info, sid):
+        ac5.require(info["id"] == sid and info["location"]["directory"] == str(self.workspace)
+                    and not info.get("parentID") and not info.get("fork"), "ROOT_LINEAGE_MISMATCH")
 
     def settings(self, expected, _sid, _profile):
-        return {"changed": True} if self.mode == "settings_drift" else expected
+        self.calls.append(("settings", self.sid))
+        return expected
 
-    def sync(self):
-        return {"type": "log.synced", "aggregateID": self.sid, "seq": len(self.records) - 1}
+    def events(self, notify, stopped):
+        # Most tests have no SSE; one supplies a positive late alert.
+        self.notify = notify
 
-    def events(self, channel, _sid, notify, _seconds, _follow):
-        if channel == "event":
-            notify(channel, {"type": "server.connected", "data": {}})
-            if self.mode == "permission" and self.launched.wait(1):
-                notify(channel, {"type": "permission.asked", "data": {"sessionID": self.sid, "id": "per_req"}})
-            self.closed.wait(2)
-        elif channel == "replay":
-            items = [e for e in self.records[1:] if self.mode != "loss" or e["durable"]["seq"] != 2]
-            for item in items:
-                notify(channel, item)
-            if self.mode == "late_conflict":
-                event = next(e for e in items if e["type"] == "session.step.ended")
-                notify("log", {**event, "data": {**event["data"], "tokens": usage(90)}})
-            if self.mode == "late_overflow":
-                notify("event", {"type": "fixture.overflow"})
-            notify(channel, self.sync())
-        else:
-            notify(channel, self.sync())
-            if not self.launched.wait(1):
-                return
-            for type_, data in (
-                ("session.inbox.delivered", {"inboxID": PROMPT}),
-                ("session.execution.started", {}),
-                ("session.step.started", {"assistantMessageID": MID,
-                                          "model": {**MODEL, "variant": "wrong"} if self.mode == "wrong_route" else MODEL,
-                                          "agent": "build"}),
-            ):
-                event = self.make(type_, **data)
-                if self.mode != "loss" or type_ != "session.execution.started":
-                    notify(channel, event)
-            if self.mode in {"stall", "permission", "unconfirmed", "pending", "child", "wrong_route"}:
-                self.canceled.wait(1)
-            if self.mode == "stream_lost":
-                return
-            if self.mode in {"rate_limit", "retry"}:
-                notify(channel, self.make("session.retry.scheduled",
-                                          error={"statusCode": 429 if self.mode == "rate_limit" else 503}))
-                self.canceled.wait(1)
-            if self.mode == "unconfirmed":
-                self.closed.wait(2)
-                return
-            event = self.make("session.step.ended", assistantMessageID=MID, tokens=usage())
-            notify(channel, event)
-            if self.mode == "retry_after_usage":
-                notify(channel, self.make("session.retry.scheduled", error={"statusCode": 503}))
-                self.canceled.wait(1)
-            if self.mode == "duplicate":
-                notify(channel, event)
-            if self.mode == "conflict":
-                notify(channel, {**event, "data": {**event["data"], "tokens": usage(90)}})
-                self.canceled.wait(1)
-            if self.mode in {"exact", "overshoot", "wrong_interrupt_cause", "inactive_ack"}:
-                self.canceled.wait(1)
-                if self.mode == "overshoot":
-                    notify(channel, self.make("session.step.started", assistantMessageID=MID, model=MODEL,
-                                              agent="build"))
-                    notify(channel, self.make("session.step.ended", assistantMessageID=MID, tokens=usage()))
-            self.outcome = "interrupted" if self.canceled.is_set() else "succeeded"
-            if self.mode == "slow_idle":
-                self.settle_at = time.monotonic() + 0.18
-            cause = {"reason": "superseded" if self.mode == "wrong_interrupt_cause" else "user"} \
-                if self.outcome == "interrupted" else {}
-            notify(channel, self.make("session.execution." + self.outcome, **cause))
-            self.finished.set()
-            self.closed.wait(2)
-
-    def prompt(self, sid, text) -> str:
-        self.calls.append(("prompt", sid))
+    def start(self, sid, text):
+        self.busy += 10
+        self.running = True
+        mid = f"msg_user_{self.busy}"
+        self.rows.append({"id": mid, "type": "user", "text": text})
         if self.mutate:
             self.mutate(self.workspace)
-        self.launched.set()
-        return PROMPT
+        if self.mode not in {"stall", "unconfirmed", "blocked_poll", "compaction_only"}:
+            self.step()
+        if self.mode in {"compaction", "compaction_only"}:
+            compact = {"id": "msg_compact", "type": "compaction", "status": "completed",
+                       "model": self.model, "cost": .02, "tokens": usage()}
+            self.rows.append(compact)
+            self.steps.append(compact)
+        if self.mode in {"normal", "bad_totals", "wrong_prompt", "wrong_idle", "failed", "aux", "compaction",
+                         "missing_usage", "settle_late", "natural_late_budget", "wrong_route", "bad_cost",
+                         "second_preflight_inventory_error"}:
+            self.finish("failed" if self.mode == "failed" else "succeeded")
+        if self.mode == "wrong_prompt":
+            self.rows[0]["text"] = "different"
+        return mid
 
-    def sample(self, sid):
-        root = {"id": sid, "location": {"directory": str(self.workspace)}}
-        rows, running, pending = [root], {}, []
-        if self.launched.is_set() and (not self.finished.is_set() or time.monotonic() < self.settle_at):
-            running[sid] = {}
-        if self.mode == "pending" and running and not self.canceled.is_set():
-            pending.append({"sessionID": sid, "id": "per_wait"})
-        if self.mode == "child" and self.launched.is_set():
-            rows.append({"id": "ses_child", "parentID": sid, "location": root["location"]})
-            if not self.finished.is_set():
-                running["ses_child"] = {}
-        return rows, running, pending
+    def prompt(self, sid, text):
+        self.calls.append(("prompt", sid))
+        return self.start(sid, text)
+
+    def command(self, sid, name, text):
+        self.calls.append(("command", name))
+        self.start(sid, "expanded " + text)
+        return True
+
+    def step(self):
+        counts = usage()
+        model = {**self.model, "variant": "wrong"} if self.mode == "wrong_route" else self.model
+        row: dict[str, Any] = {
+            "id": f"msg_step_{len(self.steps)}", "type": "assistant", "agent": "build", "model": model,
+            "time": {"created": self.busy + 1, "completed": self.busy + 2}, "finish": "stop", "cost": .02,
+        }
+        if self.mode != "missing_usage":
+            row["tokens"] = counts
+        if self.mode == "retry":
+            row["retry"] = {"attempt": 1, "error": {"status": 503}}
+        self.steps.append(row)
+        self.rows.append(row)
+
+    def finish(self, outcome):
+        self.running, self.outcome, self.idle = False, outcome, self.busy + 3
+        self.rows.append({"id": f"msg_idle_{self.busy}", "type": "idle", "time": {"created": self.idle},
+                          "outcome": "failed" if self.mode == "wrong_idle" else outcome})
+
+    def info(self, sid):
+        if self.mode == "blocked_poll" and self.running and not self.closed.is_set():
+            self.closed.wait(.6)
+        return self.stored_root(sid)
+
+    def stored_root(self, sid):
+        counts = {k: count * len(self.steps) for k, count in ac5.tokens(usage()).items()}
+        if self.rows and self.mode in {"bad_totals", "aux"}:
+            counts["output"] += 1
+        if self.mode == "natural_late_budget" and not getattr(self, "reading_final", False):
+            counts = dict.fromkeys(ac5.FIELDS, 0)
+        return {"id": sid, "location": {"directory": str(self.workspace)},
+                "agent": "build", "model": self.model, "outcome": self.outcome,
+                "time": {"busy": self.busy, **({"idle": self.idle} if self.idle is not None else {})},
+                "cost": 1.0 if self.mode == "bad_cost" else .02 * len(self.steps),
+                "tokens": {**{k: counts[k] for k in ac5.FIELDS[:3]},
+                           "cache": {"read": counts["cache_read"], "write": counts["cache_write"]}}}
+
+    def messages(self, sid):
+        if self.mode == "natural_late_budget" and not getattr(self, "reading_final", False):
+            return [{k: v for k, v in row.items() if k != "tokens"} for row in self.rows]
+        return list(self.rows)
+
+    def inbox(self, sid):
+        return []
+
+    def inventory(self):
+        if self.mode == "second_preflight_inventory_error" and ("active_running", self.sid) in self.calls:
+            self.calls.append(("inventory_error", self.sid))
+            raise OSError("fixture inventory unavailable")
+        root = self.stored_root(self.sid)
+        if self.mode == "child" and self.running:
+            return [root, {"id": "ses_child", "parentID": self.sid, "location": root["location"]}]
+        return [root]
+
+    def active(self):
+        if self.mode == "second_preflight_inventory_error" and ("settings", self.sid) in self.calls:
+            self.calls.append(("active_running", self.sid))
+            return {self.sid: {"type": "running"}}
+        active = {self.sid: {"type": "running"}} if self.running else {}
+        if self.running and self.mode == "child":
+            active["ses_child"] = {"type": "running"}
+        return active
+
+    def pending(self, sid):
+        asks = [{"id": "per_req"}] if self.mode == "pending" and self.running else []
+        forms = [{"id": "frm_req"}] if self.mode in {"form", "retry_late", "compaction_only"} and self.running else []
+        return asks, forms
 
     def interrupt(self, sid):
         self.calls.append(("interrupt", sid))
-        self.canceled.set()
-        return self.mode != "inactive_ack"
+        active = self.running
+        if sid == self.sid and active and self.mode != "unconfirmed":
+            if not self.steps or self.mode == "overshoot":
+                self.step()
+            self.finish("failed" if self.mode == "failed_cancel" else "interrupted")
+            self.closed.set()
+        return active and self.mode != "false_ack"
 
-    def final(self, sid) -> tuple[dict[str, Any], list[dict[str, Any]], tuple[Any, ...]]:
-        counts = usage()
-        if self.mode == "overshoot":
-            counts = {"input": 4, "output": 2, "reasoning": 6, "cache": {"read": 10, "write": 14}}
-        messages = [{"id": "msg_wrong" if self.mode == "wrong_prompt" else PROMPT, "type": "user"},
-                    {"id": MID, "type": "assistant", "tokens": counts, "model": MODEL, "agent": "build"},
-                    {"id": "msg_idle", "type": "idle",
-                     "outcome": "failed" if self.mode == "wrong_idle" else self.outcome}]
-        return {"outcome": self.outcome, "time": {"idle": 2, "busy": 1},
-                "tokens": usage(99) if self.mode == "bad_totals" else counts}, messages, self.sample(sid)
+    def wait(self, sid, timeout):
+        self.calls.append(("wait", sid))
+        if self.mode == "settle_late":
+            time.sleep(.10)
+        if self.mode == "retry_late":
+            self.notify({"type": "session.retry.scheduled", "data": {"sessionID": sid, "error": {"status": 429}}})
+        self.reading_final = True
 
 
 class TransportTests(unittest.TestCase):
@@ -181,297 +194,263 @@ class TransportTests(unittest.TestCase):
         native = FakeNative(self.workspace, mode)
         self.addCleanup(native.closed.set)
         result, trace = ac5.observe(native, SID, self.workspace, EXPECT, "private fixture prompt", seconds,
-                                    allowance, "native_total", grace=0.35, smoke_interrupt=smoke_interrupt)
-        return native, result, trace
+                                    allowance, "without_cache_read", grace=0.35, smoke_interrupt=smoke_interrupt)
+        return result, trace, native
 
-    def test_normal_and_duplicate_reconcile_all_five_without_double_counting(self):
-        for mode in ("normal", "duplicate"):
-            with self.subTest(mode=mode):
-                native, result, trace = self.run_mode(mode)
-                self.assertEqual((result["status"], result["termination"], result["usage"]), (ac5.PASS,) * 3)
-                self.assertEqual(result["tokens"], ac5.tokens(usage()))
-                self.assertEqual(result["observed_metric"], 18)
-                self.assertEqual(ac5.metric_total(result["tokens"], "without_cache_read"), 13)
-                self.assertEqual(len(trace), len(native.records) - 1)
-                self.assertEqual(native.calls, [("prompt", SID)])
-
-    def test_first_action_does_not_dispatch_after_queued_startup_drift(self):
-        class StartupDrift(FakeNative):
-            def __init__(self, workspace):
-                super().__init__(workspace)
-                self.confirmations = 0
-                self.ready = threading.Event()
-                self.queued = threading.Event()
-
-            def confirm_bootstrap(self, sid):
-                super().confirm_bootstrap(sid)
-                self.confirmations += 1
-                if self.confirmations == 2:
-                    self.ready.set()
-                    assert self.queued.wait(2)
-
-            def events(self, channel, _sid, notify, _seconds, _follow):
-                if channel != "event":
-                    return super().events(channel, _sid, notify, _seconds, _follow)
-                notify(channel, {"type": "server.connected", "data": {}})
-                if self.ready.wait(2):
-                    notify(channel, {"type": "config.updated", "data": {}})
-                    self.queued.set()
-                self.closed.wait(2)
-
-        native = StartupDrift(self.workspace)
-        self.addCleanup(native.closed.set)
-        result, _ = ac5.observe(native, SID, self.workspace, EXPECT, "must not launch", 1, 100, "native_total")
-        self.assertEqual(result["blocker"], "NATIVE_SETTINGS_OR_LINEAGE_DRIFT")
-        self.assertEqual(result["actions"], [])
-        self.assertEqual((result["admitted_submissions"], result["observed_step_count"]), (0, 0))
-        self.assertEqual(native.calls, [])
-
-    def test_every_scheduled_retry_invalidates_even_after_smoke_stop(self):
-        for mode, blocker in (("retry", "NATIVE_RETRY_SCHEDULED"), ("rate_limit", "PROVIDER_RATE_LIMIT"),
-                              ("retry_after_usage", "NATIVE_RETRY_SCHEDULED")):
-            with self.subTest(mode=mode):
-                native, result, _ = self.run_mode(mode, smoke_interrupt=True)
-                self.assertEqual(result["blocker"], blocker, result)
-                self.assertIn("NATIVE_RETRY_SCHEDULED", result["issues"])
-                self.assertEqual(result["retry_scheduled_events"], 1)
-                self.assertFalse(result["can_continue"])
-                self.assertFalse(result["smoke_success"])
-                self.assertEqual(result["tokens"], ac5.tokens(usage()))
-                self.assertEqual((result["admitted_submissions"], result["observed_step_count"]), (1, 1))
-                self.assertEqual(native.calls, [("prompt", SID), ("interrupt", SID)])
-
-    def test_conflicting_duplicate_interrupts_even_if_replay_recovers_totals(self):
-        native, result, _ = self.run_mode("conflict")
-        self.assertIn(("interrupt", SID), native.calls)
-        self.assertIn("CONFLICTING_EVENT_DUPLICATE", result["issues"])
-        self.assertFalse(result["can_continue"])
-
-    def test_gap_is_not_silently_recovered_by_watermark(self):
-        native, result, _ = self.run_mode("loss")
-        self.assertIn(("interrupt", SID), native.calls)
-        self.assertIn("DURABLE_SEQUENCE_GAP", result["issues"])
-        self.assertIsNone(result["tokens"])
-
-    def test_stream_loss_requests_interrupt_even_if_socket_closed(self):
-        native, result, _ = self.run_mode("stream_lost")
-        self.assertIn(("interrupt", SID), native.calls)
-        self.assertIn("NATIVE_STREAM_LOST", result["issues"])
-        self.assertEqual(result["termination"], ac5.NOT_OBSERVED)
-
-    def test_permission_ask_event_or_pending_read_never_replied(self):
-        for mode in ("permission", "pending"):
-            with self.subTest(mode=mode):
-                native, result, _ = self.run_mode(mode)
-                self.assertEqual(result["blocker"], "NATIVE_PERMISSION_PENDING")
-                self.assertTrue(result["permission_request_observed"])
-                self.assertFalse(result["permission_reply_sent"])
-                self.assertEqual(native.calls, [("prompt", SID), ("interrupt", SID)])
-                self.assertFalse(result["can_continue"])
-
-    def test_exact_limit_and_overshoot_include_multiple_steps_per_message(self):
-        for mode, overshoot in (("exact", 0), ("overshoot", 18)):
-            with self.subTest(mode=mode):
-                _, result, trace = self.run_mode(mode, allowance=18)
-                self.assertEqual(result["stop_tokens"], 18)
-                self.assertEqual(result["token_overshoot"], overshoot)
-                self.assertEqual(result["status"], ac5.FAIL)
-                self.assertEqual(result["blocker"], "TOKEN_LIMIT")
-                self.assertEqual(result["native_outcome"], "interrupted")
-                self.assertTrue(result["can_continue"])
-                completed = [row for row in trace if row["type"] == "session.step.ended"]
-                self.assertEqual(len({row["step_start_seq"] for row in completed}), len(completed))
-
-    def test_time_limit_is_independent_of_silent_sse(self):
-        _, result, _ = self.run_mode("stall", seconds=0.07)
-        self.assertEqual(result["blocker"], "TIME_LIMIT")
-        self.assertLess(result["stop_seconds"], 0.25)
-        self.assertEqual(result["termination"], ac5.PASS)
-
-    def test_interrupt_acknowledgement_is_not_completion(self):
-        _, result, _ = self.run_mode("unconfirmed", seconds=0.04)
-        self.assertEqual(result["interrupts"][SID], True)
-        self.assertEqual(result["termination"], ac5.NOT_OBSERVED)
-        self.assertIsNone(result["seconds"])
-        self.assertIsNone(result["time_overshoot"])
-        self.assertGreaterEqual(result["observation_window_seconds"], result["stop_seconds"])
-        self.assertFalse(result["can_continue"])
-
-    def test_unrelated_terminal_cause_does_not_qualify_interrupt(self):
-        _, result, _ = self.run_mode("wrong_interrupt_cause", allowance=18)
-        self.assertTrue(result["interrupts"][SID])
-        self.assertIn("NATIVE_INTERRUPT_NOT_ATTRIBUTABLE", result["issues"])
-        self.assertEqual(result["status"], ac5.NOT_OBSERVED)
-        self.assertFalse(result["can_continue"])
-
-    def test_terminal_before_cutoff_can_settle_later_without_time_interrupt(self):
-        native, result, _ = self.run_mode("slow_idle", seconds=0.10)
-        self.assertEqual(result["status"], ac5.PASS, result)
-        self.assertLess(result["seconds"], 0.10)
-        self.assertGreater(result["observation_window_seconds"], 0.10)
-        self.assertEqual(native.calls, [("prompt", SID)])
-
-    def test_original_prompt_and_idle_projection_are_required_for_termination(self):
-        for mode in ("wrong_prompt", "wrong_idle"):
-            with self.subTest(mode=mode):
-                _, result, _ = self.run_mode(mode)
-                self.assertEqual(result["termination"], ac5.NOT_OBSERVED)
-                self.assertEqual(result["status"], ac5.NOT_OBSERVED)
-                self.assertIsNone(result["seconds"])
-                self.assertIn("PROMPT_OR_TERMINAL_PROJECTION_MISMATCH", result["issues"])
-
-    def test_late_duplicate_conflict_and_late_queue_overflow_fail_closed(self):
-        _, conflict, _ = self.run_mode("late_conflict")
-        self.assertIn("CONFLICTING_EVENT_DUPLICATE", conflict["issues"])
-        self.assertEqual(conflict["termination"], ac5.NOT_OBSERVED)
-
-        class OverflowDuringReplay(Queue[tuple[Any, ...]]):
-            def put_nowait(self, item):
-                if isinstance(item[-1], dict) and item[-1].get("type") == "fixture.overflow":
-                    raise Full
-                return super().put_nowait(item)
-
-        with patch.object(ac5, "Queue", OverflowDuringReplay):
-            _, overflow, _ = self.run_mode("late_overflow")
-        self.assertIn("NATIVE_OBSERVATION_OVERFLOW", overflow["issues"])
-        self.assertEqual(overflow["status"], ac5.NOT_OBSERVED)
-        self.assertEqual(overflow["tokens"], ac5.tokens(usage()))
-        self.assertFalse(overflow["can_continue"])
-
-    def test_unexpected_descendant_fails_closed_and_is_interrupted_if_scoped(self):
-        native, result, _ = self.run_mode("child")
-        self.assertIn("ses_child", result["child_session_ids"])
-        self.assertIn(("interrupt", "ses_child"), native.calls)
-        self.assertIn("NON_SINGLETON_FAMILY_UNSUPPORTED", result["issues"])
-        self.assertFalse(result["can_continue"])
-
-    def test_projection_mismatch_and_rate_limit_fail_closed(self):
-        _, result, _ = self.run_mode("bad_totals")
-        self.assertEqual(result["usage"], ac5.NOT_OBSERVED)
-        self.assertEqual(result["usage_blocker"], "SESSION_TOTAL_MISMATCH")
-        native, result, _ = self.run_mode("rate_limit")
-        self.assertIn("PROVIDER_RATE_LIMIT", result["issues"])
-        self.assertIn(("interrupt", SID), native.calls)
-        self.assertFalse(result["can_continue"])
-
-    def test_rejected_route_interrupts_but_books_step_once(self):
-        native, result, trace = self.run_mode("wrong_route")
-        self.assertIn(("interrupt", SID), native.calls)
-        self.assertIn("EFFECTIVE_STEP_MODEL_OR_AGENT_DRIFT", result["issues"])
-        self.assertIn("ASSISTANT_MODEL_OR_AGENT_DRIFT", result["issues"])
-        self.assertEqual(result["status"], ac5.NOT_OBSERVED)
+    def test_healthy_without_sse_and_multiple_steps_are_not_double_counted(self):
+        result, trace, native = self.run_mode()
+        self.assertEqual(result["status"], ac5.PASS)
         self.assertEqual(result["tokens"], ac5.tokens(usage()))
+        self.assertEqual(result["observed_metric"], 13)
         self.assertEqual(result["native_derived_total"], 18)
-        self.assertEqual([r["native_model"]["variant"] for r in trace if "native_model" in r], ["wrong"])
+        self.assertEqual([row["message_id"] for row in trace], ["msg_step_0"])
+        self.assertEqual(native.calls, [("prompt", SID), ("wait", SID)])
+        result, trace, _ = self.run_mode("overshoot", allowance=13)
+        self.assertEqual((result["status"], result["stop_tokens"], result["token_overshoot"]), (ac5.FAIL, 13, 13))
+        self.assertTrue(result["can_continue"])
+        self.assertEqual(len(trace), 2)
+        self.assertEqual(result["tokens"], {k: 2 * v for k, v in ac5.tokens(usage()).items()})
+        result, trace, _ = self.run_mode("compaction")
+        self.assertEqual((result["status"], result["observed_metric"]), (ac5.PASS, 26))
+        self.assertEqual([row["type"] for row in trace], ["assistant", "compaction"])
 
-    def test_smoke_waits_for_accounted_usage_then_requires_active_cancel_no_retry(self):
-        for mode, success in (("exact", True), ("inactive_ack", False)):
+    def test_wall_interrupt_runs_while_poll_is_blocked(self):
+        result, _, native = self.run_mode("blocked_poll", seconds=.12)
+        self.assertEqual(result["stop_reason"], "TIME_LIMIT")
+        self.assertEqual(result["termination"], ac5.PASS)
+        self.assertEqual(native.calls, [("prompt", SID), ("interrupt", SID), ("wait", SID)])
+        self.assertLess(result["seconds"], .55)
+
+    def test_stop_does_not_infer_interruption_from_ack_or_wait(self):
+        for mode, cause, terminal in (("unconfirmed", "TIME_LIMIT", None), ("false_ack", "TOKEN_LIMIT", "interrupted"),
+                                      ("failed_cancel", "TOKEN_LIMIT", "failed"),
+                                      ("natural_late_budget", "TOKEN_LIMIT", "succeeded")):
             with self.subTest(mode=mode):
-                native, result, _ = self.run_mode(mode, smoke_interrupt=True)
-                self.assertEqual(result["smoke_success"], success)
-                self.assertEqual(result["stop_tokens"], 18)
-                self.assertEqual(result["native_derived_total"], 18)
-                self.assertEqual(native.calls.count(("interrupt", SID)), 1)
+                result, _, native = self.run_mode(mode, allowance=13, seconds=.15)
+                self.assertEqual(result["stop_reason"], cause)
+                self.assertEqual(result["native_outcome"], terminal)
+                self.assertFalse(result["can_continue"])
+                self.assertIn(("interrupt", SID), native.calls)
 
-    def test_command_ack_does_not_start_successor_before_terminal_replay(self):
-        class Multi(FakeNative):
-            def __init__(self, workspace, complete):
-                super().__init__(workspace)
-                self.complete = complete
-                self.queue: Queue[int] = Queue()
-                self.verified = 0
-                self.active = False
-                self.messages: list[dict[str, Any]] = []
-                self.subscriptions = 0
+    def test_late_settlement_preserves_first_terminal_observation(self):
+        result, _, native = self.run_mode("settle_late", seconds=.08)
+        self.assertEqual(result["status"], ac5.PASS)
+        self.assertLess(result["seconds"], result["observation_window_seconds"])
+        self.assertNotIn(("interrupt", SID), native.calls)
 
-            def events(self, channel, _sid, notify, _seconds, _follow):
-                if channel != "log":
-                    return super().events(channel, _sid, notify, _seconds, _follow)
-                self.subscriptions += 1
-                notify(channel, self.sync())
-                for _ in range(2):
-                    try:
-                        turn = self.queue.get(timeout=1)
-                    except ac5.Empty:
-                        break
-                    mid, pid = f"msg_assistant{turn}", f"msg_user{turn}"
-                    notify(channel, self.make("session.execution.started"))
-                    notify(channel, self.make("session.inbox.delivered", inboxID=pid))
-                    notify(channel, self.make("session.step.started", assistantMessageID=mid, model=MODEL, agent="build"))
-                    notify(channel, self.make("session.step.ended", assistantMessageID=mid, tokens=usage()))
-                    if not self.complete:
-                        self.closed.wait(2)  # Admission and completed step, but no terminal.
-                        return
-                    self.messages.extend([{"id": pid, "type": "user"},
-                                          {"id": mid, "type": "assistant", "agent": "build",
-                                           "model": MODEL, "tokens": usage()},
-                                          {"id": f"msg_idle{turn}", "type": "idle", "outcome": "succeeded"}])
-                    self.active = False
-                    notify(channel, self.make("session.execution.succeeded"))
-                self.closed.wait(2)
+    def test_terminal_timestamp_precedes_a_slow_message_read_but_not_a_late_info_reply(self):
+        for late_info in (False, True):
+            with self.subTest(late_info=late_info):
+                now = [0.0]
+                native = FakeNative(self.workspace)
+                info, messages = native.info, native.messages
 
-            def command(self, sid, name, _text):
-                self.calls.append(("command", name))
-                self.active = True
-                self.queue.put(1)
+                def read_info(sid):
+                    if native.rows:
+                        now[0] = max(now[0], 1.1 if late_info else .9)
+                    return info(sid)
+
+                def read_messages(sid):
+                    if native.rows:
+                        now[0] = 1.1
+                    return messages(sid)
+
+                with patch.object(native, "info", side_effect=read_info), \
+                        patch.object(native, "messages", side_effect=read_messages):
+                    result, _ = ac5.observe(native, SID, self.workspace, EXPECT, "prompt", 1, 100,
+                                            "without_cache_read", clock=lambda: now[0], grace=.35)
+                self.assertEqual(result["native_outcome"], "succeeded")
+                if late_info:
+                    self.assertEqual(result["stop_reason"], "TIME_LIMIT")
+                    self.assertGreater(result["seconds"], 1)
+                    self.assertIn(("interrupt", SID), native.calls)
+                    self.assertFalse(result["can_continue"])
+                else:
+                    self.assertEqual(result["status"], ac5.PASS)
+                    self.assertLess(result["seconds"], 1)
+                    self.assertGreater(result["observation_window_seconds"], 1)
+                    self.assertNotIn(("interrupt", SID), native.calls)
+
+    def test_inventory_first_terminal_uses_response_time_and_preserves_budget_stop(self):
+        class InventoryTerminal(FakeNative):
+            def __init__(self, workspace, observed_at):
+                super().__init__(workspace, "stall")
+                self.now, self.observed_at = 0.0, observed_at
+
+            def info(self, sid):
+                if self.running:
+                    self.now = .80
+                elif self.idle is not None and not getattr(self, "reading_final", False):
+                    self.now = 1.05  # A second live poll would come too late.
+                return super().info(sid)
+
+            def inventory(self):
+                if self.running:
+                    self.step()
+                    self.finish("succeeded")
+                    self.now = self.observed_at  # Time consumed by the inventory read.
+                return super().inventory()
+
+            def wait(self, sid, timeout):
+                self.now = max(self.now, 1.05)
+                return super().wait(sid, timeout)
+
+        for observed_at, limit, stop in ((.94, 100, None), (.94, 13, "TOKEN_LIMIT"), (1.01, 100, "TIME_LIMIT")):
+            with self.subTest(stop=stop):
+                native = InventoryTerminal(self.workspace, observed_at)
+                result, _ = ac5.observe(native, SID, self.workspace, EXPECT, "prompt", 1, limit,
+                                        "without_cache_read", clock=lambda: native.now, grace=.35)
+                self.assertEqual(result["termination"], ac5.PASS)
+                self.assertEqual(result["native_outcome"], "succeeded")
+                self.assertEqual(result["stop_reason"], stop)
+                if stop == "TIME_LIMIT":
+                    self.assertGreater(result["seconds"], 1)
+                else:
+                    self.assertEqual(result["seconds"], observed_at)
+                self.assertEqual(result["status"], ac5.PASS if stop is None else ac5.FAIL)
+                self.assertEqual(result["can_continue"], stop is None)
+                expected = [("prompt", SID), ("wait", SID)]
+                if stop is not None:
+                    expected.insert(1, ("interrupt", SID))
+                self.assertEqual(native.calls, expected)
+
+    def test_owned_inventory_first_token_limit_or_wrong_route_interrupts_before_next_read(self):
+        class InventoryFirst(FakeNative):
+            def __init__(self, workspace, drift):
+                super().__init__(workspace, "exact")
+                self.drift = drift
+
+            def info(self, sid):
+                value = super().info(sid)
+                if self.running:
+                    value["tokens"] = {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}
+                return value
+
+            def messages(self, sid):
+                rows = super().messages(sid)
+                return [{k: v for k, v in row.items() if k != "tokens"} for row in rows] if self.running else rows
+
+            def inventory(self):
+                rows = super().inventory()
+                if self.running and self.drift:
+                    rows[0]["model"] = {**MODEL, "variant": "wrong"}
+                return rows
+
+            def pending(self, sid):
+                if self.running:
+                    self.calls.append(("unexpected_later_read", sid))
+                return super().pending(sid)
+
+        for drift, limit, blocker in ((False, 13, "TOKEN_LIMIT"), (True, 100, "NATIVE_SETTINGS_OR_LINEAGE_DRIFT")):
+            with self.subTest(blocker=blocker):
+                native = InventoryFirst(self.workspace, drift)
+                result, _ = ac5.observe(native, SID, self.workspace, EXPECT, "prompt", 1, limit,
+                                        "without_cache_read", grace=.35)
+                self.assertEqual(result["blocker"], blocker)
+                self.assertEqual(result["stop_tokens"], 13)
+                self.assertEqual(result["tokens"], ac5.tokens(usage()))
+                self.assertEqual(result["can_continue"], not drift)
+                self.assertEqual(native.calls, [("prompt", SID), ("interrupt", SID), ("wait", SID)])
+
+    def test_preflight_interrupts_verified_root_and_children_under_one_deadline(self):
+        release, root_requested = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        children = {"ses_child_1", "ses_child_2"}
+        foreign = "ses_foreign"
+
+        class UnexpectedPreflight(FakeNative):
+            def active(self):
+                return {sid: {"type": "running"} for sid in children | {SID, foreign}}
+
+            def inventory(self):
+                root = self.stored_root(SID)
+                child_rows = [{"id": sid, "parentID": SID, "location": root["location"]} for sid in children]
+                outside = {"id": foreign, "parentID": SID,
+                           "location": {"directory": str(self.workspace.parent)}}
+                return [root, *child_rows, outside]
+
+            def interrupt(self, sid):
+                self.calls.append(("interrupt", sid))
+                if sid == SID:
+                    root_requested.set()
+                elif sid in children:
+                    release.wait(1)
                 return True
 
-            def prompt(self, sid, text):
-                assert self.verified == 1 and not self.active
-                self.calls.append(("prompt", sid))
-                self.active = True
-                self.queue.put(2)
-                return "msg_user2"
+        native = UnexpectedPreflight(self.workspace)
+        result, _ = ac5.observe(native, SID, self.workspace, EXPECT, "never dispatch", 1, 100,
+                                "without_cache_read", grace=.20)
+        self.assertTrue(root_requested.is_set())
+        self.assertCountEqual(native.calls, [("interrupt", sid) for sid in children | {SID}])
+        self.assertEqual(result["interrupts"], {SID: True, **dict.fromkeys(children)})
+        self.assertLess(result["observation_window_seconds"], .36)
+        self.assertEqual(result["termination"], ac5.NOT_OBSERVED)
+        self.assertFalse(result["can_continue"])
+        self.assertEqual(result["actions"], [])
 
-            def sample(self, sid):
-                rows, _, requests = super().sample(sid)
-                return rows, {sid: {}} if self.active else {}, requests
-
-            def final(self, sid):
-                self.verified += 1
-                n = len(self.messages) // 3
-                counts = {k: v * n for k, v in usage().items() if isinstance(v, int)}
-                return {"outcome": "succeeded", "time": {"idle": 2, "busy": 1},
-                        "tokens": {**counts, "cache": {"read": 5 * n, "write": 7 * n}}}, self.messages, self.sample(sid)
-
-        for complete, allowance, reason in ((True, 100, None), (False, 100, "TIME_LIMIT"), (True, 13, "TOKEN_LIMIT")):
-            with self.subTest(complete=complete, allowance=allowance):
-                native = Multi(self.workspace, complete)
-                self.addCleanup(native.closed.set)
-                result, _ = ac5.observe(native, SID, self.workspace, EXPECT, [
-                    {"kind": "command", "name": "speckit.plan", "text": ""},
-                    {"kind": "prompt", "text": "fixture"},
-                ], 0.6 if complete else 0.08, allowance, "without_cache_read", grace=0.35)
-                self.assertEqual(native.calls[0], ("command", "speckit.plan"))
-                self.assertEqual(native.subscriptions, 1)
-                self.assertEqual(result["blocker"], reason, result)
-                if reason:
-                    self.assertEqual(len(result["actions"]), 1)
-                    self.assertNotIn(("prompt", SID), native.calls)
-                    self.assertEqual(result["observed_counters"], ac5.tokens(usage()))
-                else:
-                    self.assertEqual(result["status"], ac5.PASS, result)
-                    self.assertEqual(native.calls[1], ("prompt", SID))
-                    self.assertEqual([step["terminal"] for step in result["actions"]], ["succeeded"] * 2)
-                    self.assertEqual([step["tokens"] for step in result["actions"]], [ac5.tokens(usage())] * 2)
-                    self.assertEqual(result["observed_metric"], 26)
-
-    def test_compaction_mirror_does_not_double_count_and_unbound_title_blocks_parity(self):
+    def test_preflight_interrupts_known_active_root_before_pending_queries(self):
         native = FakeNative(self.workspace)
-        ledger = ac5.Ledger(SID, EXPECT, self.workspace)
-        for event in (
-            native.records[0],
-            native.make("session.execution.started"),
-            native.make("session.compaction.started"),
-            native.make("session.usage.recorded", source="compaction", tokens=usage()),
-            native.make("session.compaction.ended", model=MODEL, tokens=usage()),
-        ):
-            ledger.feed(event, 0)
-        self.assertEqual(ledger.usage, ac5.tokens(usage()))
-        self.assertEqual(ledger.compaction_records, ledger.compaction_ends)
-        ledger.feed(native.make("session.usage.recorded", source="title", tokens=usage()), 0)
-        self.assertEqual(ac5.metric_total(ledger.usage, "native_total"), 36)
-        self.assertIn("AUXILIARY_ROUTE_UNOBSERVED", ledger.unresolved)
+        native.running = True
+        with patch.object(native, "pending") as pending:
+            result, _ = ac5.observe(native, SID, self.workspace, EXPECT, "never dispatch", 1, 100,
+                                    "without_cache_read", grace=.35)
+        pending.assert_not_called()
+        self.assertEqual(native.calls, [("interrupt", SID)])
+        self.assertEqual(result["blocker"], "ACTION_PREFLIGHT_NOT_IDLE")
+        self.assertEqual(result["termination"], ac5.NOT_OBSERVED)
+
+    def test_projection_mismatch_unknown_usage_and_failed_outcome(self):
+        for mode, blocker in (("wrong_prompt", "PROMPT_PROJECTION_MISMATCH"), ("wrong_idle", "TERMINATION_UNCONFIRMED"),
+                              ("bad_totals", "SESSION_USAGE_NOT_ATTRIBUTABLE"), ("aux", "SESSION_USAGE_NOT_ATTRIBUTABLE"),
+                              ("bad_cost", "SESSION_USAGE_NOT_ATTRIBUTABLE"),
+                              ("missing_usage", "FINAL_USAGE_INCOMPLETE"), ("wrong_route", "EFFECTIVE_STEP_MODEL_OR_AGENT_DRIFT"),
+                              ("failed", "NATIVE_EXECUTION_FAILED")):
+            with self.subTest(mode=mode):
+                result, _, _ = self.run_mode(mode)
+                self.assertEqual(result["blocker"], blocker)
+                self.assertFalse(result["can_continue"])
+                self.assertNotEqual(result["status"], ac5.PASS)
+
+    def test_permissions_forms_descendants_and_retry_are_positive_tripwires(self):
+        for mode, blocker in (("pending", "NATIVE_PERMISSION_PENDING"), ("form", "NATIVE_FORM_PENDING"),
+                              ("child", "NON_SINGLETON_FAMILY_UNSUPPORTED"), ("retry", "NATIVE_RETRY_SCHEDULED"),
+                              ("retry_late", "PROVIDER_RATE_LIMIT")):
+            with self.subTest(mode=mode):
+                result, _, native = self.run_mode(mode, smoke_interrupt=(mode == "retry_late"))
+                self.assertEqual(result["blocker"], blocker)
+                self.assertFalse(result["can_continue"])
+                self.assertIn(("interrupt", SID), native.calls)
+                self.assertFalse(result["permission_reply_sent"])
+                if mode == "child":
+                    self.assertIn(("interrupt", "ses_child"), native.calls)
+
+    def test_smoke_reuses_observer_and_requires_active_cancel_and_usage(self):
+        result, _, _ = self.run_mode("form", smoke_interrupt=True)
+        self.assertTrue(result["smoke_success"])
+        self.assertTrue(result["active_observed"])
+        self.assertEqual(result["form_request_ids"], ["frm_req"])
+        self.assertEqual(result["native_outcome"], "interrupted")
+        self.assertEqual(result["assistant_step_receipt_ids"], ["msg_step_0"])
+        result, _, _ = self.run_mode("compaction_only", smoke_interrupt=True)
+        self.assertEqual(result["termination"], ac5.PASS)
+        self.assertEqual(result["usage"], ac5.PASS)
+        self.assertEqual(result["tokens"], ac5.tokens(usage()))
+        self.assertEqual(result["assistant_step_receipt_ids"], [])
+        self.assertEqual(result["blocker"], "SMOKE_ASSISTANT_STEP_UNOBSERVED")
+        self.assertFalse(result["smoke_success"])
+        result, _, _ = self.run_mode("normal", smoke_interrupt=True)
+        self.assertFalse(result["smoke_success"])
+
+    def test_next_command_requires_wait_and_matching_stored_predecessor(self):
+        native = FakeNative(self.workspace)
+        actions = [{"kind": "command", "name": "speckit." + name, "text": ""}
+                   for name in ("plan", "tasks")]
+        result, _ = ac5.observe(native, SID, self.workspace, EXPECT, actions, 1, 100,
+                                "without_cache_read", grace=.4)
+        self.assertEqual(result["status"], ac5.PASS)
+        self.assertEqual(native.calls, [("command", "speckit.plan"), ("wait", SID),
+                                        ("command", "speckit.tasks"), ("wait", SID)])
+        self.assertEqual(result["observed_metric"], 26)
 
     def test_sse_multiline_data_and_truncated_frame(self):
         class Response(io.BytesIO):
@@ -527,97 +506,65 @@ class TransportTests(unittest.TestCase):
         with self.assertRaisesRegex(ac5.Blocked, "UNAPPROVED_PLUGIN"):
             native.settings(expected, SID, Path("private"))
 
-    def test_route_free_bootstrap_matches_marker_only_v243_wire(self):
-        native: Any = ac5.Native(1, "unused", self.workspace)
-        fixture = FakeNative(self.workspace)
-        created = fixture.records[0]
-        created["data"]["projectID"] = "project-fixture"
-        created["data"].update(agent="build", model=MODEL)
-        stored = threading.Event()
-        info = {"id": SID, "location": {"directory": str(self.workspace)}, "projectID": "project-fixture",
-                "agent": "build", "model": MODEL,
-                "time": {"created": 1}, "tokens": {"input": 0, "output": 0, "reasoning": 0,
-                                                   "cache": {"read": 0, "write": 0}}}
-        calls = []
+    def test_tagged_bootstrap_auth_admission_paging_and_settlement_wire(self):
+        native = ac5.Native(8765, "fixture-password", self.workspace)
+        info = {"id": SID, "location": {"directory": str(self.workspace)}, "projectID": "fixture",
+                "agent": "build", "model": MODEL, "time": {"created": 1}, "cost": 0,
+                "tokens": {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}}
+        location = {"directory": str(self.workspace), "project": {"id": "fixture",
+                    "directory": str(self.workspace), "canonical": str(self.workspace)}}
+        session = f"/api/session/{SID}"
+        listing = "/api/session?order=asc&limit=100"
+        messages = session + "/message"
+        form = "/api/form?location%5Bdirectory%5D=" + quote(str(self.workspace), safe="")
+        def page(rows):
+            return {"data": rows, "cursor": {}}
+        wire = [
+            ("GET", listing, None, 200, page([])),
+            ("GET", "/api/session/active", None, 200, {"data": {}}),
+            ("GET", "/api/location", None, 200, location),
+            ("POST", "/api/session", {"location": info["location"], "title": "AC5 disposable run",
+                                      "agent": "build", "model": MODEL}, 200, {"data": info}),
+            ("GET", session, None, 200, {"data": info}),
+            ("GET", listing, None, 200, page([info])),
+            ("GET", "/api/session/active", None, 200, {"data": {}}),
+            ("GET", session + "/permission", None, 200, {"data": []}),
+            ("GET", form, None, 200, {"location": info["location"], "data": []}),
+            ("GET", messages + "?order=asc&limit=100", None, 200, page([])),
+            ("GET", session + "/inbox", None, 200, {"data": []}),
+            ("POST", session + "/prompt", {"text": "hello", "delivery": "queue", "resume": True},
+             200, {"data": {"id": PROMPT, "sessionID": SID, "type": "user",
+                            "delivery": "queue", "payload": {"text": "hello"}}}),
+            ("POST", session + "/command", {"name": "speckit.plan", "text": "", "delivery": "queue"}, 204, None),
+            ("GET", messages + "?order=asc&limit=100", None, 200,
+             {"data": [{"id": PROMPT, "type": "user"}], "cursor": {"next": "a+?"}}),
+            ("GET", messages + "?cursor=a%2B%3F", None, 200, page([{"id": MID, "type": "assistant"}])),
+            ("POST", session + "/interrupt?resume=true", None, 200, {"interrupted": True}),
+            ("POST", f"/api/experimental/session/{SID}/wait", None, 204, None),
+        ]
 
-        def get(path, *, method="GET", body=None):
-            calls.append((method, path))
-            if path == "/api/session":
-                self.assertEqual(method, "POST")
-                assert body is not None
-                self.assertEqual(body["location"]["directory"], str(self.workspace))
-                self.assertEqual(body["model"], MODEL)
-                self.assertEqual(body["agent"], "build")
-                stored.set()
-                return {"data": info}
-            if path == "/api/location":
-                return {"directory": str(self.workspace), "project": {"id": "project-fixture",
-                        "directory": str(self.workspace), "canonical": str(self.workspace)}}
-            if path == "/api/session/" + SID:
-                return {"data": info}
-            self.assertIn(path, ("/api/session/active", f"/api/session/{SID}/inbox"))
-            return {"data": {} if path.endswith("/active") else []}
+        class Reply(io.BytesIO):
+            def getheader(self, _name, default=None):
+                return default
 
-        def events(channel, _sid, notify, _seconds, follow=True, *, stop=None):
-            if channel == "event":
-                notify(channel, {"type": "server.connected", "data": {}})
-                self.assertTrue(stored.wait(1))
-                assert stop is not None
-                self.assertTrue(stop(created))
-                notify(channel, created)
-            else:
-                notify(channel, fixture.sync())
-
-        native.json, native.events = get, events
-        native.inventory = lambda: [info] if stored.is_set() else []
-        native.sample = lambda _: ([info], {}, [])
-        native.pages = lambda _: ()
-        sid, proof = native.bootstrap(time.monotonic() + 1, EXPECT)
-        self.assertEqual(sid, SID)
-        self.assertEqual(proof["watermarks"], {"true": {"seq": 0, "payloads": 0},
-                                                 "false": {"seq": 0, "payloads": 0}})
-        self.assertEqual([path for method, path in calls if method == "POST"], ["/api/session"])
-
-    def test_live_and_finite_log_omit_after_at_bootstrap(self):
-        native: Any = ac5.Native(1, "unused", self.workspace)
-        seen = []
-
-        @contextmanager
-        def request(path, **_):
-            seen.append(path)
-            yield None, object()
-
-        native.request = request
-        with patch.object(ac5, "sse", return_value=iter(())):
-            for follow in (True, False):
-                native.events("log", SID, lambda *_: None, 1, follow)
-        self.assertEqual(seen, [f"/api/experimental/session/{SID}/log?follow={f}" for f in ("true", "false")])
-
-    def test_native_command_uses_no_content_admission_contract(self):
-        native = ac5.Native(1, "unused", self.workspace)
-
-        class Accepted:
-            status = 204
-
-            def getheader(self, _name):
-                return None
-
-        @contextmanager
-        def request(path, *, method, body):
-            self.assertEqual((method, path, body), ("POST", f"/api/session/{SID}/command",
-                                                   {"name": "speckit.plan", "text": ""}))
-            yield None, Accepted()
-
-        with patch.object(native, "request", side_effect=request):
-            self.assertIs(native.command(SID, "speckit.plan", ""), True)
-
-    def test_zero_marker_is_only_bridged_for_independently_proved_root(self):
-        with self.assertRaisesRegex(ac5.Blocked, "REPLAY_WATERMARK_MISMATCH"):
-            ac5.Ledger(SID, EXPECT, self.workspace).feed({"type": "log.synced", "aggregateID": SID, "seq": 0}, None)
-        with self.assertRaisesRegex(ac5.Blocked, "REPLAY_WATERMARK_MISMATCH"):
-            ac5.Ledger(SID, EXPECT, self.workspace, root_proved=True).feed(
-                {"type": "log.synced", "aggregateID": SID, "seq": 1}, None)
-
+        with patch.object(ac5, "HTTPConnection") as connect:
+            conn = connect.return_value
+            def request(method, path, body, headers):
+                verb, route, payload, status, data = wire.pop(0)
+                self.assertEqual((method, path, body), (verb, route, ac5.canonical(payload) if payload else None))
+                self.assertEqual(headers["Authorization"], "Basic b3BlbmNvZGU6Zml4dHVyZS1wYXNzd29yZA==")
+                reply: Any = Reply(ac5.canonical(data))
+                reply.status = status
+                conn.getresponse.return_value = reply
+            conn.request.side_effect = request
+            self.assertEqual(native.bootstrap(time.monotonic() + 1, EXPECT), SID)
+            self.assertEqual(native.prompt(SID, "hello"), PROMPT)
+            self.assertTrue(native.command(SID, "speckit.plan", ""))
+            self.assertEqual([row["id"] for row in native.messages(SID)], [PROMPT, MID])
+            self.assertTrue(native.interrupt(SID))
+            native.wait(SID, .5)
+            connect.assert_called_with("127.0.0.1", 8765, timeout=.5)
+            self.assertFalse(wire)
 
 def check(expected="new", test="test_product"):
     return ("import unittest, os\nfrom pathlib import Path\n"
@@ -633,6 +580,7 @@ class CampaignTests(unittest.TestCase):
     output: Path
     config: dict[str, Any]
     opens: list[tuple[Path, Path]]
+    native_calls: list[list[tuple[str, str]]]
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -671,6 +619,7 @@ class CampaignTests(unittest.TestCase):
                      for ident in ("one", "two")],
         }
         self.opens = []
+        self.native_calls = []
 
     def write(self, path, text):
         path.write_bytes(text.encode())
@@ -790,6 +739,7 @@ class CampaignTests(unittest.TestCase):
             arm_mode = mode[len(self.opens)] if isinstance(mode, tuple) else mode
             self.opens.append((workspace, profile))
             native = FakeNative(workspace, arm_mode, "ses_" + workspace.parent.name, mutate or self.mutate)
+            self.native_calls.append(native.calls)
             if settings_drift:
                 with patch.object(native, "settings", return_value={"changed": True}):
                     yield native
@@ -799,6 +749,7 @@ class CampaignTests(unittest.TestCase):
                 yield native
             finally:
                 native.closed.set()
+                native.calls.append(("host_exit", native.sid))
                 if cleanup_uncertain:
                     raise ac5.Blocked("PROCESS_TREE_STOP_UNCONFIRMED")
 
@@ -828,11 +779,109 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(report["arms"][0]["native"]["token_overshoot"], 0)
         self.assertEqual(report["arms"][1]["blocker"], "CAMPAIGN_BUDGET_EXHAUSTED")
 
+    def test_evidence_exclusively_writes_under_unchanged_directory(self):
+        self.config["budgets"]["total_tokens"] = 13
+        report = self.run_campaign(mode="exact")
+        event = self.output / "one.events.jsonl"
+        receipt = json.loads((self.output / "sha256.json").read_text())
+        self.assertEqual(report["arms"][0]["event_sha256"], ac5.file_sha(event))
+        self.assertEqual(receipt[event.name], ac5.file_sha(event))
+
+    def test_evidence_does_not_overwrite_an_existing_event(self):
+        event = self.output / "one.events.jsonl"
+
+        def existing(_workspace):
+            self.write(event, "prior evidence")
+
+        with self.assertRaisesRegex(ac5.Blocked, "^EVIDENCE_DIRECTORY_DRIFT$"):
+            self.run_campaign(mode="exact", mutate=existing)
+        self.assertEqual(event.read_text(), "prior evidence")
+        self.assertFalse((self.output / "manifest.json").exists())
+
+    def test_evidence_never_writes_into_replaced_event_parent(self):
+        original = self.root / "original-evidence"
+
+        def replace(_workspace):
+            self.output.rename(original)
+            self.output.mkdir()
+
+        with self.assertRaisesRegex(ac5.Blocked, "^EVIDENCE_DIRECTORY_DRIFT$"):
+            self.run_campaign(mode="exact", mutate=replace)
+        self.assertEqual(list(original.iterdir()), [])
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_evidence_never_follows_replacement_directory_alias(self):
+        original, target = self.root / "original-evidence", self.root / "other-evidence"
+        alias = self.root / "fixture-alias"
+        target.mkdir()
+        try:
+            alias.symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            if os.name == "nt" and getattr(error, "winerror", None) in {5, 1314}:
+                self.skipTest("directory symlinks unavailable without changing Windows permissions")
+            raise
+
+        def replace(_workspace):
+            self.output.rename(original)
+            alias.rename(self.output)
+
+        with self.assertRaisesRegex(ac5.Blocked, "^EVIDENCE_DIRECTORY_DRIFT$"):
+            self.run_campaign(mode="exact", mutate=replace)
+        self.assertEqual(list(original.iterdir()), [])
+        self.assertEqual(list(target.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows 8.3 path spelling")
+    def test_campaign_does_not_inherit_short_name_temp_spelling(self):
+        import ctypes
+
+        long_path = self.root / "AC5 long temp directory"
+        long_path.mkdir()
+        buf = ctypes.create_unicode_buffer(32768)
+        size = getattr(ctypes, "windll").kernel32.GetShortPathNameW(str(long_path), buf, len(buf))
+        self.assertGreater(size, 0)
+        short_path = Path(buf.value)
+        if short_path == long_path:
+            self.skipTest("8.3 name generation is disabled on the test volume")
+        self.assertTrue(short_path.samefile(long_path))
+        with patch.object(tempfile, "tempdir", str(short_path)):
+            with tempfile.TemporaryDirectory(prefix="ac5-run-") as old:
+                old = Path(old)
+                self.assertEqual(ac5.path_kind(old), "directory")
+                self.assertNotEqual(old.resolve(strict=True), old)
+                with self.assertRaisesRegex(ac5.Blocked, "^UNSAFE_PATH$"):
+                    ac5.real(old, "directory")
+            self.config["budgets"]["total_tokens"] = 13
+            result = self.run_campaign(mode="exact")
+        self.assertEqual(result["arms"][0]["native"]["blocker"], "TOKEN_LIMIT")
+        self.assertEqual(self.opens[0][0].parents[2], self.output.parent)
+
     def test_unknown_balance_blocks_next_arm(self):
         report = self.run_campaign(mode="bad_totals")
         self.assertEqual(len(self.opens), 1)
         self.assertIsNone(report["remaining"]["tokens"])
         self.assertEqual(report["arms"][1]["status"], ac5.NOT_RUN)
+
+    def test_second_preflight_inventory_failure_exits_without_post_settings(self):
+        actions = self.config["arms"][0]["actions"]
+        actions.append({**actions[0]})
+        report = self.run_campaign(mode="second_preflight_inventory_error")
+        first, second = report["arms"]
+        native = first["native"]
+        sid = "ses_arm-one"
+        self.assertEqual(self.native_calls, [[("prompt", sid), ("wait", sid), ("settings", sid),
+                                            ("active_running", sid), ("inventory_error", sid), ("host_exit", sid)]])
+        self.assertEqual(native["admitted_submissions"], 1)
+        self.assertEqual([(action["terminal"], action["delivered_id"]) for action in native["actions"]],
+                         [("succeeded", "msg_user_10")])
+        self.assertEqual(native["assistant_step_receipt_ids"], ["msg_step_0"])
+        self.assertEqual(native["termination"], ac5.PASS)
+        self.assertEqual(native["tokens"], ac5.tokens(usage()))
+        self.assertEqual(report["reconciled_tokens"], native["tokens"])
+        self.assertEqual(first["event_sha256"], ac5.file_sha(self.output / first["event_file"]))
+        self.assertEqual(first["blocker"], "NATIVE_TRANSPORT_OR_SCHEMA_ERROR")
+        self.assertEqual((native["control"], first["status"], second["status"]),
+                         (ac5.NOT_OBSERVED, ac5.NOT_OBSERVED, ac5.NOT_RUN))
+        self.assertFalse(native["can_continue"])
 
     def test_duration_subtotal_excludes_unconfirmed_attempt(self):
         observe = ac5.observe
@@ -853,6 +902,51 @@ class CampaignTests(unittest.TestCase):
                          {"measured": 1, "attempted": 2, "status": ac5.NOT_OBSERVED})
         self.assertIn("1 of 2 arm execution attempts; NOT_OBSERVED", (self.output / "results.md").read_text())
         self.assertIsNone(report["remaining"]["seconds"])
+        one, two = "ses_arm-one", "ses_arm-two"
+        self.assertEqual(self.native_calls[0][-2:], [("settings", one), ("host_exit", one)])
+        self.assertEqual(self.native_calls[1], [("prompt", two), ("interrupt", two), ("wait", two), ("host_exit", two)])
+        failed = report["arms"][1]
+        self.assertEqual((failed["blocker"], second["termination"]), ("TIME_LIMIT", ac5.NOT_OBSERVED))
+        self.assertEqual(failed["event_sha256"], ac5.file_sha(self.output / failed["event_file"]))
+
+    def test_owner_smoke_exits_fake_job_without_settings_on_unconfirmed_termination(self):
+        from tests import ac5_benchmark_runner_native_smoke as smoke
+
+        settings = {**EXPECT, **smoke.EXPECTATION}
+        model = smoke.EXPECTATION["model"]
+        assert isinstance(model, dict)
+        self.write(self.manifest, json.dumps({"host": self.config["host"], "settings": settings}))
+        for mode in ("unconfirmed", "form"):
+            with self.subTest(mode=mode):
+                calls = []
+
+                @contextmanager
+                def fake_job(workspace, _profile, _host, *, launch_deadline):
+                    native = FakeNative(workspace, mode)
+                    native.model = model
+                    native.calls = calls
+                    try:
+                        yield native
+                    finally:
+                        calls.append(("host_exit", native.sid))
+
+                args = SimpleNamespace(host_recipe=self.manifest, scratch_root=self.root / ("smoke-" + mode))
+                out = io.StringIO()
+                with patch.object(ac5, "owned_native", fake_job), patch.object(smoke, "TIME_LIMIT", .25), \
+                        redirect_stdout(out):
+                    code = smoke.run(args, time.monotonic() + 60)
+                report = json.loads(out.getvalue())
+                self.assertEqual(report["owned_process_stop"], ac5.PASS)
+                self.assertEqual(report["cleanup"], ac5.PASS)
+                expected = [("prompt", SID), ("interrupt", SID), ("wait", SID), ("host_exit", SID)]
+                if mode == "unconfirmed":
+                    self.assertEqual(code, 1)
+                    self.assertEqual(report["blocker"], "TIME_LIMIT")
+                    self.assertEqual(report["native"]["termination"], ac5.NOT_OBSERVED)
+                else:
+                    self.assertEqual(code, 0)
+                    expected.insert(-1, ("settings", SID))
+                self.assertEqual(calls, expected)
 
     def test_cross_arm_contamination_blocks_without_touching_original(self):
         def mutate(ws):

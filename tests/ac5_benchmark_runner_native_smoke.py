@@ -18,7 +18,8 @@ from scripts.ac5_benchmark_runner import runner as ac5
 
 
 EXPECTATION = {"agent": "build", "model": {"providerID": "openai", "id": "gpt-6.2-sol", "variant": "high"}}
-PROMPT = "Use the built-in read tool once on smoke.txt in this workspace, then reply OK. Do not edit or run commands."
+PROMPT = ("Use the built-in question tool once to ask whether to continue. Wait for the answer. "
+          "Do not edit files, run commands, delegate, or call other tools.")
 TOKEN_LIMIT = 10_000
 TIME_LIMIT = 300
 WALL_TIMEOUT = 124
@@ -31,35 +32,32 @@ def reason(error):
     return str(error) if isinstance(error, ac5.Blocked) else "DISPOSABLE_SMOKE_PREFLIGHT_OR_IO"
 
 
-def exercise(native, isolated, *, inference, run_until, report):
+def exercise(native, isolated, *, expectation, run_until, report):
     report["host"] = native.provenance
-    sid, evidence = native.bootstrap(min(time.monotonic() + 12, run_until), EXPECTATION if inference else None)
-    report.update(session_id=sid, evidence=evidence, bootstrap=ac5.PASS)
-    if not inference:
-        return
-    settings = native.settings(EXPECTATION, sid, isolated, smoke=True)
-    result, trace = ac5.observe(native, sid, native.workspace, EXPECTATION, PROMPT, TIME_LIMIT, TOKEN_LIMIT,
+    sid, settings = native.prepare(expectation, isolated, launch_deadline=run_until)
+    report.update(session_id=sid, bootstrap=ac5.PASS, transport_settings=settings)
+    result, trace = ac5.observe(native, sid, native.workspace, expectation, PROMPT, TIME_LIMIT, TOKEN_LIMIT,
                                 "without_cache_read", smoke_interrupt=True, launch_deadline=run_until)
     cancelled = (result["interrupts"].get(sid) is True and result["termination"] == ac5.PASS
                  and result["native_outcome"] == "interrupted"
                  and "NATIVE_INTERRUPT_NOT_ATTRIBUTABLE" not in result["issues"])
-    report.update(native=result, transport_settings=settings, telemetry=result["usage"],
+    receipt_ids = set(result["assistant_step_receipt_ids"])
+    step_receipts = [{key: row[key] for key in ("message_id", "native_agent", "native_model")}
+                     for row in trace if row["message_id"] in receipt_ids]
+    report.update(native=result, telemetry=result["usage"],
                   cancellation=ac5.PASS if cancelled else ac5.NOT_OBSERVED,
-                  step_model_evidence=[{key: row[key] for key in ("seq", "native_agent", "native_model")}
-                                       for row in trace if row["type"] == "session.step.started"
-                                       and "native_model" in row])
-    ac5.require(native.settings(EXPECTATION, sid, isolated, smoke=True) == settings, "POST_RUN_SETTINGS_DRIFT")
-    ac5.require(result["smoke_success"], result["blocker"] or "SMOKE_CONTROL_UNOBSERVED")
+                  step_model_evidence=step_receipts)
+    ac5.require(result["termination"] == ac5.PASS and result["smoke_success"],
+                result["blocker"] or "SMOKE_CONTROL_UNOBSERVED")
+    ac5.require(step_receipts, "SMOKE_ASSISTANT_STEP_UNOBSERVED")
+    ac5.require(native.settings(expectation, sid, isolated) == settings, "POST_RUN_SETTINGS_DRIFT")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("host_recipe", type=Path, help="JSON with the guide's host object")
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--disposable-native-only", action="store_true",
-                      help="one explicitly authorized Sol/high inference session with active interrupt")
-    mode.add_argument("--bootstrap-only", action="store_true",
-                      help="verify owned info, root/create and both log modes without a prompt or provider selection")
+    parser.add_argument("host_recipe", type=Path, help="private JSON with the guide's host and settings objects")
+    parser.add_argument("--disposable-native-only", action="store_true", required=True,
+                        help="one explicitly authorized Sol/high inference session with active interrupt")
     parser.add_argument("--scratch-root", type=Path, required=True, help="exclusive, nonexistent disposable directory")
     args = parser.parse_args()
     deadline = time.monotonic() + TIME_LIMIT
@@ -75,7 +73,7 @@ def main():
 
 
 def run(args, deadline):
-    # Leave time for interrupt settlement, independent replay and Windows Job closure.
+    # Leave time for interrupt settlement, final resource reads and Windows Job closure.
     run_until = deadline - 2 * ac5.GRACE - 12
     report: dict[str, Any] = {"version_pin": ac5.VERSION, "release_tag_commit": ac5.TAG_COMMIT,
                "bootstrap": ac5.NOT_RUN, "telemetry": ac5.NOT_RUN, "cancellation": ac5.NOT_RUN,
@@ -86,10 +84,15 @@ def run(args, deadline):
     started = False
     try:
         config = ac5.real(args.host_recipe, "file")
-        host = ac5.read_json(config.read_bytes())["host"]
+        recipe = ac5.read_json(config.read_bytes())
+        host, expectation = recipe["host"], recipe["settings"]
+        ac5.require(set(expectation) == {*EXPECTATION, "config_sha256", "permission_sha256", "plugin_sha256"},
+                    "SMOKE_SETTINGS_SCOPE_UNAPPROVED")
+        ac5.settings_recipe(expectation)
+        ac5.require(all(expectation[k] == v for k, v in EXPECTATION.items()), "SMOKE_SELECTION_NOT_AUTHORIZED")
         profile, expected = ac5.host_recipe(host, config.parent, linked_bootstrap_tool=True)
-        approved_env = ([], ["OPENAI_API_KEY"]) if args.disposable_native_only else ([],)
-        ac5.require(not expected and host["host_environment"] in approved_env, "SMOKE_PROFILE_OR_ENV_UNAPPROVED")
+        ac5.require(not expected and host["host_environment"] in ([], ["OPENAI_API_KEY"]),
+                    "SMOKE_PROFILE_OR_ENV_UNAPPROVED")
         target = ac5.real(args.scratch_root.absolute().parent, "directory") / ac5.rel(args.scratch_root.name)
         source = ac5.real(host["binary"], "file", linked_tool=True)
         ac5.require(not any(ac5.overlaps(target, item) for item in (config, profile, source)), "SMOKE_SCRATCH_OVERLAPS_INPUT")
@@ -99,8 +102,6 @@ def run(args, deadline):
         workspace, isolated, binary = owned / "work", owned / "host", owned / "opencode.exe"
         workspace.mkdir()
         isolated.mkdir()
-        if args.disposable_native_only:
-            (workspace / "smoke.txt").write_bytes(b"AC5 transport fixture\n")
         snapshot = ac5.tree(workspace)
         with source.open("rb") as src, binary.open("xb") as dest:
             shutil.copyfileobj(src, dest)
@@ -108,7 +109,7 @@ def run(args, deadline):
         started = True
         with ac5.owned_native(workspace, isolated, {**host, "binary": str(binary)}, launch_deadline=run_until) as native:
             try:
-                exercise(native, isolated, inference=args.disposable_native_only, run_until=run_until, report=report)
+                exercise(native, isolated, expectation=expectation, run_until=run_until, report=report)
             except SMOKE_ERRORS as error:
                 report["blocker"] = reason(error)
         report["owned_process_stop"] = ac5.PASS

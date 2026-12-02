@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import argparse
 import base64
-from collections import Counter, defaultdict, deque
+from collections import Counter
 from contextlib import contextmanager
 from functools import partial
 import hashlib
 from http.client import HTTPConnection, HTTPException
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 from queue import Empty, Full, Queue
@@ -23,14 +24,14 @@ import tempfile
 import threading
 import time
 from urllib.parse import quote, urlencode
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 
 
 VERSION = "2.4.3"
 TAG_COMMIT = "4e517ca4987fd57daffef1b47dd16c31c165b114"
 FIELDS = ("input", "output", "reasoning", "cache_read", "cache_write")
 METRICS = {"native_total": FIELDS, "without_cache_read": tuple(k for k in FIELDS if k != "cache_read")}
-END = {"session.execution." + outcome: outcome for outcome in ("succeeded", "failed", "interrupted")}
+OUTCOMES = {"succeeded", "failed", "interrupted"}
 GATES = ("oracle", "original", "changed", "browser")
 PASS, FAIL, NOT_OBSERVED, NOT_RUN = "PASS", "FAIL", "NOT_OBSERVED", "NOT_RUN"
 MAX_HTTP = 16 * 1024 * 1024
@@ -54,6 +55,9 @@ DRIFT = {
 
 class Blocked(Exception):
     """Only fixed, sanitized reason codes may be put in public reports."""
+
+
+CONTROL_ERRORS = (Blocked, OSError, KeyError, TypeError, ValueError, HTTPException)
 
 
 def require(ok, reason):
@@ -176,11 +180,11 @@ def copy_tree(source, target, inventory, *, overlay=False):
                 dest.chmod(0o600 | item[2])
 
 
-def tokens(obj):
+def tokens(obj) -> dict[str, int]:
     require(isinstance(obj, dict) and isinstance(obj.get("cache"), dict), "TOKEN_COUNTERS_MISSING")
     numbers = [obj.get(k) for k in FIELDS[:3]] + [obj["cache"].get(k) for k in ("read", "write")]
     require(all(type(x) is int and x >= 0 for x in numbers), "TOKEN_COUNTERS_INVALID")
-    return dict(zip(FIELDS, numbers))
+    return dict(zip(FIELDS, cast(list[int], numbers)))
 
 
 def metric_total(counters, metric):
@@ -199,202 +203,21 @@ def model_ref(value):
 
 
 def provider_limit(error):
-    return re.search(r"(?i)\b429\b|rate.?limit|retry-after", canonical(error).decode()) is not None
+    return (isinstance(error, dict) and (error.get("status") == 429 or "retryAfterMs" in error)
+            or re.search(r"(?i)\b429\b|rate.?limit|retry-after", canonical(error).decode()) is not None)
 
 
-class Ledger:
-    """One aggregate. Only an independently proved, unpersisted creation can bridge seq 0."""
+def spawn_job(func):
+    reply = Queue(1)
 
-    def __init__(self, session, expected, workspace, *, root_proved=False):
-        self.session, self.expected, self.workspace = session, expected, workspace
-        self.root_proved = root_proved
-        self.seen, self.ids, self.rows = {}, set(), []
-        self.synced = False
-        self.last_seq, self.watermark = -1, None
-        self.conflicted = False
-        self.started = False
-        self.executions = 0
-        self.terminals = []
-        self.terminal = None
-        self.terminal_at = None
-        self.interrupt_reason = None
-        self.open_steps = defaultdict(deque)
-        self.by_message = defaultdict(Counter)
-        self.usage = Counter(dict.fromkeys(FIELDS, 0))
-        self.compaction_records, self.compaction_ends = Counter(), Counter()
-        self.compactions = 0
-        self.step_count = 0
-        self.step_identities = {}
-        self.unresolved = set()
-        self.delivered = []
-
-    def feed(self, item, elapsed):
-        kind = item["type"]
-        if kind == "log.synced":
-            mark = item.get("seq")
-            require(item.get("aggregateID") == self.session and not self.synced
-                    and ((mark is None and self.last_seq == -1) or
-                         (type(mark) is int and mark >= 0 and
-                          (mark == self.last_seq or (mark == 0 and self.last_seq == -1 and self.root_proved)))),
-                    "REPLAY_WATERMARK_MISMATCH")
-            self.synced = True
-            self.watermark = mark
-            if mark is not None:
-                self.last_seq = mark
-            return
-        require(isinstance(kind, str) and kind.startswith("session.") and identifier(kind),
-                "UNSUPPORTED_DURABLE_EVENT")
-        env, data, event_id = item["durable"], item["data"], item["id"]
-        seq = env["seq"]
-        require(env["aggregateID"] == data["sessionID"] == self.session and type(seq) is int and seq >= 0
-                and id_is(event_id, "evt_"), "EVENT_IDENTITY_MISMATCH")
-        at = item.get("location")
-        if at is not None:
-            require(Path(at["directory"]) == self.workspace, "EVENT_LOCATION_DRIFT")
-        digest = sha(canonical(item))
-        if seq in self.seen:
-            self.conflicted |= self.seen[seq] != digest
-            require(self.seen[seq] == digest, "CONFLICTING_EVENT_DUPLICATE")
-            return
-        self.conflicted |= event_id in self.ids
-        require(event_id not in self.ids, "CONFLICTING_EVENT_ID")
-        require(seq == self.last_seq + 1 or (seq == 1 and self.last_seq == -1 and self.root_proved),
-                "DURABLE_SEQUENCE_GAP")
-        self.last_seq = seq
-        self.seen[seq] = digest
-        self.ids.add(event_id)
-        row = {"seq": seq, "event_id": event_id, "type": kind, "observed_seconds": elapsed,
-               "event_sha256": digest}
-        if kind in {"session.instructions.updated", "session.text.ended", "session.reasoning.ended",
-                    "session.tool.input.ended", "session.skill.activated"} and isinstance(data.get("text"), str):
-            row["observed_text_bytes"] = len(data["text"].encode())
-        self.rows.append(row)
-        if seq == 0:
-            require(kind == "session.created" and not data.get("parentID") and
-                    Path(data["location"]["directory"]) == self.workspace, "ROOT_LINEAGE_MISMATCH")
-        else:
-            require(kind != "session.created", "ROOT_LINEAGE_MISMATCH")
-        if kind in DRIFT | {"session.forked", "session.deleted", "session.revert.committed"}:
-            self.unresolved.add("SESSION_SETTINGS_OR_LINEAGE_DRIFT")
-        if kind == "session.inbox.delivered":
-            self.delivered.append(data["inboxID"])
-        elif kind == "session.execution.started":
-            require(not self.started or self.terminal == "succeeded", "OVERLAPPING_OR_UNEXPECTED_EXECUTION")
-            self.started = True
-            self.executions += 1
-            self.terminal = self.terminal_at = self.interrupt_reason = None
-            self.step_count = 0
-        elif kind in END:
-            require(self.started and self.terminal is None, "UNBOUND_OR_MULTIPLE_TERMINALS")
-            self.terminal, self.terminal_at = END[kind], elapsed
-            self.terminals.append(self.terminal)
-            if self.terminal == "interrupted":
-                self.interrupt_reason = data.get("reason")
-            if kind.endswith(".failed"):
-                error = data.get("error", {})
-                self.unresolved.add("NATIVE_EXECUTION_FAILED")
-                if provider_limit(error):
-                    row["provider_limit_observed"] = True
-                    self.unresolved.add("PROVIDER_RATE_LIMIT")
-        elif kind == "session.retry.scheduled":
-            self.unresolved.add("NATIVE_RETRY_SCHEDULED")
-            if provider_limit(data.get("error", {})):
-                row["provider_limit_observed"] = True
-                self.unresolved.add("PROVIDER_RATE_LIMIT")
-        elif kind == "session.step.started":
-            mid = data["assistantMessageID"]
-            require(self.started and not self.terminal and id_is(mid, "msg_"), "UNBOUND_STEP")
-            self.open_steps[mid].append(seq)
-            self.step_count += 1
-            agent = data.get("agent") if identifier(data.get("agent")) else None
-            route = model_ref(data.get("model"))
-            self.step_identities[mid] = self.step_identities.get(mid, set()) | {(agent, sha(canonical(route)))}
-            row.update(message_id=mid, step_start_seq=seq, native_agent=agent, native_model=route,
-                       execution=self.executions)
-            if agent != self.expected["agent"] or route != self.expected["model"]:
-                self.unresolved.add("EFFECTIVE_STEP_MODEL_OR_AGENT_DRIFT")
-        elif kind in {"session.step.ended", "session.step.failed"}:
-            mid = data["assistantMessageID"]
-            require(not self.terminal and self.open_steps[mid], "UNBOUND_FINALIZED_STEP")
-            row.update(message_id=mid, step_start_seq=self.open_steps[mid].popleft(), execution=self.executions)
-            if "tokens" not in data:
-                self.unresolved.add("STEP_USAGE_UNOBSERVED")
-            else:
-                counts = tokens(data["tokens"])
-                self.usage.update(counts)
-                self.by_message[mid].update(counts)
-                row["tokens"] = counts
-            if kind.endswith(".failed") and provider_limit(data.get("error", {})):
-                row["provider_limit_observed"] = True
-                self.unresolved.add("PROVIDER_RATE_LIMIT")
-        elif kind == "session.usage.recorded":
-            counts = tokens(data["tokens"])
-            require(data["source"] in {"title", "compaction", "generate"}, "AUXILIARY_USAGE_SOURCE_UNOBSERVED")
-            row["tokens"], row["usage_source"] = counts, data["source"]
-            self.usage.update(counts)
-            if data["source"] == "compaction":
-                self.compaction_records[tuple(counts.values())] += 1
-            else:
-                # The counter is attributable, but the public event has no model/settings identity.
-                self.unresolved.add("AUXILIARY_ROUTE_UNOBSERVED")
-        elif kind == "session.compaction.started":
-            self.compactions += 1
-        elif kind in {"session.compaction.ended", "session.compaction.failed"}:
-            self.compactions -= 1
-            require(self.compactions >= 0, "UNBOUND_COMPACTION")
-            if model_ref(data.get("model")) != self.expected["model"]:
-                self.unresolved.add("COMPACTION_ROUTE_UNOBSERVED")
-            if "tokens" in data:
-                # Ended repeats usage already booked by UsageRecorded.
-                self.compaction_ends[tuple(tokens(data["tokens"]).values())] += 1
-
-    def bind_terminal(self, info, messages, admission_ids):
-        require(self.synced and self.terminal and info.get("outcome") == self.terminal
-                and info["time"]["idle"] >= info["time"]["busy"], "TERMINATION_UNCONFIRMED")
-        # Command POST returns no message ID; bind its only new delivered user
-        # input inside the proven private root and compare the ordered projection.
-        turns, pending = [], []
-        for message in messages:
-            if message["type"] == "user":
-                pending.append(message["id"])
-            elif message["type"] == "idle":
-                require(len(pending) == 1, "PROMPT_OR_TERMINAL_PROJECTION_MISMATCH")
-                turns.append((pending.pop(), message["outcome"]))
-        require(len(admission_ids) == self.executions == len(turns) == len(self.delivered)
-                and len(set(self.delivered)) == len(turns) and not pending and messages[-1]["type"] == "idle"
-                and turns == list(zip(self.delivered, self.terminals))
-                and all(id_is(mid, "msg_") and (ack is True or ack == mid)
-                        for ack, mid in zip(admission_ids, self.delivered)),
-                "PROMPT_OR_TERMINAL_PROJECTION_MISMATCH")
-
-    def reconcile_usage(self, info, messages):
-        require(not any(self.open_steps.values()) and not self.compactions
-                and self.compaction_records == self.compaction_ends
-                and "STEP_USAGE_UNOBSERVED" not in self.unresolved, "FINAL_USAGE_INCOMPLETE")
-        require(self.terminal != "succeeded" or self.step_count > 0, "NO_NATIVE_STEP_OBSERVED")
-        require(tokens(info.get("tokens")) == dict(self.usage), "SESSION_TOTAL_MISMATCH")
-        assistants = {m["id"]: m for m in messages if m["type"] == "assistant"}
-        require(set(assistants) == set(self.by_message), "ASSISTANT_PROJECTION_MISMATCH")
-        for mid, counts in self.by_message.items():
-            msg = assistants[mid]
-            require(tokens(msg.get("tokens")) == dict(counts), "ASSISTANT_PROJECTION_MISMATCH")
-        for mid, msg in assistants.items():
-            route = model_ref(msg.get("model"))
-            if (self.step_identities.get(mid) != {(msg.get("agent"), sha(canonical(route)))}
-                    or route != self.expected["model"] or msg.get("agent") != self.expected["agent"]):
-                self.unresolved.add("ASSISTANT_MODEL_OR_AGENT_DRIFT")
-
-
-def spawn_job(notify, channel, func):
     def run():
         try:
-            notify(channel, func())
-        except Blocked as error:
-            notify(channel + "_error", str(error))
-        except (OSError, ValueError, KeyError, TypeError, HTTPException):
-            notify(channel + "_error", "NATIVE_TRANSPORT_OR_SCHEMA_ERROR")
+            reply.put((True, func()))
+        except CONTROL_ERRORS as error:
+            reply.put((False, str(error) if isinstance(error, Blocked) else "NATIVE_TRANSPORT_OR_SCHEMA_ERROR"))
 
     threading.Thread(target=run, daemon=True).start()
+    return reply
 
 
 def sse(response):
@@ -464,18 +287,19 @@ class Native:
             require(len(raw) <= MAX_HTTP, "OVERSIZED_NATIVE_RESPONSE")
             return read_json(raw)
 
-    def events(self, channel, session, notify, seconds, follow=True, *, stop=None):
-        if channel == "event":
-            path = "/api/event?" + urlencode([("types", kind) for kind in sorted(DRIFT | {
-                "permission.asked", "permission.replied", "session.created", "session.deleted", "session.forked",
-            })])
-        else:
-            path = f"/api/experimental/session/{session}/log?follow={str(follow).lower()}"
-        with self.request(path, timeout=seconds) as (_, response):
-            for value in sse(response):
-                notify(channel, value)
-                if stop and stop(value):
-                    return
+    def events(self, notify, stopped):
+        kinds = DRIFT | {"permission.asked", "permission.replied", "session.created", "session.deleted",
+                         "session.forked", "session.retry.scheduled"}
+        path = "/api/event?" + urlencode([("types", kind) for kind in sorted(kinds)])
+        try:
+            with self.request(path, timeout=GRACE) as (_, response):
+                for value in sse(response):
+                    if stopped.is_set():
+                        return
+                    notify(value)
+        except CONTROL_ERRORS:
+            # Only positive observations are usable on this volatile feed.
+            return
 
     def pages(self, path):
         cursor, seen = None, set()
@@ -487,7 +311,7 @@ class Native:
             cursor = page["cursor"].get("next")
             if cursor is None:
                 return
-            require(cursor not in seen, "NATIVE_CURSOR_LOOP")
+            require(isinstance(cursor, str) and cursor and cursor not in seen, "NATIVE_CURSOR_LOOP")
             seen.add(cursor)
         raise Blocked("NATIVE_PAGINATION_LIMIT")
 
@@ -500,15 +324,28 @@ class Native:
     def check_identity(self, info, session):
         require(info["id"] == session and Path(info["location"]["directory"]) == self.workspace
                 and not info.get("parentID") and not info.get("fork"), "SESSION_IDENTITY_MISMATCH")
+        if self._bootstrapped_root is not None:
+            require(self._bootstrapped_root == (session, info["projectID"], info["time"]["created"]),
+                    "ROOT_LINEAGE_MISMATCH")
+
+    def info(self, sid):
+        info = self.json(f"/api/session/{sid}")["data"]
+        self.check_identity(info, sid)
+        return info
+
+    def messages(self, sid):
+        return list(self.pages(f"/api/session/{sid}/message"))
+
+    def inbox(self, sid):
+        return self.json(f"/api/session/{sid}/inbox")["data"]
 
     def local_data(self, path):
         response = self.json(path + "?" + urlencode({"location[directory]": str(self.workspace)}))
         require(Path(response["location"]["directory"]) == self.workspace, "NATIVE_LOCATION_MISMATCH")
         return response["data"]
 
-    def settings(self, expectation, session, profile, *, smoke=False):
-        info = self.json(f"/api/session/{session}")["data"]
-        self.check_identity(info, session)
+    def settings(self, expectation, session, profile):
+        info = self.info(session)
         require(not info.get("permissions"), "SESSION_PERMISSION_OVERRIDE")
         entries = self.json("/api/config?" + urlencode({"location[directory]": str(self.workspace)}))
         sources = []
@@ -545,57 +382,36 @@ class Native:
         observed = {"agent": agent["id"], "configured_model_ref": model_ref(info.get("model")),
                     "config_sha256": config_hash, "permission_sha256": permission_hash,
                     "plugin_sha256": sha(canonical(plugins)), "commands": sorted(allowed)}
-        if not smoke:
-            for key, reason in (("config_sha256", "CONFIG_PARITY_UNVERIFIED"),
-                                ("permission_sha256", "EFFECTIVE_PERMISSION_RULES_UNVERIFIED"),
-                                ("plugin_sha256", "PLUGIN_INVENTORY_UNVERIFIED")):
-                require(expectation[key] == observed[key], reason)
+        for key, reason in (("config_sha256", "CONFIG_PARITY_UNVERIFIED"),
+                            ("permission_sha256", "EFFECTIVE_PERMISSION_RULES_UNVERIFIED"),
+                            ("plugin_sha256", "PLUGIN_INVENTORY_UNVERIFIED")):
+            require(expectation[key] == observed[key], reason)
         return observed
 
     def fresh_root(self, sid):
-        info = self.json(f"/api/session/{sid}")["data"]
-        self.check_identity(info, sid)
-        items, active, pending = self.sample(sid)
-        require(len(items) == 1 and not active and not pending, "NATIVE_ROOT_NOT_FRESH")
+        info = self.info(sid)
+        items = self.inventory()
+        require(len(items) == 1 and not self.active() and not any(self.pending(sid)), "NATIVE_ROOT_NOT_FRESH")
         self.check_identity(items[0], sid)
+        require(items[0] == info, "ROOT_INVENTORY_MISMATCH")
         require(not any(tokens(info.get("tokens")).values()) and not info.get("outcome")
                 and not info["time"].get("busy") and not info["time"].get("idle")
-                and not list(self.pages(f"/api/session/{sid}/message"))
-                and self.json(f"/api/session/{sid}/inbox")["data"] == [], "NATIVE_ROOT_NOT_FRESH")
+                and not self.messages(sid) and self.inbox(sid) == [], "NATIVE_ROOT_NOT_FRESH")
         return info
 
     def confirm_bootstrap(self, sid):
-        stored = self.fresh_root(sid)
-        require(self._bootstrapped_root == (sid, stored["projectID"], stored["time"]["created"]),
+        require(self._bootstrapped_root is not None and self._bootstrapped_root[0] == sid,
                 "ROOT_BOOTSTRAP_NOT_PROVED")
 
-    def bootstrap(self, deadline, expectation=None):
+    def bootstrap(self, deadline, expectation):
         require(self.inventory() == [] and self.json("/api/session/active")["data"] == {},
                 "NONEMPTY_PRIVATE_SESSION_STORE")
         location = self.json("/api/location")
         require(Path(location["directory"]) == self.workspace
                 and Path(location["project"]["directory"]) == self.workspace
                 and Path(location["project"]["canonical"]) == self.workspace, "WORKSPACE_SCOPE_UNVERIFIED")
-        feed = Queue(32)
-
-        def emit(channel, item):
-            feed.put_nowait((channel, item))
-
-        def receive(channel):
-            remaining = deadline - time.monotonic()
-            require(remaining > 0, "NATIVE_BOOTSTRAP_DEADLINE")
-            try:
-                observed, item = feed.get(timeout=remaining)
-            except Empty:
-                raise Blocked("NATIVE_BOOTSTRAP_DEADLINE") from None
-            require(observed == channel, "NATIVE_BOOTSTRAP_STREAM_UNOBSERVED")
-            return item
-
-        spawn_job(emit, "event", lambda: self.events(
-            "event", None, emit, GRACE, stop=lambda item: item["type"] == "session.created"))
-        require((receive("event") or {}).get("type") == "server.connected", "VOLATILE_BOOTSTRAP_UNOBSERVED")
-        require(time.monotonic() < deadline, "BUSINESS_DEADLINE")
-        selection = {key: expectation[key] for key in ("agent", "model")} if expectation is not None else {}
+        require(time.monotonic() < deadline, "NATIVE_BOOTSTRAP_DEADLINE")
+        selection = {key: expectation[key] for key in ("agent", "model")}
         info = self.json("/api/session", method="POST",
                          body={"location": {"directory": str(self.workspace)}, "title": "AC5 disposable run",
                                **selection})["data"]
@@ -604,69 +420,61 @@ class Native:
         self.check_identity(info, sid)
         require(not any(tokens(info.get("tokens")).values()) and not info.get("outcome"),
                 "NONEMPTY_SESSION")
-        created = receive("event")
-        live = Ledger(sid, {}, self.workspace)
-        live.feed(created, None)
-        require(live.last_seq == 0 and created["data"]["projectID"] == info["projectID"]
-                == location["project"]["id"], "ROOT_LINEAGE_MISMATCH")
+        require(info["projectID"] == location["project"]["id"], "ROOT_LINEAGE_MISMATCH")
         stored = self.fresh_root(sid)
         require(stored["projectID"] == info["projectID"] and stored["time"]["created"] == info["time"]["created"],
                 "CREATED_RESPONSE_PROJECTION_MISMATCH")
-        require(not selection or all(
+        require(all(
             item.get("agent") == selection["agent"] and model_ref(item.get("model")) == selection["model"]
-            for item in (info, created["data"], stored)), "CONFIGURED_SESSION_SELECTION_UNVERIFIED")
-        require(receive("event") is None, "VOLATILE_BOOTSTRAP_UNOBSERVED")
-        watermarks = {}
-        for follow in (True, False):
-            ledger = Ledger(sid, {}, self.workspace, root_proved=True)
-            spawn_job(emit, "log", lambda: self.events(
-                "log", sid, emit, GRACE, follow,
-                stop=(lambda item: item["type"] == "log.synced") if follow else None))
-            while (item := receive("log")) is not None:
-                require(not ledger.synced, "BOOTSTRAP_PAYLOAD_AFTER_WATERMARK")
-                ledger.feed(item, None)
-            require(ledger.synced and ledger.watermark == 0 and
-                    all(live.seen.get(seq) == value for seq, value in ledger.seen.items()),
-                    "DURABLE_BOOTSTRAP_UNOBSERVED")
-            watermarks[str(follow).lower()] = {"seq": ledger.watermark, "payloads": len(ledger.seen)}
+            for item in (info, stored)), "CONFIGURED_SESSION_SELECTION_UNVERIFIED")
+        require(time.monotonic() < deadline, "NATIVE_BOOTSTRAP_DEADLINE")
         self._bootstrapped_root = sid, stored["projectID"], stored["time"]["created"]
-        return sid, {"volatile_created": True, "stored_root": True, "watermarks": watermarks}
+        return sid
 
     def prepare(self, expectation, profile, *, launch_deadline=float("inf")):
-        sid, _ = self.bootstrap(min(launch_deadline, time.monotonic() + GRACE), expectation)
+        sid = self.bootstrap(min(launch_deadline, time.monotonic() + GRACE), expectation)
         return sid, self.settings(expectation, sid, profile)
 
     def prompt(self, sid, text):
-        data = self.json(f"/api/session/{sid}/prompt", method="POST", body={"text": text})["data"]
-        require(data["sessionID"] == sid and data["type"] == "user", "PROMPT_ADMISSION_UNVERIFIED")
+        data = self.json(f"/api/session/{sid}/prompt", method="POST",
+                         body={"text": text, "delivery": "queue", "resume": True})["data"]
+        require(data["sessionID"] == sid and data["type"] == "user" and data["delivery"] == "queue"
+                and id_is(data["id"], "msg_") and data["payload"]["text"] == text,
+                "PROMPT_ADMISSION_UNVERIFIED")
         return data["id"]
 
     def command(self, sid, name, text):
-        with self.request(f"/api/session/{sid}/command", method="POST", body={"name": name, "text": text}) as (_, response):
+        with self.request(f"/api/session/{sid}/command", method="POST",
+                          body={"name": name, "text": text, "delivery": "queue"}) as (_, response):
             if response.status == 429 or response.getheader("Retry-After") is not None:
                 raise Blocked("PROVIDER_RATE_LIMIT")
             require(response.status == 204, f"NATIVE_COMMAND_HTTP_{response.status}")
         return True
 
-    def sample(self, sid):
-        items = self.inventory()
+    def active(self):
         active = self.json("/api/session/active")["data"]
+        require(isinstance(active, dict) and all(id_is(k, "ses_") and v == {"type": "running"}
+                                                for k, v in active.items()), "NATIVE_CONTROL_SCHEMA_INVALID")
+        return active
+
+    def pending(self, sid):
         pending = self.json(f"/api/session/{sid}/permission")["data"]
-        require(isinstance(active, dict) and isinstance(pending, list)
-                and all(p["sessionID"] == sid and id_is(p["id"], "per") for p in pending),
+        forms = self.local_data("/api/form")
+        require(isinstance(pending, list) and all(p["sessionID"] == sid and id_is(p["id"], "per") for p in pending)
+                and isinstance(forms, list) and all(f["sessionID"] == sid and id_is(f["id"], "frm_") for f in forms),
                 "NATIVE_CONTROL_SCHEMA_INVALID")
-        return items, active, pending
+        return pending, forms
 
     def interrupt(self, sid):
-        value = self.json(f"/api/session/{sid}/interrupt?resume=false", method="POST")["interrupted"]
+        value = self.json(f"/api/session/{sid}/interrupt?resume=true", method="POST")["interrupted"]
         require(type(value) is bool, "NATIVE_INTERRUPT_ACK_INVALID")
         return value
 
-    def final(self, sid):
-        info = self.json(f"/api/session/{sid}")["data"]
-        self.check_identity(info, sid)
-        require(self.json(f"/api/session/{sid}/inbox")["data"] == [], "PENDING_INBOX_UNCONFIRMED")
-        return info, list(self.pages(f"/api/session/{sid}/message")), self.sample(sid)
+    def wait(self, sid, timeout):
+        with self.request(f"/api/experimental/session/{sid}/wait", method="POST", timeout=timeout) as (_, response):
+            if response.status == 429 or response.getheader("Retry-After") is not None:
+                raise Blocked("PROVIDER_RATE_LIMIT")
+            require(response.status == 204, f"NATIVE_WAIT_HTTP_{response.status}")
 
 
 def subprocess_env(home, passthrough=()):
@@ -851,379 +659,429 @@ def owned_native(workspace, profile, host, *, launch_deadline=float("inf")):
             raise Blocked("NATIVE_SERVER_STARTUP_UNOBSERVED") from None
 
 
+def message_usage(messages, expectation):
+    """The tagged projection stores one assistant per step, but can reuse its ID on retry."""
+    counts: Counter[str] = Counter(dict.fromkeys(FIELDS, 0))
+    cost, incomplete, problems, trace = 0.0, False, set(), []
+    turns, user, seen = [], None, set()
+    for msg in messages:
+        mid, kind = msg["id"], msg["type"]
+        require(id_is(mid, "msg_") and mid not in seen, "MESSAGE_IDENTITY_MISMATCH")
+        seen.add(mid)
+        if kind == "user":
+            require(user is None, "UNEXPECTED_USER_INPUT")
+            user = msg
+        elif kind == "idle":
+            require(user is not None and msg["outcome"] in OUTCOMES, "UNBOUND_TERMINAL_MESSAGE")
+            turns.append((user, msg))
+            user = None
+        elif kind in {"assistant", "compaction"}:
+            require(user is not None, "UNBOUND_USAGE_MESSAGE")
+            route = model_ref(msg.get("model"))
+            row = {"type": kind, "message_id": mid, "native_model": route}
+            if kind == "assistant":
+                agent = msg.get("agent")
+                row["native_agent"] = agent if identifier(agent) else None
+                if route != expectation["model"] or agent != expectation["agent"]:
+                    problems.add("EFFECTIVE_STEP_MODEL_OR_AGENT_DRIFT")
+                if retry := msg.get("retry"):
+                    problems.add("NATIVE_RETRY_SCHEDULED")
+                    if provider_limit(retry.get("error", {})):
+                        problems.add("PROVIDER_RATE_LIMIT")
+                finish = msg.get("finish")
+                complete = (type(msg["time"].get("completed")) is int
+                            and finish in {"stop", "length", "tool-calls", "content-filter", "error", "unknown"})
+                row["finish"] = finish if complete else None
+                if finish in {"error", "unknown", "content-filter"} and not msg.get("error"):
+                    problems.add("STEP_OUTCOME_UNVERIFIED")
+            else:
+                complete = msg["status"] in {"completed", "failed"}
+                if complete and route != expectation["model"]:
+                    problems.add("COMPACTION_ROUTE_UNOBSERVED")
+            if msg.get("error") and provider_limit(msg["error"]):
+                problems.add("PROVIDER_RATE_LIMIT")
+            if "tokens" in msg:
+                row["tokens"] = tokens(msg["tokens"])
+                counts.update(row["tokens"])
+            price = msg.get("cost")
+            priced = type(price) in {int, float} and math.isfinite(price) and price >= 0
+            incomplete |= not complete or "tokens" not in msg or not priced
+            if priced:
+                cost += price
+            trace.append(row)
+        else:
+            require(kind in {"system", "skill"}, "UNEXPECTED_TRANSCRIPT_MESSAGE")
+        if kind == "idle" and msg.get("error") and provider_limit(msg["error"]):
+            problems.add("PROVIDER_RATE_LIMIT")
+    return dict(counts), cost, incomplete, problems, trace, turns, user
+
+
 def observe(native, sid, workspace, expectation, actions, seconds, allowance, metric,
             *, clock=time.monotonic, grace: float = GRACE, smoke_interrupt=False,
             launch_deadline=float("inf"), between_actions=None):
-    """All actions share one durable stream, root, elapsed-time clock and usage balance."""
+    """One private root and budget; resources are authoritative, SSE is a positive-only tripwire."""
     native.confirm_bootstrap(sid)
-    ledger = Ledger(sid, expectation, workspace, root_proved=True)
-    events = Queue(4096)
-    overflow = threading.Event()
-    capture_lock = threading.Lock()
-    capturing = True
-
-    def notify(channel, value):
-        with capture_lock:
-            if capturing:
-                try:
-                    events.put_nowait((clock(), channel, value))
-                except Full:
-                    overflow.set()
-
-    def taps(channel, follow=True):
-        def read():
-            native.events(channel, sid, notify, seconds + 2 * grace + 5, follow)
-        spawn_job(notify, channel, read)
-
-    taps("log")
-    taps("event")
-    startup = min(clock() + grace, launch_deadline)
-    connected = False
-    while not (ledger.synced and connected):
-        try:
-            _, channel, value = events.get(timeout=max(0, startup - clock()))
-        except Empty:
-            raise Blocked("NATIVE_SUBSCRIPTIONS_UNREADY") from None
-        require(clock() < startup and not overflow.is_set(), "NATIVE_SUBSCRIPTIONS_UNREADY")
-        if channel == "log":
-            ledger.feed(value, None)
-        elif channel == "event":
-            if value["type"] == "server.connected":
-                connected = True
-            else:
-                require(value["type"] == "session.created" and value["data"]["sessionID"] == sid,
-                        "NATIVE_PREFLIGHT_DRIFT")
-        else:
-            raise Blocked("NATIVE_SUBSCRIPTIONS_UNREADY")
-    require(ledger.watermark == 0 and set(ledger.seen) <= {0}, "NATIVE_ROOT_NOT_FRESH")
-    native.confirm_bootstrap(sid)
-
     t0 = clock()
     seconds = min(seconds, launch_deadline - t0)
     require(seconds > 0, "BUSINESS_DEADLINE")
+    cutoff = t0 + seconds
     if isinstance(actions, str):
         actions = [{"kind": "prompt", "text": actions}]
-    result: dict[str, Any] = {"session_id": sid, "status": NOT_OBSERVED, "termination": NOT_OBSERVED,
-              "native_outcome": None, "usage": NOT_OBSERVED, "tokens": None,
-              "control": NOT_OBSERVED, "permission_request_observed": False,
-              "permission_reply_sent": False, "interrupts": {}, "blocker": None, "can_continue": False,
-              "actions": [], "configured_model_ref": expectation["model"]}
-    cutoff = t0 + seconds
-    stop: str | None = None
-    stop_at: float | None = None
-    first_tokens: int | None = None
-    ack: str | bool | None = None
-    admission_ids: list[str | bool | None] = []
-    dispatch_base = 0
-    action = actions[0]
-    issues, scoped, asks = set(), {sid}, set()
-    in_poll, next_poll_at, settled = False, t0, False
-    child_ids, retry_interrupt = set(), set()
+    result: dict[str, Any] = {
+        "session_id": sid, "actions": [], "configured_model_ref": expectation["model"], "interrupts": {},
+        "termination": NOT_OBSERVED, "native_outcome": None, "usage": NOT_OBSERVED, "tokens": None,
+        "assistant_step_receipt_ids": [],
+    }
+    issues, asks, forms, children = set(), set(), set(), set()
+    owned_active: set[str] = set()
+    interrupt_jobs: dict[str, Any] = {}
+    alerts: set[str] = set()
+    alert_lock, listener_done = threading.Lock(), threading.Event()
+    prior: list[dict[str, Any]] = []
+    trace: list[dict[str, Any]] = []
+    counters = dict.fromkeys(FIELDS, 0)
+    elapsed = stop = stop_at = stop_tokens = None
+    prior_idle = -1
+    before_action = None
+    saw_active = False
 
-    def turn_terminal():
-        return ledger.terminal_at if ledger.executions > dispatch_base else None
-
-    def interrupt(session, *, discovered_running=False):
-        if (session not in result["interrupts"] or (discovered_running and
-                not smoke_interrupt and
-                result["interrupts"][session] is False and session not in retry_interrupt)):
-            if session in result["interrupts"]:
-                retry_interrupt.add(session)
-            result["interrupts"][session] = None
-            spawn_job(notify, "interrupt:" + session, lambda: native.interrupt(session))
-
-    def trip(reason, now):
-        nonlocal stop, stop_at, first_tokens
-        if stop is None and turn_terminal() is None:
-            stop, stop_at, first_tokens = reason, now, metric_total(ledger.usage, metric)
-            if result["actions"] or ledger.executions:
-                interrupt(sid)
-
-    def sample(data, now):
-        rows, running, requests = data
-        in_store = {row["id"]: row for row in rows}
-        require(sid in in_store, "SESSION_MISSING_FROM_STORE")
-        require(Path(in_store[sid]["location"]["directory"]) == workspace
-                and not in_store[sid].get("parentID") and not in_store[sid].get("fork"), "ROOT_LINEAGE_MISMATCH")
-        # Only positively linked descendants within this exact location may be interrupted.
-        progress = True
-        while progress:
-            new = {key for key, row in in_store.items() if key not in scoped
-                   and row.get("parentID") in scoped and Path(row["location"]["directory"]) == workspace}
-            progress = bool(new)
-            scoped.update(new)
-            child_ids.update(new)
-        if child_ids:
-            issues.add("NON_SINGLETON_FAMILY_UNSUPPORTED")
-            trip("NON_SINGLETON_FAMILY_UNSUPPORTED", now)
-            for key in sorted(child_ids & running.keys()):
-                interrupt(key)
-        require(set(in_store) == scoped and set(running) <= scoped, "UNSCOPED_SESSION_ACTIVITY")
-        if requests:
-            result["permission_request_observed"] = True
-            asks.update(p["id"] for p in requests if id_is(p["id"], "per"))
-            trip("NATIVE_PERMISSION_PENDING", now)
-        if stop is not None and sid in running:
-            # A false initial acknowledgement can race with queued prompt admission.
-            interrupt(sid, discovered_running=True)
-        return bool(running)
-
-    def live(when, channel, value):
-        nonlocal ack, in_poll, next_poll_at, settled
-        now = clock()
-        try:
-            if channel == "log" and value is not None:
-                ledger.feed(value, when - t0)
-                require(ledger.executions <= len(result["actions"]), "UNEXPECTED_NATIVE_EXECUTION")
-                if metric_total(ledger.usage, metric) >= allowance:
-                    trip("TOKEN_LIMIT", now)
-                unresolved = ledger.unresolved - {"NATIVE_EXECUTION_FAILED", "STEP_USAGE_UNOBSERVED"}
-                if unresolved:
-                    issues.update(unresolved)
-                    trip("PROVIDER_RATE_LIMIT" if "PROVIDER_RATE_LIMIT" in unresolved else min(unresolved), now)
-                if "STEP_USAGE_UNOBSERVED" in ledger.unresolved:
-                    trip("TELEMETRY_INCOMPLETE", now)
-                if (smoke_interrupt and value["type"] == "session.step.ended"
-                        and metric_total(ledger.usage, metric) > 0):
-                    trip("SMOKE_INTERRUPT", now)
-            elif channel == "event" and value is not None:
-                kind, data = value["type"], value["data"]
-                if kind in {"permission.asked", "permission.replied"} and data["sessionID"] == sid:
-                    result["permission_request_observed"] = True
-                    request_id = data.get("id") if kind == "permission.asked" else data.get("requestID")
-                    require(id_is(request_id, "per"), "PERMISSION_REQUEST_ID_UNVERIFIED")
-                    asks.add(request_id)
-                    if kind == "permission.replied":
-                        issues.add("NATIVE_PERMISSION_REPLY_OBSERVED")
-                    trip("NATIVE_PERMISSION_PENDING", now)
-                elif kind in DRIFT or kind in {"session.deleted", "session.forked"}:
-                    issues.add("NATIVE_SETTINGS_OR_LINEAGE_DRIFT")
-                    trip("NATIVE_SETTINGS_OR_LINEAGE_DRIFT", now)
-                elif kind == "session.created" and data["sessionID"] != sid:
-                    issues.add("NON_SINGLETON_FAMILY_UNSUPPORTED")
-                    trip("NON_SINGLETON_FAMILY_UNSUPPORTED", now)
-            elif channel == "poll":
-                in_poll = False
-                next_poll_at = now + 0.15
-                running = sample(value, now)
-                terminal_at = turn_terminal()
-                settled = terminal_at is not None and when >= t0 + terminal_at and not running
-            elif channel == "admission":
-                require(result["actions"] and (value is True if action["kind"] == "command" else id_is(value, "msg_")),
-                        "ACTION_ADMISSION_UNVERIFIED")
-                ack = value
-                result["actions"][-1]["admitted"] = True
-            elif channel.startswith("interrupt:"):
-                key = channel.removeprefix("interrupt:").removesuffix("_error")
-                result["interrupts"][key] = value
-                if channel.endswith("_error"):
-                    issues.add("NATIVE_INTERRUPT_REQUEST_UNVERIFIED")
-            elif channel.endswith("_error") or channel in {"log", "event"}:
-                if channel.startswith("poll"):
-                    in_poll = False
-                    next_poll_at = now + 0.15
-                reason = value if isinstance(value, str) else "NATIVE_STREAM_LOST"
-                issues.add(reason)
-                trip(reason, now)
-        except (Blocked, KeyError, TypeError, ValueError) as error:
-            reason = str(error) if isinstance(error, Blocked) else "NATIVE_EVENT_SCHEMA_ERROR"
-            issues.add(reason)
-            trip(reason, now)
-
-    replay = Ledger(sid, expectation, workspace, root_proved=True)
-    replay_done = False
-    final_snapshots: list[Any] = []
-
-    def reconcile_event(when, channel, value):
-        nonlocal replay_done
-        if channel == "replay":
-            if value is None:
-                replay_done = True
-            else:
-                require(not replay.synced, "REPLAY_PAYLOAD_AFTER_WATERMARK")
-                replay.feed(value, None)
-        elif channel == "final":
-            final_snapshots.append(value)
-        elif channel in {"final_error", "replay_error"}:
-            raise Blocked(value)
+    def event(item):
+        if not isinstance(item, dict) or not isinstance(item.get("data"), dict):
+            return
+        kind, data = item.get("type"), item.get("data", {})
+        if not isinstance(kind, str):
+            return
+        if kind == "session.retry.scheduled" and data.get("sessionID") == sid:
+            reason = "PROVIDER_RATE_LIMIT" if provider_limit(data.get("error", {})) else "NATIVE_RETRY_SCHEDULED"
+        elif kind in {"permission.asked", "permission.replied"} and data.get("sessionID") == sid:
+            reason = "NATIVE_PERMISSION_PENDING"
+        elif kind in DRIFT | {"session.deleted", "session.forked"} or (
+                kind == "session.created" and data.get("sessionID") != sid):
+            reason = "NATIVE_SETTINGS_OR_LINEAGE_DRIFT"
         else:
-            live(when, channel, value)
+            return
+        with alert_lock:
+            if not listener_done.is_set():
+                alerts.add(reason)
 
-    def drain_pending(handler):
-        # A bounded snapshot, not an unbounded drain of a producer still running.
-        for _ in range(events.qsize()):
-            handler(*events.get_nowait())
+    def live_guard():
+        with alert_lock:
+            if alerts:
+                raise Blocked("PROVIDER_RATE_LIMIT" if "PROVIDER_RATE_LIMIT" in alerts else min(alerts))
 
-    def submit(current, deadline):
-        require(clock() < deadline, "TIME_LIMIT_BEFORE_ACTION")
-        return (native.command(sid, current["name"], current["text"]) if current["kind"] == "command"
-                else native.prompt(sid, current["text"]))
-
-    for index, action in enumerate(actions):
-        try:
-            if index and between_actions is not None:
-                between_actions()
-            # Linearize the dispatch decision against notifications already queued.
-            with capture_lock:
-                drain_pending(live)
-                require(not overflow.is_set(), "NATIVE_OBSERVATION_OVERFLOW")
-                if issues or stop is not None:
-                    break
-                require(ledger.executions == index
-                        and ledger.last_seq == (replay.watermark if index else ledger.watermark),
-                        "PREDECESSOR_NOT_SETTLED" if index else "NATIVE_ROOT_NOT_FRESH")
-                dispatch_deadline = cutoff if index else min(cutoff, startup)
-                require(clock() < dispatch_deadline, "TIME_LIMIT_BEFORE_ACTION")
-                dispatch_base = ledger.executions
-                prior_usage = ledger.usage.copy()
-                ack, settled = None, False
-                detail: dict[str, Any] = {"kind": action["kind"], "command": action.get("name"),
-                                          "admitted": False, "terminal": None}
-                result["actions"].append(detail)
-                result.update(termination=NOT_OBSERVED, native_outcome=None, usage=NOT_OBSERVED, tokens=None)
-                spawn_job(notify, "admission", partial(submit, action, dispatch_deadline))
-        except (Blocked, OSError, KeyError, TypeError, ValueError, HTTPException) as error:
-            issues.add(str(error) if isinstance(error, Blocked) else "ACTION_PREFLIGHT_UNVERIFIED")
-            break
-        try:
-            while not (settled and ack):
-                now = clock()
-                if overflow.is_set():
-                    issues.add("NATIVE_OBSERVATION_OVERFLOW")
-                    trip("NATIVE_OBSERVATION_OVERFLOW", now)
-                if now >= cutoff:
-                    trip("TIME_LIMIT", now)
-                ended_at = turn_terminal()
-                settlement_deadline = (t0 + ended_at + grace if ended_at is not None
-                                       else stop_at + grace if stop_at is not None else None)
-                if settlement_deadline is not None and now >= settlement_deadline:
-                    break
-                if not in_poll and now >= next_poll_at:
-                    spawn_job(notify, "poll", lambda: native.sample(sid))
-                    in_poll = True
-                try:
-                    event = events.get(timeout=max(0, min(settlement_deadline or cutoff, now + 0.05) - clock()))
-                except Empty:
-                    continue
-                if event[0] >= cutoff:
-                    trip("TIME_LIMIT", clock())
-                live(*event)
-        except KeyboardInterrupt:
-            issues.add("OPERATOR_INTERRUPTED")
-            trip("OPERATOR_INTERRUPTED", clock())
-
-        # A 204, idle sample, or interrupt acknowledgement alone is not a terminal receipt.
-        replay = Ledger(sid, expectation, workspace, root_proved=True)
-        replay_done = False
-        final_snapshots.clear()
-        taps("replay", follow=False)
-        spawn_job(notify, "final", lambda: native.final(sid))
-        deadline = clock() + grace
-        try:
-            while not (replay_done and final_snapshots and all(v is not None for v in result["interrupts"].values())):
-                remaining = deadline - clock()
-                require(remaining > 0, "FINAL_RECONCILIATION_DEADLINE")
-                reconcile_event(*events.get(timeout=remaining))
-            if index + 1 == len(actions):
-                with capture_lock:
-                    capturing = False
-            drain_pending(reconcile_event)
-            info, messages, last_sample = final_snapshots[0]
-            require(not sample(last_sample, clock()) and not child_ids and not last_sample[2],
-                    "FAMILY_OR_PERMISSION_TERMINATION_UNCONFIRMED")
-            require(not ledger.conflicted and all(replay.seen.get(seq) == value or
-                        (seq == 0 and seq not in replay.seen) for seq, value in ledger.seen.items()),
-                    "REPLAY_CONFLICTS_WITH_LIVE_EVENTS")
-            admission_ids.append(ack)
-            replay.bind_terminal(info, messages, admission_ids)
-            require(turn_terminal() is not None and ledger.terminals == replay.terminals
-                    and ledger.delivered == replay.delivered, "LIVE_TERMINAL_UNOBSERVED")
-            result["termination"], result["native_outcome"] = PASS, replay.terminal
-            detail.update(terminal=replay.terminal, delivered_id=replay.delivered[-1],
-                          terminal_seconds=ledger.terminal_at, replay_watermark=replay.watermark)
+    def response(queue, deadline, *, monitor=False, stamp=False) -> Any:
+        while (remaining := deadline - clock()) > 0:
+            if monitor:
+                live_guard()
             try:
-                replay.reconcile_usage(info, messages)
-                result["usage"], result["tokens"] = PASS, dict(replay.usage)
-                detail["tokens"] = {k: replay.usage[k] - prior_usage[k] for k in FIELDS}
-            except Blocked as error:
-                result["usage_blocker"] = str(error)
-        except (Empty, Blocked, KeyError, TypeError, ValueError) as error:
-            issues.add(str(error) if isinstance(error, Blocked) else "FINAL_RECONCILIATION_UNOBSERVED")
-        issues.update(replay.unresolved - {"STEP_USAGE_UNOBSERVED", "NATIVE_EXECUTION_FAILED"})
-        if overflow.is_set():
-            issues.add("NATIVE_OBSERVATION_OVERFLOW")
-        if issues or stop or result["usage"] != PASS or result["native_outcome"] != "succeeded":
-            break
-    with capture_lock:
-        capturing = False
-    try:
-        drain_pending(reconcile_event if not replay_done else live)
-    except (Empty, Blocked, KeyError, TypeError, ValueError):
-        issues.add("FINAL_RECONCILIATION_UNOBSERVED")
-    issues.update(replay.unresolved - {"STEP_USAGE_UNOBSERVED", "NATIVE_EXECUTION_FAILED"})
-    if overflow.is_set():
-        issues.add("NATIVE_OBSERVATION_OVERFLOW")
+                ok, payload = queue.get(timeout=min(remaining, 0.05))
+            except Empty:
+                continue
+            observed_at = clock()
+            if observed_at >= deadline:
+                break
+            if not ok:
+                raise Blocked(payload)
+            return (payload, observed_at) if stamp else payload
+        raise Blocked("TIME_LIMIT" if deadline == cutoff else "NATIVE_SETTLEMENT_DEADLINE")
 
-    if ledger.executions > len(result["actions"]):
-        result.update(termination=NOT_OBSERVED, native_outcome=None, usage=NOT_OBSERVED, tokens=None)
-    elapsed = ledger.terminal_at if result["termination"] == PASS else None
-    observation_window = clock() - t0
+    def call(func, deadline, *, monitor=False, stamp=False):
+        require(clock() < deadline, "TIME_LIMIT" if deadline == cutoff else "NATIVE_SETTLEMENT_DEADLINE")
+        if monitor:
+            live_guard()
+        return response(spawn_job(func), deadline, monitor=monitor, stamp=stamp)
+
+    def account(counts):
+        nonlocal counters
+        counters = {k: max(counters[k], counts[k]) for k in FIELDS}
+
+    def budget(counts):
+        if metric_total(counts, metric) >= allowance:
+            raise Blocked("TOKEN_LIMIT")
+        if issues:
+            raise Blocked("PROVIDER_RATE_LIMIT" if "PROVIDER_RATE_LIMIT" in issues else min(issues))
+
+    def root_info(info):
+        counts = tokens(info["tokens"])
+        account(counts)
+        if (info.get("agent") != expectation["agent"] or model_ref(info.get("model")) != expectation["model"]
+                or info.get("permissions") or info.get("revert")):
+            issues.add("NATIVE_SETTINGS_OR_LINEAGE_DRIFT")
+        return counts
+
+    def request_interrupt(session):
+        result["interrupts"][session] = None
+        interrupt_jobs[session] = spawn_job(partial(native.interrupt, session))
+
+    def collect_interrupt(session, deadline):
+        try:
+            result["interrupts"][session] = response(interrupt_jobs[session], deadline)
+        except Blocked as error:
+            issues.update({str(error), "NATIVE_INTERRUPT_REQUEST_UNVERIFIED"})
+
+    def scoped_sample(read):
+        nonlocal saw_active
+        active = read(native.active)
+        items, observed_at = read(native.inventory, stamp=True)
+        indexed = {row["id"]: row for row in items}
+        require(sid in indexed, "SESSION_MISSING_FROM_STORE")
+        root = indexed[sid]
+        native.check_identity(root, sid)
+        scoped = {sid}
+        while new := {key for key, row in indexed.items() if key not in scoped
+                      and row.get("parentID") in scoped and Path(row["location"]["directory"]) == workspace}:
+            scoped.update(new)
+        children.update(scoped - {sid})
+        owned_active.clear()
+        owned_active.update(scoped & active.keys())
+        saw_active |= sid in owned_active
+        if interrupt_jobs:
+            for child in sorted(owned_active - {sid} - interrupt_jobs.keys()):
+                request_interrupt(child)
+        return root, active, indexed, scoped, observed_at
+
+    def record_terminal(info, observed_at):
+        nonlocal candidate, terminal_at
+        times = info["time"]
+        if type(times.get("idle")) is int and times["idle"] > prior_idle:
+            terminal_at = observed_at
+            candidate = times.get("busy"), times["idle"], info.get("outcome")
+
+    def control(read, *, check_budget, idle_reason=None, capture_terminal=False):
+        root, active, indexed, scoped, observed_at = scoped_sample(read)
+        if capture_terminal:
+            record_terminal(root, observed_at)
+        counts = root_info(root)
+        if check_budget:
+            budget(counts)
+        require(set(indexed) == scoped and set(active) <= scoped, "UNSCOPED_SESSION_ACTIVITY")
+        require(not children, "NON_SINGLETON_FAMILY_UNSUPPORTED")
+        if idle_reason is not None:
+            require(not active, idle_reason)
+        if capture_terminal and candidate is not None:
+            # Settlement will recheck pending resources; don't spend the poll deadline on them.
+            return root, bool(active), False, False
+        pending, questions = read(lambda: native.pending(sid))
+        asks.update(p["id"] for p in pending)
+        forms.update(f["id"] for f in questions)
+        return root, bool(active), bool(pending), bool(questions)
+
+    def transcript(messages, ack, action, *, final=False):
+        nonlocal trace
+        counts, cost, incomplete, problems, rows, turns, pending = message_usage(messages, expectation)
+        account(counts)
+        trace = rows
+        issues.update(problems)
+        require(messages[:len(prior)] == prior, "PREDECESSOR_TRANSCRIPT_DRIFT")
+        require(len(turns) <= len(result["actions"]), "UNEXPECTED_NATIVE_EXECUTION")
+        current = turns[-1] if len(turns) == len(result["actions"]) else None
+        require(not current or pending is None, "UNEXPECTED_USER_INPUT")
+        user = current[0] if current else pending
+        if user is not None and action["kind"] == "prompt":
+            require(user["id"] == ack and user["text"] == action["text"], "PROMPT_PROJECTION_MISMATCH")
+        if final:
+            require(current and messages[-1] == current[1], "TERMINAL_MESSAGE_UNCONFIRMED")
+        return counts, cost, incomplete, current
+
+    def settle(deadline, ack, action, candidate=None, *, check_budget=False):
+        read = partial(call, deadline=deadline, monitor=check_budget)
+        read(lambda: native.wait(sid, max(0.01, deadline - clock())))
+        info = read(lambda: native.info(sid))
+        counts = root_info(info)
+        if check_budget:
+            budget(counts)
+        messages = read(lambda: native.messages(sid))
+        projected, cost, incomplete, turn = transcript(messages, ack, action, final=True)
+        if check_budget:
+            budget(projected)
+        if turn is None:
+            raise Blocked("TERMINAL_MESSAGE_UNCONFIRMED")
+        outcome, times = info["outcome"], info["time"]
+        busy, idle = times["busy"], times["idle"]
+        require(type(busy) is int and type(idle) is int and idle > prior_idle
+                and busy <= turn[1]["time"]["created"] <= idle and outcome == turn[1]["outcome"]
+                and (candidate is None or candidate == (busy, idle, outcome)), "TERMINATION_UNCONFIRMED")
+        require(read(lambda: native.inbox(sid)) == [], "PENDING_INBOX_UNCONFIRMED")
+        stored, *activity = control(read, check_budget=check_budget, idle_reason="NATIVE_STILL_ACTIVE_OR_PENDING")
+        require(not any(activity), "NATIVE_STILL_ACTIVE_OR_PENDING")
+        require(stored == info, "TERMINAL_RESOURCE_DRIFT")
+        require(read(lambda: native.info(sid)) == info, "TERMINAL_RESOURCE_DRIFT")
+        return info, messages, counts, projected, cost, incomplete, turn
+
+    def reason(error):
+        return ("OPERATOR_INTERRUPTED" if isinstance(error, KeyboardInterrupt) else
+                str(error) if isinstance(error, Blocked) else "NATIVE_TRANSPORT_OR_SCHEMA_ERROR")
+
+    thread = threading.Thread(target=native.events, args=(event, listener_done), daemon=True)
+    thread.start()
+    try:
+        for index, action in enumerate(actions):
+            ack = None
+            dispatch = None
+            settled = None
+            terminal_at = None
+            candidate = None
+            detail: dict[str, Any] = {"kind": action["kind"], "command": action.get("name"),
+                                      "admitted": False, "terminal": None}
+            try:
+                if index and between_actions is not None:
+                    call(between_actions, cutoff, monitor=True)
+                read_live = partial(call, deadline=cutoff, monitor=True)
+                stored, *activity = control(read_live, check_budget=True, idle_reason="ACTION_PREFLIGHT_NOT_IDLE")
+                require(not any(activity)
+                        and call(lambda: native.inbox(sid), cutoff, monitor=True) == [],
+                        "ACTION_PREFLIGHT_NOT_IDLE")
+                if index:
+                    require(stored == before_action and read_live(lambda: native.messages(sid)) == prior
+                            and call(lambda: native.info(sid), cutoff, monitor=True) == before_action,
+                            "PREDECESSOR_TRANSCRIPT_DRIFT")
+                else:
+                    require(not any(tokens(stored["tokens"]).values()) and not stored.get("outcome")
+                            and not stored["time"].get("busy") and not stored["time"].get("idle")
+                            and not read_live(lambda: native.messages(sid)), "NATIVE_ROOT_NOT_FRESH")
+                live_guard()
+                require(clock() < cutoff, "TIME_LIMIT")
+                result["actions"].append(detail)
+                result.update(termination=NOT_OBSERVED, native_outcome=None, usage=NOT_OBSERVED, tokens=None,
+                              assistant_step_receipt_ids=[])
+                elapsed = None
+
+                def submit():
+                    require(clock() < cutoff, "TIME_LIMIT")
+                    return (native.command(sid, action["name"], action["text"]) if action["kind"] == "command"
+                            else native.prompt(sid, action["text"]))
+
+                dispatch = spawn_job(submit)
+                ack = response(dispatch, cutoff, monitor=True)
+                require(ack is True if action["kind"] == "command" else id_is(ack, "msg_"),
+                        "ACTION_ADMISSION_UNVERIFIED")
+                detail["admitted"] = True
+                while True:
+                    info, observed_at = read_live(lambda: native.info(sid), stamp=True)
+                    record_terminal(info, observed_at)
+                    budget(root_info(info))
+                    if candidate is None:
+                        messages = read_live(lambda: native.messages(sid))
+                        projected, _, _, _ = transcript(messages, ack, action)
+                        budget(projected)
+                        _, active, permission, question = control(read_live, check_budget=True, capture_terminal=True)
+                        if candidate is None:
+                            require(not permission, "NATIVE_PERMISSION_PENDING")
+                            if active and smoke_interrupt and (question or metric_total(projected, metric) > 0):
+                                raise Blocked("SMOKE_INTERRUPT")
+                            require(not question, "NATIVE_FORM_PENDING")
+                            listener_done.wait(max(0, min(0.10, cutoff - clock())))
+                            continue
+                    assert terminal_at is not None
+                    settled = settle(terminal_at + grace, ack, action, candidate, check_budget=True)
+                    break
+            except (*CONTROL_ERRORS, KeyboardInterrupt) as error:
+                stop, stop_at, stop_tokens = reason(error), clock() - t0, metric_total(counters, metric)
+                if stop not in {"TOKEN_LIMIT", "TIME_LIMIT", "SMOKE_INTERRUPT"}:
+                    issues.add(stop)
+                if stop in {"SESSION_IDENTITY_MISMATCH", "ROOT_LINEAGE_MISMATCH", "SESSION_MISSING_FROM_STORE"}:
+                    break
+                if dispatch is None and not owned_active:
+                    break
+                deadline = clock() + grace
+                if dispatch is not None or sid in owned_active:
+                    request_interrupt(sid)
+                for child in sorted(owned_active - {sid}):
+                    request_interrupt(child)
+                if sid in interrupt_jobs:
+                    collect_interrupt(sid, deadline)
+                if dispatch is None:
+                    result.update(termination=NOT_OBSERVED, native_outcome=None, usage=NOT_OBSERVED, tokens=None,
+                                  assistant_step_receipt_ids=[])
+                    elapsed = None
+                try:
+                    if dispatch is not None:
+                        if ack is None:
+                            # Never replay a timed-out submission. It may already have reached the host.
+                            ack = response(dispatch, deadline)
+                            detail["admitted"] = (ack is True if action["kind"] == "command" else id_is(ack, "msg_"))
+                            if result["interrupts"][sid] is False:
+                                scoped_sample(partial(call, deadline=deadline))
+                                if sid in owned_active:
+                                    request_interrupt(sid)
+                                    collect_interrupt(sid, deadline)
+                        require(detail["admitted"], "ACTION_ADMISSION_UNVERIFIED")
+                        settled = settle(deadline, ack, action, candidate)
+                        if terminal_at is None:
+                            terminal_at = clock()
+                except (*CONTROL_ERRORS, KeyboardInterrupt) as error:
+                    issues.add(reason(error))
+                finally:
+                    for child in sorted(interrupt_jobs.keys() - {sid}):
+                        collect_interrupt(child, deadline)
+            if settled is None:
+                break
+            info, messages, counts, projected, cost, incomplete, turn = settled
+            outcome = info["outcome"]
+            assert terminal_at is not None
+            elapsed = terminal_at - t0
+            result.update(termination=PASS, native_outcome=outcome)
+            detail.update(terminal=outcome, delivered_id=turn[0]["id"], terminal_seconds=elapsed)
+            if incomplete:
+                issues.add("FINAL_USAGE_INCOMPLETE")
+            elif counts != projected or counts != counters or type(info.get("cost")) not in {int, float} or not math.isclose(
+                    cost, info["cost"], rel_tol=1e-9, abs_tol=1e-12):
+                issues.add("SESSION_USAGE_NOT_ATTRIBUTABLE")
+            elif outcome == "succeeded" and not any(
+                    msg["type"] == "assistant" for msg in messages[len(prior):]):
+                issues.add("NO_NATIVE_STEP_OBSERVED")
+            else:
+                result.update(usage=PASS, tokens=counts)
+                current_ids = {msg["id"] for msg in messages[len(prior):]}
+                result["assistant_step_receipt_ids"] = [
+                    row["message_id"] for row in trace if row["message_id"] in current_ids
+                    and row["type"] == "assistant" and row["native_agent"] == expectation["agent"]
+                    and row["native_model"] == expectation["model"] and metric_total(row["tokens"], metric) > 0
+                ]
+            if outcome == "succeeded" and any(msg.get("error") for msg in messages[len(prior):]):
+                issues.add("SUCCESS_CONFLICTS_WITH_MESSAGE_ERROR")
+            if outcome == "interrupted" and result["interrupts"].get(sid) is not True:
+                issues.add("NATIVE_INTERRUPT_NOT_ATTRIBUTABLE")
+            prior, prior_idle, before_action = messages, info["time"]["idle"], info
+            with alert_lock:
+                issues.update(alerts)
+            if issues or stop or outcome != "succeeded":
+                break
+    finally:
+        with alert_lock:
+            listener_done.set()
+            issues.update(alerts)
+
     spent = None if result["tokens"] is None else metric_total(result["tokens"], metric)
-    if spent is not None and spent >= allowance and stop is None:
-        issues.add("TOKEN_LIMIT_NOT_OBSERVED_LIVE")
-    if elapsed is not None and elapsed >= seconds and stop is None:
-        issues.add("TIME_LIMIT_NOT_OBSERVED_LIVE")
-    if result["permission_request_observed"]:
-        issues.add("NATIVE_PERMISSION_PENDING")
-    if (result["native_outcome"] == "interrupted" and stop
-            and replay.interrupt_reason != "user"):
-        issues.add("NATIVE_INTERRUPT_NOT_ATTRIBUTABLE")
+    terminal, interrupted = result["native_outcome"], result["interrupts"].get(sid) is True
     controlled = result["termination"] == PASS and not issues
-    all_done = len(result["actions"]) == len(actions)
-    budget_stop = (stop == "TIME_LIMIT" and elapsed is not None and elapsed >= seconds or
-                   stop == "TOKEN_LIMIT" and spent is not None and spent >= allowance)
-    verified_failure = controlled and (result["native_outcome"] == "failed" or
-                       (budget_stop and result["native_outcome"] == "interrupted"
-                        and result["interrupts"].get(sid) is True))
-    smoke_success = (smoke_interrupt and stop == "SMOKE_INTERRUPT" and controlled and result["usage"] == PASS
-                     and result["native_outcome"] == "interrupted" and result["interrupts"].get(sid) is True
-                     and elapsed is not None and elapsed < seconds and spent is not None and 0 < spent < allowance)
-    observed = (replay.usage if replay.synced and replay.last_seq >= ledger.last_seq
-                and not replay.conflicted and not ledger.conflicted else ledger.usage)
-    result.update(status=PASS if controlled and result["usage"] == PASS and all_done
-                   and stop is None and result["native_outcome"] == "succeeded" else
-                   FAIL if verified_failure else NOT_OBSERVED,
-                  control=PASS if controlled else NOT_OBSERVED,
-                  can_continue=controlled and result["usage"] == PASS and
-                   ((all_done and stop is None and result["native_outcome"] == "succeeded") or
-                   (budget_stop and result["native_outcome"] == "interrupted" and result["interrupts"].get(sid) is True)),
-                   blocker=("PROVIDER_RATE_LIMIT" if "PROVIDER_RATE_LIMIT" in issues else
-                            "NATIVE_RETRY_SCHEDULED" if "NATIVE_RETRY_SCHEDULED" in issues else
-                            stop or (sorted(issues)[0] if issues else result.get("usage_blocker") or
-                                    ("NATIVE_EXECUTION_FAILED" if result["native_outcome"] == "failed" else None))),
-                   issues=sorted(issues),
-                   stop_reason=stop,
-                  stop_seconds=None if stop_at is None else round(stop_at - t0, 6),
-                   stop_tokens=first_tokens, seconds=elapsed, observation_window_seconds=observation_window,
-                   token_metric=metric,
+    completed = controlled and stop is None and terminal == "succeeded" and len(result["actions"]) == len(actions)
+    budget_stop = controlled and (stop == "TIME_LIMIT" or
+                                  stop == "TOKEN_LIMIT" and spent is not None and spent >= allowance)
+    smoke_candidate = (controlled and stop == "SMOKE_INTERRUPT" and terminal == "interrupted" and interrupted
+                       and saw_active and elapsed is not None and elapsed < seconds and spent is not None
+                       and 0 < spent < allowance)
+    smoke_success = smoke_candidate and bool(result["assistant_step_receipt_ids"])
+    result.update(status=PASS if completed and spent is not None else
+                  FAIL if budget_stop or controlled and terminal == "failed" else NOT_OBSERVED,
+                  control=PASS if controlled else NOT_OBSERVED, smoke_success=smoke_success,
+                  can_continue=spent is not None and (completed or budget_stop and terminal == "interrupted" and interrupted),
+                  blocker=("PROVIDER_RATE_LIMIT" if "PROVIDER_RATE_LIMIT" in issues else
+                           "NATIVE_RETRY_SCHEDULED" if "NATIVE_RETRY_SCHEDULED" in issues else
+                           "SMOKE_ASSISTANT_STEP_UNOBSERVED" if smoke_candidate and not smoke_success else
+                           stop or (min(issues) if issues else "NATIVE_EXECUTION_FAILED" if terminal == "failed" else None)),
+                  issues=sorted(issues), stop_reason=stop, stop_seconds=stop_at, stop_tokens=stop_tokens,
+                  seconds=elapsed, observation_window_seconds=clock() - t0, token_metric=metric,
                   token_limit=allowance, seconds_limit=seconds, observed_metric=spent,
                   token_overshoot=None if spent is None else max(0, spent - allowance),
-                   time_overshoot=None if elapsed is None else max(0, round(elapsed - seconds, 6)),
-                   child_session_ids=sorted(child_ids),
-                  permission_request_ids=sorted(asks),
-                  interrupt_retried_after_running_observed=sorted(retry_interrupt),
-                   replay_watermark=replay.watermark, smoke_success=smoke_success,
-                   admitted_submissions=sum(action["admitted"] for action in result["actions"]),
-                   observed_counters=dict(observed), native_derived_total=metric_total(observed, "native_total"))
-    rows = {r["seq"]: r for r in replay.rows}
-    for row in ledger.rows:
-        # Keep replay and live disagreements separate rather than replacing either observation.
-        if row["seq"] in rows and row["event_sha256"] != rows[row["seq"]]["event_sha256"]:
-            rows[row["seq"]]["conflicting_live_sha256"] = row["event_sha256"]
-        rows.setdefault(row["seq"], row)["observed_seconds"] = row["observed_seconds"]
-    trace = list(rows.values())
-    result["observed_step_count"] = sum(row["type"] == "session.step.started" for row in trace)
-    result["retry_scheduled_events"] = sum(row["type"] == "session.retry.scheduled" for row in trace)
+                  time_overshoot=None if elapsed is None else max(0, elapsed - seconds),
+                  child_session_ids=sorted(children), permission_request_ids=sorted(asks),
+                  form_request_ids=sorted(forms), active_observed=saw_active,
+                  permission_request_observed=bool(asks) or "NATIVE_PERMISSION_PENDING" in alerts,
+                  permission_reply_sent=False, admitted_submissions=sum(a["admitted"] for a in result["actions"]),
+                  observed_counters=counters, native_derived_total=metric_total(counters, "native_total"),
+                  observed_step_count=sum(row["type"] == "assistant" for row in trace),
+                  retry_observability="POSITIVE_ONLY_NOT_EXHAUSTIVE")
     return result, trace
 
 
@@ -1863,13 +1721,32 @@ def evaluate(doc, arm, workspace, after, scratch, sources, deadline, browser, re
         same_tree(workspace, after)
 
 
-def publish(folder, public_manifest, report):
-    real(folder, "directory")
+def evidence_identity(folder):
+    try:
+        folder = real(folder, "directory")
+        entries = [path.lstat() for path in (folder.parent, folder)]
+    except (OSError, Blocked):
+        raise Blocked("EVIDENCE_DIRECTORY_DRIFT") from None
+    require(all(entry.st_ino > 0 and stat.S_ISDIR(entry.st_mode)
+                and not getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                for entry in entries), "EVIDENCE_DIRECTORY_DRIFT")
+    return tuple((entry.st_dev, entry.st_ino) for entry in entries)
+
+
+def check_evidence_directory(folder, identity):
+    # This compares filesystem identities, not an atomic check-and-open.
+    require(evidence_identity(folder) == identity, "EVIDENCE_DIRECTORY_DRIFT")
+
+
+def publish(folder, public_manifest, report, identity):
+    check_evidence_directory(folder, identity)
     events = {arm["event_file"]: arm["event_sha256"] for arm in report["arms"] if "event_file" in arm}
     require({p.name for p in folder.iterdir()} == set(events) and
             all(file_sha(real(folder / name, "file")) == expected for name, expected in events.items()),
             "EVIDENCE_DIRECTORY_DRIFT")
+    check_evidence_directory(folder, identity)
     write_json(folder / "manifest.json", public_manifest)
+    check_evidence_directory(folder, identity)
     write_json(folder / "results.json", report)
     lines = ["# AC5 local benchmark", "", f"Manifest SHA-256: `{report['manifest_sha256']}`",
              f"Comparability: **{report['comparability']}**", f"Budget metric: `{report['token_metric']}`", "",
@@ -1888,9 +1765,12 @@ def publish(folder, public_manifest, report):
               f"Remaining session budget (null = unverified): `{report['remaining']}`",
               "See `results.json` and per-arm JSONL for reconciled usage, limits, and overshoot. "
               "No ranking is emitted for incomplete or non-comparable arms.", ""]
+    check_evidence_directory(folder, identity)
     with (folder / "results.md").open("x", encoding="utf-8") as stream:
         stream.write("\n".join(lines))
-    evidence = {p.name: file_sha(p) for p in sorted(folder.iterdir())}
+    check_evidence_directory(folder, identity)
+    evidence = {p.name: file_sha(real(p, "file")) for p in sorted(folder.iterdir())}
+    check_evidence_directory(folder, identity)
     write_json(folder / "sha256.json", evidence)
 
 
@@ -1931,6 +1811,7 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
             "EVIDENCE_ROOT_OVERLAPS_INPUT")
     require(output != manifest, "EVIDENCE_ROOT_OVERLAPS_INPUT")
     output.mkdir()
+    evidence_root = evidence_identity(output)
     budget = doc["budgets"]
     deadline = start + budget["business_seconds"]
     remaining_tokens, remaining_seconds = budget["total_tokens"], budget["total_seconds"]
@@ -1939,7 +1820,9 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
               "session_duration_coverage": {"measured": 0, "attempted": 0},
               "reconciled_tokens": dict.fromkeys(FIELDS, 0)}
     halt = None
-    with tempfile.TemporaryDirectory(prefix="ac5-run-") as temporary:
+    # The default Windows TEMP can be spelled through an 8.3 alias; use the
+    # already checked evidence parent without weakening real() for any path.
+    with tempfile.TemporaryDirectory(prefix="ac5-run-", dir=output.parent) as temporary:
         temporary = real(Path(temporary), "directory")
         workspaces, snapshots, profiles, profile_snapshots = {}, {}, {}, {}
 
@@ -2046,15 +1929,20 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
                         remaining_tokens = max(0, remaining_tokens - control["observed_metric"])
                     else:
                         remaining_tokens = None
-                    try:
-                        post_settings = native.settings(expectation, sid, arm_profile) == observed
-                    except (OSError, Blocked, KeyError, TypeError, ValueError, HTTPException):
-                        post_settings = False
+                    post_settings = None
+                    # A prior turn's terminal receipt does not make this arm eligible to proceed.
+                    if control["can_continue"]:
+                        try:
+                            post_settings = native.settings(expectation, sid, arm_profile) == observed
+                        except CONTROL_ERRORS:
+                            post_settings = False
                 event_path = output / (ident + ".events.jsonl")
+                check_evidence_directory(output, evidence_root)
                 with event_path.open("xb") as stream:
                     for item in rows:
                         stream.write(canonical(item) + b"\n")
-                rec.update(event_file=event_path.name, event_sha256=file_sha(event_path))
+                check_evidence_directory(output, evidence_root)
+                rec.update(event_file=event_path.name, event_sha256=file_sha(real(event_path, "file")))
                 isolation(exclude=ident)
                 after = tree(workspace)
                 profile_after = tree(arm_profile)
@@ -2065,9 +1953,9 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
                             if path in after}
                 rec["emerging"] = {"workspace_sha256": snapshot_hash, "files": emerging,
                                   "provenance": "AFTER_NATIVE_BEFORE_EVALUATION"}
-                if not post_settings:
+                if post_settings is False:
                     rec["native"].update(status=NOT_OBSERVED, blocker="POST_RUN_SETTINGS_DRIFT", can_continue=False)
-                require(post_settings, "POST_RUN_SETTINGS_DRIFT")
+                    raise Blocked("POST_RUN_SETTINGS_DRIFT")
                 if control["status"] != PASS:
                     snapshots[ident], profile_snapshots[ident] = after, profile_after
                     rec["integrity"] = gate(PASS, snapshot_sha256=snapshot_hash, diff_paths=touched)
@@ -2119,7 +2007,7 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
                   all(a["status"] == PASS for a in report["arms"]) and not halt else NOT_OBSERVED,
                   remaining={"seconds": remaining_seconds, "tokens": remaining_tokens},
                   business_seconds=round(time.monotonic() - start, 6), blocker=halt)
-    publish(output, cfg, report)
+    publish(output, cfg, report, evidence_root)
     return report
 
 
