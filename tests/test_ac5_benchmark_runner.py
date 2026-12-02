@@ -614,8 +614,10 @@ class AttachedWire:
     def state(self, sid):
         native = self.runs[sid]
         info = native.info(sid)
-        info["time"]["created"] = int(sid.rsplit("_", 1)[1])
-        return {**info, "projectID": "lab", "title": self.titles[sid]}
+        times = info["time"]
+        assert isinstance(times, dict)
+        return {**info, "time": {**times, "created": int(sid.rsplit("_", 1)[1])},
+                "projectID": "lab", "title": self.titles[sid]}
 
     def dispatch(self, method, path, body, headers):
         parsed = urlsplit(path)
@@ -1105,9 +1107,10 @@ class CampaignTests(unittest.TestCase):
 
     def test_attached_run_verifies_all_arm_pins_before_any_dispatch_then_uses_own_session(self):
         self.config["host"] = {"version": ac5.VERSION, "tag_commit": ac5.TAG_COMMIT}
+        builtin_sha = ac5.sha(ac5.canonical(AttachedWire.builtins))
         self.config["settings"] = {**EXPECT, "config_sha256": ac5.sha(ac5.canonical([])),
                                    "permission_sha256": ac5.sha(ac5.canonical(AttachedWire.rules)),
-                                   "plugin_sha256": ac5.sha(ac5.canonical(AttachedWire.builtins))}
+                                   "plugin_sha256": builtin_sha}
         self.config["budgets"]["total_tokens"] = 13
         _, second = self.config["arms"]
         third = {**second, "id": "three", "actions": list(second["actions"])}
@@ -1147,7 +1150,7 @@ class CampaignTests(unittest.TestCase):
                     created = wire.requests.index(("POST", "/api/session"))
                     self.assertEqual(wire.requests[:created].count(("GET", "/api/plugin")), 3)
                     self.assertEqual({arm["model_free_settings"]["builtin_plugin_sha256"] for arm in result["arms"]},
-                                     {self.config["settings"]["plugin_sha256"]})
+                                     {builtin_sha})
                     self.assertEqual(wire.runs["ses_owned_1"].calls,
                                      [("prompt", "ses_owned_1"), ("interrupt", "ses_owned_1"), ("wait", "ses_owned_1")])
 

@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 from urllib.parse import quote, urlencode
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, Callable, cast
 from uuid import uuid4
 
 
@@ -567,11 +567,14 @@ class AttachedNative(Native):
         self.check_identity(matching[0], sid)
         self.info(sid)
 
-    def interrupt(self, sid, *, deadline, on_attempt):
+    def interrupt(self, sid, *, deadline: float | None = None, on_attempt: Callable[[], None] | None = None):
+        if deadline is None:
+            deadline = time.monotonic() + GRACE
         self.verify_session(sid)
         self.verify_host()
         require(time.monotonic() < deadline, "NATIVE_SETTLEMENT_DEADLINE")
-        on_attempt()
+        if on_attempt is not None:
+            on_attempt()
         return super().interrupt(sid)
 
 
