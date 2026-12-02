@@ -549,8 +549,8 @@ def allocate_attached_lab(workspace):
     """Exclusively create a planned lab and record its identity before staging or host reads."""
     scratch = _ATTACHED_SCRATCH.get()
     key = str(workspace)
-    require(scratch is not None and scratch.live and key in scratch.allowed and key not in scratch.allocated,
-            "ATTACHED_FRESH_LAB_REQUIRED")
+    if scratch is None or not scratch.live or key not in scratch.allowed or key in scratch.allocated:
+        raise Blocked("ATTACHED_FRESH_LAB_REQUIRED")
     check_evidence_directory(scratch.root, scratch.identity)
     workspace.mkdir(exist_ok=False)
     scratch.allocated[key] = evidence_identity(workspace)

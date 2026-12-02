@@ -14,7 +14,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from typing import Any
+from typing import Any, cast
 from urllib.parse import parse_qs, quote, urlsplit
 from unittest.mock import patch
 
@@ -705,7 +705,8 @@ class AttachedWire:
             rows.extend(row for row in self.related() if self.fault == "child" or (
                 self.fault == "active_child" and row["id"] == "ses_grandchild"))
             if "directory" in filters:
-                rows = [row for row in rows if row["location"]["directory"] == filters["directory"]]
+                rows = [row for row in rows
+                        if cast(dict[str, str], row["location"])["directory"] == filters["directory"]]
             if "parentID" in filters:
                 rows = [row for row in rows if row.get("parentID") == filters["parentID"]]
             page = rows[offset:offset + limit]
@@ -747,7 +748,7 @@ class AttachedWire:
                 active.update(native.active())
             for row in self.related():
                 if row["id"] != "ses_grandchild":
-                    active[row["id"]] = {"type": "running"}
+                    active[cast(str, row["id"])] = {"type": "running"}
             return 200, {"data": active}, {}
         parts = path.removeprefix("/api/experimental").removeprefix("/api").strip("/").split("/")
         assert parts[0] == "session", (method, path)
