@@ -6,6 +6,7 @@ import argparse
 import base64
 from collections import Counter
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 import hashlib
 from http.client import HTTPConnection, HTTPException
@@ -37,6 +38,7 @@ GATES = ("oracle", "original", "changed", "browser")
 PASS, FAIL, NOT_OBSERVED, NOT_RUN = "PASS", "FAIL", "NOT_OBSERVED", "NOT_RUN"
 MAX_HTTP = 16 * 1024 * 1024
 MAX_TREE_BYTES = 128 * 1024 * 1024
+NATIVE_PAGE_LIMIT, NATIVE_PAGE_SIZE = 32, 100
 GRACE = 8
 NATIVE_COMMANDS = {"init", "review", "goal", "automation"}
 EVOSPEC_PLUGIN = ".opencode/plugins/evospec/index.ts"
@@ -285,12 +287,16 @@ class Native:
 
     def json(self, path, *, method="GET", body=None):
         with self.request(path, method=method, body=body) as (_, response):
-            if response.status == 429 or response.getheader("Retry-After") is not None:
-                raise Blocked("PROVIDER_RATE_LIMIT")
-            require(response.status == 200, f"NATIVE_HTTP_{response.status}")
-            raw = response.read(MAX_HTTP + 1)
-            require(len(raw) <= MAX_HTTP, "OVERSIZED_NATIVE_RESPONSE")
-            return read_json(raw)
+            return self.json_response(response)
+
+    @staticmethod
+    def json_response(response, status=200):
+        if response.status == 429 or response.getheader("Retry-After") is not None:
+            raise Blocked("PROVIDER_RATE_LIMIT")
+        require(response.status == status, f"NATIVE_HTTP_{response.status}")
+        raw = response.read(MAX_HTTP + 1)
+        require(len(raw) <= MAX_HTTP, "OVERSIZED_NATIVE_RESPONSE")
+        return read_json(raw)
 
     def events(self, notify, stopped):
         kinds = DRIFT | {"permission.asked", "permission.replied", "session.created", "session.deleted",
@@ -306,10 +312,10 @@ class Native:
             # Only positive observations are usable on this volatile feed.
             return
 
-    def pages(self, path):
+    def pages(self, path, **filters):
         cursor, seen = None, set()
-        for _ in range(32):
-            query = {"cursor": cursor} if cursor else {"order": "asc", "limit": 100}
+        for _ in range(NATIVE_PAGE_LIMIT):
+            query = {"cursor": cursor} if cursor else {"order": "asc", "limit": NATIVE_PAGE_SIZE, **filters}
             page = self.json(path + "?" + urlencode(query))
             require(isinstance(page["data"], list) and isinstance(page["cursor"], dict), "NATIVE_PAGE_INVALID")
             yield from page["data"]
@@ -321,7 +327,10 @@ class Native:
         raise Blocked("NATIVE_PAGINATION_LIMIT")
 
     def inventory(self):
-        items = list(self.pages("/api/session"))
+        return self.session_rows()
+
+    def session_rows(self, **filters):
+        items = list(self.pages("/api/session", **filters))
         require(all(id_is(s["id"], "ses_") for s in items)
                 and len({s["id"] for s in items}) == len(items), "SESSION_INVENTORY_INVALID")
         return items
@@ -417,7 +426,6 @@ class Native:
         items = self.inventory()
         active = self.active()
         if self.attached:
-            items = [row for row in items if Path(row["location"]["directory"]) == self.workspace]
             active = {key: value for key, value in active.items() if key == sid}
         require(len(items) == 1 and not active and not any(self.pending(sid)), "NATIVE_ROOT_NOT_FRESH")
         self.check_identity(items[0], sid)
@@ -440,18 +448,19 @@ class Native:
                 and Path(location["project"]["canonical"]) == self.workspace, "WORKSPACE_SCOPE_UNVERIFIED")
         return self.create_root(deadline, expectation, project=location["project"]["id"])
 
-    def create_root(self, deadline, expectation, *, project=None, prior_ids=(), title="AC5 disposable run",
+    def create_root(self, deadline, expectation, *, project=None, requested_id=None, title="AC5 disposable run",
                     before_create=None):
         selection = {key: expectation[key] for key in ("agent", "model")}
+        body = {"location": {"directory": str(self.workspace)}, "title": title, **selection}
+        if requested_id is not None:
+            body["id"] = requested_id
         if before_create is not None:
             before_create()
         require(time.monotonic() < deadline, "NATIVE_BOOTSTRAP_DEADLINE")
-        info = self.json("/api/session", method="POST",
-                         body={"location": {"directory": str(self.workspace)}, "title": title,
-                                **selection})["data"]
+        info = self.json("/api/session", method="POST", body=body)["data"]
         sid = info["id"]
         require(id_is(sid, "ses_"), "SESSION_IDENTITY_MISMATCH")
-        require(sid not in prior_ids, "REUSED_ROOT_SESSION_ID")
+        require(requested_id is None or sid == requested_id, "REUSED_ROOT_SESSION_ID")
         self.check_identity(info, sid)
         require(not any(tokens(info.get("tokens")).values()) and not info.get("outcome"),
                 "NONEMPTY_SESSION")
@@ -517,14 +526,44 @@ class Native:
             require(response.status == 204, f"NATIVE_WAIT_HTTP_{response.status}")
 
 
+class _AttachedScratch:
+    def __init__(self, root, identity, arm_ids):
+        self.root, self.identity = root, identity
+        self.allowed = ({str(root / ("arm-" + ident) / "work") for ident in arm_ids}
+                        or {str(root / "reference"), str(root / "work")})
+        self.allocated: dict[str, tuple[tuple[int, int], ...]] = {}
+        self.started: set[Path] = set()
+        self.live = True
+
+    def verify(self, workspace):
+        key = str(workspace)
+        require(self.live and key in self.allocated, "ATTACHED_FRESH_LAB_REQUIRED")
+        check_evidence_directory(self.root, self.identity)
+        check_evidence_directory(workspace, self.allocated[key])
+
+
+_ATTACHED_SCRATCH: ContextVar[_AttachedScratch | None] = ContextVar("ac5_attached_scratch", default=None)
+
+
+def allocate_attached_lab(workspace):
+    """Exclusively create a planned lab and record its identity before staging or host reads."""
+    scratch = _ATTACHED_SCRATCH.get()
+    key = str(workspace)
+    require(scratch is not None and scratch.live and key in scratch.allowed and key not in scratch.allocated,
+            "ATTACHED_FRESH_LAB_REQUIRED")
+    check_evidence_directory(scratch.root, scratch.identity)
+    workspace.mkdir(exist_ok=False)
+    scratch.allocated[key] = evidence_identity(workspace)
+
+
 class AttachedNative(Native):
     """A client only. It does not own the listener, database or other sessions."""
 
     attached = True
 
-    def __init__(self, port, password, workspace, used_ids):
+    def __init__(self, port, password, workspace, used_ids, scratch):
         super().__init__(port, password, workspace)
-        self.used_ids = used_ids
+        self.used_ids, self.scratch = used_ids, scratch
         self.host_pid: int | None = None
         self.host_identity_error: str | None = None
 
@@ -533,19 +572,84 @@ class AttachedNative(Native):
         fork = info.get("fork")
         require(info.get("parentID") is None and (fork is None or fork is False), "SESSION_IDENTITY_MISMATCH")
 
-    def unused_workspace(self):
-        prior = self.inventory()
-        require(all(Path(row["location"]["directory"]) != self.workspace for row in prior),
-                "ATTACHED_WORKSPACE_ALREADY_USED")
-        return prior
+    def inventory(self):
+        self.scratch.verify(self.workspace)
+        require(self.workspace.is_absolute(), "WORKSPACE_SCOPE_UNVERIFIED")
+        # V2.4.3 can miss idle Windows aliases. The exclusive random scratch root limits
+        # that risk; it does not prove historical absence or relax any live/ownership check.
+        rows = self.session_rows(directory=str(self.workspace))
+        require(all(Path(row["location"]["directory"]) == self.workspace for row in rows),
+                "SESSION_INVENTORY_INVALID")
+        return rows
+
+    def lookup_session(self, sid, *, mismatch="SESSION_IDENTITY_MISMATCH"):
+        with self.request(f"/api/session/{sid}") as (_, response):
+            if response.status == 404:
+                error = self.json_response(response, 404)
+                require(isinstance(error, dict) and error.get("_tag") == "SessionNotFoundError"
+                        and error.get("sessionID") == sid and isinstance(error.get("message"), str),
+                        "NATIVE_HTTP_404")
+                return None
+            row = self.json_response(response)["data"]
+        require(row["id"] == sid, mismatch)
+        return row
+
+    def active_row(self, sid):
+        row = self.lookup_session(sid, mismatch="NATIVE_ACTIVE_SESSION_UNVERIFIED")
+        require(row is not None, "NATIVE_ACTIVE_SESSION_UNVERIFIED")
+        return row
+
+    def in_lab(self, row):
+        return Path(row["location"]["directory"]) == self.workspace
+
+    def extend_scoped_inventory(self, sid, indexed, active, read):
+        rows = list(indexed.values())
+        by_parent = {}
+        for key in sorted(active.keys() - indexed.keys()):
+            # The active map is global, including sessions not yet visible in the scoped listings.
+            row = read(partial(self.active_row, key))
+            rows.append(row)
+            if self.in_lab(row):
+                indexed[key] = row
+        for row in rows:
+            by_parent.setdefault(row.get("parentID"), []).append(row)
+
+        scoped, parents = {sid}, [sid]
+        for parent in parents:
+            # A descendant can move out of the lab; do not add a directory predicate.
+            children = read(partial(self.session_rows, parentID=parent))
+            for row in children + by_parent.get(parent, []):
+                key = row["id"]
+                require(row.get("parentID") == parent, "SESSION_INVENTORY_INVALID")
+                prior = indexed.setdefault(key, row)
+                require(prior.get("parentID") == parent
+                        and Path(prior["location"]["directory"]) == Path(row["location"]["directory"]),
+                        "SESSION_INVENTORY_INVALID")
+                if key not in scoped:
+                    require(len(scoped) < NATIVE_PAGE_LIMIT * NATIVE_PAGE_SIZE, "NATIVE_PAGINATION_LIMIT")
+                    scoped.add(key)
+                    parents.append(key)
+        return scoped
+
+    def unused_workspace(self, *, deadline=float("inf")):
+        deadline = min(deadline, time.monotonic() + GRACE)
+        require(not self.inventory(), "ATTACHED_WORKSPACE_ALREADY_USED")
+        for key in self.active():
+            require(time.monotonic() < deadline, "NATIVE_BOOTSTRAP_DEADLINE")
+            require(not self.in_lab(self.active_row(key)), "ATTACHED_WORKSPACE_ALREADY_USED")
 
     def bootstrap(self, deadline, expectation):
-        prior = self.unused_workspace()
+        require(self.workspace not in self.scratch.started, "ATTACHED_WORKSPACE_ALREADY_USED")
+        self.scratch.started.add(self.workspace)
+        self.unused_workspace(deadline=deadline)
+        sid = "ses_" + uuid4().hex
+        require(sid not in self.used_ids and self.lookup_session(sid) is None, "REUSED_ROOT_SESSION_ID")
         # Bind the create receipt to this request even if a different client creates a session concurrently.
-        return self.create_root(deadline, expectation, prior_ids={row["id"] for row in prior} | self.used_ids,
+        return self.create_root(deadline, expectation, requested_id=sid,
                                 title="AC5 disposable run " + uuid4().hex, before_create=self.verify_host)
 
     def verify_host(self):
+        self.scratch.verify(self.workspace)
         if self.host_identity_error is not None:
             raise Blocked(self.host_identity_error)
         try:
@@ -562,10 +666,13 @@ class AttachedNative(Native):
 
     def verify_session(self, sid):
         self.confirm_bootstrap(sid)
-        matching = [row for row in self.inventory() if row["id"] == sid]
+        # Recheck the lab projection for missing or duplicated roots before a mutation.
+        matching = [item for item in self.inventory() if item["id"] == sid]
         require(len(matching) == 1, "SESSION_MISSING_FROM_STORE")
         self.check_identity(matching[0], sid)
-        self.info(sid)
+        row = self.lookup_session(sid)
+        require(row is not None, "SESSION_MISSING_FROM_STORE")
+        self.check_identity(row, sid)
 
     def interrupt(self, sid, *, deadline: float | None = None, on_attempt: Callable[[], None] | None = None):
         if deadline is None:
@@ -593,11 +700,15 @@ def attached_opener():
     @contextmanager
     def opening(workspace, _profile, _host, *, launch_deadline):
         nonlocal pid
-        real(workspace, "directory")
+        scratch = _ATTACHED_SCRATCH.get()
+        if scratch is None:
+            raise Blocked("ATTACHED_FRESH_LAB_REQUIRED")
+        scratch.verify(workspace)
+        require(workspace not in scratch.started, "ATTACHED_WORKSPACE_ALREADY_USED")
         require(not any((root / ".git").exists() or (root / ".git").is_symlink()
                         for root in workspace.parents), "ATTACHED_LAB_ROOT_IN_GIT_PROJECT")
         require(time.monotonic() < launch_deadline, "BUSINESS_DEADLINE")
-        native = AttachedNative(port, password, workspace, used_ids)
+        native = AttachedNative(port, password, workspace, used_ids, scratch)
         try:
             # Direct HTTPConnection does not follow redirects or use a proxy.
             if pid is None:
@@ -987,25 +1098,28 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
         items, observed_at = read(native.inventory, stamp=True)
         indexed = {row["id"]: row for row in items}
         require(sid in indexed, "SESSION_MISSING_FROM_STORE")
-        root = indexed[sid]
-        native.check_identity(root, sid)
-        scoped = {sid}
-        while new := {key for key, row in indexed.items() if key not in scoped
-                      and row.get("parentID") in scoped
-                      and (attached or Path(row["location"]["directory"]) == workspace)}:
-            scoped.update(new)
-        children.update(scoped - {sid})
+        native.check_identity(indexed[sid], sid)
         if attached:
-            indexed = {key: row for key, row in indexed.items()
-                       if key in scoped or Path(row["location"]["directory"]) == workspace}
+            # Keep proven root activity even if a different active ID cannot be classified.
+            owned_active.clear()
+            if sid in active:
+                owned_active.add(sid)
+                saw_active = True
+            scoped = native.extend_scoped_inventory(sid, indexed, active, read)
             active = {key: value for key, value in active.items() if key in indexed}
-        owned_active.clear()
-        owned_active.update(({sid} if attached else scoped) & active.keys())
-        saw_active |= sid in owned_active
+        else:
+            scoped = {sid}
+            while new := {key for key, row in indexed.items() if key not in scoped
+                          and row.get("parentID") in scoped and Path(row["location"]["directory"]) == workspace}:
+                scoped.update(new)
+            owned_active.clear()
+            owned_active.update(scoped & active.keys())
+            saw_active |= sid in owned_active
+        children.update(scoped - {sid})
         if interrupt_jobs and not attached:
             for child in sorted(owned_active - {sid} - interrupt_jobs.keys()):
                 request_interrupt(child, None)
-        return root, active, indexed, scoped, observed_at
+        return indexed[sid], active, indexed, scoped, observed_at
 
     def record_terminal(info, observed_at):
         nonlocal candidate, terminal_at, saw_active
@@ -1999,16 +2113,21 @@ def public_inputs(doc, raw_hash):
 
 
 @contextmanager
-def run_scratch(parent, attached_receipt=None):
+def run_scratch(parent, attached_receipt=None, *, arm_ids=()):
     if attached_receipt is None:
         with tempfile.TemporaryDirectory(prefix="ac5-run-", dir=parent) as temporary:
             yield real(Path(temporary), "directory")
         return
-    root = real(Path(tempfile.mkdtemp(prefix="ac5-attached-", dir=parent)), "directory")
+    root = real(parent, "directory") / ("ac5-attached-" + uuid4().hex)
+    root.mkdir(mode=0o700, exist_ok=False)
     identity = evidence_identity(root)
+    scratch = _AttachedScratch(root, identity, arm_ids)
+    token = _ATTACHED_SCRATCH.set(scratch)
     try:
         yield root
     finally:
+        scratch.live = False
+        _ATTACHED_SCRATCH.reset(token)
         if attached_receipt["cleanup"] != NOT_OBSERVED:
             try:
                 check_evidence_directory(root, identity)
@@ -2051,7 +2170,7 @@ def campaign(manifest, output, *, attached=False, open_native=None, browser=brow
         report["attachment"] = attached_receipt
     # The default Windows TEMP can be spelled through an 8.3 alias; use the
     # already checked evidence parent without weakening real() for any path.
-    with run_scratch(output.parent, attached_receipt) as temporary:
+    with run_scratch(output.parent, attached_receipt, arm_ids=tuple(arm["id"] for arm in doc["arms"])) as temporary:
         workspaces, snapshots, profiles, profile_snapshots = {}, {}, {}, {}
 
         def pinned_inputs():
@@ -2085,7 +2204,10 @@ def campaign(manifest, output, *, attached=False, open_native=None, browser=brow
                 home = temporary / ("arm-" + ident)
                 home.mkdir()
                 ws, host_profile = home / "work", home / "host"
-                ws.mkdir()
+                if attached:
+                    allocate_attached_lab(ws)
+                else:
+                    ws.mkdir()
                 host_profile.mkdir()
                 copy_tree(baseline[0], ws, baseline[1])
                 overlay = overlays.get(ident)
@@ -2112,7 +2234,7 @@ def campaign(manifest, output, *, attached=False, open_native=None, browser=brow
                 for arm in doc["arms"]:
                     ident = arm["id"]
                     with open_native(workspaces[ident], profiles[ident], doc["host"], launch_deadline=deadline) as native:
-                        native.unused_workspace()
+                        native.unused_workspace(deadline=deadline)
                         observed = native.verify_settings(arm_settings(arm), profiles[ident])
                         if attached_settings:
                             common = next(iter(attached_settings.values()))
@@ -2284,7 +2406,11 @@ def main(argv=None):
     run = commands.add_parser("run")
     run.add_argument("manifest", type=Path)
     run.add_argument("output", type=Path, help="new evidence directory")
-    run.add_argument("--attached-host", action="store_true", help="use the explicitly selected owner-controlled lab host")
+    run.add_argument("--attached-host", action="store_true",
+                     help="use the selected lab host with exclusively allocated random lab paths; "
+                          "OpenCode 2.4.3 exact directory matching may miss idle Windows history under alternate "
+                          "spellings. Fresh paths limit, but do not eliminate, that risk; live activity, ownership, "
+                          "and private mode checks are not relaxed")
     fingerprint = commands.add_parser("fingerprint", help="authoring aid; never starts a run")
     fingerprint.add_argument("path", type=Path)
     args = parser.parse_args(argv)

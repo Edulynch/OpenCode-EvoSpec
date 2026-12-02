@@ -103,8 +103,8 @@ def run_attached(deadline):
         ac5.require(not parent.is_relative_to(Path(__file__).resolve().parents[1]), "ATTACHED_SCRATCH_IN_CHECKOUT")
         with ac5.run_scratch(parent, report) as root:
             reference, workspace = root / "reference", root / "work"
-            reference.mkdir()
-            workspace.mkdir()
+            ac5.allocate_attached_lab(reference)
+            ac5.allocate_attached_lab(workspace)
             empty_hash = ac5.tree_sha({})
             # Auto inventory is current model-free evidence, not a release hash or a prior approval.
             # Reference data is never collected from the session on which the prompt will run.

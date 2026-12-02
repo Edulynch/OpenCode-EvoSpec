@@ -6,7 +6,7 @@ from contextlib import contextmanager, redirect_stdout
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import shutil
 import sys
 import tempfile
@@ -582,9 +582,13 @@ class AttachedWire:
         self.root, self.fault, self.mode = root, fault, mode
         self.host_fault, self.info_reads = host_fault, 0
         self.requests: list[tuple[str, str]] = []
+        self.list_queries: list[tuple[dict[str, str], int]] = []
+        self.cursors: dict[str, tuple[dict[str, str], int]] = {}
         self.runs: dict[str, FakeNative] = {}
         self.titles: dict[str, str] = {}
         self.foreign = {"id": "ses_foreign", "location": {"directory": str(root / "unrelated")}}
+        self.history: list[dict[str, Any]] = [self.foreign]
+        self.other_active = {"ses_foreign"}
 
     def connect(self, host, port, *, timeout):
         assert (host, port) == ("127.0.0.1", 8765) and timeout > 0
@@ -616,8 +620,17 @@ class AttachedWire:
         info = native.info(sid)
         times = info["time"]
         assert isinstance(times, dict)
-        return {**info, "time": {**times, "created": int(sid.rsplit("_", 1)[1])},
-                "projectID": "lab", "title": self.titles[sid]}
+        return {**info, "time": {**times, "created": 1},
+                 "projectID": "lab", "title": self.titles[sid]}
+
+    def related(self):
+        for sid, native in self.runs.items():
+            if self.fault == "active_lab":
+                yield {"id": "ses_other_lab", "location": {"directory": str(native.workspace)}}
+            if native.running and self.fault in {"child", "active_child"}:
+                yield {"id": "ses_child", "parentID": sid, "location": self.foreign["location"]}
+                yield {"id": "ses_grandchild", "parentID": "ses_child",
+                       "location": {"directory": str(self.root / "also-unrelated")}}
 
     def dispatch(self, method, path, body, headers):
         parsed = urlsplit(path)
@@ -674,22 +687,47 @@ class AttachedWire:
                         for entry in native.pending(native.sid)[1]]
             return 200, {"data": data, "location": {"directory": directory}}, {}
         if path == "/api/session" and method == "GET":
-            rows = [self.state(sid) for sid in self.runs]
+            if "cursor" in query:
+                assert set(query) == {"cursor"}
+                filters, offset = self.cursors[query["cursor"][0]]
+                limit = 50
+            else:
+                assert query.pop("order") == ["asc"]
+                limit, offset = int(query.pop("limit")[0]), 0
+                assert not query or set(query) in ({"directory"}, {"parentID"})
+                filters = {key: values[0] for key, values in query.items()}
+                if "directory" in filters:
+                    assert Path(filters["directory"]).is_absolute()
+            self.list_queries.append((filters, offset))
+            rows = [*self.history, *(self.state(sid) for sid in self.runs)]
             if self.fault == "duplicate" and any(native.running for native in self.runs.values()):
-                rows += rows[:1]
-            if self.fault == "child" and self.runs:
-                sid = next(iter(self.runs))
-                if self.runs[sid].running:
-                    rows.append({"id": "ses_child", "parentID": sid, "location": self.foreign["location"]})
-            return 200, {"data": [self.foreign, *rows], "cursor": {}}, {}
+                rows.append(self.state(next(iter(self.runs))))
+            rows.extend(row for row in self.related() if self.fault == "child" or (
+                self.fault == "active_child" and row["id"] == "ses_grandchild"))
+            if "directory" in filters:
+                rows = [row for row in rows if row["location"]["directory"] == filters["directory"]]
+            if "parentID" in filters:
+                rows = [row for row in rows if row.get("parentID") == filters["parentID"]]
+            page = rows[offset:offset + limit]
+            cursor = {}
+            if page:
+                next_offset = offset + len(page)
+                token = f"{next_offset}:{ac5.sha(ac5.canonical(filters))}"
+                self.cursors[token] = filters, next_offset
+                cursor["next"] = token
+            return 200, {"data": page, "cursor": cursor}, {}
         if path == "/api/session" and method == "POST":
             doc = ac5.read_json(body)
-            assert set(doc) == {"location", "title", "agent", "model"} and doc["agent"] == "build"
+            assert set(doc) == {"id", "location", "title", "agent", "model"} and doc["agent"] == "build"
             if self.fault == "reuse":
                 return 200, {"data": self.foreign}, {}
             ws = Path(doc["location"]["directory"])
             assert ws.is_relative_to(self.root)
-            sid = f"ses_owned_{len(self.runs) + 1}"
+            sid = doc["id"]
+            assert sid.startswith("ses_") and len(sid) == 36 and int(sid[4:], 16) >= 0
+            if sid in self.runs:
+                return 200, {"data": self.state(sid)}, {}
+            assert not any(row["id"] == sid for row in self.history)
             native = self.runs[sid] = FakeNative(ws, self.mode, sid)
             native.model = doc["model"]
             self.titles[sid] = doc["title"]
@@ -700,17 +738,31 @@ class AttachedWire:
                 info["parentID"] = "ses_foreign"
             if self.fault == "root":
                 info["location"] = self.foreign["location"]
+            if self.fault == "title":
+                info["title"] = "unrelated title"
             return 200, {"data": info}, {}
         if path == "/api/session/active":
-            active = {"ses_foreign": {"type": "running"}}
+            active = {sid: {"type": "running"} for sid in self.other_active}
             for native in self.runs.values():
                 active.update(native.active())
-            if self.fault == "child" and len(active) > 1:
-                active["ses_child"] = {"type": "running"}
+            for row in self.related():
+                if row["id"] != "ses_grandchild":
+                    active[row["id"]] = {"type": "running"}
             return 200, {"data": active}, {}
         parts = path.removeprefix("/api/experimental").removeprefix("/api").strip("/").split("/")
-        assert parts[0] == "session" and parts[1] in self.runs, (method, path)
+        assert parts[0] == "session", (method, path)
         sid = parts[1]
+        if len(parts) == 2 and method == "GET" and sid not in self.runs:
+            row = next((row for row in (*self.history, *self.related()) if row["id"] == sid), None)
+            if row is not None:
+                return 200, {"data": row}, {}
+            if self.fault == "lookup_503":
+                return 503, {}, {}
+            if self.fault == "lookup_404":
+                return 404, {}, {}
+            if self.fault == "lookup_wrong_id":
+                sid = "ses_foreign"
+            return 404, {"_tag": "SessionNotFoundError", "sessionID": sid, "message": "absent"}, {}
         native = self.runs[sid]
         op = parts[2] if len(parts) == 3 else ""
         if op == "message" and method == "GET":
@@ -738,6 +790,14 @@ class AttachedWire:
 
 
 class AttachedSmokeTests(unittest.TestCase):
+    @contextmanager
+    def attached_lab(self):
+        with tempfile.TemporaryDirectory(prefix="ac5 & fixture ") as parent:
+            with ac5.run_scratch(Path(parent).resolve(), {"cleanup": ac5.NOT_RUN}) as root:
+                workspace = root / "work"
+                ac5.allocate_attached_lab(workspace)
+                yield workspace
+
     def smoke(self, *, fault=None, mode="form", env=None, host_fault=None):
         from tests import ac5_benchmark_runner_native_smoke as smoke
 
@@ -779,8 +839,243 @@ class AttachedSmokeTests(unittest.TestCase):
                          ac5.sha(ac5.canonical(AttachedWire.rules)))
         created = wire.requests.index(("POST", "/api/session"))
         self.assertEqual(wire.requests[:created].count(("GET", "/api/agent")), 2)
+        sid, = wire.runs
         self.assertEqual([path for method, path in wire.requests if method == "POST" and path.endswith("/interrupt")],
-                         ["/api/session/ses_owned_1/interrupt"])
+                         [f"/api/session/{sid}/interrupt"])
+
+    def test_attached_preflight_never_pages_through_large_foreign_history(self):
+        with self.attached_lab() as workspace:
+            wire = AttachedWire(workspace.parent, mode="normal")
+            wire.history.extend({**wire.foreign, "id": f"ses_history_{i}"} for i in range(3300))
+            wire.history.append({"id": "ses_nested", "location": {"directory": str(workspace / "nested")}})
+            before = ac5.canonical(wire.history)
+            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                    patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
+                # The old attached route used this same unfiltered paginator.
+                with self.assertRaisesRegex(ac5.Blocked, "^NATIVE_PAGINATION_LIMIT$"):
+                    ac5.Native(8765, AttachedWire.env["OPENCODE_PASSWORD"], workspace).inventory()
+                self.assertEqual(len(wire.list_queries), 32)
+                self.assertTrue(all(not filters for filters, _ in wire.list_queries))
+                wire.list_queries.clear()
+                wire.requests.clear()
+                with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
+                    sid = native.bootstrap(time.monotonic() + 5, EXPECT)
+                    result, _ = ac5.observe(native, sid, workspace, EXPECT, "hello", 5, 100, "native_total")
+            self.assertEqual((result["status"], result["admitted_submissions"]), (ac5.PASS, 1))
+            self.assertEqual(set(tuple(filters.items()) for filters, _ in wire.list_queries), {
+                (("directory", str(workspace)),), (("parentID", sid),)})
+            self.assertIn(({"directory": str(workspace)}, 1), wire.list_queries)
+            self.assertIn(("GET", f"/api/session/{sid}"), wire.requests[:wire.requests.index(("POST", "/api/session"))])
+            self.assertIn(("GET", "/api/session/ses_foreign"), wire.requests)
+            self.assertEqual([row for row in wire.requests if row[0] == "POST" and not row[1].endswith("/wait")],
+                             [("POST", "/api/session"), ("POST", f"/api/session/{sid}/prompt")])
+            self.assertEqual(ac5.canonical(wire.history), before)
+
+    def test_attached_unclassifiable_active_session_blocks_dispatch(self):
+        with self.attached_lab() as workspace:
+            wire = AttachedWire(workspace, mode="normal")
+            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                    patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
+                with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
+                    sid = native.bootstrap(time.monotonic() + 5, EXPECT)
+                    start = len(wire.requests)
+                    wire.history.clear()  # Still in the active map, but its lookup now returns typed 404.
+                    result, _ = ac5.observe(native, sid, workspace, EXPECT, "hello", 5, 100, "native_total")
+        self.assertEqual((result["blocker"], result["admitted_submissions"], result["interrupts"]),
+                         ("NATIVE_ACTIVE_SESSION_UNVERIFIED", 0, {}))
+        self.assertEqual(wire.requests[start:].count(("GET", "/api/session/ses_foreign")), 1)
+        self.assertEqual([row for row in wire.requests if row[0] == "POST"], [("POST", "/api/session")])
+
+    def test_attached_preflight_lookup_error_interrupts_only_verified_active_root(self):
+        with self.attached_lab() as workspace:
+            wire = AttachedWire(workspace)
+            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                    patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
+                with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
+                    sid = native.bootstrap(time.monotonic() + 5, EXPECT)
+                    start = len(wire.requests)
+                    wire.runs[sid].start(sid, "already running")
+                    wire.history.clear()
+                    wire.fault = "lookup_503"
+                    result, _ = ac5.observe(native, sid, workspace, EXPECT, "hello", 5, 100, "native_total")
+        self.assertEqual((result["blocker"], result["admitted_submissions"], result["interrupts"]),
+                         ("NATIVE_HTTP_503", 0, {sid: True}))
+        self.assertTrue(result["active_observed"])
+        interrupt = ("POST", f"/api/session/{sid}/interrupt")
+        self.assertEqual([row for row in wire.requests if row[0] == "POST"], [("POST", "/api/session"), interrupt])
+        index = wire.requests.index(interrupt)
+        self.assertEqual(wire.requests[index - 2:index], [("GET", f"/api/session/{sid}"), ("GET", "/api/info")])
+        self.assertLess(wire.requests.index(("GET", "/api/session/ses_foreign"), start), index - 2)
+
+    def test_attached_creation_requires_absent_id_and_empty_exact_lab(self):
+        sid = "ses_" + "a" * 32
+        for kind, blocker in (("existing", "REUSED_ROOT_SESSION_ID"), ("used", "REUSED_ROOT_SESSION_ID"),
+                              ("occupied", "ATTACHED_WORKSPACE_ALREADY_USED"),
+                              ("lookup_503", "NATIVE_HTTP_503"), ("lookup_404", "NATIVE_HTTP_404"),
+                              ("lookup_wrong_id", "NATIVE_HTTP_404")):
+            with self.subTest(kind=kind), self.attached_lab() as workspace:
+                wire = AttachedWire(workspace, fault=kind)
+                if kind == "existing":
+                    wire.history.append({**wire.foreign, "id": sid})
+                if kind == "occupied":
+                    wire.history.append({"id": "ses_occupant", "location": {"directory": str(workspace)}})
+                with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                        patch.object(ac5, "HTTPConnection", side_effect=wire.connect), \
+                        patch.object(ac5, "uuid4", return_value=SimpleNamespace(hex=sid[4:])):
+                    with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
+                        if kind == "used":
+                            native.used_ids.add(sid)
+                        with self.assertRaisesRegex(ac5.Blocked, f"^{blocker}$"):
+                            native.bootstrap(time.monotonic() + 5, EXPECT)
+                self.assertFalse(wire.runs)
+                self.assertFalse(any(method == "POST" for method, _ in wire.requests))
+
+    def test_attached_create_rejects_same_id_inserted_after_absence(self):
+        with self.attached_lab() as workspace:
+            wire = AttachedWire(workspace, mode="normal")
+            sid = "ses_" + "a" * 32
+            route = f"/api/session/{sid}"
+            title = "concurrent request"
+            original = wire.dispatch
+            receipts = []
+
+            def dispatch(method, path, body, headers):
+                status, data, out_headers = original(method, path, body, headers)
+                if (method, path) in {("GET", route), ("POST", "/api/session")}:
+                    receipts.append((method, status, data))
+                if (method, path, status) == ("GET", route, 404):
+                    # A competing client wins after the absence lookup but before our create.
+                    wire.runs[sid] = FakeNative(workspace, wire.mode, sid)
+                    wire.titles[sid] = title
+                return status, data, out_headers
+
+            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                    patch.object(ac5, "HTTPConnection", side_effect=wire.connect), \
+                    patch.object(ac5, "uuid4", return_value=SimpleNamespace(hex=sid[4:])), \
+                    patch.object(wire, "dispatch", side_effect=dispatch):
+                with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
+                    with self.assertRaisesRegex(ac5.Blocked, "^CREATED_RESPONSE_PROJECTION_MISMATCH$"):
+                        native.bootstrap(time.monotonic() + 5, EXPECT)
+                    with self.assertRaisesRegex(ac5.Blocked, "^ROOT_BOOTSTRAP_NOT_PROVED$"):
+                        native.confirm_bootstrap(sid)
+        absent, created, stored = receipts
+        self.assertEqual(absent, ("GET", 404, {"_tag": "SessionNotFoundError", "sessionID": sid, "message": "absent"}))
+        self.assertEqual(created, ("POST", 200, {"data": wire.state(sid)}))
+        self.assertEqual(stored, ("GET", 200, created[2]))
+        self.assertEqual((created[2]["data"]["id"], created[2]["data"]["title"]), (sid, title))
+        self.assertEqual([row for row in wire.requests if row[0] == "POST"], [("POST", "/api/session")])
+
+    def test_attached_interrupt_rechecks_lab_duplicates_and_never_targets_foreign_id(self):
+        with self.attached_lab() as workspace:
+            wire = AttachedWire(workspace)
+            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                    patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
+                with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
+                    sid = native.bootstrap(time.monotonic() + 5, EXPECT)
+                    with self.assertRaisesRegex(ac5.Blocked, "^ROOT_BOOTSTRAP_NOT_PROVED$"):
+                        native.interrupt("ses_foreign")
+                    wire.history.append(wire.state(sid))
+                    with self.assertRaisesRegex(ac5.Blocked, "^SESSION_INVENTORY_INVALID$"):
+                        native.interrupt(sid)
+            self.assertEqual([row for row in wire.requests if row[0] == "POST"], [("POST", "/api/session")])
+
+    def test_attached_scratch_never_adopts_existing_lab(self):
+        with tempfile.TemporaryDirectory() as parent:
+            parent = Path(parent).resolve()
+            suffix = "a" * 32
+            workspace = parent / ("ac5-attached-" + suffix) / "work"
+            workspace.mkdir(parents=True)
+            marker = workspace / "existing.txt"
+            marker.write_text("existing")
+            with patch.object(ac5, "uuid4", return_value=SimpleNamespace(hex=suffix)):
+                with self.assertRaises(FileExistsError), ac5.run_scratch(parent, {"cleanup": ac5.NOT_RUN}):
+                    self.fail("a colliding scratch root was accepted")
+            wire = AttachedWire(parent)
+            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                    patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
+                with self.assertRaisesRegex(ac5.Blocked, "^ATTACHED_FRESH_LAB_REQUIRED$"), \
+                        ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5):
+                    self.fail("a manually provisioned lab was accepted")
+                with ac5.run_scratch(parent, {"cleanup": ac5.NOT_RUN}) as root:
+                    child = root / "work"
+                    child.mkdir()
+                    with self.assertRaises(FileExistsError):
+                        ac5.allocate_attached_lab(child)
+                    with self.assertRaisesRegex(ac5.Blocked, "^ATTACHED_FRESH_LAB_REQUIRED$"), \
+                            ac5.attached_opener()(child, None, None, launch_deadline=time.monotonic() + 5):
+                        self.fail("a colliding child lab was accepted")
+            self.assertEqual(list(workspace.iterdir()), [marker])
+            self.assertEqual(marker.read_text(), "existing")
+            self.assertFalse(wire.requests)
+
+    def test_attached_lab_replaced_before_first_open_never_reaches_http(self):
+        with self.attached_lab() as workspace:
+            original = ac5.evidence_identity(workspace)
+            workspace.rename(workspace.with_name("original"))
+            workspace.mkdir()
+            self.assertNotEqual(ac5.evidence_identity(workspace), original)
+            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                    patch.object(ac5, "HTTPConnection") as connect:
+                with self.assertRaisesRegex(ac5.Blocked, "^EVIDENCE_DIRECTORY_DRIFT$"), \
+                        ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5):
+                    self.fail("a replacement lab was accepted")
+                connect.assert_not_called()
+
+    def test_attached_workspace_cannot_be_reopened_after_bootstrap(self):
+        with self.attached_lab() as workspace:
+            wire = AttachedWire(workspace)
+            with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                    patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
+                with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
+                    native.unused_workspace()
+                with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
+                    native.bootstrap(time.monotonic() + 5, EXPECT)
+                before = list(wire.requests)
+                with self.assertRaisesRegex(ac5.Blocked, "^ATTACHED_WORKSPACE_ALREADY_USED$"), \
+                        ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5):
+                    self.fail("the consumed lab was accepted again")
+            self.assertEqual(wire.requests, before)
+
+    def test_attached_windows_alias_is_invisible_only_while_idle(self):
+        for phase in ("idle", "before_create", "before_dispatch"):
+            with self.subTest(phase=phase), self.attached_lab() as workspace:
+                alias = workspace.with_name("WORK")
+                self.assertNotEqual(str(workspace), str(alias))
+                if os.name == "nt":
+                    self.assertTrue(alias.samefile(workspace))
+                wire = AttachedWire(workspace, mode="normal")
+                foreign_id = "ses_case_alias"
+                wire.history.append({"id": foreign_id, "location": {"directory": str(alias)}})
+                before = ac5.canonical(wire.history)
+                with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                        patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
+                    with ac5.attached_opener()(workspace, None, None, launch_deadline=time.monotonic() + 5) as native:
+                        # Linux emulates only Windows path equivalence, not the wire's exact filter.
+                        def windows_in_lab(row):
+                            return PureWindowsPath(row["location"]["directory"]) == PureWindowsPath(workspace)
+
+                        compare = native.in_lab if os.name == "nt" else windows_in_lab
+                        with patch.object(native, "in_lab", side_effect=compare):
+                            self.assertEqual(native.inventory(), [])
+                            if phase == "before_create":
+                                wire.other_active.add(foreign_id)
+                                with self.assertRaisesRegex(ac5.Blocked, "^ATTACHED_WORKSPACE_ALREADY_USED$"):
+                                    native.bootstrap(time.monotonic() + 5, EXPECT)
+                            else:
+                                sid = native.bootstrap(time.monotonic() + 5, EXPECT)
+                                if phase == "before_dispatch":
+                                    wire.other_active.add(foreign_id)
+                                result, _ = ac5.observe(native, sid, workspace, EXPECT, "hello", 5, 100, "native_total")
+                                if phase == "idle":
+                                    self.assertEqual((result["status"], result["admitted_submissions"]), (ac5.PASS, 1))
+                                else:
+                                    self.assertEqual((result["blocker"], result["admitted_submissions"],
+                                                      result["interrupts"]), ("UNSCOPED_SESSION_ACTIVITY", 0, {}))
+                self.assertEqual(ac5.canonical(wire.history), before)
+                self.assertEqual(("GET", f"/api/session/{foreign_id}") in wire.requests, phase != "idle")
+                if phase != "idle":
+                    posts = [row for row in wire.requests if row[0] == "POST"]
+                    self.assertEqual(posts, [] if phase == "before_create" else [("POST", "/api/session")])
 
     def test_wrong_origin_auth_version_or_redirect_never_creates(self):
         for env, blocker in (({}, "ATTACHED_HOST_URL_REQUIRED"),
@@ -813,15 +1108,29 @@ class AttachedSmokeTests(unittest.TestCase):
 
     def test_never_adopts_mismatched_roots_or_interrupts_duplicate_or_child_ids(self):
         for fault, blocker in (("reuse", "REUSED_ROOT_SESSION_ID"), ("root", "SESSION_IDENTITY_MISMATCH"),
-                               ("parent", "SESSION_IDENTITY_MISMATCH"), ("duplicate", "SESSION_INVENTORY_INVALID"),
-                               ("child", "NON_SINGLETON_FAMILY_UNSUPPORTED")):
+                               ("parent", "SESSION_IDENTITY_MISMATCH"),
+                               ("title", "CREATED_RESPONSE_PROJECTION_MISMATCH"),
+                               ("duplicate", "SESSION_INVENTORY_INVALID"),
+                               ("child", "NON_SINGLETON_FAMILY_UNSUPPORTED"),
+                               ("active_child", "NON_SINGLETON_FAMILY_UNSUPPORTED"),
+                               ("active_lab", "UNSCOPED_SESSION_ACTIVITY")):
             with self.subTest(fault=fault):
                 code, report, wire = self.smoke(fault=fault)
                 self.assertEqual((code, report["blocker"], report["cleanup"]), (1, blocker, ac5.NOT_OBSERVED))
+                sid = next(iter(wire.runs), None)
                 self.assertEqual([path for method, path in wire.requests if method == "POST" and path.endswith("/interrupt")],
-                                 ["/api/session/ses_owned_1/interrupt"] if fault == "child" else [])
-                if fault in {"reuse", "root", "parent"}:
+                                 [f"/api/session/{sid}/interrupt"] if fault in {"child", "active_child"} else [])
+                if fault in {"child", "active_child"}:
+                    self.assertEqual(report["native"]["child_session_ids"], ["ses_child", "ses_grandchild"])
+                    self.assertIn(({"parentID": "ses_child"}, 0), wire.list_queries)
+                    self.assertIn(({"parentID": "ses_child"}, 1), wire.list_queries)
+                    self.assertIn(({"parentID": "ses_grandchild"}, 0), wire.list_queries)
+                if fault == "active_lab":
+                    self.assertIn(("GET", "/api/session/ses_other_lab"), wire.requests)
+                if fault in {"reuse", "root", "parent", "title", "active_lab"}:
                     self.assertEqual([row for row in wire.requests if row[0] == "POST"], [("POST", "/api/session")])
+                if fault == "reuse":
+                    self.assertFalse(wire.runs)
 
     def test_verified_question_and_threshold_stops_can_pass_with_observed_overshoot(self):
         code, report, wire = self.smoke(mode="question_overshoot")
@@ -830,8 +1139,9 @@ class AttachedSmokeTests(unittest.TestCase):
         self.assertEqual((result["stop_reason"], result["stop_tokens"], result["observed_metric"],
                           result["token_overshoot"], result["form_request_ids"]),
                          ("SMOKE_INTERRUPT", 9800, 10050, 50, ["frm_req"]))
+        sid, = wire.runs
         self.assertIn(("GET", "/api/plugin"), wire.requests[wire.requests.index(
-            ("POST", "/api/session/ses_owned_1/interrupt")) + 1:])
+            ("POST", f"/api/session/{sid}/interrupt")) + 1:])
 
         with patch(__name__ + ".usage", return_value=usage(9990)):
             code, report, wire = self.smoke(mode="overshoot")
@@ -841,8 +1151,8 @@ class AttachedSmokeTests(unittest.TestCase):
         self.assertTrue(result["active_observed"] and result["assistant_step_receipt_ids"])
         self.assertEqual((result["stop_tokens"], result["observed_metric"], result["token_overshoot"]),
                          (10002, 20004, 10004))
-        self.assertEqual(wire.runs["ses_owned_1"].calls,
-                         [("prompt", "ses_owned_1"), ("interrupt", "ses_owned_1"), ("wait", "ses_owned_1")])
+        sid, = wire.runs
+        self.assertEqual(wire.runs[sid].calls, [("prompt", sid), ("interrupt", sid), ("wait", sid)])
 
     def test_unreconciled_usage_and_unattributed_cancellation_do_not_pass(self):
         code, report, _ = self.smoke(mode="missing_usage")
@@ -869,16 +1179,18 @@ class AttachedSmokeTests(unittest.TestCase):
                                  (1, "NATIVE_PROJECTION_SCHEMA_INVALID", receipt, terminal, ac5.NOT_OBSERVED))
                 self.assertEqual(result["admitted_submissions"], 1)
                 self.assertFalse(report["host_shutdown_sent"])
-                self.assertEqual(("POST", "/api/session/ses_owned_1/interrupt") in wire.requests, host_fault is None)
+                sid, = wire.runs
+                self.assertEqual(("POST", f"/api/session/{sid}/interrupt") in wire.requests, host_fault is None)
 
     def test_host_identity_failure_suppresses_each_mutation_even_with_persisted_session(self):
-        create, prompt, interrupt = "/api/session", "/api/session/ses_owned_1/prompt", "/api/session/ses_owned_1/interrupt"
-        for index, allowed in ((3, []), (4, [create]), (5, [create, prompt]), (6, [create, prompt, interrupt])):
+        for index in range(3, 7):
             for fault, blocker in (("mismatch", "ATTACHED_HOST_CHANGED"), ("unavailable", "ATTACHED_HOST_ID_UNVERIFIED")):
                 with self.subTest(check=index, fault=fault):
                     code, report, wire = self.smoke(host_fault=(index, fault))
                     # The fixture preserves the exact session projection when the process identity changes.
-                    self.assertEqual(list(wire.runs), ["ses_owned_1"] if index > 3 else [])
+                    self.assertEqual(len(wire.runs), int(index > 3))
+                    sid = next(iter(wire.runs), None)
+                    allowed = ["/api/session", f"/api/session/{sid}/prompt", f"/api/session/{sid}/interrupt"][:index - 3]
                     self.assertEqual(code, 1)
                     if index <= 4:
                         self.assertEqual(report["blocker"], blocker)
@@ -1151,8 +1463,8 @@ class CampaignTests(unittest.TestCase):
                     self.assertEqual(wire.requests[:created].count(("GET", "/api/plugin")), 3)
                     self.assertEqual({arm["model_free_settings"]["builtin_plugin_sha256"] for arm in result["arms"]},
                                      {builtin_sha})
-                    self.assertEqual(wire.runs["ses_owned_1"].calls,
-                                     [("prompt", "ses_owned_1"), ("interrupt", "ses_owned_1"), ("wait", "ses_owned_1")])
+                    sid, = wire.runs
+                    self.assertEqual(wire.runs[sid].calls, [("prompt", sid), ("interrupt", sid), ("wait", sid)])
 
     def test_evidence_exclusively_writes_under_unchanged_directory(self):
         self.config["budgets"]["total_tokens"] = 13
