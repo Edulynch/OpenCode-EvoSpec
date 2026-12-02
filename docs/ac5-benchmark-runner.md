@@ -158,9 +158,11 @@ pinned per-arm integrations model-free before the first dispatch. Full plugin
 pins may differ for the approved local EvoSpec plugin, but the ordered
 built-in inventory must match independently. It rechecks the selected arm
 before use. External config sources, saved grants, unexpected
-MCP servers, and unpinned integrations block rather than being adopted. The
-same exact lab configuration directory, URL, and authentication context are
-required as in the model-free command below. Attached config pins use `lab`
+MCP servers, and unpinned integrations block rather than being adopted. Use
+the **empty isolated** lab config declaration below, plus the same URL and
+authentication context. The ordinary-global lifecycle flag is not accepted
+by `run`; it cannot supply campaign settings or parity evidence. Attached
+config pins use `lab`
 and any observed `system` directory as additional regions, each with
 relative path `.`. Authorized, static managed documents use their exact
 basename and original bytes' digest; the native leading policy and trailing
@@ -363,28 +365,58 @@ paths must not overlap the declared lab or canonical native system config
 root, even when the system directory does not exist yet. The command
 allocates an exclusive workspace only after these checks pass.
 
-```powershell
-python -B scripts/ac5_benchmark_runner/runner.py preflight --attached-host "$env:AC5_LAB_ROOT"
-```
-
-The owner also supplies these existing values in the invoking process:
+The owner supplies these existing values in the invoking process:
 
 - `AC5_OPENCODE_SERVER_URL`: the authorized lab listener as
   `http://127.0.0.1:<port>` (no credentials, path, query or fragment).
 - `OPENCODE_PASSWORD`, or legacy `OPENCODE_SERVER_PASSWORD`: the existing
   server password. It is sent only by HTTP Basic to that literal origin.
-- `AC5_OPENCODE_LAB_CONFIG_DIR`: the canonical path of the **already-empty**
-  lab global configuration directory that the **running server** uses. It
-  is a declaration for comparison, not a configuration override. A
-  directory entry is not a document; the declaration never authorizes
-  files, subdirectories, aliases, or any other external source.
-- If the native system directory contains configuration documents:
-  `AC5_OPENCODE_MANAGED_CONFIG_DIR` explicitly authorizes inspection of its
+
+**Ordinary-global, lifecycle only.** To authorize the exact ordinary
+source used by the running lab listener, leave `AC5_OPENCODE_LAB_CONFIG_DIR`
+unset and run:
+
+```powershell
+python -B scripts/ac5_benchmark_runner/runner.py preflight --attached-host --ordinary-global-config "$HOME\.config\opencode\opencode.json" "$env:AC5_LAB_ROOT"
+```
+
+Use `opencode.jsonc` instead only if that is the exact single ordinary file
+authorized for this listener. The flag is a source declaration, not a host
+override. The runner verifies path and file identity from filesystem metadata
+without opening the global document. It needs a directory containing only
+that document, no home `.agents` or `.claude` discovery, and an absent or empty
+native system config directory. The live location must report the exact typed
+global document, then its directory, then the neutral staged document, with
+no additional documents or roots except the empty system directory if present.
+An alternate root, missing source, alias, ambiguous inventory, or extra layer
+blocks. Do not remove files or change policies to make this pass.
+
+The ordinary-global projection can include only the official `$schema`, `update`
+of `disable`/`notify`, `share` of `disabled`/`manual`, and explicit false
+`automations` or `warming` values. Config policy/permissions, agent/model/provider
+overrides, integrations, and unknown settings block even if a later effective
+projection looks stock. The runner checks allowed agent IDs, advertised agent
+model overrides, and uniquely identifiable Build metadata and ordered rules
+independently. It also checks saved permissions and integration inventories
+where safe. It does not publish source contents, paths, configuration values,
+or settings fingerprints.
+
+**Empty isolated lab (existing mode).** Omit `--ordinary-global-config`.
+`AC5_OPENCODE_LAB_CONFIG_DIR` must be the canonical path of the
+**already-empty** global config directory the listener already uses. It is
+a declaration for comparison; it never authorizes additional files or
+directories. In this mode only, if the native system directory contains
+configuration documents, `AC5_OPENCODE_MANAGED_CONFIG_DIR` explicitly
+authorizes inspection of its
   recognized `opencode.json` and/or `opencode.jsonc`. It must match the
   native platform directory (`%ProgramData%\opencode`, falling back to
   `C:\ProgramData\opencode` on Windows; `/etc/opencode` on Linux). This
   does not authorize a user-global source. The runner only supports
   static, deny-only policy documents there, plus optional `$schema`.
+
+```powershell
+python -B scripts/ac5_benchmark_runner/runner.py preflight --attached-host "$env:AC5_LAB_ROOT"
+```
 
 There is no config, manifest or hash for the owner to author. The runner
 stages a neutral `{}` project document exclusively in its new workspace,
@@ -400,25 +432,35 @@ trusted, already-authorized lab listener with known startup and policy context.
 The redacted JSON reports independent session, config, Build rules,
 saved-grant, agent, plugin, command and MCP checks. Local path, source, and
 connection-input checks are recorded independently before the first
-allocation or request. Rejected local prerequisites leave dependent host
-checks `NOT_RUN`, not “unreachable.” Exit `0` requires
+allocation or request. Rejected local prerequisites leave dependent checks
+`NOT_RUN`, not “unreachable”; ordinary mode can still collect the independent
+`/api/info` authentication/version/PID check without staging or initializing
+the lab location. Exit `0` requires
 all checks to pass, including cleanup; `1` means at least one failed,
 was unobservable, or was blocked by a prerequisite. A 20-second bound
 applies to the command. Interruption or expiry preserves completed checks;
 in-flight checks, unconfirmed worker completion, and unconfirmed cleanup
 are `NOT_OBSERVED`, not `NOT_RUN`. Scratch can remain: do not retry until
 the original execution and its scratch are accounted for.
-This is a snapshot of the current host, not a policy approval, an
-auth/provider test, proof of how the listener was launched, or permission
-to reuse the receipt for a later run. The attached smoke and campaign
-repeat the shared guards and their own inventory/parity checks.
+This is a snapshot of the current host's normalized, reported config and
+inventories. The [tagged config API implementation][config-entry] does not
+attest to pre-normalization content, substitution provenance, server
+startup flags, or credentials/provider readiness. Use this only with
+known lab startup and static sources; do not attach clients or add
+integrations to the disposable locations. The MCP check covers reported
+configured servers, not hidden client-hosted attachments. `PASS` means
+the model-free prerequisites passed, not a policy
+approval, native lifecycle pass, comparative eligibility, or permission
+to reuse the receipt for a later run. `technical_smoke` and `campaign` both
+remain `NOT_RUN`. The attached smoke and isolated campaign repeat their
+applicable guards and their own inventory/parity checks.
 
 `OPENCODE_CONFIG_DIR` affects native discovery at **server launch**, not
 attachment; it does not move the normal data/auth store. That fact alone
 does not prove existing policy was retained. Do not redirect or empty an
 existing config root, discard policies, or restart/change any existing
 service to try to make this command pass. If prior setup and applicable
-policy preservation are unknown, stop. The command checks the exact
+policy preservation are unknown, stop. The isolated mode checks the exact
 native system path and safe file kinds before location initialization, then
 checks that the live ordered policy and settings layers match the authorized
 files and that the policy enforcement plugins are active. Other system
@@ -454,7 +496,16 @@ python -B tests/ac5_benchmark_runner_native_smoke.py --attached-host
 
 No recipe, inventory or hashes are supplied. The attached smoke requires
 an explicit `AC5_LAB_ROOT` subject to the same staging checks; it never
-discovers or falls back to a process temp directory. It makes two fresh
+discovers or falls back to a process temp directory. For ordinary-global
+lifecycle only, pass the same `--ordinary-global-config` and exact source
+as above; the smoke revalidates it independently and rechecks source integrity
+after the final host read before both session creation and prompt submission.
+This narrows, but does not eliminate, the race with concurrent source changes.
+Source drift blocks the respective write, not the existing verified-root
+cancellation path. The smoke explicitly sets Build through the [session
+create route][session-handler] and verifies it on read-back and in assistant
+step receipts; it does not use agent-list order to prove the default.
+It makes two fresh
 workspaces and requires the stock Build rules in **both**; matching two
 altered rule sets is not enough.
 There are no workspace config documents, saved grants, local plugins, MCP
@@ -462,7 +513,9 @@ servers or undeclared commands. This is current evidence from a
 separate root, not an earlier approval or a release binary digest. The runner
 generates a qualification manifest and input pin, verifies them, then matches
 the effective inventory in the new execution root before dispatch. The JSON
-receipt omits the URL, password, prompt text and response bodies.
+receipt omits the URL, password, prompt text and response bodies. In
+ordinary-global mode it reports the comparison status, not the internal
+settings, qualification recipe, or their fingerprints.
 
 This uses the same attached client, authenticated preparation, resource
 observer, interrupt/wait/accounting and settings checks as `run`. It submits
@@ -532,4 +585,5 @@ owner's native receipt. Synthetic PASS alone does not qualify a native gate.
 [serve-boot]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/server/src/process.ts
 [db-layer]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/core/src/database/database.ts
 [credential-db]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/core/src/credential.ts
+[config-entry]: https://github.com/anomalyco/opencode/blob/4e517ca4987fd57daffef1b47dd16c31c165b114/packages/core/src/config.ts
 [windows-ci]: https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46730258310/job/142939343446

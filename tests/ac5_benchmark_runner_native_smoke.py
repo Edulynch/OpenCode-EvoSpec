@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -17,13 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.ac5_benchmark_runner import runner as ac5
 
 
-EXPECTATION = {"agent": "build", "model": {"providerID": "openai", "id": "gpt-6.2-sol", "variant": "high"}}
+EXPECTATION = ac5.LIFECYCLE_SELECTION
 PROMPT = ("Use the built-in question tool once to ask whether to continue. Wait for the answer. "
           "Do not edit files, run commands, delegate, or call other tools.")
 TOKEN_LIMIT = 10_000
 TIME_LIMIT = 300
 WALL_TIMEOUT = 124
-SMOKE_ERRORS = (ac5.Blocked, OSError, KeyError, TypeError, ValueError, HTTPException, KeyboardInterrupt)
+SMOKE_ERRORS = ac5.PREFLIGHT_ERRORS + (KeyboardInterrupt,)
 
 
 def reason(error):
@@ -35,7 +34,9 @@ def reason(error):
 def exercise(native, isolated, *, expectation, run_until, report, before_dispatch=None):
     report["host"] = native.provenance
     sid, settings = native.prepare(expectation, isolated, launch_deadline=run_until)
-    report.update(session_id=sid, bootstrap=ac5.PASS, transport_settings=settings)
+    report.update(session_id=sid, bootstrap=ac5.PASS)
+    if not getattr(native, "ordinary_global", False):
+        report["transport_settings"] = settings
     if before_dispatch is not None:
         before_dispatch(settings)
     result, trace = ac5.observe(native, sid, native.workspace, expectation, PROMPT, TIME_LIMIT, TOKEN_LIMIT,
@@ -64,12 +65,16 @@ def main(argv=None):
     mode.add_argument("--disposable-native-only", action="store_true", help="legacy private-process lab smoke")
     parser.add_argument("host_recipe", nargs="?", type=Path, help="legacy private-mode host and settings JSON")
     parser.add_argument("--scratch-root", type=Path, help="legacy private-mode nonexistent disposable directory")
+    parser.add_argument("--ordinary-global-config", metavar="SOURCE",
+                        help="exact ordinary global document, for attached lifecycle checks only")
     args = parser.parse_args(argv)
     deadline = time.monotonic() + TIME_LIMIT
     if args.attached_host:
         if args.host_recipe is not None or args.scratch_root is not None:
             parser.error("--attached-host does not accept a recipe or scratch root")
-        return run_attached(deadline)
+        return run_attached(deadline, ordinary_global_config=args.ordinary_global_config)
+    if args.ordinary_global_config is not None:
+        parser.error("--ordinary-global-config requires --attached-host")
     if args.host_recipe is None or args.scratch_root is None:
         parser.error("private mode requires a host recipe and --scratch-root")
     # If bounded native teardown cannot return, closing the owner's OS handles
@@ -83,7 +88,7 @@ def main(argv=None):
         watchdog.cancel()
 
 
-def run_attached(deadline):
+def run_attached(deadline, *, ordinary_global_config=None):
     run_until = deadline - 2 * ac5.GRACE - 12
     host = {"version": ac5.VERSION, "tag_commit": ac5.TAG_COMMIT}
     metric = "without_cache_read"
@@ -100,7 +105,7 @@ def run_attached(deadline):
         if not scratch_parent:
             raise ac5.Blocked("ATTACHED_SCRATCH_PARENT_REQUIRED")
         connection = ac5.attached_connection()
-        lab = ac5.attached_lab_config()
+        lab = ac5.attached_lifecycle_config(ordinary_global_config)
         parent = ac5.attached_staging(Path(scratch_parent), lab)
         open_native = ac5.attached_opener(connection=connection, lab_config=lab)
         with ac5.run_scratch(parent, report) as root:
@@ -144,8 +149,9 @@ def run_attached(deadline):
                 report["preflight"] = ac5.PASS
 
             guard()
-            report.update(qualification_manifest=recipe, qualification_manifest_sha256=manifest_sha,
-                          inventory_source="SEPARATE_EMPTY_ROOT_CURRENT_MODEL_FREE")
+            report["inventory_source"] = "SEPARATE_EMPTY_ROOT_CURRENT_MODEL_FREE"
+            if ordinary_global_config is None:
+                report.update(qualification_manifest=recipe, qualification_manifest_sha256=manifest_sha)
             with open_native(workspace, None, host, launch_deadline=run_until) as native:
                 guard()
                 report["cleanup"] = ac5.NOT_OBSERVED
@@ -159,6 +165,10 @@ def run_attached(deadline):
                 guard()
     except SMOKE_ERRORS as error:
         report["blocker"] = reason(error)
+    if ordinary_global_config is not None:
+        report["config_mode"] = "ordinary_global_lifecycle_only"
+        if "retained_scratch_root" in report:
+            report["retained_scratch_id"] = Path(report.pop("retained_scratch_root")).name
     if report["cleanup"] == ac5.NOT_OBSERVED:
         report["blocker"] = report["blocker"] or "ATTACHED_SCRATCH_CLEANUP_UNCONFIRMED"
     if time.monotonic() >= deadline:

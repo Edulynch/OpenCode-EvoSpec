@@ -7,6 +7,7 @@ import base64
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from functools import partial
 import hashlib
 from http.client import HTTPConnection, HTTPException
@@ -48,6 +49,7 @@ PREFLIGHT_GET_ROUTES = {
 LAB_CONFIG_ENV = "AC5_OPENCODE_LAB_CONFIG_DIR"
 MANAGED_CONFIG_ENV = "AC5_OPENCODE_MANAGED_CONFIG_DIR"
 MANAGED_CONFIG_NAMES = ("opencode.json", "opencode.jsonc")
+LIFECYCLE_SELECTION = {"agent": "build", "model": {"providerID": "openai", "id": "gpt-6.2-sol", "variant": "high"}}
 MANAGED_POLICY_ACTIONS = {"provider.use", "tool.use", "integration.connect", "integration.use",
                           "mcp.use", "skill.use", "plugin.use", "websearch.use"}
 NATIVE_COMMANDS = {"init", "review", "goal", "automation"}
@@ -287,6 +289,7 @@ def checked_plugins(plugins, workspace, expected):
 class Native:
     attached = False
     model_free = False
+    ordinary_global = False
 
     def __init__(self, port, password, workspace):
         self.port, self.workspace = port, workspace
@@ -383,7 +386,9 @@ class Native:
 
     def local_data(self, path):
         response = self.scoped_json(path)
-        require(Path(response["location"]["directory"]) == self.workspace, "NATIVE_LOCATION_MISMATCH")
+        directory = response["location"]["directory"]
+        require(Path(directory) == self.workspace
+                and (not self.ordinary_global or exact_path(directory, self.workspace)), "NATIVE_LOCATION_MISMATCH")
         return response["data"]
 
     def scoped_json(self, path, **query):
@@ -413,13 +418,22 @@ class Native:
                             None if kind == "directory" else file_sha(source)])
         return sha(canonical(sources))
 
-    def selected_agent(self, expectation):
+    def agent_rows(self):
         agents = self.local_data("/api/agent")
-        require(isinstance(agents, list), "AGENT_INVENTORY_UNVERIFIED")
+        require(isinstance(agents, list) and all(isinstance(agent, dict) and isinstance(agent.get("id"), str)
+                                                for agent in agents),
+                "AGENT_INVENTORY_UNVERIFIED")
+        return agents
+
+    def approved_agent_ids(self, agents):
+        ids = [agent["id"] for agent in agents]
+        require(all(identifier(ident) and ident in NATIVE_AGENTS for ident in ids)
+                and len(ids) == len(set(ids)), "UNAPPROVED_AGENT_INVENTORY")
+
+    def selected_agent(self, expectation):
+        agents = self.agent_rows()
         if self.attached:
-            ids = [agent["id"] for agent in agents]
-            require(all(identifier(ident) and ident in NATIVE_AGENTS for ident in ids)
-                    and len(ids) == len(set(ids)), "UNAPPROVED_AGENT_INVENTORY")
+            self.approved_agent_ids(agents)
         selected = [agent for agent in agents if agent["id"] == expectation["agent"]]
         require(len(selected) == 1, "SESSION_AGENT_MISMATCH")
         agent = selected[0]
@@ -430,10 +444,31 @@ class Native:
                     "UNAPPROVED_AGENT_SETTINGS")
         return agent
 
+    def ordinary_build(self, expectation, probe):
+        agents = probe("agent_projection", self.agent_rows)
+        if agents is None:
+            return None
+        probe("agents", lambda: self.approved_agent_ids(agents))
+        probe("effective_model", lambda: require(
+            all("model" not in item for item in agents), "ORDINARY_GLOBAL_EFFECTIVE_MODEL_OVERRIDE"))
+        matching = [agent for agent in agents if agent["id"] == expectation["agent"]]
+        if len(matching) != 1:
+            for name in ("effective_agent", "effective_permissions"):
+                probe(name, lambda: require(False, "ORDINARY_GLOBAL_BUILD_PROJECTION_UNVERIFIED"))
+            return None
+        build = matching[0]
+        # The smoke explicitly sets and verifies Build; list position is not needed to attest to a default.
+        probe("effective_agent", lambda: require(
+            build.get("name") == "Build" and build.get("mode") == "primary"
+            and build.get("hidden") is False and build.get("request") == {"settings": {}, "headers": {}, "body": {}}
+            and not set(build) - {"id", "name", "description", "mode", "hidden", "request", "permissions", "model"},
+            "ORDINARY_GLOBAL_EFFECTIVE_AGENT_OVERRIDE"))
+        return build
+
     def permission_inventory(self, agent, expectation):
-        rules = agent["permissions"]
+        rules = agent.get("permissions") if self.ordinary_global else agent["permissions"]
         require(isinstance(rules, list) and rules and all(isinstance(r, dict) and
-                r.get("effect") in {"allow", "deny", "ask"} and (not self.attached or (
+                r.get("effect") in ("allow", "deny", "ask") and (not self.attached or (
                 set(r) == {"action", "resource", "effect"} and
                 all(isinstance(r[key], str) and r[key] for key in ("action", "resource")))) for r in rules),
                 "EFFECTIVE_PERMISSION_RULES_UNVERIFIED")
@@ -457,6 +492,8 @@ class Native:
                     "PLUGIN_INVENTORY_UNVERIFIED")
             require(POLICY_PLUGINS <= {p["id"] for p in plugins if p["source"]["type"] == "builtin"},
                     "MANAGED_POLICY_PLUGIN_UNVERIFIED")
+        if self.ordinary_global:
+            require(all(p["source"] == {"type": "builtin"} for p in plugins), "ORDINARY_GLOBAL_PLUGIN_UNVERIFIED")
         return plugins
 
     def command_inventory(self, expectation):
@@ -476,6 +513,7 @@ class Native:
         return observed
 
     def inspect_settings(self, expectation, profile, probe, *, diagnostic=False):
+        ordinary = isinstance(self, AttachedNative) and self.ordinary_global
         project = None
         if isinstance(self, AttachedNative):
             if probe("source_scope", self.config_roots) is None:
@@ -483,8 +521,13 @@ class Native:
             project = probe("workspace", self.workspace_project)
             if project is None:
                 return None
-        config_hash = probe("config", lambda: self.config_inventory(profile))
-        agent = probe("agents", lambda: self.selected_agent(expectation))
+        if ordinary:
+            snapshot = probe("config", self.config_sources)
+            config_hash = None if snapshot is None else ordinary_config_projection(*snapshot, probe, diagnostic)
+        else:
+            config_hash = probe("config", lambda: self.config_inventory(profile))
+        agent = (self.ordinary_build(expectation, probe) if ordinary else
+                 probe("agents", lambda: self.selected_agent(expectation)))
         if self.attached and project is not None:
             probe("saved_permissions", lambda: self.saved_permissions(projectID=project))
         elif not self.attached:
@@ -657,6 +700,7 @@ class AttachedNative(Native):
         super().__init__(port, password, workspace)
         self.used_ids, self.scratch = used_ids, scratch
         self.lab_config = lab_config
+        self.ordinary_global = isinstance(lab_config, OrdinaryGlobalConfig)
         self.workspace_project_id: str | None = None
         self.host_pid: int | None = None
         self.host_identity_error: str | None = None
@@ -738,19 +782,28 @@ class AttachedNative(Native):
         self.scratch.verify(self.workspace)
         location = self.scoped_json("/api/location")
         project = location["project"]
-        require(all(Path(path) == self.workspace for path in
-                    (location["directory"], project["directory"], project["canonical"]))
+        require(all(Path(path) == self.workspace and (not self.ordinary_global or exact_path(path, self.workspace))
+                    for path in (location["directory"], project["directory"], project["canonical"]))
                 and identifier(project["id"]) and project["id"] != "global", "WORKSPACE_SCOPE_UNVERIFIED")
         require(self.workspace_project_id in (None, project["id"]), "WORKSPACE_PROJECT_DRIFT")
         self.workspace_project_id = project["id"]
         return project["id"]
 
     def config_inventory(self, profile):
+        require(not self.ordinary_global, "ORDINARY_GLOBAL_LIFECYCLE_ONLY")
+        sources, _ = self.config_sources()
+        return sha(canonical(sources))
+
+    def config_sources(self):
         lab, system, leading, trailing = self.config_roots()
         entries = self.scoped_json("/api/config")
         require(isinstance(entries, list), "UNPINNED_CONFIG_SOURCE")
-        # A declared lab directory isn't a grant to read its documents or discover descendants.
-        expected = [*leading, (lab, "directory")]
+        # In the ordinary lane, the single global document must precede its discovery directory.
+        ordinary = self.lab_config.document if isinstance(self.lab_config, OrdinaryGlobalConfig) else None
+        expected = [*leading]
+        if ordinary is not None:
+            expected.append((ordinary, "document"))
+        expected.append((lab, "directory"))
         for name in ATTACHED_CONFIG_PATHS:
             source = self.workspace / name
             if present(source):
@@ -761,15 +814,22 @@ class AttachedNative(Native):
         expected_keys, expected_paths = set(expected), {path for path, _ in expected}
         sources, seen = [], []
         known = set()
+        ordinary_info = None
         for entry in entries:
-            kind = entry["type"]
-            require(kind in {"directory", "document"}, "UNPINNED_CONFIG_SOURCE")
+            require(isinstance(entry, dict), "UNPINNED_CONFIG_SOURCE")
+            kind = entry.get("type")
+            require(kind in ("directory", "document"), "UNPINNED_CONFIG_SOURCE")
             require(isinstance(entry.get("path"), str), "CONFIG_PROVENANCE_UNVERIFIED")
             source = Path(entry["path"])
             require(source.is_absolute() and ".." not in source.parts, "UNPINNED_CONFIG_SOURCE")
             require(source in expected_paths, "UNPINNED_CONFIG_SOURCE" if source.is_relative_to(self.workspace)
                     else "EXTERNAL_CONFIG_SOURCE")
             info = entry.get("info")
+            if ordinary is not None:
+                fields = {"type", "path"} | ({"info"} if kind == "document" else set())
+                require(set(entry) == fields and (kind != "document" or isinstance(info, dict))
+                        and any(exact_path(entry["path"], path) for path in expected_paths),
+                        "ORDINARY_GLOBAL_SOURCE_PROJECTION_UNVERIFIED")
             key = (source, "policy" if kind == "document" and (source, "policy") in leading
                    and isinstance(info, dict) and "policies" in info else kind)
             require(key in expected_keys and key not in known, "CONFIG_SOURCE_KIND_OR_DUPLICATE")
@@ -782,6 +842,8 @@ class AttachedNative(Native):
             elif key in managed:
                 expected_info, digest = managed[key]
                 require(info == expected_info, "MANAGED_CONFIG_PROJECTION_MISMATCH")
+            elif source == ordinary:
+                ordinary_info, digest = info, None
             else:
                 real(source, "file")
                 raw = checked_config(source, static_source=True)
@@ -791,7 +853,9 @@ class AttachedNative(Native):
                 checked_config_info(info)
                 require(info == raw, "LIVE_CONFIG_CONTENT_MISMATCH")
                 digest = file_sha(source)
-            if source.is_relative_to(self.workspace):
+            if source == ordinary:
+                region, name = "ordinary-global", source.name
+            elif source.is_relative_to(self.workspace):
                 region, name = "workspace", source.relative_to(self.workspace).as_posix()
             elif key in managed:
                 region, name = ("system-policy" if key[1] == "policy" else "system"), source.name
@@ -800,31 +864,44 @@ class AttachedNative(Native):
             sources.append([region, name, "directory" if kind == "directory" else "file", digest])
         require(known == expected_keys, "CONFIG_SOURCE_INVENTORY_INCOMPLETE")
         require(seen == expected, "CONFIG_SOURCE_PRECEDENCE_UNVERIFIED")
-        return sha(canonical(sources))
+        if ordinary is not None:
+            check_attached_config(self.lab_config)
+        return sources, ordinary_info
 
-    def config_roots(self):
+    def config_roots(self, *, allow_neutral_workspace=True):
         if self.lab_config is None:
             raise Blocked("LAB_CONFIG_DIRECTORY_REQUIRED")
-        lab, identity = self.lab_config
+        lab = lab_config_root(self.lab_config)
         system = attached_system_path()
         attached_ambient(self.workspace.parents)
         attached_ambient((self.workspace,), (".agents", ".claude", ".git", ".hg"))
         attached_protected(self.workspace, lab, system)
-        check_lab_config(lab, identity)
+        check_attached_config(self.lab_config)
         for name in ATTACHED_CONFIG_PATHS:
             path = self.workspace / name
             if present(path):
+                if self.ordinary_global:
+                    require(allow_neutral_workspace and name == "opencode.json"
+                            and checked_config(real(path, "file"), static_source=True) == {},
+                            "ORDINARY_GLOBAL_WORKSPACE_CONFIG_UNAPPROVED")
+                    continue
                 if name == ".opencode":
                     real(path, "directory")
                 else:
                     checked_config(real(path, "file"), static_source=True)
-        observed_system, leading, trailing = managed_entries(system)
+        observed_system, leading, trailing = attached_managed_config(system, ordinary_global=self.ordinary_global)
         return lab, observed_system, leading, trailing
 
     def prepare(self, expectation, profile, *, launch_deadline=float("inf")):
         # A model-free receipt is not authority. Recheck on this client before any session create.
-        self.verify_settings(expectation, profile)
+        if not self.ordinary_global:
+            self.verify_settings(expectation, profile)
         return super().prepare(expectation, profile, launch_deadline=launch_deadline)
+
+    def verify_mutation_source(self):
+        if self.ordinary_global:
+            self.scratch.verify(self.workspace)
+            self.config_roots(allow_neutral_workspace=False)
 
     def bootstrap(self, deadline, expectation):
         require(self.workspace not in self.scratch.started, "ATTACHED_WORKSPACE_ALREADY_USED")
@@ -832,9 +909,19 @@ class AttachedNative(Native):
         self.unused_workspace(deadline=deadline)
         sid = "ses_" + uuid4().hex
         require(sid not in self.used_ids and self.lookup_session(sid) is None, "REUSED_ROOT_SESSION_ID")
+
+        def before_create():
+            if self.ordinary_global:
+                require(all(expectation.get(key) == value for key, value in LIFECYCLE_SELECTION.items())
+                        and expectation.get("empty_control") is True and not expectation.get("plugin")
+                        and not expectation.get("commands"), "ORDINARY_GLOBAL_LIFECYCLE_ONLY")
+                self.verify_settings(expectation, None)
+            self.verify_host()
+            self.verify_mutation_source()
+
         # Bind the create receipt to this request even if a different client creates a session concurrently.
         return self.create_root(deadline, expectation, requested_id=sid,
-                                title="AC5 disposable run " + uuid4().hex, before_create=self.verify_host)
+                                title="AC5 disposable run " + uuid4().hex, before_create=before_create)
 
     def verify_host(self):
         self.scratch.verify(self.workspace)
@@ -950,6 +1037,92 @@ def attached_lab_config():
     return path, identity
 
 
+@dataclass(frozen=True)
+class OrdinaryGlobalConfig:
+    document: Path
+    identity: tuple
+
+
+def exact_path(value, path):
+    # Path equality on Windows alone accepts case aliases; Path also collapses dot components.
+    return value.replace("/", os.sep) == str(path)
+
+
+def ordinary_global_identity(document):
+    directory = document.parent
+    try:
+        real(document, "file")
+    except FileNotFoundError:
+        raise Blocked("ORDINARY_GLOBAL_SOURCE_MISSING") from None
+    require(str(document.resolve(strict=True)) == str(document), "ORDINARY_GLOBAL_SOURCE_ALIAS")
+    # These discovery roots aren't fully represented by /api/config. Check only existence and entry names.
+    attached_ambient((directory.parent.parent,), (".agents", ".claude"))
+    with os.scandir(directory) as entries:
+        require(all(entry.name == document.name for entry in entries), "ORDINARY_GLOBAL_DIRECTORY_NOT_SINGLE_SOURCE")
+    entry = document.lstat()
+    require(entry.st_ino > 0, "ORDINARY_GLOBAL_SOURCE_IDENTITY_UNVERIFIED")
+    return evidence_identity(directory), entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns, entry.st_ctime_ns
+
+
+def attached_lifecycle_config(declared):
+    if declared is None:
+        return attached_lab_config()
+    require(not os.environ.get(LAB_CONFIG_ENV), "ATTACHED_CONFIG_MODE_CONFLICT")
+    document = Path(declared)
+    home = Path.home()
+    require(home.is_absolute() and ".." not in home.parts and home != home.parent
+            and not home.drive.startswith("\\\\") and document.name in MANAGED_CONFIG_NAMES
+            and exact_path(declared, home / ".config" / "opencode" / document.name),
+            "ORDINARY_GLOBAL_SOURCE_NOT_DEFAULT_PATH")
+    return OrdinaryGlobalConfig(document, ordinary_global_identity(document))
+
+
+def lab_config_root(lab_config):
+    return lab_config.document.parent if isinstance(lab_config, OrdinaryGlobalConfig) else lab_config[0]
+
+
+def check_attached_config(lab_config):
+    if isinstance(lab_config, OrdinaryGlobalConfig):
+        require(ordinary_global_identity(lab_config.document) == lab_config.identity, "ORDINARY_GLOBAL_SOURCE_DRIFT")
+    else:
+        check_lab_config(*lab_config)
+
+
+def attached_managed_config(system, *, ordinary_global):
+    if not ordinary_global:
+        return managed_entries(system)
+    if not present(system):
+        return None, {}, {}
+    with os.scandir(real(system, "directory")) as entries:
+        # Effective Build rules do not attest to independently enforced system policy decisions.
+        require(next(entries, None) is None, "ORDINARY_GLOBAL_MANAGED_LAYER_UNVERIFIED")
+    return system, {}, {}
+
+
+def ordinary_config_projection(sources, info, probe, diagnostic):
+    agent = {"default_agent", "agents"}
+    model = {"model", "providers"}
+    integrations = {"plugins", "mcp", "commands", "skills", "instructions", "references", "websearch", "enterprise"}
+    policy = {"policies", "permissions"}
+    neutral = {"$schema": ("https://opencode.ai/config.json",), "update": ("disable", "notify"),
+               "share": ("disabled", "manual"), "automations": (False,), "warming": (False,)}
+    for name, fields, reason in (
+        ("config_policy", policy, "ORDINARY_GLOBAL_POLICY_UNVERIFIED"),
+        ("config_agent", agent, "ORDINARY_GLOBAL_CONFIG_AGENT_OVERRIDE"),
+        ("config_model", model, "ORDINARY_GLOBAL_CONFIG_MODEL_OVERRIDE"),
+        ("config_integrations", integrations, "ORDINARY_GLOBAL_CONFIG_INTEGRATION_OVERRIDE"),
+    ):
+        probe(name, lambda: require(not fields.intersection(info), reason))
+    probe("config_settings", lambda: require(
+        not (set(info) - policy - agent - model - integrations - neutral.keys())
+        and all(type(info[key]) is type(values[0]) and info[key] in values
+                for key, values in neutral.items() if key in info), "ORDINARY_GLOBAL_CONFIG_SETTING_UNVERIFIED"))
+    if diagnostic:
+        return None
+    # Only approved, finite non-secret settings enter the current-smoke identity. No file bytes or raw document hash.
+    return sha(canonical([row if row[0] != "ordinary-global" else [*row[:3], info] for row in sources]))
+
+
 def attached_ambient(ancestors, names=("opencode.json", "opencode.jsonc", ".opencode", ".agents", ".claude",
                                      ".git", ".hg")):
     require(not any(present(base / name) for base in ancestors for name in names),
@@ -965,9 +1138,9 @@ def attached_protected(target, lab, system):
 def attached_staging(parent, lab_config):
     root = attached_parent(parent)
     system = attached_system_path()
-    attached_protected(root, lab_config[0], system)
-    check_lab_config(*lab_config)
-    managed_entries(system)
+    attached_protected(root, lab_config_root(lab_config), system)
+    check_attached_config(lab_config)
+    attached_managed_config(system, ordinary_global=isinstance(lab_config, OrdinaryGlobalConfig))
     return root
 
 
@@ -983,6 +1156,30 @@ def attached_parent(parent):
 def check_lab_config(lab, identity):
     check_evidence_directory(lab, identity)
     require(next(lab.iterdir(), None) is None, "LAB_CONFIG_DIRECTORY_NOT_EMPTY")
+
+
+def attached_host_pid(native, *, challenge):
+    try:
+        # Direct HTTPConnection does not follow redirects or use a proxy.
+        if challenge:
+            anonymous = Native(native.port, None, native.workspace)
+            anonymous.model_free = native.model_free
+            with anonymous.request("/api/info") as (_, response):
+                if response.status == 429 or response.getheader("Retry-After") is not None:
+                    raise Blocked("PROVIDER_RATE_LIMIT")
+                require(response.status == 401, "ATTACHED_HOST_AUTH_CHALLENGE_UNVERIFIED")
+        info = native.json("/api/info")
+    except Blocked as error:
+        if str(error) in {"NATIVE_HTTP_401", "NATIVE_HTTP_403"}:
+            raise Blocked("ATTACHED_HOST_HTTP_AUTH_REJECTED") from None
+        if str(error) == "PROVIDER_RATE_LIMIT":
+            raise Blocked("ATTACHED_HOST_HTTP_RATE_LIMITED") from None
+        raise
+    except OSError:
+        raise Blocked("ATTACHED_HOST_UNREACHABLE") from None
+    require(isinstance(info, dict) and info.get("version") == VERSION, "ATTACHED_HOST_VERSION_MISMATCH")
+    require(positive(info.get("pid")), "ATTACHED_HOST_ID_UNVERIFIED")
+    return info["pid"]
 
 
 def attached_opener(*, model_free=False, connection=None, lab_config=None):
@@ -1004,26 +1201,9 @@ def attached_opener(*, model_free=False, connection=None, lab_config=None):
         native = AttachedNative(port, password, workspace, used_ids, scratch, lab_config)
         native.config_roots()
         native.model_free = model_free
-        try:
-            # Direct HTTPConnection does not follow redirects or use a proxy.
-            if pid is None:
-                anonymous = Native(port, None, workspace)
-                anonymous.model_free = model_free
-                with anonymous.request("/api/info") as (_, response):
-                    require(response.status == 401, "ATTACHED_HOST_AUTH_CHALLENGE_UNVERIFIED")
-            info = native.json("/api/info")
-        except Blocked as error:
-            if str(error) in {"NATIVE_HTTP_401", "NATIVE_HTTP_403"}:
-                raise Blocked("ATTACHED_HOST_HTTP_AUTH_REJECTED") from None
-            if str(error) == "PROVIDER_RATE_LIMIT":
-                raise Blocked("ATTACHED_HOST_HTTP_RATE_LIMITED") from None
-            raise
-        except OSError:
-            raise Blocked("ATTACHED_HOST_UNREACHABLE") from None
-        require(isinstance(info, dict) and info.get("version") == VERSION, "ATTACHED_HOST_VERSION_MISMATCH")
-        require(positive(info.get("pid")), "ATTACHED_HOST_ID_UNVERIFIED")
-        require(pid is None or pid == info["pid"], "ATTACHED_HOST_CHANGED")
-        pid = info["pid"]
+        observed_pid = attached_host_pid(native, challenge=pid is None)
+        require(pid is None or pid == observed_pid, "ATTACHED_HOST_CHANGED")
+        pid = observed_pid
         native.host_pid = pid
         native.provenance = {"mode": "attached", "reported_version": VERSION}
         try:
@@ -1533,6 +1713,7 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
                     if attached:
                         native.verify_session(sid)
                         native.verify_host()
+                        native.verify_mutation_source()
                     require(clock() < cutoff, "TIME_LIMIT")
                     return (native.command(sid, action["name"], action["text"]) if action["kind"] == "command"
                             else native.prompt(sid, action["text"]))
@@ -2450,15 +2631,20 @@ PREFLIGHT_CHECKS = ("preparation", "lab_config", "managed_config", "connection_i
                     "staging", "host", "sessions", "source_scope", "workspace", "config", "agents",
                     "effective_permissions", "saved_permissions", "plugins", "commands", "mcp",
                     "host_identity", "integrity", "cleanup")
+ORDINARY_GLOBAL_CHECKS = ("config_policy", "config_agent", "config_model", "config_integrations", "config_settings",
+                          "agent_projection", "effective_agent", "effective_model", "source_integrity")
 PREFLIGHT_ERRORS = CONTROL_ERRORS + (RecursionError, OverflowError)
 
 
-def preflight_report() -> dict[str, Any]:
+def preflight_report(*, ordinary_global=False) -> dict[str, Any]:
+    checks = (*PREFLIGHT_CHECKS, *ORDINARY_GLOBAL_CHECKS) if ordinary_global else PREFLIGHT_CHECKS
     return {"mode": "attached_model_free_preflight", "version_pin": VERSION, "worker_completion": NOT_RUN,
-            "checks": {name: gate(NOT_RUN, "PREFLIGHT_PREREQUISITE_NOT_VERIFIED") for name in PREFLIGHT_CHECKS}}
+            "config_mode": "ordinary_global_lifecycle_only" if ordinary_global else "empty_isolated_lab",
+            "technical_smoke": NOT_RUN, "campaign": NOT_RUN,
+            "checks": {name: gate(NOT_RUN, "PREFLIGHT_PREREQUISITE_NOT_VERIFIED") for name in checks}}
 
 
-def attached_preflight(parent, deadline, report, lock, cancelled):
+def attached_preflight(parent, deadline, report, lock, cancelled, ordinary_global_config=None):
     checks = report["checks"]
     stopped = False
 
@@ -2485,32 +2671,42 @@ def attached_preflight(parent, deadline, report, lock, cancelled):
             code = str(error) if isinstance(error, Blocked) else "NATIVE_SCHEMA_OR_LOCAL_IO_UNVERIFIED"
             stopped = code in {"PROVIDER_RATE_LIMIT", "ATTACHED_HOST_HTTP_RATE_LIMITED", "PREFLIGHT_DEADLINE"}
             unobserved = (stopped or name in {"source_scope", "host", "host_identity"} or not isinstance(error, Blocked)
-                          or code.startswith("NATIVE_HTTP_"))
+                          or code.startswith("NATIVE_HTTP_") or ordinary_global_config is not None and code in {
+                              "AGENT_INVENTORY_UNVERIFIED", "ORDINARY_GLOBAL_BUILD_PROJECTION_UNVERIFIED",
+                              "EFFECTIVE_PERMISSION_RULES_UNVERIFIED"})
             record(name, NOT_OBSERVED if unobserved else FAIL, code)
             return None
         record(name, PASS)
         return value
 
     root = check("preparation", lambda: attached_parent(parent))
-    lab = check("lab_config", attached_lab_config)
+    lab = check("lab_config", lambda: attached_lifecycle_config(ordinary_global_config))
     connection = check("connection_input", attached_connection)
 
     def check_managed():
         system = attached_system_path()
         if lab is not None:
-            require(not overlaps(lab[0], system), "LAB_AND_MANAGED_CONFIG_OVERLAP")
-        managed_entries(system)
+            require(not overlaps(lab_config_root(lab), system), "LAB_AND_MANAGED_CONFIG_OVERLAP")
+        attached_managed_config(system, ordinary_global=ordinary_global_config is not None)
         return system
 
     managed = check("managed_config", check_managed)
     target = None
     if root is not None and lab is not None and managed is not None:
         def target_scope():
-            attached_protected(root, lab[0], managed)
+            attached_protected(root, lab_config_root(lab), managed)
             return root
 
         target = check("target_scope", target_scope)
     if target is None or connection is None or lab is None or managed is None:
+        if ordinary_global_config is not None and connection is not None and (lab is None or managed is None):
+            # /api/info is independent of scratch and does not initialize a requested Location.
+            def host_only():
+                native = Native(*connection, parent)
+                native.model_free = True
+                return attached_host_pid(native, challenge=True)
+
+            check("host", host_only)
         return
 
     cleanup = {"cleanup": NOT_RUN}
@@ -2555,6 +2751,8 @@ def attached_preflight(parent, deadline, report, lock, cancelled):
                 if native is not None:
                     check("sessions", lambda: native.unused_workspace(deadline=deadline))
                     native.inspect_settings({"agent": "build", "empty_control": True}, None, check, diagnostic=True)
+                    if native.ordinary_global:
+                        check("source_integrity", native.config_roots)
                     check("host_identity", native.verify_host)
             # Local reconciliation is safe even after the host requests a rate-limit stop.
             record("integrity", NOT_OBSERVED, "PREFLIGHT_CHECK_UNCONFIRMED")
@@ -2572,8 +2770,8 @@ def attached_preflight(parent, deadline, report, lock, cancelled):
                 report["retained_scratch_id"] = Path(cleanup["retained_scratch_root"]).name
 
 
-def preflight_main(parent, *, attached):
-    report = preflight_report()
+def preflight_main(parent, *, attached, ordinary_global_config=None):
+    report = preflight_report(ordinary_global=ordinary_global_config is not None)
     if not attached:
         # Foreground serve always starts Automation on the same DB that carries credentials and grants.
         # A private DB would hide those inputs; a normal DB is not a model-free, state-neutral launch.
@@ -2585,8 +2783,9 @@ def preflight_main(parent, *, attached):
     deadline = time.monotonic() + PREFLIGHT_SECONDS
     lock, cancelled = threading.Lock(), threading.Event()
     try:
-        ok, _ = spawn_job(partial(attached_preflight, parent, deadline, report, lock, cancelled)).get(
-            timeout=max(0, deadline - time.monotonic()))
+        ok, _ = spawn_job(partial(
+            attached_preflight, parent, deadline, report, lock, cancelled, ordinary_global_config)).get(
+                timeout=max(0, deadline - time.monotonic()))
         report["worker_completion"] = PASS
         if not ok:
             report["blocker"] = "PREFLIGHT_SETUP_OR_CLEANUP_UNVERIFIED"
@@ -2886,12 +3085,17 @@ def main(argv=None):
     preflight = commands.add_parser("preflight", help="model-free lab preparation and native diagnostics")
     preflight.add_argument("--attached-host", action="store_true",
                            help="use an authorized existing lab listener; owned serve is blocked on normal state")
+    preflight.add_argument("--ordinary-global-config", metavar="SOURCE",
+                           help="exact ordinary global document, for attached lifecycle checks only")
     preflight.add_argument("lab_root", nargs="?", type=Path, help="absolute, existing, owner-authorized lab directory")
     args = parser.parse_args(argv)
     if args.command == "preflight":
         if args.attached_host and args.lab_root is None:
             parser.error("--attached-host requires an absolute lab directory")
-        return preflight_main(args.lab_root, attached=args.attached_host)
+        if args.ordinary_global_config is not None and not args.attached_host:
+            parser.error("--ordinary-global-config requires --attached-host")
+        return preflight_main(args.lab_root, attached=args.attached_host,
+                              ordinary_global_config=args.ordinary_global_config)
     try:
         if args.command == "fingerprint":
             path = args.path
