@@ -77,6 +77,25 @@ After refresh, restart OpenCode if its current session has not loaded the
 updated local resources. These are source-install instructions; no native
 bundle, installer asset, or PyPI release is published.
 
+### Confirm a scoped decision
+
+With `/evospec.clarify`, review the full proposal block in one normal scrollable
+chat message: question and decision (up to 2,048 UTF-8 bytes each), project or
+Feature scope, any decision it replaces, revision, and its `CONFIRM <code>`
+command. Send only that command as a new plain reply in the same session.
+Only surrounding spaces, tabs and line breaks are
+ignored for the compact command; the full copy-and-paste confirmation remains
+an exact-match alternative. Always use the latest proposal, even if a previous
+one had identical wording. If any terms are missing, or the tool rejects the
+reply as stale or ambiguous, ask to see a fresh full proposal. Do not confirm
+from a collapsed tool summary, popup, or Native Form.
+
+Host write permission is a separate check. A receipt records host-observed
+session context, not proof of a human signature or permission to implement.
+See [AC5 candidate and historical evidence](ac5-compact-confirmation.md).
+Native qualification is blocked; the compact path has not been run in a
+live OpenCode client.
+
 ---
 
 ## Historical dual-mode OpenCode integration snapshot

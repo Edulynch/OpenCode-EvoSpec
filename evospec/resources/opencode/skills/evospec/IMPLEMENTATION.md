@@ -68,12 +68,18 @@ verification procedures for materially affected work.
    (omit `feature_id`) or `"FEATURE"` (use the exact intended Feature ID).
    Supply `supersedes` only when explicitly replacing an active decision in
    that same scope; show the record being replaced.
-2. Show the exact returned proposal, including scope, target, wording,
-   replacement and revision. Show the complete `confirmation` line verbatim:
-   it contains the binding and all those terms as JSON. Ask the user to copy
-   that entire line into a separate plain reply in the same session, without
-   fences, attachments or surrounding text. A token alone, paraphrase, or
-   generic yes is not agreement. Never reply on the user's behalf.
+2. After the tool returns, send the decoded `decision_presentation` block
+   verbatim as one normal, scrollable assistant chat message. Keep the fence,
+   every line, and the command together; add no prose or other messages before
+   the user replies. The block contains the full canonical question and
+   decision (each up to 2,048 UTF-8 bytes), scope, Feature (or none),
+   superseded record ID (or none), revision, and compact command. Do not
+   summarize, split, truncate, or present it only in a tool summary, popup,
+   or Native Form. The user sends only the command as a new plain reply in
+   the same session, without fences, attachments or other text. Alternatively,
+   show the full `confirmation` line for exact copy-and-paste. A generic yes or
+   a code from an earlier proposal is not agreement. Never reply on the
+   user's behalf.
 3. After that reply, call `clarify` directly again with the same revision and
    proposal inputs, changing only `decision_phase` to `"record"`. The adapter
    observes the reply; do not pass a message ID or claim agreement. On success

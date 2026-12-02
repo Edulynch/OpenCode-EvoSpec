@@ -61,17 +61,29 @@ Pre-admission state needs no migration. Older Core versions do not understand
 the optional admission history or the managed project decision path; do not
 downgrade a ledger after adding scoped decisions.
 
-OpenCode reads the executing session's active V2 transcript and requires an
-exact, separate user-role confirmation after the matching direct tool proposal
-and before the recording call. The reply includes the canonical terms (scope,
-Feature, decision, question, superseded ID, and basis revision), not just a
-binding token, and is rechecked after permission. Compaction, missing tool
-history or unsupported message shapes fail closed; obtain a fresh proposal
-rather than reconstructing agreement. This uses V2 session context, not a legacy message endpoint or a
-Code Mode transcript wrapper. `OPENCODE_SESSION_CONTEXT` describes what the
+OpenCode reads the executing session's active V2 context. It requires a
+separate user-role reply after the latest matching direct proposal tool call
+and before the matching record call. Both the compact command and the exact
+full line bind the canonical scope, Feature, question, decision, superseded
+ID and revision to the repository, session and host-observed issuance.
+Reissuing identical terms creates a new command. For compact confirmation the
+adapter adds a deterministic `decision_presentation` block to the proposal
+output and requires it verbatim in one ordinary assistant text part between
+the proposal call and the user reply, with no other visible assistant text
+in that interval. That text shows the terms and command together; it is
+presentation evidence, never approval. The adapter recomputes the full proposal
+output and after ordinary write permission rechecks it, the presentation
+identity and text (compact path), the unique user reply, the original tool
+requester, root and transcript calls. Exact-copy does not require this block.
+Core checks the actual reply under its existing atomic revision and replay
+gates; neither reply text nor issuance is persisted. Missing or ambiguous
+history, a visible compact-code collision, or compaction across the exchange
+fails closed. Obtain a fresh proposal rather than reconstructing consent. This
+uses V2 session context, not a legacy message endpoint or Code Mode wrapper.
+`OPENCODE_SESSION_CONTEXT` describes what the
 adapter observed, not human authentication: a client can submit a programmatic
 user-role prompt.
-Provider-neutral callers may explicitly supply a matching confirmation and
+Provider-neutral callers may explicitly supply a matching exact-copy confirmation and
 message identifier; Core labels these `CALLER_SUPPLIED`, never host-observed
 on the ordinary protocol route. The adapter's local subprocess boundary is
 not a signature or protection against arbitrary code running as the same OS

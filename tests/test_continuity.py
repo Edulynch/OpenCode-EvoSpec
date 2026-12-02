@@ -1037,6 +1037,86 @@ class ContinuityTests(unittest.TestCase):
             self.assertIsNone(standalone["selected_feature_id"])
             self.assertEqual(len(cast(list[object], standalone["current_decisions"])), 2)
 
+    def test_compact_scoped_decision_binds_observed_reply_to_current_terms_and_issuance(self) -> None:
+        with self._temp() as temporary, self._temp() as other_temporary:
+            root, other = Path(temporary), Path(other_temporary)
+            revision = self.call(root, "specify", 0, "s1", spec_request())["revision"]
+            self.call(other, "specify", 0, "s1", spec_request())
+            terms = {"decision_scope": "PROJECT", "question": "Which café?", "decision": "Use café A"}
+            first, second = "a" * 64, "b" * 64
+
+            def propose(issuance: str) -> dict[str, str]:
+                return cast(dict[str, str], execute(root, "clarify", revision, "s1", {
+                    **terms, "decision_phase": "propose", "decision_issuance": issuance,
+                })["decision_proposal"])
+
+            older, latest = propose(first), propose(second)
+            compact = latest["compact_confirmation"]
+            self.assertNotEqual(older["compact_confirmation"], compact)
+            self.assertNotEqual(older["confirmation"], latest["confirmation"])
+            raw = f" \t\r\n{compact}\n\t"
+            payload: dict[str, object] = {
+                **terms, "decision_phase": "record", "decision_issuance": second,
+                "decision_agreement": {"message_id": "m1", "confirmation": raw},
+            }
+            before = {path: _tree_snapshot(path) for path in (root, other)}
+            for path, session, basis, data, observed, code in (
+                (other, "s1", revision, payload, True, "DECISION_AGREEMENT_REQUIRED"),
+                (root, "s2", revision, payload, True, "DECISION_AGREEMENT_REQUIRED"),
+                (root, "s1", revision - 1, payload, True, "STALE_REVISION"),
+                (root, "s1", revision, payload, False, "INVALID_REQUEST"),
+                (root, "s1", revision, {**payload, "decision_issuance": first}, True, "DECISION_AGREEMENT_REQUIRED"),
+                (root, "s1", revision, {**payload, "decision_issuance": None}, True, "INVALID_REQUEST"),
+                (root, "s1", revision, {**payload, "decision": "Use café B"}, True, "DECISION_AGREEMENT_REQUIRED"),
+                (root, "s1", revision, {**payload, "decision_scope": "FEATURE"}, True, "DECISION_AGREEMENT_REQUIRED"),
+            ):
+                with self.subTest(session=session, code=code), self.assertRaises(ContinuityError) as raised:
+                    execute(path, "clarify", basis, session, data, opencode_observed=observed)
+                self.assertEqual(raised.exception.code, code)
+                self.assertEqual(_tree_snapshot(path), before[path])
+            for reply in (f"{compact}\n{compact}", f"{compact}\v", older["confirmation"], compact.upper()):
+                with self.assertRaisesRegex(ContinuityError, "latest proposal"):
+                    execute(root, "clarify", revision, "s1", {
+                        **payload, "decision_agreement": {"message_id": "m1", "confirmation": reply},
+                    }, opencode_observed=True)
+                self.assertEqual(_tree_snapshot(root), before[root])
+            saved = execute(root, "clarify", revision, "s1", payload, opencode_observed=True)
+            self.assertEqual(saved["revision"], revision + 1)
+            page = execute(root, "status", saved["revision"], "s2", {"decision_view": "current"})
+            (entry,) = cast(list[dict[str, object]], page["current_decisions"])
+            self.assertEqual({key: entry[key] for key in terms}, terms)
+            self.assertEqual((entry["source"], entry["session_id"], entry["message_id"]),
+                             ("OPENCODE_SESSION_CONTEXT", "s1", "m1"))
+            self.assertNotIn(compact, (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"))
+
+    def test_legacy_scoped_confirmation_remains_exact_copy(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            revision = self.call(root, "specify", 0, "s1", spec_request())["revision"]
+            payload = self.scoped_record_data(root, revision, "s1", "m1", decision_scope="PROJECT",
+                                              question="Which café?", decision="Use café A")
+            agreement = cast(dict[str, str], payload["decision_agreement"])
+            full = agreement["confirmation"]
+            prefix, encoded = full.split(" {", 1)
+            terms = json.loads("{" + encoded)
+            before = _tree_snapshot(root)
+            for reply in (
+                *(full + suffix for suffix in (" ", "\t", "\v", "\f", "\r", "\n", "\r\n")),
+                prefix + " " + json.dumps(dict(reversed(list(terms.items()))), ensure_ascii=False, separators=(",", ":")),
+                full.replace("{", "{ ", 1),
+                prefix + " " + json.dumps(terms, ensure_ascii=False, indent=2),
+                prefix + " " + json.dumps(terms, ensure_ascii=False, indent=2).replace("\n", "\r\n"),
+                full.replace("é", "\\u00e9"),
+                full.replace("Use café A", "Use café B"),
+            ):
+                with self.assertRaisesRegex(ContinuityError, "exact fresh"):
+                    execute(root, "clarify", revision, "s1", {
+                        **payload, "decision_agreement": {**agreement, "confirmation": reply},
+                    })
+                self.assertEqual(_tree_snapshot(root), before)
+            saved = execute(root, "clarify", revision, "s1", payload)
+            self.assertEqual(saved["revision"], revision + 1)
+
     def test_project_decision_journal_recovers_once_and_refuses_foreign_bytes(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)

@@ -2,6 +2,7 @@
 
 import { createHash } from "node:crypto"
 import { isAbsolute, resolve } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 
 const AGENT_COMMAND = __EVOSPEC_AGENT_COMMAND__
 const MAX_PROTOCOL_RESPONSE_CHARACTERS = 262144
@@ -117,7 +118,7 @@ function protocolTool(name, description, input, execute, options = undefined) {
     description,
     input,
     ...(options === undefined ? {} : { options }),
-    execute: async (args, context) => ({ content: await execute(args, context) }),
+    execute: async (args, context, runtime) => ({ content: await execute(args, context, runtime) }),
   }
 }
 function continuityRequest(operation, expectedRevision, sessionID, data = {}) {
@@ -213,48 +214,136 @@ function continuityWrites(operation, data) {
   return false
 }
 
-function scopedDecisionCall(part, phase) {
-  return part?.type === "tool" && part.name === "evospec_continuity" &&
-    part.state?.input?.operation === "clarify" && part.state.input.data?.decision_phase === phase
+function scopedDecisionCalls(message) {
+  return message?.type === "assistant" && Array.isArray(message.content)
+    ? message.content.filter((part) => part?.type === "tool" && part.name === "evospec_continuity" &&
+        part.state?.input?.operation === "clarify" &&
+        ["propose", "record"].includes(part.state.input.data?.decision_phase))
+    : []
 }
 
-async function observedDecisionAgreement(runtime, context, proposalText, confirmation) {
-  const missing = () => new Error(
-    "DECISION_AGREEMENT_REQUIRED: show the exact proposal, then obtain its separate confirmation in this session",
-  )
+function unreadableDecisionContext(message) {
+  return message?.type === "assistant" && (!Array.isArray(message.content) ||
+    message.content.some((part) => part?.type === "tool" && part.name === "evospec_continuity" &&
+      typeof part.state?.input?.operation !== "string"))
+}
+
+function decisionAgreementRequired(detail) {
+  return new Error(`DECISION_AGREEMENT_REQUIRED: ${detail}; show a fresh full proposal and obtain a separate reply in this session`)
+}
+
+function decisionIdentity(value) {
+  return typeof value === "string" && Buffer.byteLength(value, "utf8") <= 256 &&
+    !!value.trim() && !/[\x00-\x1f\x7f]/.test(value)
+}
+
+async function decisionTranscript(runtime, requester, args) {
   if (typeof runtime.session.context !== "function") {
     throw new Error("DECISION_OBSERVATION_UNAVAILABLE: OpenCode does not expose session context")
   }
-  const messages = await runtime.session.context({ sessionID: context.sessionID })
-  if (!Array.isArray(messages)) throw missing()
-  const current = messages.findIndex((message) => message?.id === context.messageID)
-  if (current < 0 || messages[current]?.type !== "assistant" ||
+  const messages = await runtime.session.context({ sessionID: requester.sessionID })
+  if (!Array.isArray(messages)) throw decisionAgreementRequired("session context is unavailable")
+  const current = messages.findIndex((message) => message?.id === requester.messageID)
+  const calls = scopedDecisionCalls(messages[current])
+  if (current < 0 || current !== messages.findLastIndex((message) => message?.id === requester.messageID) ||
+      unreadableDecisionContext(messages[current]) ||
+      calls.length !== 1 || calls[0].id !== requester.id || calls[0].state.status !== "running" ||
+      !isDeepStrictEqual(calls[0].state.input, args) ||
       messages.slice(current + 1).some((message) =>
-        ["user", "location-switched", "compaction"].includes(message?.type))) throw missing()
+        ["user", "location-switched", "compaction"].includes(message?.type) ||
+        unreadableDecisionContext(message) || scopedDecisionCalls(message).length > 0)) {
+    throw decisionAgreementRequired("the active decision tool call is missing, changed, or ambiguous")
+  }
+  return { messages, current }
+}
 
+function decisionIssuance(messageID, callID) {
+  return createHash("sha256").update(JSON.stringify([messageID, callID])).digest("hex")
+}
+
+function completedDecisionOutput(call) {
+  const output = call.state.content
+  return call.state.status === "completed" && Array.isArray(output) && output.length === 1 &&
+    output[0]?.type === "text" && typeof output[0].text === "string" ? output[0].text : null
+}
+
+function proposalCompactCommand(output) {
+  try {
+    return JSON.parse(output)?.continuity?.decision_proposal?.compact_confirmation
+  } catch {
+    return undefined
+  }
+}
+
+function presentDecisionProposal(coreText) {
+  const response = JSON.parse(coreText)
+  const proposal = response.continuity?.decision_proposal
+  if (!proposal) return coreText
+  response.continuity.decision_presentation = [
+    "```text",
+    "EvoSpec scoped decision",
+    `Scope: ${proposal.decision_scope}`,
+    `Feature: ${proposal.feature_id ?? "(none)"}`,
+    `Supersedes: ${proposal.supersedes ?? "(none)"}`,
+    `Revision: ${proposal.basis_revision}`,
+    `Question: ${proposal.question}`,
+    `Decision: ${proposal.decision}`,
+    "",
+    "To confirm, reply with only:",
+    proposal.compact_confirmation,
+    "```",
+  ].join("\n")
+  return JSON.stringify(response)
+}
+
+async function observedDecisionAgreement(runtime, requester, args, proposalArgs) {
+  const { messages, current } = await decisionTranscript(runtime, requester, args)
   const before = messages.slice(0, current)
   const index = before.findLastIndex((message) => message?.type === "user")
   const user = before[index]
-  if (!user || typeof user.id !== "string" || !user.id.trim() || user.text !== confirmation ||
+  if (!user || !decisionIdentity(user.id) || typeof user.text !== "string" ||
+      messages.filter((message) => message?.id === user.id).length !== 1 ||
       [user.files, user.agents, user.skills].some((items) =>
-        items !== undefined && (!Array.isArray(items) || items.length !== 0))) throw missing()
+        items !== undefined && (!Array.isArray(items) || items.length !== 0))) {
+    throw decisionAgreementRequired("no separate plain user confirmation was observed")
+  }
   const priorUser = before.slice(0, index).findLastIndex((message) => message?.type === "user")
-  const assistants = (history) => history.flatMap(
-    (message) => message?.type === "assistant" && Array.isArray(message.content) ? message.content : [],
-  )
   const turn = before.slice(priorUser + 1)
-  if (turn.some((message) => ["location-switched", "compaction"].includes(message?.type)) ||
-      assistants(before.slice(index + 1)).some((part) => scopedDecisionCall(part, "record"))) throw missing()
-  const currentCalls = assistants([messages[current]]).filter((part) => scopedDecisionCall(part, "record"))
-  if (currentCalls.length !== 1 || currentCalls[0].id !== context.id) throw missing()
-
-  const proposal = assistants(before.slice(priorUser + 1, index)).findLast(
-    (part) => scopedDecisionCall(part, "propose"),
-  )
-  const output = proposal?.state.content
-  if (proposal?.state.status !== "completed" || !Array.isArray(output) || output.length !== 1 ||
-      output[0]?.type !== "text" || output[0].text !== proposalText) throw missing()
-  return { confirmation: user.text, message_id: user.id }
+  if (turn.some((message) => ["location-switched", "compaction"].includes(message?.type) ||
+      unreadableDecisionContext(message)) ||
+      before.slice(index + 1).some((message) => scopedDecisionCalls(message).length > 0)) {
+    throw decisionAgreementRequired("the confirmation turn was interrupted or already attempted")
+  }
+  const proposalIndex = before.findLastIndex((message, i) => i > priorUser && i < index &&
+    scopedDecisionCalls(message).some((call) => call.state.input.data.decision_phase === "propose"))
+  const proposalMessage = before[proposalIndex]
+  const calls = scopedDecisionCalls(proposalMessage)
+  if (!decisionIdentity(proposalMessage?.id) || calls.length !== 1 || !decisionIdentity(calls[0].id) ||
+      messages.filter((message) => message?.id === proposalMessage.id).length !== 1 ||
+      !isDeepStrictEqual(calls[0].state.input, proposalArgs)) {
+    throw decisionAgreementRequired("the latest proposal call is missing, changed, or ambiguous")
+  }
+  const proposalText = completedDecisionOutput(calls[0])
+  if (proposalText === null) throw decisionAgreementRequired("the latest proposal has no complete tool output")
+  const issuance = decisionIssuance(proposalMessage.id, calls[0].id)
+  const command = user.text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "")
+  let presentation = null
+  if (/^CONFIRM [0-9a-f]{20}$/.test(command) && proposalCompactCommand(proposalText) === command) {
+    // A short code is only valid if no other visible issuance carries it.
+    const collision = before.some((message) => message !== proposalMessage &&
+      scopedDecisionCalls(message).some((call) => call.state.input.data.decision_phase === "propose" &&
+        proposalCompactCommand(completedDecisionOutput(call)) === command))
+    if (collision) throw decisionAgreementRequired("the compact code matches more than one proposal")
+    const visible = before.slice(proposalIndex + 1, index).flatMap((message) =>
+      message?.type === "assistant" && Array.isArray(message.content)
+        ? message.content.filter((part) => part?.type === "text").map((part) => ({ id: message.id, text: part.text }))
+        : [])
+    if (visible.length === 1 && decisionIdentity(visible[0].id) && typeof visible[0].text === "string" &&
+        messages.filter((message) => message?.id === visible[0].id).length === 1) {
+      presentation = visible[0]
+    }
+  }
+  return { issuance, proposalText, presentation, command, agreement: { confirmation: user.text, message_id: user.id } }
 }
 
 async function executeScopedClarify(runtime, args, context, root) {
@@ -262,20 +351,51 @@ async function executeScopedClarify(runtime, args, context, root) {
   if (!["propose", "record"].includes(data.decision_phase)) {
     throw new Error("Scoped clarify requires decision_phase propose or record")
   }
-  const propose = continuityRequest("clarify", args.expected_revision ?? null, context.sessionID, {
-    ...data, decision_phase: "propose",
-  })
-  const proposalText = await rawExecuteRequest(runtime, propose, context, root)
-  if (data.decision_phase === "propose") return proposalText
-
-  const { decision_proposal: proposal } = continuityValue(proposalText)
-  if (!proposal || proposal.basis_revision !== args.expected_revision ||
-      typeof proposal.confirmation !== "string" ||
-      !/^CONFIRM EVOSPEC DECISION [0-9a-f]{64} \{.+\}$/.test(proposal.confirmation)) {
-    throw new Error("Core did not return the exact scoped decision proposal")
+  const requester = {
+    sessionID: context.sessionID, agent: context.agent, messageID: context.messageID, id: context.id,
   }
-  const agreement = await observedDecisionAgreement(runtime, context, proposalText, proposal.confirmation)
-  const requester = await authorizeContinuityWrite(
+  if (!Object.values(requester).every(decisionIdentity)) {
+    throw decisionAgreementRequired("OpenCode did not provide a complete requester and tool identity")
+  }
+  const proposalArgs = { ...args, data: { ...data, decision_phase: "propose" } }
+  const recompute = async (issuance) => presentDecisionProposal(await rawExecuteRequest(runtime, continuityRequest(
+    "clarify", args.expected_revision ?? null, requester.sessionID,
+    { ...proposalArgs.data, decision_issuance: issuance },
+  ), context, root))
+  const sameRoot = async () => {
+    const current = await sessionRoot(runtime, requester)
+    return typeof current === "string" && isAbsolute(current) && resolve(current) === resolve(root)
+  }
+  if (data.decision_phase === "propose") {
+    await decisionTranscript(runtime, requester, args)
+    if (await sameRoot() && sameRequester(context, requester)) {
+      context.signal?.throwIfAborted()
+      return recompute(decisionIssuance(requester.messageID, requester.id))
+    }
+    throw decisionAgreementRequired("the proposal requester or repository changed")
+  }
+  const observe = () => observedDecisionAgreement(runtime, requester, args, proposalArgs)
+  const observed = await observe()
+  const canonical = await recompute(observed.issuance)
+  const { decision_proposal: proposal, decision_presentation: presentation } = continuityValue(canonical)
+  if (canonical !== observed.proposalText || !proposal || proposal.basis_revision !== args.expected_revision ||
+      typeof proposal.confirmation !== "string" ||
+      !/^CONFIRM [0-9a-f]{20}$/.test(proposal.compact_confirmation || "")) {
+    throw decisionAgreementRequired("the latest proposal output no longer matches Core")
+  }
+  if (observed.agreement.confirmation !== proposal.confirmation) {
+    if (observed.command !== proposal.compact_confirmation) {
+      throw decisionAgreementRequired("the reply must be the latest compact command alone or the exact full line")
+    }
+    if (!observed.presentation || observed.presentation.text !== presentation) {
+      throw decisionAgreementRequired("compact confirmation requires the exact proposal-and-command block in one assistant chat message before the reply")
+    }
+  }
+  if (!await sameRoot() || !sameRequester(context, requester)) {
+    throw decisionAgreementRequired("the recording requester or repository changed")
+  }
+  context.signal?.throwIfAborted()
+  await authorizeContinuityWrite(
     runtime, context, root, "clarify", proposal, "evospec_continuity_write", {
       decision_scope: proposal.decision_scope,
       expected_revision: proposal.basis_revision,
@@ -283,13 +403,19 @@ async function executeScopedClarify(runtime, args, context, root) {
       supersedes: proposal.supersedes,
     },
   )
-  const fresh = await observedDecisionAgreement(runtime, context, proposalText, proposal.confirmation)
-  if (fresh.message_id !== agreement.message_id || !sameRequester(context, requester) ||
-      resolve(await sessionRoot(runtime, context)) !== resolve(root)) {
-    throw new Error("OpenCode decision agreement, requester, or repository changed while permission was pending")
+  context.signal?.throwIfAborted()
+  const current = await recompute(observed.issuance)
+  continuityValue(current)
+  if (current !== canonical) {
+    throw decisionAgreementRequired("the proposal changed while permission was pending")
   }
+  const fresh = await observe()
+  if (!isDeepStrictEqual(fresh, observed) || !await sameRoot() || !sameRequester(context, requester)) {
+    throw decisionAgreementRequired("the decision reply, presentation, issuance, requester, or repository changed while permission was pending")
+  }
+  context.signal?.throwIfAborted()
   return rawExecuteRequest(runtime, continuityRequest("clarify", args.expected_revision, requester.sessionID, {
-    ...data, decision_agreement: fresh,
+    ...data, decision_issuance: fresh.issuance, decision_agreement: fresh.agreement,
   }), context, root, true)
 }
 
@@ -408,11 +534,11 @@ async function executeContinuity(runtime, args, context) {
   }
   const operation = args.operation
   const data = args.data ?? {}
-  if (Object.hasOwn(data, "decision_agreement")) {
+  if (Object.hasOwn(data, "decision_agreement") || Object.hasOwn(data, "decision_issuance")) {
     throw new Error("OpenCode decision provenance is observed by the adapter, not supplied by the caller")
   }
   if (operation === "clarify" && (Object.hasOwn(data, "decision_scope") || Object.hasOwn(data, "decision_phase"))) {
-    return executeScopedClarify(runtime, args, context, root)
+    return executeScopedClarify(runtime, structuredClone(args), context, root)
   }
   if (operation === "reopen" &&
       (typeof data.feature_id !== "string" || !data.feature_id.trim())) {
@@ -697,7 +823,7 @@ const tools = [
       expected_revision: { type: ["integer", "null"], minimum: 0 },
       data: continuityData,
     }, ["operation"]),
-    (args, context) => executeContinuity(context.runtime, args, context),
+    (args, context, runtime) => executeContinuity(runtime, args, context),
   ),
 ]
 
@@ -706,7 +832,7 @@ export default {
   async setup(runtime) {
     const runtimeTools = tools.map((definition) => ({
       ...definition,
-      execute: (args, context) => definition.execute(args, { ...context, runtime }),
+      execute: (args, context) => definition.execute(args, context, runtime),
     }))
     await runtime.tool.transform((editor) => {
       for (const definition of runtimeTools) editor.add(definition)

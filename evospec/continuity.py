@@ -465,8 +465,15 @@ def _scoped_clarify(
     phase = data.get("decision_phase")
     if phase not in ("propose", "record"):
         raise ContinuityError("INVALID_REQUEST", "scoped clarify requires decision_phase propose or record")
-    fields = {"decision_phase", "decision_scope", "feature_id", "question", "decision", "supersedes"}
+    fields = {"decision_phase", "decision_scope", "feature_id", "question", "decision", "supersedes",
+              "decision_issuance"}
     _keys(data, fields if phase == "propose" else fields | {"decision_agreement"})
+    issuance = data.get("decision_issuance")
+    if "decision_issuance" in data and (
+        not isinstance(issuance, str) or not re.fullmatch(r"[0-9a-f]{64}", issuance)
+        or (phase == "record" and not opencode_observed)
+    ):
+        raise ContinuityError("INVALID_REQUEST", "issued decision recording requires the OpenCode observation route")
     scope = data.get("decision_scope")
     feature: ContinuityFeatureDocument | None = None
     feature_id: str | None = None
@@ -528,20 +535,31 @@ def _scoped_clarify(
     }
     binding = _digest({
         **proposal, "repository_id": state["repository_id"], "session_id": session_id,
+        **({"decision_issuance": issuance} if issuance is not None else {}),
     })
     terms = json.dumps(proposal, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     confirmation = f"CONFIRM EVOSPEC DECISION {binding} {terms}"
+    compact = f"CONFIRM {binding[:20]}" if issuance is not None else None
     if phase == "propose":
         return {
             "mode": "COMPOSED", "revision": state["revision"],
-            "decision_proposal": {**proposal, "confirmation": confirmation},
+            "decision_proposal": {
+                **proposal, "confirmation": confirmation,
+                **({"compact_confirmation": compact} if compact is not None else {}),
+            },
         }
     agreement = data.get("decision_agreement")
-    if (
-        type(agreement) is not dict or set(agreement) != {"confirmation", "message_id"}
-        or agreement["confirmation"] != confirmation
+    reply = agreement.get("confirmation") if type(agreement) is dict else None
+    if type(agreement) is not dict or set(agreement) != {"confirmation", "message_id"} or not (
+        isinstance(reply, str) and (
+            reply == confirmation or (compact is not None and reply.strip(" \t\r\n") == compact)
+        )
     ):
-        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "an exact fresh decision confirmation is required")
+        raise ContinuityError(
+            "DECISION_AGREEMENT_REQUIRED",
+            "review the latest proposal and reply separately with its compact command or exact full line"
+            if compact is not None else "an exact fresh decision confirmation is required",
+        )
     message_id = _text(agreement["message_id"], "agreement message_id", maximum=256)
     source = "OPENCODE_SESSION_CONTEXT" if opencode_observed else "CALLER_SUPPLIED"
     if any(
