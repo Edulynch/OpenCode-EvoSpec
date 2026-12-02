@@ -1,4 +1,4 @@
-"""One-shot AC5 development runner. Host and methodology state stay disposable."""
+"""One-shot AC5 development runner for an owned or explicitly attached lab host."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ import threading
 import time
 from urllib.parse import quote, urlencode
 from typing import Any, BinaryIO, cast
+from uuid import uuid4
 
 
 VERSION = "2.4.3"
@@ -247,7 +248,8 @@ def checked_plugins(plugins, workspace, expected):
             approved.append(plugin)
             continue
         require(expected and source["type"] == "local" and plugin.get("id") == "evospec"
-                and plugin["features"].get("server") is True, "UNAPPROVED_PLUGIN")
+                and isinstance(plugin.get("features"), dict) and plugin["features"].get("server") is True,
+                "UNAPPROVED_PLUGIN")
         path = Path(source["path"])
         entry = workspace / EVOSPEC_PLUGIN
         require(path in (entry, entry.parent)
@@ -260,9 +262,12 @@ def checked_plugins(plugins, workspace, expected):
 
 
 class Native:
+    attached = False
+
     def __init__(self, port, password, workspace):
         self.port, self.workspace = port, workspace
-        self.headers = {"Authorization": "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()}
+        self.headers = ({} if password is None else
+                        {"Authorization": "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()})
         self._bootstrapped_root = None
         self.provenance: dict[str, str] | None = None
 
@@ -306,7 +311,7 @@ class Native:
         for _ in range(32):
             query = {"cursor": cursor} if cursor else {"order": "asc", "limit": 100}
             page = self.json(path + "?" + urlencode(query))
-            require(isinstance(page["data"], list), "NATIVE_PAGE_INVALID")
+            require(isinstance(page["data"], list) and isinstance(page["cursor"], dict), "NATIVE_PAGE_INVALID")
             yield from page["data"]
             cursor = page["cursor"].get("next")
             if cursor is None:
@@ -347,31 +352,43 @@ class Native:
     def settings(self, expectation, session, profile):
         info = self.info(session)
         require(not info.get("permissions"), "SESSION_PERMISSION_OVERRIDE")
+        require(info.get("agent") == expectation["agent"], "SESSION_AGENT_MISMATCH")
+        require(model_ref(info.get("model")) == expectation["model"], "CONFIGURED_MODEL_REF_MISMATCH")
+        return {**self.verify_settings(expectation, profile), "configured_model_ref": expectation["model"]}
+
+    def settings_inventory(self, expectation, profile):
         entries = self.json("/api/config?" + urlencode({"location[directory]": str(self.workspace)}))
+        require(isinstance(entries, list), "UNPINNED_CONFIG_SOURCE")
         sources = []
         for entry in entries:
             require(entry["type"] in {"directory", "document"} and "path" in entry, "UNPINNED_CONFIG_SOURCE")
             source = Path(entry["path"])
-            region = next((p for p in (self.workspace, profile) if source.is_relative_to(p)), None)
+            require(not self.attached or source.is_absolute() and ".." not in source.parts,
+                    "UNPINNED_CONFIG_SOURCE")
+            roots = (self.workspace,) if self.attached else (self.workspace, profile)
+            region = next((p for p in roots if p is not None and source.is_relative_to(p)), None)
             if region is None:
                 raise Blocked("EXTERNAL_CONFIG_SOURCE")
             kind = "directory" if entry["type"] == "directory" else "file"
             real(source, kind)
+            if self.attached and kind == "file":
+                require(source.relative_to(self.workspace).as_posix() in CONFIG_FILES, "UNPINNED_CONFIG_SOURCE")
+                checked_config(source)
             sources.append(["workspace" if region == self.workspace else "profile",
                             source.relative_to(region).as_posix(), kind,
                             None if kind == "directory" else file_sha(source)])
         config_hash = sha(canonical(sources))
         agents = self.local_data("/api/agent")
         selected = [agent for agent in agents if agent["id"] == expectation["agent"]]
-        require(len(selected) == 1 and info.get("agent") == expectation["agent"],
-                 "SESSION_AGENT_MISMATCH")
-        require(model_ref(info.get("model")) == expectation["model"], "CONFIGURED_MODEL_REF_MISMATCH")
+        require(len(selected) == 1, "SESSION_AGENT_MISMATCH")
         agent = selected[0]
         saved = self.json("/api/permission/saved?" + urlencode({"location[directory]": str(self.workspace)}))
         require(saved["data"] == [], "UNEXPECTED_SAVED_PERMISSION")
         rules = agent["permissions"]
         require(isinstance(rules, list) and rules and all(isinstance(r, dict) and
-                r["effect"] in {"allow", "deny", "ask"} for r in rules), "EFFECTIVE_PERMISSION_RULES_UNVERIFIED")
+                r.get("effect") in {"allow", "deny", "ask"} and (not self.attached or
+                all(isinstance(r.get(key), str) and r[key] for key in ("action", "resource"))) for r in rules),
+                "EFFECTIVE_PERMISSION_RULES_UNVERIFIED")
         permission_hash = sha(canonical(rules))
         require(self.local_data("/api/mcp") == [], "UNAPPROVED_MCP_INVENTORY")
         plugins = checked_plugins(self.local_data("/api/plugin"), self.workspace, expectation.get("plugin"))
@@ -379,9 +396,16 @@ class Native:
         allowed = set(expectation.get("commands", ()))
         require(len(commands) == len(set(commands)) and set(commands) - NATIVE_COMMANDS == allowed,
                  "UNAPPROVED_COMMAND_INVENTORY")
-        observed = {"agent": agent["id"], "configured_model_ref": model_ref(info.get("model")),
-                    "config_sha256": config_hash, "permission_sha256": permission_hash,
+        observed = {"agent": agent["id"], "config_sha256": config_hash, "permission_sha256": permission_hash,
                     "plugin_sha256": sha(canonical(plugins)), "commands": sorted(allowed)}
+        if self.attached:
+            observed["native_commands"] = sorted(set(commands) & NATIVE_COMMANDS)
+            observed["builtin_plugin_sha256"] = sha(canonical(
+                [entry for entry in plugins if entry["source"]["type"] == "builtin"]))
+        return observed
+
+    def verify_settings(self, expectation, profile):
+        observed = self.settings_inventory(expectation, profile)
         for key, reason in (("config_sha256", "CONFIG_PARITY_UNVERIFIED"),
                             ("permission_sha256", "EFFECTIVE_PERMISSION_RULES_UNVERIFIED"),
                             ("plugin_sha256", "PLUGIN_INVENTORY_UNVERIFIED")):
@@ -391,7 +415,11 @@ class Native:
     def fresh_root(self, sid):
         info = self.info(sid)
         items = self.inventory()
-        require(len(items) == 1 and not self.active() and not any(self.pending(sid)), "NATIVE_ROOT_NOT_FRESH")
+        active = self.active()
+        if self.attached:
+            items = [row for row in items if Path(row["location"]["directory"]) == self.workspace]
+            active = {key: value for key, value in active.items() if key == sid}
+        require(len(items) == 1 and not active and not any(self.pending(sid)), "NATIVE_ROOT_NOT_FRESH")
         self.check_identity(items[0], sid)
         require(items[0] == info, "ROOT_INVENTORY_MISMATCH")
         require(not any(tokens(info.get("tokens")).values()) and not info.get("outcome")
@@ -410,20 +438,32 @@ class Native:
         require(Path(location["directory"]) == self.workspace
                 and Path(location["project"]["directory"]) == self.workspace
                 and Path(location["project"]["canonical"]) == self.workspace, "WORKSPACE_SCOPE_UNVERIFIED")
-        require(time.monotonic() < deadline, "NATIVE_BOOTSTRAP_DEADLINE")
+        return self.create_root(deadline, expectation, project=location["project"]["id"])
+
+    def create_root(self, deadline, expectation, *, project=None, prior_ids=(), title="AC5 disposable run",
+                    before_create=None):
         selection = {key: expectation[key] for key in ("agent", "model")}
+        if before_create is not None:
+            before_create()
+        require(time.monotonic() < deadline, "NATIVE_BOOTSTRAP_DEADLINE")
         info = self.json("/api/session", method="POST",
-                         body={"location": {"directory": str(self.workspace)}, "title": "AC5 disposable run",
-                               **selection})["data"]
+                         body={"location": {"directory": str(self.workspace)}, "title": title,
+                                **selection})["data"]
         sid = info["id"]
         require(id_is(sid, "ses_"), "SESSION_IDENTITY_MISMATCH")
+        require(sid not in prior_ids, "REUSED_ROOT_SESSION_ID")
         self.check_identity(info, sid)
         require(not any(tokens(info.get("tokens")).values()) and not info.get("outcome"),
                 "NONEMPTY_SESSION")
-        require(info["projectID"] == location["project"]["id"], "ROOT_LINEAGE_MISMATCH")
+        if self.attached:
+            require(identifier(info["projectID"]) and type(info["time"]["created"]) is int, "ROOT_LINEAGE_MISMATCH")
+        else:
+            require(info["projectID"] == project, "ROOT_LINEAGE_MISMATCH")
         stored = self.fresh_root(sid)
         require(stored["projectID"] == info["projectID"] and stored["time"]["created"] == info["time"]["created"],
                 "CREATED_RESPONSE_PROJECTION_MISMATCH")
+        if self.attached:
+            require(info.get("title") == stored.get("title") == title, "CREATED_RESPONSE_PROJECTION_MISMATCH")
         require(all(
             item.get("agent") == selection["agent"] and model_ref(item.get("model")) == selection["model"]
             for item in (info, stored)), "CONFIGURED_SESSION_SELECTION_UNVERIFIED")
@@ -475,6 +515,114 @@ class Native:
             if response.status == 429 or response.getheader("Retry-After") is not None:
                 raise Blocked("PROVIDER_RATE_LIMIT")
             require(response.status == 204, f"NATIVE_WAIT_HTTP_{response.status}")
+
+
+class AttachedNative(Native):
+    """A client only. It does not own the listener, database or other sessions."""
+
+    attached = True
+
+    def __init__(self, port, password, workspace, used_ids):
+        super().__init__(port, password, workspace)
+        self.used_ids = used_ids
+        self.host_pid: int | None = None
+        self.host_identity_error: str | None = None
+
+    def check_identity(self, info, session):
+        super().check_identity(info, session)
+        fork = info.get("fork")
+        require(info.get("parentID") is None and (fork is None or fork is False), "SESSION_IDENTITY_MISMATCH")
+
+    def unused_workspace(self):
+        prior = self.inventory()
+        require(all(Path(row["location"]["directory"]) != self.workspace for row in prior),
+                "ATTACHED_WORKSPACE_ALREADY_USED")
+        return prior
+
+    def bootstrap(self, deadline, expectation):
+        prior = self.unused_workspace()
+        # Bind the create receipt to this request even if a different client creates a session concurrently.
+        return self.create_root(deadline, expectation, prior_ids={row["id"] for row in prior} | self.used_ids,
+                                title="AC5 disposable run " + uuid4().hex, before_create=self.verify_host)
+
+    def verify_host(self):
+        if self.host_identity_error is not None:
+            raise Blocked(self.host_identity_error)
+        try:
+            info = self.json("/api/info")
+        except CONTROL_ERRORS:
+            info = None
+        if (self.host_pid is None or not isinstance(info, dict) or not positive(info.get("pid"))
+                or not isinstance(info.get("version"), str)):
+            self.host_identity_error = "ATTACHED_HOST_ID_UNVERIFIED"
+        elif (info["version"], info["pid"]) != (VERSION, self.host_pid):
+            self.host_identity_error = "ATTACHED_HOST_CHANGED"
+        if self.host_identity_error is not None:
+            raise Blocked(self.host_identity_error)
+
+    def verify_session(self, sid):
+        self.confirm_bootstrap(sid)
+        matching = [row for row in self.inventory() if row["id"] == sid]
+        require(len(matching) == 1, "SESSION_MISSING_FROM_STORE")
+        self.check_identity(matching[0], sid)
+        self.info(sid)
+
+    def interrupt(self, sid, *, deadline, on_attempt):
+        self.verify_session(sid)
+        self.verify_host()
+        require(time.monotonic() < deadline, "NATIVE_SETTLEMENT_DEADLINE")
+        on_attempt()
+        return super().interrupt(sid)
+
+
+def attached_opener():
+    url = os.environ.get("AC5_OPENCODE_SERVER_URL")
+    require(url, "ATTACHED_HOST_URL_REQUIRED")
+    match = re.fullmatch(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})", url or "")
+    require(match is not None and int(match[1]) <= 65535, "ATTACHED_HOST_LOOPBACK_ORIGIN_REQUIRED")
+    assert match is not None
+    port = int(match[1])
+    password = os.environ.get("OPENCODE_PASSWORD") or os.environ.get("OPENCODE_SERVER_PASSWORD")
+    require(password, "ATTACHED_HOST_PASSWORD_REQUIRED")
+    pid = None
+    used_ids: set[str] = set()
+
+    @contextmanager
+    def opening(workspace, _profile, _host, *, launch_deadline):
+        nonlocal pid
+        real(workspace, "directory")
+        require(not any((root / ".git").exists() or (root / ".git").is_symlink()
+                        for root in workspace.parents), "ATTACHED_LAB_ROOT_IN_GIT_PROJECT")
+        require(time.monotonic() < launch_deadline, "BUSINESS_DEADLINE")
+        native = AttachedNative(port, password, workspace, used_ids)
+        try:
+            # Direct HTTPConnection does not follow redirects or use a proxy.
+            if pid is None:
+                anonymous = Native(port, None, workspace)
+                with anonymous.request("/api/info") as (_, response):
+                    require(response.status == 401, "ATTACHED_HOST_AUTH_CHALLENGE_UNVERIFIED")
+            info = native.json("/api/info")
+        except Blocked as error:
+            if str(error) in {"NATIVE_HTTP_401", "NATIVE_HTTP_403"}:
+                raise Blocked("ATTACHED_HOST_HTTP_AUTH_REJECTED") from None
+            if str(error) == "PROVIDER_RATE_LIMIT":
+                raise Blocked("ATTACHED_HOST_HTTP_RATE_LIMITED") from None
+            raise
+        except OSError:
+            raise Blocked("ATTACHED_HOST_UNREACHABLE") from None
+        require(isinstance(info, dict) and info.get("version") == VERSION, "ATTACHED_HOST_VERSION_MISMATCH")
+        require(positive(info.get("pid")), "ATTACHED_HOST_ID_UNVERIFIED")
+        require(pid is None or pid == info["pid"], "ATTACHED_HOST_CHANGED")
+        pid = info["pid"]
+        native.host_pid = pid
+        native.provenance = {"mode": "attached", "reported_version": VERSION}
+        try:
+            yield native
+        finally:
+            if native._bootstrapped_root is not None:
+                used_ids.add(native._bootstrapped_root[0])
+
+    return opening
 
 
 def subprocess_env(home, passthrough=()):
@@ -684,12 +832,16 @@ def message_usage(messages, expectation):
                 row["native_agent"] = agent if identifier(agent) else None
                 if route != expectation["model"] or agent != expectation["agent"]:
                     problems.add("EFFECTIVE_STEP_MODEL_OR_AGENT_DRIFT")
-                if retry := msg.get("retry"):
+                retry = msg.get("retry")
+                require(retry is None or isinstance(retry, dict), "NATIVE_PROJECTION_SCHEMA_INVALID")
+                if retry:
                     problems.add("NATIVE_RETRY_SCHEDULED")
                     if provider_limit(retry.get("error", {})):
                         problems.add("PROVIDER_RATE_LIMIT")
                 finish = msg.get("finish")
-                complete = (type(msg["time"].get("completed")) is int
+                times = msg["time"]
+                require(isinstance(times, dict), "NATIVE_PROJECTION_SCHEMA_INVALID")
+                complete = (type(times.get("completed")) is int
                             and finish in {"stop", "length", "tool-calls", "content-filter", "error", "unknown"})
                 row["finish"] = finish if complete else None
                 if finish in {"error", "unknown", "content-filter"} and not msg.get("error"):
@@ -719,8 +871,9 @@ def message_usage(messages, expectation):
 def observe(native, sid, workspace, expectation, actions, seconds, allowance, metric,
             *, clock=time.monotonic, grace: float = GRACE, smoke_interrupt=False,
             launch_deadline=float("inf"), between_actions=None):
-    """One private root and budget; resources are authoritative, SSE is a positive-only tripwire."""
+    """One verified root and budget; resources are authoritative, SSE is a positive-only tripwire."""
     native.confirm_bootstrap(sid)
+    attached = getattr(native, "attached", False)
     t0 = clock()
     seconds = min(seconds, launch_deadline - t0)
     require(seconds > 0, "BUSINESS_DEADLINE")
@@ -735,6 +888,7 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
     issues, asks, forms, children = set(), set(), set(), set()
     owned_active: set[str] = set()
     interrupt_jobs: dict[str, Any] = {}
+    interrupt_attempted = threading.Event()
     alerts: set[str] = set()
     alert_lock, listener_done = threading.Lock(), threading.Event()
     prior: list[dict[str, Any]] = []
@@ -755,6 +909,10 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
             reason = "PROVIDER_RATE_LIMIT" if provider_limit(data.get("error", {})) else "NATIVE_RETRY_SCHEDULED"
         elif kind in {"permission.asked", "permission.replied"} and data.get("sessionID") == sid:
             reason = "NATIVE_PERMISSION_PENDING"
+        elif attached and (kind in {"session.created", "session.deleted", "session.forked"}
+                           or kind in DRIFT and kind.startswith("session.")) and (
+                data.get("sessionID") or data.get("id")) != sid:
+            return
         elif kind in DRIFT | {"session.deleted", "session.forked"} or (
                 kind == "session.created" and data.get("sessionID") != sid):
             reason = "NATIVE_SETTINGS_OR_LINEAGE_DRIFT"
@@ -809,9 +967,10 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
             issues.add("NATIVE_SETTINGS_OR_LINEAGE_DRIFT")
         return counts
 
-    def request_interrupt(session):
+    def request_interrupt(session, deadline):
         result["interrupts"][session] = None
-        interrupt_jobs[session] = spawn_job(partial(native.interrupt, session))
+        interrupt_jobs[session] = spawn_job(partial(native.interrupt, session, **(
+            {"deadline": deadline, "on_attempt": interrupt_attempted.set} if attached else {})))
 
     def collect_interrupt(session, deadline):
         try:
@@ -829,23 +988,32 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
         native.check_identity(root, sid)
         scoped = {sid}
         while new := {key for key, row in indexed.items() if key not in scoped
-                      and row.get("parentID") in scoped and Path(row["location"]["directory"]) == workspace}:
+                      and row.get("parentID") in scoped
+                      and (attached or Path(row["location"]["directory"]) == workspace)}:
             scoped.update(new)
         children.update(scoped - {sid})
+        if attached:
+            indexed = {key: row for key, row in indexed.items()
+                       if key in scoped or Path(row["location"]["directory"]) == workspace}
+            active = {key: value for key, value in active.items() if key in indexed}
         owned_active.clear()
-        owned_active.update(scoped & active.keys())
+        owned_active.update(({sid} if attached else scoped) & active.keys())
         saw_active |= sid in owned_active
-        if interrupt_jobs:
+        if interrupt_jobs and not attached:
             for child in sorted(owned_active - {sid} - interrupt_jobs.keys()):
-                request_interrupt(child)
+                request_interrupt(child, None)
         return root, active, indexed, scoped, observed_at
 
     def record_terminal(info, observed_at):
-        nonlocal candidate, terminal_at
+        nonlocal candidate, terminal_at, saw_active
         times = info["time"]
+        require(isinstance(times, dict), "NATIVE_PROJECTION_SCHEMA_INVALID")
         if type(times.get("idle")) is int and times["idle"] > prior_idle:
             terminal_at = observed_at
             candidate = times.get("busy"), times["idle"], info.get("outcome")
+        elif attached and type(times.get("busy")) is int and times["busy"] > max(0, prior_idle) and not info.get("outcome"):
+            # The live projection can expose a new busy turn before its first active-set sample.
+            saw_active = True
 
     def control(read, *, check_budget, idle_reason=None, capture_terminal=False):
         root, active, indexed, scoped, observed_at = scoped_sample(read)
@@ -906,6 +1074,8 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
         require(not any(activity), "NATIVE_STILL_ACTIVE_OR_PENDING")
         require(stored == info, "TERMINAL_RESOURCE_DRIFT")
         require(read(lambda: native.info(sid)) == info, "TERMINAL_RESOURCE_DRIFT")
+        if attached:
+            read(native.verify_host)
         return info, messages, counts, projected, cost, incomplete, turn
 
     def reason(error):
@@ -947,6 +1117,9 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
                 elapsed = None
 
                 def submit():
+                    if attached:
+                        native.verify_session(sid)
+                        native.verify_host()
                     require(clock() < cutoff, "TIME_LIMIT")
                     return (native.command(sid, action["name"], action["text"]) if action["kind"] == "command"
                             else native.prompt(sid, action["text"]))
@@ -979,17 +1152,21 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
                 stop, stop_at, stop_tokens = reason(error), clock() - t0, metric_total(counters, metric)
                 if stop not in {"TOKEN_LIMIT", "TIME_LIMIT", "SMOKE_INTERRUPT"}:
                     issues.add(stop)
-                if stop in {"SESSION_IDENTITY_MISMATCH", "ROOT_LINEAGE_MISMATCH", "SESSION_MISSING_FROM_STORE"}:
+                if stop in {"SESSION_IDENTITY_MISMATCH", "ROOT_LINEAGE_MISMATCH", "SESSION_MISSING_FROM_STORE"} or (
+                        attached and stop in {"SESSION_INVENTORY_INVALID", "ATTACHED_HOST_CHANGED",
+                                             "ATTACHED_HOST_ID_UNVERIFIED"}):
                     break
                 if dispatch is None and not owned_active:
                     break
                 deadline = clock() + grace
                 if dispatch is not None or sid in owned_active:
-                    request_interrupt(sid)
+                    request_interrupt(sid, deadline)
                 for child in sorted(owned_active - {sid}):
-                    request_interrupt(child)
+                    request_interrupt(child, deadline)
                 if sid in interrupt_jobs:
                     collect_interrupt(sid, deadline)
+                if attached and not interrupt_attempted.is_set():
+                    break
                 if dispatch is None:
                     result.update(termination=NOT_OBSERVED, native_outcome=None, usage=NOT_OBSERVED, tokens=None,
                                   assistant_step_receipt_ids=[])
@@ -1003,7 +1180,7 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
                             if result["interrupts"][sid] is False:
                                 scoped_sample(partial(call, deadline=deadline))
                                 if sid in owned_active:
-                                    request_interrupt(sid)
+                                    request_interrupt(sid, deadline)
                                     collect_interrupt(sid, deadline)
                         require(detail["admitted"], "ACTION_ADMISSION_UNVERIFIED")
                         settled = settle(deadline, ack, action, candidate)
@@ -1058,9 +1235,17 @@ def observe(native, sid, workspace, expectation, actions, seconds, allowance, me
     completed = controlled and stop is None and terminal == "succeeded" and len(result["actions"]) == len(actions)
     budget_stop = controlled and (stop == "TIME_LIMIT" or
                                   stop == "TOKEN_LIMIT" and spent is not None and spent >= allowance)
-    smoke_candidate = (controlled and stop == "SMOKE_INTERRUPT" and terminal == "interrupted" and interrupted
-                       and saw_active and elapsed is not None and elapsed < seconds and spent is not None
-                       and 0 < spent < allowance)
+    smoke_candidate = (controlled and terminal == "interrupted" and interrupted and saw_active
+                       and elapsed is not None and spent is not None and spent > 0)
+    if attached:
+        smoke_candidate = (smoke_candidate and smoke_interrupt and stop_at is not None and stop_at < seconds
+                           and (stop == "SMOKE_INTERRUPT" or stop == "TOKEN_LIMIT" and budget_stop))
+        result["cancellation_receipt"] = (
+            "CONFIRMED" if interrupted and result["termination"] == PASS and terminal == "interrupted" else
+            "ATTEMPTED_UNCONFIRMED" if interrupt_attempted.is_set() else "SKIPPED")
+    else:
+        smoke_candidate = (smoke_candidate and stop == "SMOKE_INTERRUPT" and elapsed is not None and elapsed < seconds
+                           and spent is not None and spent < allowance)
     smoke_success = smoke_candidate and bool(result["assistant_step_receipt_ids"])
     result.update(status=PASS if completed and spent is not None else
                   FAIL if budget_stop or controlled and terminal == "failed" else NOT_OBSERVED,
@@ -1122,7 +1307,7 @@ def settings_recipe(expectation):
     model = expectation["model"]
     require(isinstance(model, dict) and set(model) in ({"id", "providerID"}, {"id", "providerID", "variant"})
             and all(identifier(v) for v in model.values()), "INVALID_MODEL_PIN")
-    require(all(digest(expectation[k]) for k in ("config_sha256", "permission_sha256", "plugin_sha256")),
+    require(all(digest(expectation.get(k)) for k in ("config_sha256", "permission_sha256", "plugin_sha256")),
             "INVALID_SETTINGS_PIN")
 
 
@@ -1248,7 +1433,7 @@ def approved_artifact(method, path):
             or (method == "evospec" and path == ".evospec/continuity.json"))
 
 
-def load_recipe(manifest):
+def load_recipe(manifest, *, attached=False):
     raw = manifest.read_bytes()
     doc = read_json(raw)
     base = manifest.parent
@@ -1266,16 +1451,24 @@ def load_recipe(manifest):
                         for part in rel(path).parts)
                 and PurePosixPath(path).name.casefold() not in {"opencode.json", "opencode.jsonc", "claude.md"},
                 "BASELINE_CONTAINS_INTEGRATION")
-    profile = host_recipe(doc["host"], base)
-    checked_profile(*profile)
+    host = doc["host"]
+    if attached:
+        require(host == {"version": VERSION, "tag_commit": TAG_COMMIT}, "ATTACHED_HOST_PIN_INVALID")
+        profile = None, {}
+        binary_inputs = []
+    else:
+        profile = host_recipe(host, base)
+        checked_profile(*profile)
+        binary_inputs = [Path(host["binary"])]
     arms = doc["arms"]
     names([arm["id"] for arm in arms])
     require(len({arm["id"].casefold() for arm in arms}) == len(arms), "ARM_NAME_ALIAS")
     settings = doc["settings"]
     settings_recipe(settings)
-    env_prefix = settings["model"]["providerID"].upper().replace("-", "_")
-    require(set(doc["host"]["host_environment"]) <= {env_prefix + "_API_KEY", env_prefix + "_TOKEN"},
-            "ENVIRONMENT_ROUTE_MISMATCH")
+    if not attached:
+        env_prefix = settings["model"]["providerID"].upper().replace("-", "_")
+        require(set(host["host_environment"]) <= {env_prefix + "_API_KEY", env_prefix + "_TOKEN"},
+                 "ENVIRONMENT_ROUTE_MISMATCH")
     node = node_executable(doc["evaluators"]["node"])
     suite_inputs = {}
     for gate in ("oracle", "original"):
@@ -1354,10 +1547,12 @@ def load_recipe(manifest):
             pinned_files[path] = want
             prepared.append({"kind": kind, "name": action.get("name"), "text": text, "input_sha256": want})
         workflows[arm["id"]] = (prepared, commands, plugin)
-    all_roots = [baseline[0], profile[0], *(path for path, _ in overlays.values())]
+    all_roots = [baseline[0], *(path for path, _ in overlays.values())]
+    if profile[0] is not None:
+        all_roots.append(profile[0])
     require(not any(overlaps(a, b) for i, a in enumerate(all_roots) for b in all_roots[i + 1:])
-            and not any(source.is_relative_to(root) for root in all_roots for source in
-                        (manifest, node, Path(doc["host"]["binary"]), *suite_inputs.values(), *pinned_files)),
+             and not any(source.is_relative_to(root) for root in all_roots for source in
+                         (manifest, node, *binary_inputs, *suite_inputs.values(), *pinned_files)),
              "PINNED_INPUT_ROOTS_OVERLAP")
     require(not pinned_files.keys() & set(suite_inputs.values()), "EVALUATOR_INPUT_REUSED")
     return doc, sha(raw), workflows, baseline, profile, suite_inputs, overlays, pinned_files
@@ -1775,11 +1970,13 @@ def publish(folder, public_manifest, report, identity):
 
 
 def public_inputs(doc, raw_hash):
+    attached = "binary_sha256" not in doc["host"]
     return {
         "schema": 2, "source_sha256": raw_hash, "objective_sha256": sha(doc["objective"].encode()),
         "baseline_sha256": doc["baseline"]["sha256"],
-        "host": {k: doc["host"][k] for k in ("version", "tag_commit", "binary_sha256")},
-        "profile_sha256": doc["host"]["profile"]["sha256"],
+        "host": ({**doc["host"], "mode": "attached"} if attached else
+                 {k: doc["host"][k] for k in ("version", "tag_commit", "binary_sha256")}),
+        "profile_sha256": None if attached else doc["host"]["profile"]["sha256"],
         "settings": {k: doc["settings"][k] for k in ("agent", "model", "config_sha256",
                                                     "permission_sha256", "plugin_sha256")},
         "budgets": {k: doc["budgets"][k] for k in
@@ -1798,16 +1995,41 @@ def public_inputs(doc, raw_hash):
     }
 
 
-def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate):
+@contextmanager
+def run_scratch(parent, attached_receipt=None):
+    if attached_receipt is None:
+        with tempfile.TemporaryDirectory(prefix="ac5-run-", dir=parent) as temporary:
+            yield real(Path(temporary), "directory")
+        return
+    root = real(Path(tempfile.mkdtemp(prefix="ac5-attached-", dir=parent)), "directory")
+    identity = evidence_identity(root)
+    try:
+        yield root
+    finally:
+        if attached_receipt["cleanup"] != NOT_OBSERVED:
+            try:
+                check_evidence_directory(root, identity)
+                shutil.rmtree(root)
+                attached_receipt["cleanup"] = PASS
+            except (OSError, Blocked):
+                attached_receipt["cleanup"] = NOT_OBSERVED
+        if attached_receipt["cleanup"] != PASS:
+            attached_receipt["retained_scratch_root"] = str(root)
+
+
+def campaign(manifest, output, *, attached=False, open_native=None, browser=browser_gate):
     start = time.monotonic()
     manifest = real(manifest, "file")
-    doc, raw_hash, workflows, baseline, profile, suites, overlays, pinned_files = load_recipe(manifest)
+    doc, raw_hash, workflows, baseline, profile, suites, overlays, pinned_files = load_recipe(manifest, attached=attached)
+    if open_native is None:
+        open_native = attached_opener() if attached else owned_native
     cfg = public_inputs(doc, raw_hash)
     output = Path(os.path.abspath(output))
     real(output.parent, "directory")
-    require(not any(overlaps(output, path) for path in (baseline[0], profile[0], *suites.values(), *pinned_files,
-                                                        Path(doc["host"]["binary"]), Path(doc["evaluators"]["node"]["path"]),
-                                                        *(p for p, _ in overlays.values()))),
+    host_paths = [] if attached else [profile[0], Path(doc["host"]["binary"])]
+    require(not any(overlaps(output, path) for path in (baseline[0], *host_paths, *suites.values(), *pinned_files,
+                                                       Path(doc["evaluators"]["node"]["path"]),
+                                                       *(p for p, _ in overlays.values()))),
             "EVIDENCE_ROOT_OVERLAPS_INPUT")
     require(output != manifest, "EVIDENCE_ROOT_OVERLAPS_INPUT")
     output.mkdir()
@@ -1820,16 +2042,20 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
               "session_duration_coverage": {"measured": 0, "attempted": 0},
               "reconciled_tokens": dict.fromkeys(FIELDS, 0)}
     halt = None
+    attached_receipt = {"cleanup": NOT_RUN, "host_shutdown_sent": False,
+                        "db_os_isolation": NOT_OBSERVED} if attached else None
+    if attached:
+        report["attachment"] = attached_receipt
     # The default Windows TEMP can be spelled through an 8.3 alias; use the
     # already checked evidence parent without weakening real() for any path.
-    with tempfile.TemporaryDirectory(prefix="ac5-run-", dir=output.parent) as temporary:
-        temporary = real(Path(temporary), "directory")
+    with run_scratch(output.parent, attached_receipt) as temporary:
         workspaces, snapshots, profiles, profile_snapshots = {}, {}, {}, {}
 
         def pinned_inputs():
             require(file_sha(manifest) == raw_hash, "MANIFEST_DRIFT")
             same_tree(*baseline)
-            same_tree(*profile)
+            if profile[0] is not None:
+                same_tree(*profile)
             for source in overlays.values():
                 same_tree(*source)
             for key, source in suites.items():
@@ -1843,6 +2069,11 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
                 if name != exclude:
                     same_tree(root, snapshots[name])
                     same_tree(profiles[name], profile_snapshots[name])
+
+        def arm_settings(arm):
+            _, commands, plugin = workflows[arm["id"]]
+            return {**doc["settings"], "commands": commands, "plugin": plugin,
+                    **{k: arm[k] for k in ("config_sha256", "plugin_sha256") if k in arm}}
 
         try:
             pinned_inputs()
@@ -1862,18 +2093,42 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
                 overlay_entries = overlay[1] if overlay is not None else None
                 snapshots[ident] = {**baseline_entries, **(overlay_entries or {})}
                 same_tree(ws, snapshots[ident])
-                copy_tree(profile[0], host_profile, profile[1])
+                if profile[0] is not None:
+                    copy_tree(profile[0], host_profile, profile[1])
                 same_tree(host_profile, profile[1])
                 workspaces[ident], profiles[ident] = ws, host_profile
                 profile_snapshots[ident] = profile[1]
         except (OSError, Blocked):
             halt = "WORKSPACE_STAGING_OR_INTEGRITY_BLOCKED"
 
+        attached_settings = {}
+        if attached and not halt:
+            try:
+                # Check every arm's effective metadata against the declared common/per-arm pins
+                # before any first arm can infer. Recheck the selected arm at session admission.
+                for arm in doc["arms"]:
+                    ident = arm["id"]
+                    with open_native(workspaces[ident], profiles[ident], doc["host"], launch_deadline=deadline) as native:
+                        native.unused_workspace()
+                        observed = native.verify_settings(arm_settings(arm), profiles[ident])
+                        if attached_settings:
+                            common = next(iter(attached_settings.values()))
+                            require(observed["native_commands"] == common["native_commands"],
+                                    "ATTACHED_NATIVE_COMMAND_PARITY_UNVERIFIED")
+                            require(observed["builtin_plugin_sha256"] == common["builtin_plugin_sha256"],
+                                    "ATTACHED_BUILTIN_PLUGIN_PARITY_UNVERIFIED")
+                        attached_settings[ident] = observed
+                    isolation()
+            except CONTROL_ERRORS as error:
+                halt = str(error) if isinstance(error, Blocked) else "ATTACHED_SETTINGS_PREFLIGHT_UNVERIFIED"
+
         for arm in doc["arms"]:
             ident = arm["id"]
             rec: dict[str, Any] = {"id": ident, "method": arm["method"], "status": NOT_RUN, "blocker": halt,
                    "native": gate(NOT_RUN),
                    "integrity": gate(NOT_RUN), "evaluators": {k: gate(NOT_RUN) for k in GATES}}
+            if ident in attached_settings:
+                rec["model_free_settings"] = attached_settings[ident]
             report["arms"].append(rec)
             if halt or remaining_tokens is None or remaining_seconds is None:
                 rec["blocker"] = halt or "CAMPAIGN_BALANCE_UNVERIFIED"
@@ -1889,18 +2144,23 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
                 isolation()
                 same_tree(arm_profile, profile[1])
                 rec["staging"] = {"workspace_sha256": tree_sha(snapshots[ident]),
-                                  "profile_sha256": tree_sha(profile_snapshots[ident]),
-                                  "location_sha256": sha(str(workspace).encode())}
-                actions, commands, plugin = workflows[ident]
-                expectation = {**doc["settings"], "commands": commands, "plugin": plugin,
-                               **{k: arm[k] for k in ("config_sha256", "plugin_sha256") if k in arm}}
+                                   "profile_sha256": None if attached else tree_sha(profile_snapshots[ident]),
+                                   "location_sha256": sha(str(workspace).encode())}
+                actions = workflows[ident][0]
+                expectation = arm_settings(arm)
                 require(time.monotonic() < deadline, "BUSINESS_DEADLINE")
                 with open_native(workspace, arm_profile, doc["host"], launch_deadline=deadline) as native:
                     require(time.monotonic() < deadline, "BUSINESS_DEADLINE")
+                    if attached_receipt is not None:
+                        attached_receipt["cleanup"] = NOT_OBSERVED
                     sid, observed = native.prepare(expectation, arm_profile, launch_deadline=deadline)
                     require(time.monotonic() < deadline, "BUSINESS_DEADLINE")
                     require(all(sid != a["native"].get("session_id") for a in report["arms"]),
-                            "REUSED_ROOT_SESSION_ID")
+                             "REUSED_ROOT_SESSION_ID")
+                    if attached:
+                        require(observed == {**attached_settings[ident], "configured_model_ref": expectation["model"]},
+                                "ATTACHED_PREFLIGHT_SETTINGS_DRIFT")
+                        isolation()
                     seconds = min(budget["arm_seconds"], remaining_seconds, deadline - time.monotonic())
                     require(seconds > 0, "BUSINESS_DEADLINE")
 
@@ -1913,6 +2173,8 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
                                             min(budget["arm_tokens"], remaining_tokens), budget["metric"],
                                             launch_deadline=deadline, between_actions=guard)
                     rec["native"] = {**control, "verified_settings": observed}
+                    if attached_receipt is not None and control["control"] == PASS:
+                        attached_receipt["cleanup"] = NOT_RUN
                     if provenance := getattr(native, "provenance", None):
                         rec["native"]["host"] = provenance
                     elapsed = control["seconds"]
@@ -2000,6 +2262,8 @@ def campaign(manifest, output, *, open_native=owned_native, browser=browser_gate
             for rec in report["arms"]:
                 if rec["status"] == PASS:
                     rec.update(status=NOT_OBSERVED, blocker=halt, integrity=gate(NOT_OBSERVED, halt))
+    if attached_receipt is not None and attached_receipt["cleanup"] != PASS:
+        halt = halt or "ATTACHED_SCRATCH_CLEANUP_UNCONFIRMED"
     coverage = report["session_duration_coverage"]
     coverage["status"] = (NOT_RUN if not coverage["attempted"] else
                           PASS if coverage["measured"] == coverage["attempted"] else NOT_OBSERVED)
@@ -2017,6 +2281,7 @@ def main(argv=None):
     run = commands.add_parser("run")
     run.add_argument("manifest", type=Path)
     run.add_argument("output", type=Path, help="new evidence directory")
+    run.add_argument("--attached-host", action="store_true", help="use the explicitly selected owner-controlled lab host")
     fingerprint = commands.add_parser("fingerprint", help="authoring aid; never starts a run")
     fingerprint.add_argument("path", type=Path)
     args = parser.parse_args(argv)
@@ -2025,8 +2290,8 @@ def main(argv=None):
             path = args.path
             print(tree_sha(tree(path.absolute())) if path.is_dir() else file_sha(real(path, "file")))
             return 0
-        report = campaign(args.manifest, args.output)
-        return 0 if all(a["status"] == PASS for a in report["arms"]) else 1
+        report = campaign(args.manifest, args.output, attached=args.attached_host)
+        return 0 if not report["blocker"] and all(a["status"] == PASS for a in report["arms"]) else 1
     except (Blocked, OSError, KeyError, TypeError, ValueError) as error:
         print(str(error) if isinstance(error, Blocked) else "INVALID_INPUT_OR_EVIDENCE_PATH", file=sys.stderr)
         return 2

@@ -15,7 +15,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 from unittest.mock import patch
 
 from scripts.ac5_benchmark_runner import runner as ac5
@@ -98,7 +98,7 @@ class FakeNative:
         return True
 
     def step(self):
-        counts = usage()
+        counts = usage(238 if self.steps else 9788) if self.mode == "question_overshoot" else usage()
         model = {**self.model, "variant": "wrong"} if self.mode == "wrong_route" else self.model
         row: dict[str, Any] = {
             "id": f"msg_step_{len(self.steps)}", "type": "assistant", "agent": "build", "model": model,
@@ -123,6 +123,8 @@ class FakeNative:
 
     def stored_root(self, sid):
         counts = {k: count * len(self.steps) for k, count in ac5.tokens(usage()).items()}
+        if self.mode == "question_overshoot":
+            counts["output"] = sum(row["tokens"]["output"] for row in self.steps)
         if self.rows and self.mode in {"bad_totals", "aux"}:
             counts["output"] += 1
         if self.mode == "natural_late_budget" and not getattr(self, "reading_final", False):
@@ -162,14 +164,15 @@ class FakeNative:
 
     def pending(self, sid):
         asks = [{"id": "per_req"}] if self.mode == "pending" and self.running else []
-        forms = [{"id": "frm_req"}] if self.mode in {"form", "retry_late", "compaction_only"} and self.running else []
+        forms = [{"id": "frm_req"}] if self.mode in {
+            "form", "retry_late", "compaction_only", "question_overshoot"} and self.running else []
         return asks, forms
 
     def interrupt(self, sid):
         self.calls.append(("interrupt", sid))
         active = self.running
         if sid == self.sid and active and self.mode != "unconfirmed":
-            if not self.steps or self.mode == "overshoot":
+            if not self.steps or self.mode in {"overshoot", "question_overshoot"}:
                 self.step()
             self.finish("failed" if self.mode == "failed_cancel" else "interrupted")
             self.closed.set()
@@ -566,6 +569,327 @@ class TransportTests(unittest.TestCase):
             connect.assert_called_with("127.0.0.1", 8765, timeout=.5)
             self.assertFalse(wire)
 
+
+class AttachedWire:
+    """In-process HTTP transport; rejects every unexpected route and origin."""
+
+    rules = [{"action": "*", "resource": "*", "effect": "ask"}]
+    env = {"AC5_OPENCODE_SERVER_URL": "http://127.0.0.1:8765", "OPENCODE_PASSWORD": "synthetic-smoke-secret"}
+    builtins = [{"id": name, "source": {"type": "builtin"}, "state": {"status": "active"}}
+                for name in ("builtin-1", "builtin-2")]
+
+    def __init__(self, root, fault=None, mode="form", host_fault=None):
+        self.root, self.fault, self.mode = root, fault, mode
+        self.host_fault, self.info_reads = host_fault, 0
+        self.requests: list[tuple[str, str]] = []
+        self.runs: dict[str, FakeNative] = {}
+        self.titles: dict[str, str] = {}
+        self.foreign = {"id": "ses_foreign", "location": {"directory": str(root / "unrelated")}}
+
+    def connect(self, host, port, *, timeout):
+        assert (host, port) == ("127.0.0.1", 8765) and timeout > 0
+        wire = self
+
+        class Reply(io.BytesIO):
+            def __init__(self, status, data, headers):
+                super().__init__(data if isinstance(data, bytes) else ac5.canonical(data))
+                self.status, self.headers = status, headers
+
+            def getheader(self, name, default=None):
+                return self.headers.get(name, default)
+
+        class Connection:
+            def request(self, method, path, body, headers):
+                status, data, out_headers = wire.dispatch(method, path, body, headers)
+                self.reply = Reply(status, data, out_headers)
+
+            def getresponse(self):
+                return self.reply
+
+            def close(self):
+                pass
+
+        return Connection()
+
+    def state(self, sid):
+        native = self.runs[sid]
+        info = native.info(sid)
+        info["time"]["created"] = int(sid.rsplit("_", 1)[1])
+        return {**info, "projectID": "lab", "title": self.titles[sid]}
+
+    def dispatch(self, method, path, body, headers):
+        parsed = urlsplit(path)
+        path, query = parsed.path, parse_qs(parsed.query)
+        self.requests.append((method, path))
+        auth = headers.get("Authorization")
+        if path == "/api/info" and auth is None:
+            return (200 if self.fault == "anonymous" else 401), {}, {}
+        assert auth == "Basic b3BlbmNvZGU6c3ludGhldGljLXNtb2tlLXNlY3JldA=="
+        if path == "/api/info":
+            self.info_reads += 1
+            if self.host_fault == (self.info_reads, "mismatch"):
+                return 200, {"version": ac5.VERSION, "pid": 124}, {}
+            if self.host_fault == (self.info_reads, "unavailable"):
+                return 503, b"synthetic-smoke-secret", {}
+            if self.fault == "auth_rejected":
+                return 401, {}, {}
+            if self.fault == "redirect":
+                return 302, b"", {"Location": "http://elsewhere.invalid/synthetic-smoke-secret"}
+            return 200, {"version": "0.0.0" if self.fault == "version" else ac5.VERSION, "pid": 123}, {}
+        if path == "/api/event":
+            return (200, b'data: {"type":"session.created","data":{"sessionID":"ses_foreign"}}\n\n',
+                    {"Content-Type": "text/event-stream"})
+        if path in {"/api/config", "/api/agent", "/api/plugin", "/api/mcp", "/api/command",
+                    "/api/permission/saved", "/api/form"}:
+            directory, = query["location[directory]"]
+            ws = Path(directory)
+            assert ws.is_relative_to(self.root)
+            local = [native for native in self.runs.values() if native.workspace == ws]
+            data: Any = []
+            if path == "/api/config":
+                if self.fault == "external":
+                    data = [{"type": "document", "path": str(self.root / "unapproved.json")}]
+                elif (ws / "opencode.json").is_file():
+                    data = [{"type": "document", "path": str(ws / "opencode.json")}]
+                return 200, data, {}
+            if path == "/api/agent":
+                drift = ((self.fault == "policy" and ws.name == "work")
+                         or (self.fault == "second_arm" and ws.parent.name == "arm-two"))
+                rules = [{**r, "effect": "deny"} for r in self.rules] if drift else self.rules
+                data = [{"id": "build", "permissions": rules}]
+            elif path == "/api/plugin":
+                data = self.builtins[::-1] if self.fault == "builtin_order" and ws.parent.name == "arm-two" \
+                    else list(self.builtins)
+                if (ws / ac5.EVOSPEC_PLUGIN).is_file():
+                    data.append({"id": "evospec", "source": {"type": "local", "path": str(ws / ac5.EVOSPEC_PLUGIN)},
+                                 "state": {"status": "active"}, "features": {"server": True}})
+            elif path == "/api/command":
+                data = [{"name": "review"}, *({"name": cmd.stem} for cmd in (ws / ".opencode/commands").glob("*.md"))]
+                if self.fault == "unexpected_command" and ws.name == "work":
+                    data.append({"name": "unexpected"})
+            elif path == "/api/form":
+                data = [{**entry, "sessionID": native.sid} for native in local
+                        for entry in native.pending(native.sid)[1]]
+            return 200, {"data": data, "location": {"directory": directory}}, {}
+        if path == "/api/session" and method == "GET":
+            rows = [self.state(sid) for sid in self.runs]
+            if self.fault == "duplicate" and any(native.running for native in self.runs.values()):
+                rows += rows[:1]
+            if self.fault == "child" and self.runs:
+                sid = next(iter(self.runs))
+                if self.runs[sid].running:
+                    rows.append({"id": "ses_child", "parentID": sid, "location": self.foreign["location"]})
+            return 200, {"data": [self.foreign, *rows], "cursor": {}}, {}
+        if path == "/api/session" and method == "POST":
+            doc = ac5.read_json(body)
+            assert set(doc) == {"location", "title", "agent", "model"} and doc["agent"] == "build"
+            if self.fault == "reuse":
+                return 200, {"data": self.foreign}, {}
+            ws = Path(doc["location"]["directory"])
+            assert ws.is_relative_to(self.root)
+            sid = f"ses_owned_{len(self.runs) + 1}"
+            native = self.runs[sid] = FakeNative(ws, self.mode, sid)
+            native.model = doc["model"]
+            self.titles[sid] = doc["title"]
+            if self.fault == "input_drift":
+                (ws.parent / "question.txt").write_text("changed after preflight")
+            info = self.state(sid)
+            if self.fault == "parent":
+                info["parentID"] = "ses_foreign"
+            if self.fault == "root":
+                info["location"] = self.foreign["location"]
+            return 200, {"data": info}, {}
+        if path == "/api/session/active":
+            active = {"ses_foreign": {"type": "running"}}
+            for native in self.runs.values():
+                active.update(native.active())
+            if self.fault == "child" and len(active) > 1:
+                active["ses_child"] = {"type": "running"}
+            return 200, {"data": active}, {}
+        parts = path.removeprefix("/api/experimental").removeprefix("/api").strip("/").split("/")
+        assert parts[0] == "session" and parts[1] in self.runs, (method, path)
+        sid = parts[1]
+        native = self.runs[sid]
+        op = parts[2] if len(parts) == 3 else ""
+        if op == "message" and method == "GET":
+            rows = native.messages(sid)
+            if self.fault == "null_time" or (self.fault == "malformed_live_time" and native.running):
+                rows = [{**row, "time": None if self.fault == "null_time" else ["synthetic-smoke-secret"]}
+                        if row["type"] == "assistant" else row for row in rows]
+            return 200, {"data": rows, "cursor": {}}, {}
+        if op in {"permission", "inbox"} and method == "GET":
+            return 200, {"data": []}, {}
+        if op == "" and method == "GET":
+            return 200, {"data": self.state(sid)}, {}
+        if op == "prompt" and method == "POST":
+            text = ac5.read_json(body)["text"]
+            mid = native.prompt(sid, text)
+            return 200, {"data": {"sessionID": sid, "delivery": "queue", "type": "user", "id": mid,
+                                  "payload": {"text": text}}}, {}
+        if op == "interrupt" and method == "POST":
+            assert query == {"resume": ["true"]}
+            return 200, {"interrupted": native.interrupt(sid)}, {}
+        if op == "wait" and method == "POST":
+            native.wait(sid, 1)
+            return 204, b"", {}
+        raise AssertionError((method, path))
+
+
+class AttachedSmokeTests(unittest.TestCase):
+    def smoke(self, *, fault=None, mode="form", env=None, host_fault=None):
+        from tests import ac5_benchmark_runner_native_smoke as smoke
+
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(parent).resolve()
+            wire = AttachedWire(root, fault, mode, host_fault)
+            out = io.StringIO()
+            with patch.dict(os.environ, AttachedWire.env if env is None else env, clear=True), \
+                    patch.object(tempfile, "tempdir", str(root)), \
+                    patch.object(ac5, "HTTPConnection", side_effect=wire.connect), redirect_stdout(out):
+                code = smoke.main(["--attached-host"])
+            raw = out.getvalue()
+            self.assertNotIn("synthetic-smoke-secret", raw)
+            self.assertNotIn("ses_foreign", raw)
+            self.assertNotIn(smoke.PROMPT, raw)
+            report = json.loads(raw)
+            manifest = report.get("qualification_manifest")
+            if manifest:
+                receipt = json.dumps(manifest, indent=2, sort_keys=True).encode() + b"\n"
+                self.assertEqual(report["qualification_manifest_sha256"], ac5.sha(receipt))
+                self.assertEqual(manifest["input"]["sha256"], ac5.sha(smoke.PROMPT.encode()))
+                self.assertEqual(manifest["token_limit"], 10_000)
+            if report["cleanup"] == ac5.PASS:
+                self.assertEqual(list(root.iterdir()), [])
+            if "retained_scratch_root" in report:
+                self.assertTrue(Path(report["retained_scratch_root"]).is_dir())
+        return code, report, wire
+
+    def test_owner_entrypoint_pins_current_reference_before_new_session_and_only_interrupts_own(self):
+        env = {"AC5_OPENCODE_SERVER_URL": AttachedWire.env["AC5_OPENCODE_SERVER_URL"],
+               "OPENCODE_SERVER_PASSWORD": AttachedWire.env["OPENCODE_PASSWORD"]}
+        code, report, wire = self.smoke(env=env)
+        self.assertEqual((code, report["preflight"], report["cancellation"], report["cleanup"]),
+                         (0, ac5.PASS, ac5.PASS, ac5.PASS))
+        self.assertFalse(report["host_shutdown_sent"])
+        self.assertEqual(report["db_os_isolation"], ac5.NOT_OBSERVED)
+        self.assertEqual(report["inventory_source"], "SEPARATE_EMPTY_ROOT_CURRENT_MODEL_FREE")
+        self.assertEqual(report["qualification_manifest"]["settings"]["permission_sha256"],
+                         ac5.sha(ac5.canonical(AttachedWire.rules)))
+        created = wire.requests.index(("POST", "/api/session"))
+        self.assertEqual(wire.requests[:created].count(("GET", "/api/agent")), 2)
+        self.assertEqual([path for method, path in wire.requests if method == "POST" and path.endswith("/interrupt")],
+                         ["/api/session/ses_owned_1/interrupt"])
+
+    def test_wrong_origin_auth_version_or_redirect_never_creates(self):
+        for env, blocker in (({}, "ATTACHED_HOST_URL_REQUIRED"),
+                             ({"AC5_OPENCODE_SERVER_URL": AttachedWire.env["AC5_OPENCODE_SERVER_URL"]},
+                              "ATTACHED_HOST_PASSWORD_REQUIRED")):
+            code, report, wire = self.smoke(env=env)
+            self.assertEqual((code, report["blocker"], wire.requests), (1, blocker, []))
+        for url in ("http://localhost:8765", "http://127.0.0.1", "http://127.0.0.1:8765?secret",
+                    "http://127.0.0.1:8765#", "http://user:secret@127.0.0.1:8765", "http://127.0.0.1:99999"):
+            with self.subTest(url=url):
+                code, report, wire = self.smoke(env={**AttachedWire.env, "AC5_OPENCODE_SERVER_URL": url})
+                self.assertEqual((code, report["blocker"], wire.requests),
+                                 (1, "ATTACHED_HOST_LOOPBACK_ORIGIN_REQUIRED", []))
+        for fault, blocker in (("anonymous", "ATTACHED_HOST_AUTH_CHALLENGE_UNVERIFIED"),
+                               ("auth_rejected", "ATTACHED_HOST_HTTP_AUTH_REJECTED"),
+                               ("version", "ATTACHED_HOST_VERSION_MISMATCH"), ("redirect", "NATIVE_HTTP_302")):
+            with self.subTest(fault=fault):
+                code, report, wire = self.smoke(fault=fault)
+                self.assertEqual((code, report["blocker"]), (1, blocker))
+                self.assertTrue(all(route == ("GET", "/api/info") for route in wire.requests))
+
+    def test_settings_source_inventory_and_staged_input_drift_fail_before_dispatch(self):
+        for fault, blocker in (("external", "EXTERNAL_CONFIG_SOURCE"), ("policy", "EFFECTIVE_PERMISSION_RULES_UNVERIFIED"),
+                               ("unexpected_command", "UNAPPROVED_COMMAND_INVENTORY"), ("input_drift", "PINNED_INPUT_DRIFT")):
+            with self.subTest(fault=fault):
+                code, report, wire = self.smoke(fault=fault)
+                self.assertEqual((code, report["blocker"]), (1, blocker))
+                expected = [("POST", "/api/session")] if fault == "input_drift" else []
+                self.assertEqual([row for row in wire.requests if row[0] == "POST"], expected)
+
+    def test_never_adopts_mismatched_roots_or_interrupts_duplicate_or_child_ids(self):
+        for fault, blocker in (("reuse", "REUSED_ROOT_SESSION_ID"), ("root", "SESSION_IDENTITY_MISMATCH"),
+                               ("parent", "SESSION_IDENTITY_MISMATCH"), ("duplicate", "SESSION_INVENTORY_INVALID"),
+                               ("child", "NON_SINGLETON_FAMILY_UNSUPPORTED")):
+            with self.subTest(fault=fault):
+                code, report, wire = self.smoke(fault=fault)
+                self.assertEqual((code, report["blocker"], report["cleanup"]), (1, blocker, ac5.NOT_OBSERVED))
+                self.assertEqual([path for method, path in wire.requests if method == "POST" and path.endswith("/interrupt")],
+                                 ["/api/session/ses_owned_1/interrupt"] if fault == "child" else [])
+                if fault in {"reuse", "root", "parent"}:
+                    self.assertEqual([row for row in wire.requests if row[0] == "POST"], [("POST", "/api/session")])
+
+    def test_verified_question_and_threshold_stops_can_pass_with_observed_overshoot(self):
+        code, report, wire = self.smoke(mode="question_overshoot")
+        result = report["native"]
+        self.assertEqual((code, report["blocker"], report["cancellation_receipt"]), (0, None, "CONFIRMED"))
+        self.assertEqual((result["stop_reason"], result["stop_tokens"], result["observed_metric"],
+                          result["token_overshoot"], result["form_request_ids"]),
+                         ("SMOKE_INTERRUPT", 9800, 10050, 50, ["frm_req"]))
+        self.assertIn(("GET", "/api/plugin"), wire.requests[wire.requests.index(
+            ("POST", "/api/session/ses_owned_1/interrupt")) + 1:])
+
+        with patch(__name__ + ".usage", return_value=usage(9990)):
+            code, report, wire = self.smoke(mode="overshoot")
+        self.assertEqual((code, report["blocker"], report["cancellation_receipt"]), (0, None, "CONFIRMED"))
+        result = report["native"]
+        self.assertEqual(result["stop_reason"], "TOKEN_LIMIT")
+        self.assertTrue(result["active_observed"] and result["assistant_step_receipt_ids"])
+        self.assertEqual((result["stop_tokens"], result["observed_metric"], result["token_overshoot"]),
+                         (10002, 20004, 10004))
+        self.assertEqual(wire.runs["ses_owned_1"].calls,
+                         [("prompt", "ses_owned_1"), ("interrupt", "ses_owned_1"), ("wait", "ses_owned_1")])
+
+    def test_unreconciled_usage_and_unattributed_cancellation_do_not_pass(self):
+        code, report, _ = self.smoke(mode="missing_usage")
+        self.assertEqual((code, report["telemetry"], report["cancellation"]), (1, ac5.NOT_OBSERVED, ac5.NOT_OBSERVED))
+        self.assertIsNone(report["native"]["tokens"])
+        self.assertIsNone(report["native"]["token_overshoot"])
+        code, report, _ = self.smoke(mode="false_ack")
+        self.assertEqual((code, report["cancellation"], report["cleanup"]), (1, ac5.NOT_OBSERVED, ac5.NOT_OBSERVED))
+        self.assertEqual(report["cancellation_receipt"], "ATTEMPTED_UNCONFIRMED")
+        code, report, _ = self.smoke(mode="normal")
+        self.assertEqual((code, report["native"]["native_outcome"], report["cancellation_receipt"]),
+                         (1, "succeeded", "SKIPPED"))
+
+    def test_malformed_post_admission_projection_has_guarded_cancellation_receipts(self):
+        for fault, host_fault, receipt, terminal in (
+                ("null_time", None, "ATTEMPTED_UNCONFIRMED", None),
+                ("malformed_live_time", None, "CONFIRMED", "interrupted"),
+                ("null_time", (5, "mismatch"), "SKIPPED", None)):
+            with self.subTest(fault=fault, host_fault=host_fault):
+                code, report, wire = self.smoke(fault=fault, host_fault=host_fault)
+                result = report["native"]
+                self.assertEqual((code, report["blocker"], report["cancellation_receipt"],
+                                  result["native_outcome"], report["cleanup"]),
+                                 (1, "NATIVE_PROJECTION_SCHEMA_INVALID", receipt, terminal, ac5.NOT_OBSERVED))
+                self.assertEqual(result["admitted_submissions"], 1)
+                self.assertFalse(report["host_shutdown_sent"])
+                self.assertEqual(("POST", "/api/session/ses_owned_1/interrupt") in wire.requests, host_fault is None)
+
+    def test_host_identity_failure_suppresses_each_mutation_even_with_persisted_session(self):
+        create, prompt, interrupt = "/api/session", "/api/session/ses_owned_1/prompt", "/api/session/ses_owned_1/interrupt"
+        for index, allowed in ((3, []), (4, [create]), (5, [create, prompt]), (6, [create, prompt, interrupt])):
+            for fault, blocker in (("mismatch", "ATTACHED_HOST_CHANGED"), ("unavailable", "ATTACHED_HOST_ID_UNVERIFIED")):
+                with self.subTest(check=index, fault=fault):
+                    code, report, wire = self.smoke(host_fault=(index, fault))
+                    # The fixture preserves the exact session projection when the process identity changes.
+                    self.assertEqual(list(wire.runs), ["ses_owned_1"] if index > 3 else [])
+                    self.assertEqual(code, 1)
+                    if index <= 4:
+                        self.assertEqual(report["blocker"], blocker)
+                    else:
+                        self.assertIn(blocker, report["native"]["issues"])
+                        self.assertEqual(report["cleanup"], ac5.NOT_OBSERVED)
+                        self.assertIsNone(report["native"]["native_outcome"])
+                    self.assertEqual(report["cancellation_receipt"],
+                                     "ATTEMPTED_UNCONFIRMED" if index == 6 else "SKIPPED")
+                    self.assertEqual([path for method, path in wire.requests if method == "POST"
+                                      and not path.endswith("/wait")], allowed)
+
+
 def check(expected="new", test="test_product"):
     return ("import unittest, os\nfrom pathlib import Path\n"
             f"class Checks(unittest.TestCase):\n    def {test}(self):\n"
@@ -778,6 +1102,54 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(len(self.opens), 1)
         self.assertEqual(report["arms"][0]["native"]["token_overshoot"], 0)
         self.assertEqual(report["arms"][1]["blocker"], "CAMPAIGN_BUDGET_EXHAUSTED")
+
+    def test_attached_run_verifies_all_arm_pins_before_any_dispatch_then_uses_own_session(self):
+        self.config["host"] = {"version": ac5.VERSION, "tag_commit": ac5.TAG_COMMIT}
+        self.config["settings"] = {**EXPECT, "config_sha256": ac5.sha(ac5.canonical([])),
+                                   "permission_sha256": ac5.sha(ac5.canonical(AttachedWire.rules)),
+                                   "plugin_sha256": ac5.sha(ac5.canonical(AttachedWire.builtins))}
+        self.config["budgets"]["total_tokens"] = 13
+        _, second = self.config["arms"]
+        third = {**second, "id": "three", "actions": list(second["actions"])}
+        self.config["arms"].append(third)
+        speckit = self.integration(second, "speckit")
+        self.integration(third, "evospec")
+        second["config_sha256"] = ac5.sha(ac5.canonical([
+            ["workspace", "opencode.json", "file", ac5.file_sha(speckit / "opencode.json")]]))
+        third["plugin_sha256"] = ac5.sha(ac5.canonical([*AttachedWire.builtins,
+            {"id": "evospec", "source": {"type": "local", "path": ac5.EVOSPEC_PLUGIN},
+             "state": {"status": "active"}, "features": {"server": True}}]))
+        for fault, blocker in (("second_arm", "EFFECTIVE_PERMISSION_RULES_UNVERIFIED"),
+                               ("builtin_order", "ATTACHED_BUILTIN_PLUGIN_PARITY_UNVERIFIED"), (None, None)):
+            with self.subTest(fault=fault):
+                if fault == "builtin_order":
+                    second["plugin_sha256"] = ac5.sha(ac5.canonical(AttachedWire.builtins[::-1]))
+                else:
+                    second.pop("plugin_sha256", None)
+                self.write(self.manifest, json.dumps(self.config))
+                output = self.root / ("attached-" + str(fault))
+                wire = AttachedWire(self.root, fault, "exact")
+                with patch.dict(os.environ, AttachedWire.env, clear=True), \
+                        patch.object(ac5, "HTTPConnection", side_effect=wire.connect):
+                    self.assertEqual(ac5.main(["run", str(self.manifest), str(output), "--attached-host"]), 1)
+                result = json.loads((output / "results.json").read_text())
+                manifest = (output / "manifest.json").read_text()
+                self.assertEqual(json.loads(manifest)["host"]["mode"], "attached")
+                self.assertNotIn("synthetic-smoke-secret", manifest)
+                self.assertEqual(result["attachment"]["cleanup"], ac5.PASS)
+                if fault:
+                    self.assertEqual(result["blocker"], blocker)
+                    self.assertFalse(any(method == "POST" for method, _ in wire.requests))
+                else:
+                    self.assertEqual(result["arms"][0]["blocker"], "TOKEN_LIMIT")
+                    self.assertEqual(result["arms"][1]["blocker"], "CAMPAIGN_BUDGET_EXHAUSTED")
+                    self.assertEqual(result["arms"][2]["blocker"], "CAMPAIGN_BUDGET_EXHAUSTED")
+                    created = wire.requests.index(("POST", "/api/session"))
+                    self.assertEqual(wire.requests[:created].count(("GET", "/api/plugin")), 3)
+                    self.assertEqual({arm["model_free_settings"]["builtin_plugin_sha256"] for arm in result["arms"]},
+                                     {self.config["settings"]["plugin_sha256"]})
+                    self.assertEqual(wire.runs["ses_owned_1"].calls,
+                                     [("prompt", "ses_owned_1"), ("interrupt", "ses_owned_1"), ("wait", "ses_owned_1")])
 
     def test_evidence_exclusively_writes_under_unchanged_directory(self):
         self.config["budgets"]["total_tokens"] = 13

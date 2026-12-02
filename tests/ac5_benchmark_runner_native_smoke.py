@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from typing import Any
@@ -32,15 +33,19 @@ def reason(error):
     return str(error) if isinstance(error, ac5.Blocked) else "DISPOSABLE_SMOKE_PREFLIGHT_OR_IO"
 
 
-def exercise(native, isolated, *, expectation, run_until, report):
+def exercise(native, isolated, *, expectation, run_until, report, before_dispatch=None):
     report["host"] = native.provenance
     sid, settings = native.prepare(expectation, isolated, launch_deadline=run_until)
     report.update(session_id=sid, bootstrap=ac5.PASS, transport_settings=settings)
+    if before_dispatch is not None:
+        before_dispatch(settings)
     result, trace = ac5.observe(native, sid, native.workspace, expectation, PROMPT, TIME_LIMIT, TOKEN_LIMIT,
                                 "without_cache_read", smoke_interrupt=True, launch_deadline=run_until)
     cancelled = (result["interrupts"].get(sid) is True and result["termination"] == ac5.PASS
                  and result["native_outcome"] == "interrupted"
                  and "NATIVE_INTERRUPT_NOT_ATTRIBUTABLE" not in result["issues"])
+    if "cancellation_receipt" in result:
+        report["cancellation_receipt"] = result["cancellation_receipt"]
     receipt_ids = set(result["assistant_step_receipt_ids"])
     step_receipts = [{key: row[key] for key in ("message_id", "native_agent", "native_model")}
                      for row in trace if row["message_id"] in receipt_ids]
@@ -53,14 +58,21 @@ def exercise(native, isolated, *, expectation, run_until, report):
     ac5.require(native.settings(expectation, sid, isolated) == settings, "POST_RUN_SETTINGS_DRIFT")
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("host_recipe", type=Path, help="private JSON with the guide's host and settings objects")
-    parser.add_argument("--disposable-native-only", action="store_true", required=True,
-                        help="one explicitly authorized Sol/high inference session with active interrupt")
-    parser.add_argument("--scratch-root", type=Path, required=True, help="exclusive, nonexistent disposable directory")
-    args = parser.parse_args()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--attached-host", action="store_true", help="qualify the explicitly selected lab host")
+    mode.add_argument("--disposable-native-only", action="store_true", help="legacy private-process lab smoke")
+    parser.add_argument("host_recipe", nargs="?", type=Path, help="legacy private-mode host and settings JSON")
+    parser.add_argument("--scratch-root", type=Path, help="legacy private-mode nonexistent disposable directory")
+    args = parser.parse_args(argv)
     deadline = time.monotonic() + TIME_LIMIT
+    if args.attached_host:
+        if args.host_recipe is not None or args.scratch_root is not None:
+            parser.error("--attached-host does not accept a recipe or scratch root")
+        return run_attached(deadline)
+    if args.host_recipe is None or args.scratch_root is None:
+        parser.error("private mode requires a host recipe and --scratch-root")
     # If bounded native teardown cannot return, closing the owner's OS handles
     # kills its private Job. Do not manufacture a cleanup receipt on this path.
     watchdog = threading.Timer(TIME_LIMIT, os._exit, args=(WALL_TIMEOUT,))
@@ -70,6 +82,90 @@ def main():
         return run(args, deadline)
     finally:
         watchdog.cancel()
+
+
+def run_attached(deadline):
+    run_until = deadline - 2 * ac5.GRACE - 12
+    host = {"version": ac5.VERSION, "tag_commit": ac5.TAG_COMMIT}
+    metric = "without_cache_read"
+    report: dict[str, Any] = {
+        "mode": "attached", "version_pin": ac5.VERSION, "release_tag_commit": ac5.TAG_COMMIT,
+        "bootstrap": ac5.NOT_RUN, "telemetry": ac5.NOT_RUN, "cancellation": ac5.NOT_RUN,
+        "cancellation_receipt": "SKIPPED",
+        "preflight": ac5.NOT_RUN, "permission_ui": ac5.NOT_OBSERVED, "permission_reply_sent": False,
+        "cleanup": ac5.NOT_RUN, "wall_seconds_target": TIME_LIMIT,
+        "host_shutdown_sent": False, "db_os_isolation": ac5.NOT_OBSERVED, "blocker": None,
+    }
+    try:
+        open_native = ac5.attached_opener()
+        # Resolve the selected process temp directory before allocating (Windows can use 8.3 spelling).
+        parent = ac5.real(Path(tempfile.gettempdir()).resolve(strict=True), "directory")
+        ac5.require(not parent.is_relative_to(Path(__file__).resolve().parents[1]), "ATTACHED_SCRATCH_IN_CHECKOUT")
+        with ac5.run_scratch(parent, report) as root:
+            reference, workspace = root / "reference", root / "work"
+            reference.mkdir()
+            workspace.mkdir()
+            empty_hash = ac5.tree_sha({})
+            # Auto inventory is current model-free evidence, not a release hash or a prior approval.
+            # Reference data is never collected from the session on which the prompt will run.
+            with open_native(reference, None, host, launch_deadline=run_until) as native:
+                report["host"] = native.provenance
+                native.unused_workspace()
+                reference_settings = native.settings_inventory(EXPECTATION, None)
+            ac5.require(reference_settings["config_sha256"] in {
+                            ac5.sha(ac5.canonical([])), ac5.sha(ac5.canonical([["workspace", ".", "directory", None]]))},
+                        "ATTACHED_REFERENCE_CONFIG_NOT_EMPTY")
+            expectation = {**EXPECTATION, **{k: reference_settings[k]
+                           for k in ("config_sha256", "permission_sha256", "plugin_sha256")}}
+            ac5.settings_recipe(expectation)
+            prompt = PROMPT.encode("utf-8")
+            manifest = root / "qualification.json"
+            input_ref = {"path": "question.txt", "sha256": ac5.sha(prompt)}
+            with (root / input_ref["path"]).open("xb") as stream:
+                stream.write(prompt)
+            recipe = {"kind": "AC5_ATTACHED_CONTROL_SMOKE", "host": host, "settings": expectation,
+                      "workspace_sha256": empty_hash, "input": input_ref, "token_metric": metric,
+                      "token_limit": TOKEN_LIMIT}
+            ac5.write_json(manifest, recipe)
+            raw = ac5.real(manifest, "file").read_bytes()
+            manifest_sha = ac5.sha(raw)
+            ac5.require(ac5.read_json(raw) == recipe, "SMOKE_MANIFEST_DRIFT")
+
+            def guard():
+                ac5.require(ac5.file_sha(ac5.real(manifest, "file")) == manifest_sha, "SMOKE_MANIFEST_DRIFT")
+                ac5.pin(input_ref, root, "file")
+                ac5.same_tree(reference, {})
+                ac5.same_tree(workspace, {})
+
+            def before_dispatch(settings):
+                ac5.require(settings == {**reference_settings, "configured_model_ref": expectation["model"]},
+                            "ATTACHED_REFERENCE_SETTINGS_DRIFT")
+                guard()
+                report["preflight"] = ac5.PASS
+
+            guard()
+            report.update(qualification_manifest=recipe, qualification_manifest_sha256=manifest_sha,
+                          inventory_source="SEPARATE_EMPTY_ROOT_CURRENT_MODEL_FREE")
+            with open_native(workspace, None, host, launch_deadline=run_until) as native:
+                ac5.require(native.verify_settings(expectation, None) == reference_settings,
+                            "ATTACHED_REFERENCE_SETTINGS_DRIFT")
+                guard()
+                report["cleanup"] = ac5.NOT_OBSERVED
+                try:
+                    exercise(native, None, expectation=expectation, run_until=run_until, report=report,
+                             before_dispatch=before_dispatch)
+                finally:
+                    if report.get("native", {}).get("control") == ac5.PASS:
+                        report["cleanup"] = ac5.NOT_RUN
+                guard()
+    except SMOKE_ERRORS as error:
+        report["blocker"] = reason(error)
+    if report["cleanup"] == ac5.NOT_OBSERVED:
+        report["blocker"] = report["blocker"] or "ATTACHED_SCRATCH_CLEANUP_UNCONFIRMED"
+    if time.monotonic() >= deadline:
+        report["blocker"] = report["blocker"] or "SMOKE_WALL_TARGET_EXCEEDED"
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 1 if report["blocker"] else 0
 
 
 def run(args, deadline):

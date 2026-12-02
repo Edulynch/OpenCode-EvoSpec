@@ -9,7 +9,7 @@ measured campaign, an A/B/C pilot, or acceptance of B0 results. See the
 ## Campaign interface (native qualification pending)
 
 The runner supplies the approved agent and `model:{providerID,id,variant?}`
-on private OpenCode V2.4.3 session creation. It verifies the native selection
+when it creates an OpenCode V2.4.3 session. It verifies the native selection
 and checks the route reported on each projected assistant step.
 Mismatch or missing identity invalidates the arm and triggers an interrupt if
 execution is active. Reported usage still counts, even for a rejected route.
@@ -32,7 +32,8 @@ Argument paths are local. Input paths in the recipe are relative to its
 directory; the native executable is absolute. The output directory must not
 exist and its parent must be a canonical, alias-free lab directory. The runner
 uses a fresh disposable sibling under that same parent, not the system default
-`TEMP`; the parent must also meet the ambient config constraints below. Use a
+`TEMP`. Private mode is the default and also requires the ambient config
+constraints below. Use a
 staged, clean filesystem snapshot of the
 same product revision for all arms, without `.git`, links, junctions, or
 external paths. Record that revision in the local objective if useful; the
@@ -146,9 +147,42 @@ runner. Do not include secrets in configuration, inputs, or fixtures. If the
 approved route requires access to or a copy of the ordinary credential store,
 stop.
 
+### Attach to an authorized lab host
+
+In a separately authorized campaign, add `--attached-host` to `run`. In this
+mode the recipe's `host` object contains **only** `version` and `tag_commit`
+from the example. The remaining campaign inputs, settings pins, per-arm
+overlays and evaluators still apply. The runner verifies every staged arm's
+effective config sources, common ordered permissions, native commands and
+pinned per-arm integrations model-free before the first dispatch. Full plugin
+pins may differ for the approved local EvoSpec plugin, but the ordered
+built-in inventory must match independently. It rechecks the selected arm
+before use. External config sources, saved grants, unexpected
+MCP servers, and unpinned integrations block rather than being adopted. The
+URL and authentication are process context only, as described in the owner
+qualification below. There is no private-process fallback.
+
+The lab server is already running and owned by the operator. The client
+rechecks the authenticated, reported version and PID against preflight
+immediately before creating a session, submitting a prompt or command, or
+requesting an interrupt. Missing or changed identity blocks the mutation,
+even if the original session record is still readable. The client verifies
+the newly created root and checks its identity again before dispatch and
+interruption. These are separate requests: they narrow, but do not close,
+the race between a check and a mutation. PID and version are not proof of
+continuous process identity, the live binary digest, or the release commit.
+An unrelated active session is not part of
+the arm; a same-root collision or a descendant blocks continuation. Only the
+verified root can be interrupted in this mode, never a descendant or an
+unrelated session. The runner leaves the server and its session records
+running/in place and retains scratch when control or cleanup cannot be
+confirmed. This is **not DB or OS isolation**: the host controls configuration
+discovery and all native execution. Use a designated lab host, never an
+ordinary user service or an untrusted listener.
+
 ## What is actually checked
 
-- **Isolation and parity:** separate exclusive file copies and isolated
+- **Private mode isolation and parity:** separate exclusive file copies and isolated
   HOME/XDG/temp/DB per arm, owned loopback process, preflight empty store and
   active set, exact canonical project and location, distinct root sessions,
   pins rechecked around each arm, and cross-arm workspace/profile change
@@ -175,7 +209,8 @@ stop.
   exactly the approved local plugin for EvoSpec. Unexpected command names
   and MCP servers are rejected. Protected inputs are checked between actions
   and after the arm. A positively linked running child is interrupted if
-  detected, but descendant execution invalidates continuation.
+   detected in private mode only, but descendant execution invalidates
+   continuation in both modes.
   Directory copies, host Location, permissions and hash checks are **not an
   OS sandbox**; they cannot prove absence of transient writes that were
   restored, undeclared reads, external process activity, or malicious code.
@@ -256,7 +291,8 @@ stop.
   Optional `python-unittest` retains the test-body assertion check.
   `AC5_PRODUCT_ROOT` points to a fresh verified copy.
   Workers and helpers must leave the owned Job before a verdict is used.
-  After native shutdown and **before** evaluation, `emerging` records the
+   After verified native settlement (and private-process shutdown when
+   applicable) and **before** evaluation, `emerging` records the
   changed suite and declared method artifacts with per-file hashes, change
   flags and the workspace digest. Changed-suite `PASS` means **artifact
   integrity only**; generated tests are never auto-executed. Unapproved
@@ -311,57 +347,69 @@ The [release tag][tag] identifies commit
 `4e517ca4987fd57daffef1b47dd16c31c165b114`. These are input pins, not proof of
 which host successfully ran.
 
-### One owner-only, non-measured runner qualification
+### One owner-only, non-measured attached qualification
 
 Only the owner runs this once, under explicit native authorization, from the
-candidate checkout on Windows with Python 3.11+ and private Job Objects
-available. Use a private recipe outside the new scratch root with the `host`
-and `settings` objects from the example above. Pin the official executable
-and an empty, non-secret profile blueprint (`SHA-256` of canonical `{}`).
-The owner-approved route must already be **Build / `openai/gpt-6.2-sol` /
-`high`**, matching the selected host route. `host_environment` may be `[]`
-or `["OPENAI_API_KEY"]` only if that named variable was already provisioned
-and authorized for this route. The private DB does not inherit shared OAuth
-or stored credentials. If the approved route cannot authenticate in the
-isolated host, report BLOCKED; no copying credentials, no provider/model
-switch, no retry, and no global or ambient policy changes.
+repository root with Python 3.11+. The process context must already contain:
 
-Use the approved model-free inventory digests for `config_sha256`,
-`permission_sha256`, and `plugin_sha256` for **this empty workspace/profile
-and exact host** (ordered sources/rules and active built-ins, no saved grants,
-local plugins, MCP or extra commands). Missing pins block qualification.
-The unchanged native policy must permit the built-in question tool without
-requiring an operator reply to a permission request. Use an absent scratch
-root under an existing real lab parent with no ambient discovery candidates
-in its ancestry or the Windows system config location; use a suitable
-isolated lab, not a bypass of the guard.
+- `AC5_OPENCODE_SERVER_URL`: the deliberately selected, authorized lab
+  listener as `http://127.0.0.1:<port>` (no credentials, path, query or fragment).
+- `OPENCODE_PASSWORD`, or legacy `OPENCODE_SERVER_PASSWORD` if the first is
+  absent or empty: the existing server password. The client sends it only in
+  HTTP Basic to that literal origin; it does not follow redirects, use a
+  proxy, discover a service, read credential stores or start a host.
+
+The owner must already have the approved **Build / `openai/gpt-6.2-sol` /
+`high`** route selected and usable on the lab host. HTTP server authentication
+does not establish provider authentication. The unchanged policy must permit
+the built-in question tool without an operator permission reply. If the host,
+route or policy is unsuitable, stop: no credential provisioning or copying,
+provider/model switch, automatic retry, or global policy change.
 
 ```powershell
-python -B tests/ac5_benchmark_runner_native_smoke.py "<absolute private host-and-settings.json>" --scratch-root "<absolute new disposable lab root>" --disposable-native-only
+python -B tests/ac5_benchmark_runner_native_smoke.py --attached-host
 ```
 
-This calls the same owned host, authenticated `prepare`, resource observer,
-interrupt/wait/accounting, post-settings check and Job teardown as the
-runner. It submits one harmless question prompt (never answers it) and
-requests active interruption at the first visible pending form or nonzero
-projected usage, or an earlier budget/control stop. The stop ceiling is five
-minutes wall including cleanup and 10,000 first-observed tokens excluding
-cache reads. The Python watchdog exits `124` at the wall ceiling; that
-provides no terminal or cleanup receipt. Leave uncertain scratch in place.
+No recipe, inventory, hashes or scratch path are supplied. The command makes
+two fresh roots under the canonical process temp directory outside Git
+worktrees. It checks the authenticated V2.4.3 server and captures model-free
+settings in the empty reference root: no config documents, saved grants,
+local plugins, MCP or undeclared commands. This is current evidence from a
+separate root, not an earlier approval or a release binary digest. The runner
+generates a qualification manifest and input pin, verifies them, then matches
+the effective inventory in the new execution root before dispatch. The JSON
+receipt omits the URL, password, prompt text and response bodies.
+
+This uses the same attached client, authenticated preparation, resource
+observer, interrupt/wait/accounting and settings checks as `run`. It submits
+one harmless prompt requesting a question, never answers a question, and
+requests interruption at the first visible pending form or nonzero projected
+usage, or an earlier budget/control stop. The target is five minutes wall,
+reserving time for cancellation and reconciliation. **10,000 tokens excluding
+cache reads is a first-observed stop threshold, not a hard cap.** The receipt
+reports observed overshoot only if usage reconciles. A reconciled overshoot
+after a question stop, or a verified interruption triggered by the threshold,
+can qualify the smoke; neither turns a campaign budget stop into an arm PASS.
+After admission a malformed projection fails qualification. Cancellation is
+reported separately as `SKIPPED`, `ATTEMPTED_UNCONFIRMED`, or `CONFIRMED`
+relative to the verified host and session. No watchdog kills the shared host;
+uncertainty leaves scratch in place.
 
 Native qualification requires exit `0` and a redacted receipt showing the
-pinned version and executable, verified fresh root/effective settings,
-active execution, at least one reconciled assistant Build step receipt
+reported version, verified fresh root/effective settings, active execution,
+at least one reconciled assistant Build step receipt
 with nonzero budgeted usage on the approved model/effort (compaction alone
 does not qualify), positive interrupt acknowledgement,
 empty active/pending resources after wait, matching interrupted terminal
-and all five reconciled counters, unchanged fixture/settings, zero owned
-Job members and scratch removal. A late or missing receipt, permission
+and all five reconciled counters, unchanged fixture/settings and scratch
+removal. A late or missing receipt, permission
 request, detected retry/rate limit, or natural completion is not PASS.
 Even on PASS, retries hidden by the transport and a live token-threshold
 cutoff are not qualified unless those boundaries are actually observed.
 This qualifies the adapter lifecycle only, not any measured arm, evaluator,
-Spec Kit/EvoSpec integration, B0 rerun or Feature C acceptance.
+Spec Kit/EvoSpec integration, B0 rerun or Feature C acceptance. The legacy
+private-process CLI remains available for its original separately qualified
+lab use; it is not the attached qualification path.
 
 For focused model-free regression evidence:
 
