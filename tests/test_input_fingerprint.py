@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -105,7 +106,7 @@ class InputFingerprintTests(unittest.TestCase):
         (self.root / ".EVOSPEC").write_text("included")
         self.assertEqual(self.snapshot().file_count, 2)
 
-    def test_04_symlinks_hardlinks_and_casefold_collisions_fail_closed(self) -> None:
+    def test_04_symlinks_fail_closed(self) -> None:
         target = self.root / "target.txt"
         target.write_text("input")
         link = self.root / "link.txt"
@@ -116,6 +117,10 @@ class InputFingerprintTests(unittest.TestCase):
         with self.assertRaises(InputFingerprintError):
             self.snapshot()
         link.unlink()
+
+    def test_04b_hardlinks_fail_closed(self) -> None:
+        target = self.root / "target.txt"
+        target.write_text("input")
         alias = self.root / "alias.txt"
         try:
             os.link(target, alias)
@@ -200,17 +205,33 @@ class InputFingerprintTests(unittest.TestCase):
 
         from_path = file_stat()
         from_handle = file_stat(st_ctime_ns=150)
+        execute_bits = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        executable_path = file_stat(st_mode=from_path.st_mode | execute_bits)
 
-        with patch.object(input_fingerprint, "_WINDOWS_STAT_CTIME_DIFFERENCE", True):
+        with patch.object(input_fingerprint, "_WINDOWS_STAT_DIFFERENCES", True):
             # La creación coincide; solo el ctime del descriptor refleja cambios.
             self.assertTrue(input_fingerprint._same_file(from_path, from_handle, path_to_descriptor=True))
             self.assertFalse(input_fingerprint._same_file(from_path, from_handle))
+            self.assertTrue(input_fingerprint._same_file(executable_path, from_handle, path_to_descriptor=True))
+            self.assertFalse(input_fingerprint._same_file(from_handle, executable_path, path_to_descriptor=True))
+            self.assertFalse(input_fingerprint._same_file(executable_path, from_path))
+
+            partial = file_stat(st_mode=from_path.st_mode | stat.S_IXUSR)
+            self.assertFalse(input_fingerprint._same_file(partial, from_handle, path_to_descriptor=True))
+            self.assertFalse(input_fingerprint._same_file(executable_path, partial, path_to_descriptor=True))
+            directory_mode = stat.S_IFDIR | stat.S_IRUSR
+            self.assertFalse(input_fingerprint._same_file(
+                file_stat(st_mode=directory_mode | execute_bits),
+                file_stat(st_mode=directory_mode),
+                path_to_descriptor=True,
+            ))
 
             for field in ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns",
                           "st_birthtime_ns", "st_nlink", "st_file_attributes"):
                 with self.subTest(changed_field=field):
-                    modified = file_stat(**{field: getattr(from_handle, field) + 1, "st_ctime_ns": 150})
-                    self.assertFalse(input_fingerprint._same_file(from_path, modified, path_to_descriptor=True))
+                    change = stat.S_IWUSR if field == "st_mode" else 1
+                    modified = file_stat(**{field: getattr(from_handle, field) + change, "st_ctime_ns": 150})
+                    self.assertFalse(input_fingerprint._same_file(executable_path, modified, path_to_descriptor=True))
 
             # Sin birthtime no se relaja la comparación: se falla de forma segura.
             without_birthtime = cast(os.stat_result, cast(object, SimpleNamespace(**{
@@ -218,8 +239,9 @@ class InputFingerprintTests(unittest.TestCase):
             })))
             self.assertFalse(input_fingerprint._same_file(from_path, without_birthtime, path_to_descriptor=True))
 
-        with patch.object(input_fingerprint, "_WINDOWS_STAT_CTIME_DIFFERENCE", False):
+        with patch.object(input_fingerprint, "_WINDOWS_STAT_DIFFERENCES", False):
             self.assertFalse(input_fingerprint._same_file(from_path, from_handle, path_to_descriptor=True))
+            self.assertFalse(input_fingerprint._same_file(executable_path, from_path, path_to_descriptor=True))
 
     @unittest.skipUnless(os.name == "nt", "Windows-only path/descriptor regression")
     def test_09c_windows_snapshot_accepts_rewritten_regular_file(self) -> None:
@@ -229,6 +251,65 @@ class InputFingerprintTests(unittest.TestCase):
         before = self.snapshot()
         target.write_text("third", encoding="utf-8")
         self.assertNotEqual(before.fingerprint, self.snapshot().fingerprint)
+
+    @unittest.skipUnless(os.name == "nt", "Windows-only executable regression")
+    def test_09d_windows_readers_accept_copied_python_executable(self) -> None:
+        target = self.root / "input.exe"
+        shutil.copyfile(sys.executable, target)
+        content = target.read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+
+        with self.subTest(reader="scanner"):
+            snapshot = self.snapshot()
+            self.assertEqual(snapshot, self.snapshot())
+            self.assertEqual(snapshot.file_sha256, ((target.name, digest),))
+            entries, _, _ = input_fingerprint._scan_once(self.root)
+            self.assertTrue(entries[0].executable)
+
+        with self.subTest(reader="bounded reader"):
+            self.assertEqual(
+                input_fingerprint.read_repository_file(self.root, target.name, digest, max_bytes=len(content)),
+                content,
+            )
+
+    def test_09e_readers_reject_path_mode_change_even_with_windows_stat_difference(self) -> None:
+        target = self.root.resolve() / "input.txt"
+        content = b"unchanged"
+        target.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        original_lstat = Path.lstat
+        observations = 0
+
+        def lstat_with_mode_change(path: Path) -> os.stat_result:
+            nonlocal observations
+            info = original_lstat(path)
+            if path != target:
+                return info
+            observations += 1
+            if observations != 2:
+                return info
+            fields = {
+                field: getattr(info, field)
+                for field in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns",
+                              "st_birthtime_ns", "st_nlink", "st_file_attributes")
+                if hasattr(info, field)
+            }
+            fields["st_mode"] = info.st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+            return cast(os.stat_result, cast(object, SimpleNamespace(**fields)))
+
+        with (
+            patch.object(input_fingerprint, "_WINDOWS_STAT_DIFFERENCES", True),
+            patch.object(Path, "lstat", lstat_with_mode_change),
+        ):
+            with self.subTest(reader="scanner"):
+                with self.assertRaisesRegex(InputFingerprintError, "changed during fingerprinting"):
+                    self.snapshot()
+                self.assertEqual(observations, 2)
+            observations = 0
+            with self.subTest(reader="bounded reader"):
+                with self.assertRaisesRegex(InputFingerprintError, "no longer matches its verified snapshot"):
+                    input_fingerprint.read_repository_file(self.root, target.name, digest, max_bytes=len(content))
+                self.assertEqual(observations, 2)
 
     def test_10_environment_profile_excludes_ambient_home_credentials_and_config(self) -> None:
         runtime = str(Path(sys.executable).resolve())

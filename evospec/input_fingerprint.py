@@ -202,13 +202,21 @@ class _FileEntry:
     content_sha256: str
 
 
-_WINDOWS_STAT_CTIME_DIFFERENCE = os.name == "nt"
+_WINDOWS_STAT_DIFFERENCES = os.name == "nt"
+_EXECUTABLE_BITS = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
 
 
 def _same_file(left: os.stat_result, right: os.stat_result, *, path_to_descriptor: bool = False) -> bool:
+    same_mode = left.st_mode == right.st_mode
     # En Windows, lstat() puede exponer la creación en ctime y fstat() el último
     # cambio de metadatos. Comparar birthtime evita rechazar el mismo archivo.
-    if path_to_descriptor and _WINDOWS_STAT_CTIME_DIFFERENCE:
+    if path_to_descriptor and _WINDOWS_STAT_DIFFERENCES:
+        # La ruta puede marcar los tres bits de ejecución que omite el descriptor.
+        same_mode = same_mode or (
+            stat.S_ISREG(left.st_mode)
+            and not (right.st_mode & _EXECUTABLE_BITS)
+            and left.st_mode == (right.st_mode | _EXECUTABLE_BITS)
+        )
         left_birthtime = getattr(left, "st_birthtime_ns", None)
         right_birthtime = getattr(right, "st_birthtime_ns", None)
         same_creation_time = (
@@ -224,7 +232,7 @@ def _same_file(left: os.stat_result, right: os.stat_result, *, path_to_descripto
     return (
         left.st_dev == right.st_dev
         and left.st_ino == right.st_ino
-        and left.st_mode == right.st_mode
+        and same_mode
         and left.st_size == right.st_size
         and left.st_mtime_ns == right.st_mtime_ns
         and same_creation_time
@@ -269,8 +277,9 @@ def _read_file(path: Path, before: os.stat_result) -> str:
         if (
             _is_reparse_point(after)
             or _is_reparse_point(current)
+            or before.st_mode != current.st_mode
             or not _same_file(opened, after)
-            or not _same_file(after, current, path_to_descriptor=True)
+            or not _same_file(current, after, path_to_descriptor=True)
             or read_bytes != after.st_size
         ):
             raise InputFingerprintError("repository file changed during fingerprinting")
@@ -339,7 +348,7 @@ def _scan_once(root: Path) -> tuple[tuple[_FileEntry, ...], tuple[str, ...], int
                 raise InputFingerprintError("repository inputs exceed the fixed scan limits")
             digest = _read_file(Path(child.path), info)
             total_bytes += info.st_size
-            executable = bool(info.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+            executable = bool(info.st_mode & _EXECUTABLE_BITS)
             entries.append(_FileEntry(relative, info.st_size, executable, digest))
 
     walk(root, ())
@@ -495,8 +504,9 @@ def read_repository_file(
         if (
             _is_reparse_point(after)
             or _is_reparse_point(current)
+            or before.st_mode != current.st_mode
             or not _same_file(opened, after)
-            or not _same_file(after, current, path_to_descriptor=True)
+            or not _same_file(current, after, path_to_descriptor=True)
             or len(content) != after.st_size
             or digest.hexdigest() != expected_sha256
         ):
