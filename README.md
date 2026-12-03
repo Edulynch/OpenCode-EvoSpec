@@ -38,6 +38,9 @@ This repository currently provides a source-only installation. Git access and Py
    python -m pip install .
    ```
 
+   Use a Python environment outside the target project's repository root; see
+   the [CLI installation guidance](docs/standalone-cli.md#supported-cli-surface).
+
 2. **Connect your project once.**
 
    ```text
@@ -95,18 +98,11 @@ Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
 
 **Source/package version:** `0.5.0`. This public repository is **source-only**: a source version is not a published GitHub Release, native installer/archive or PyPI distribution. The supported installation path uses Python 3.11+ from a source checkout.
 
-**Current branch focus — AC4.R2 documentation follow-up, Draft PR #82:** the
-AC4.R1 retirement was merged at `b5c352083ea474de0a2e57e301fa70b633e1af60`;
-its post-merge `phase4c-validation.yml` push run on `master`
-[46330816787](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46330816787)
-completed successfully for that merge SHA, not the former PR head
-`3a7f5ba773d9fd6885dc5d0c17e4581ea60bc46d`. PR #82's prior head passed its
-head-specific CI, but the audit requires documentation corrections and CI for
-this follow-up SHA is pending. The owner review records
-`AC4_R2_PRODUCT_REVIEW=PASS_SCOPED`,
-`AC4_R2_REVIEW=DOCUMENTATION_CORRECTIONS_REQUIRED`, and `MERGE_GO=NO`.
-`NATIVE_E2E=NOT_QUALIFIED`; no release is claimed. See the
-[AC4.R2 mini-spec](docs/ac4-r2-core-modularization.md) for exact-head evidence.
+**Current focus — AC6 release readiness (not a release):** EvoSpec uses Composed continuity as its sole supported workflow. The legacy State runtime is retired ([#81](https://github.com/Edulynch/OpenCode-EvoSpec/pull/81)); Core modularization and method evolution are integrated ([#82](https://github.com/Edulynch/OpenCode-EvoSpec/pull/82), [#83](https://github.com/Edulynch/OpenCode-EvoSpec/pull/83)). Scoped decisions with compact confirmation, Python verification robustness, Windows executable fingerprinting, and recovery guidance are integrated ([#86](https://github.com/Edulynch/OpenCode-EvoSpec/pull/86), [#89](https://github.com/Edulynch/OpenCode-EvoSpec/pull/89), [#90](https://github.com/Edulynch/OpenCode-EvoSpec/pull/90), [#91](https://github.com/Edulynch/OpenCode-EvoSpec/pull/91)).
+
+The longitudinal dogfood demonstrated scoped decision continuity and recovery in reported scenarios, not universal autonomous operation or a controlled cost advantage. The complete current native OpenCode workflow is not qualified. The measured benchmark remains on hold; additional context-efficiency work is parked without a demonstrated optimization.
+
+See the [roadmap](ROADMAP.md#current-focus) for work priorities and [release readiness](docs/release-readiness.md) for exact-source CI, artifact evidence, and remaining publication gates. Source/package version does not establish a public distribution.
 
 **Earlier master history (before the selected AC4.R1 retirement):**
 
@@ -122,13 +118,13 @@ a second Slice with independent coverage, receipts and idempotent acceptance
 ([T3 #37](https://github.com/Edulynch/OpenCode-EvoSpec/issues/37)); and normal
 recovery across two independent, read-only OpenCode sessions
 ([T4 #38](https://github.com/Edulynch/OpenCode-EvoSpec/issues/38)). These
-historical tests do not qualify the Composed-only AC4.R1 target or its current
-native host behavior. See the [OpenCode integration](docs/opencode.md) for the
+historical tests do not qualify the complete current Composed-only workflow
+or its native host behavior. See the [OpenCode integration](docs/opencode.md) for the
 current boundary.
 
-**Historical gate distinctions (pre-AC4.R1):** Task progress `REPORTED_UNVERIFIED` is not a criterion `VERIFIED`; a Slice outcome `CURRENT` is not a terminal Slice or completed Feature. Windows **physical power-loss durability remains NOT TESTED**, cross-computer synchronization is out of scope, and the local evidence/permission model is not cryptographic same-user attestation or an OS sandbox. General native R6 end-to-end qualification and release-candidate installation/upgrade still require their own evidence. The earlier **T5 documentation and T6 release assessment** are historical tracking; no merge, tag or release is authorized by test results. These statements do not qualify the current AC4.R1 branch.
+**Historical gate distinctions (pre-AC4.R1):** Task progress `REPORTED_UNVERIFIED` is not a criterion `VERIFIED`; a Slice outcome `CURRENT` is not a terminal Slice or completed Feature. Windows **physical power-loss durability remains NOT TESTED**, cross-computer synchronization is out of scope, and the local evidence/permission model is not cryptographic same-user attestation or an OS sandbox. The earlier **T5 documentation and T6 release assessment** are historical tracking. Current installed-artifact and bundle evidence is recorded separately in [release readiness](docs/release-readiness.md); it does not qualify the complete native OpenCode workflow. No tag or release is authorized by test results.
 
-The historical **v0.6.0 Autonomy Pass** remains paused in [ROADMAP.md](ROADMAP.md). There is no published GitHub Release, PyPI distribution or native installer asset for this source snapshot.
+The historical **v0.6.0 Autonomy Pass** remains paused in [ROADMAP.md](ROADMAP.md); it does not select the first public release version.
 
 ## ⌨️ Optional Composed Commands
 Natural language is the default. Use one of the installed Composed commands when you want a direct control point:
@@ -181,6 +177,7 @@ Detected existing SDD context is preserved and never silently replaced.
 
 ## 📚 Documentation
 - [Roadmap](ROADMAP.md)
+- [Release readiness](docs/release-readiness.md)
 - [AC4.R1 legacy retirement decision](docs/ac4-r1-legacy-retirement.md)
 - [Composed MVP contract](docs/ac0-consolidated-mvp.md)
 - [OpenCode integration](docs/opencode.md)

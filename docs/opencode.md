@@ -1,10 +1,11 @@
 # OpenCode V2 integration
 
-> **Current operational boundary — Composed only.** The AC4.R1 retirement is
-> merged. AC4.R2 is the current documentation follow-up in Draft PR #82; CI for
-> this follow-up SHA is pending. `NATIVE_E2E=NOT_QUALIFIED`; no release is
-> claimed. See the [AC4.R2 mini-spec](ac4-r2-core-modularization.md) for
-> head-specific review and CI evidence.
+> **Current operational boundary — Composed only.** AC4.R1–R3 and the scoped
+> AC5 follow-ups are integrated. See [project status](../ROADMAP.md#current-focus)
+> and [release readiness](release-readiness.md) for the current evidence and
+> remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
+> workflow; no published release is claimed. Historical sections below do not
+> authorize retired commands or supersede the current contract.
 
 ## Current Composed integration
 
@@ -56,9 +57,8 @@ conflict preservation are unchanged. EvoSpec still distributes the packaged
 plugin, twelve command templates, one skill, and its Composed implementation
 companion; it does not overwrite unmanifested or foreign resources. The current
 repository remains source-only. CI results apply only to their recorded SHAs;
-`NATIVE_E2E=NOT_QUALIFIED`, and no release is claimed. See the mini-spec for the
-AC4.R1 post-merge result and AC4.R2's prior-head CI and pending documentation-
-follow-up gate.
+the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
+See [release readiness](release-readiness.md) for exact-snapshot evidence.
 
 Install the source package and connect the target project:
 
@@ -73,9 +73,12 @@ cd <target-project>
 evospec integrate opencode
 ```
 
-After refresh, restart OpenCode if its current session has not loaded the
-updated local resources. These are source-install instructions; no native
-bundle, installer asset, or PyPI release is published.
+Keep the Python environment outside the consumer repository root. Refresh
+owned resources with `evospec integrate --refresh`; use `evospec doctor` to
+inspect the integration. When resources need reloading, use an idle session
+or a fresh host boundary rather than disrupting active shared work. These
+are source-install instructions; no public native installer/archive or PyPI
+release is claimed.
 
 ### Confirm a scoped decision
 
@@ -92,9 +95,34 @@ from a collapsed tool summary, popup, or Native Form.
 
 Host write permission is a separate check. A receipt records host-observed
 session context, not proof of a human signature or permission to implement.
-See [AC5 candidate and historical evidence](ac5-compact-confirmation.md).
-Native qualification is blocked; the compact path has not been run in a
-live OpenCode client.
+See [AC5 compact confirmation evidence](ac5-compact-confirmation.md) for the
+scoped qualification: an operator-reported Windows OpenCode 2.4.4 positive
+interaction and deterministic negative regressions were accepted for PR #86.
+The native negatives were rejected by the agent before adapter execution;
+full native adapter/permission qualification is not established.
+
+### Implement and recover within the current mandate
+
+Natural language and `/evospec.implement` use the currently agreed eligible
+scope; an explicit Task or Increment target narrows it. `--all` is a
+compatibility spelling, not a requirement or additional authority. Reads do
+not initialize or resume work. Use the exact current Core revision and IDs;
+reuse a complete returned projection only within the same session, root,
+scope and revision with no known intervening drift. Explicit status requests
+still perform a read.
+
+For a previously completed Task projected `REPORTED` with an `input_changed`
+stale receipt, under the same compatible mandate and no unresolved checkpoint,
+refresh the exact linked criterion with `verify` if Core allows it. A `READY`
+revalidation can require a new checkpointed attempt; explicit reopening is a
+separate Task lifecycle event. Reconcile an unknown checkpoint with evidence
+before any repeat. Never infer cancellation or broaden authority from a
+report. The packaged [implementation guidance](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md)
+is the operational reference; acceptance and closure remain distinct.
+
+For removal, `evospec integrate opencode --remove` removes only the owned
+project integration, not the installed runtime or consumer authority. See
+[standalone CLI](standalone-cli.md#supported-cli-surface).
 
 ---
 

@@ -1,10 +1,11 @@
 # Agent Protocol
 
-> **Current operational target — Composed only.** The AC4.R1 retirement is
-> merged. AC4.R2 is the current documentation follow-up in Draft PR #82; CI for
-> this follow-up SHA is pending. `NATIVE_E2E=NOT_QUALIFIED`; no release is
-> claimed. See the [AC4.R2 mini-spec](ac4-r2-core-modularization.md) for
-> head-specific review and CI evidence.
+> **Current operational boundary — Composed only.** AC4.R1–R3 and the scoped
+> AC5 follow-ups are integrated. See [project status](../ROADMAP.md#current-focus)
+> and [release readiness](release-readiness.md) for the current evidence and
+> remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
+> workflow; no published release is claimed. Historical sections below do not
+> authorize retired commands or supersede the current contract.
 
 ## Composed continuity wire contract
 
@@ -25,10 +26,17 @@ request has this shape:
 The Composed operation set is `specify`, `clarify`, `plan`, `tasks`,
 `implement`, `use`, `change`, `status`, `verify`, `review_decision`, `accept`,
 `pause`, `resume`, `close`, `reopen`, `reconcile`, and `upgrade_markdown`.
-Requests return the canonical `continuity` projection. Use exact IDs and the
-revision read from Core for every mutation; stale revisions are rejected, not
-rebound or automatically retried. The host supplies the executing session and
-enforces its ordinary tool permission boundary.
+The provider-neutral protocol also supports the revision-bound, read-only
+`input_snapshot` operation used internally by the adapter; it is not an
+additional user-facing OpenCode tool or slash command. Successful responses
+carry `continuity`; their shape depends on the operation (full projection,
+scoped decision proposal/receipt/page, or input snapshot). Errors carry a
+structured `error`. Use exact IDs and the revision read from Core for every
+mutation; stale revisions are rejected, not rebound or automatically retried.
+The host supplies the executing session and enforces its ordinary tool
+permission boundary. See the [current architecture](architecture.md#current-architecture-composed-continuity)
+for decision pagination and provenance; [OpenCode guidance](opencode.md#implement-and-recover-within-the-current-mandate)
+distinguishes evidence refresh from a new implementation attempt.
 
 `status`, `tasks` with no requested change, and `use` with no target are reads.
 They do not initialize state or write through recovery. Only `specify` creates
