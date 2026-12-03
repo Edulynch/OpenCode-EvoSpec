@@ -1081,8 +1081,11 @@ class ContinuityTests(unittest.TestCase):
                     }, opencode_observed=True)
                 self.assertEqual(_tree_snapshot(root), before[root])
             saved = execute(root, "clarify", revision, "s1", payload, opencode_observed=True)
-            self.assertEqual(saved["revision"], revision + 1)
-            page = execute(root, "status", saved["revision"], "s2", {"decision_view": "current"})
+            saved_revision = saved["revision"]
+            if type(saved_revision) is not int:
+                raise AssertionError("expected integer continuity revision")
+            self.assertEqual(saved_revision, revision + 1)
+            page = execute(root, "status", saved_revision, "s2", {"decision_view": "current"})
             (entry,) = cast(list[dict[str, object]], page["current_decisions"])
             self.assertEqual({key: entry[key] for key in terms}, terms)
             self.assertEqual((entry["source"], entry["session_id"], entry["message_id"]),
