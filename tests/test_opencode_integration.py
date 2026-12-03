@@ -7,6 +7,7 @@ import time
 import unittest
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 from unittest.mock import patch
 
 from evospec.opencode_integration import (
@@ -1070,8 +1071,24 @@ assert(failedReceipt.data.exit_code === 1
             self.assertEqual(completed.returncode, 0, completed.stderr)
 
     def test_composed_all_plugin_executes_one_mandate_through_protocol_and_core(self) -> None:
+        self._run_composed_plugin_fixture()
+
+    def test_composed_python_criterion_records_cold_cache_result(self) -> None:
+        self._run_composed_plugin_fixture(python_criterion="cold")
+
+    def test_composed_python_criterion_rejects_input_edit_during_check(self) -> None:
+        self._run_composed_plugin_fixture(python_criterion="drift")
+
+    def test_composed_python_criterion_records_stable_failure(self) -> None:
+        self._run_composed_plugin_fixture(python_criterion="fail")
+
+    def _run_composed_plugin_fixture(
+        self, *, python_criterion: Literal["cold", "drift", "fail"] | None = None,
+    ) -> None:
         source_root = Path(__file__).resolve().parents[1]
-        efficiency_metrics = os.environ.get("EVOSPEC_EXECUTION_EFFICIENCY_METRICS") == "1"
+        efficiency_metrics = (
+            not python_criterion and os.environ.get("EVOSPEC_EXECUTION_EFFICIENCY_METRICS") == "1"
+        )
         fixture_started = time.perf_counter()
         with TemporaryDirectory(
             prefix="evospec-ac1-composed-all-",
@@ -1080,6 +1097,28 @@ assert(failedReceipt.data.exit_code === 1
             root = Path(temporary)
             tests = root / "tests"
             tests.mkdir()
+            if python_criterion:
+                (tests / "__init__.py").write_text("", encoding="utf-8")
+                (root / "profile_component.py").write_text(
+                    'def render_profile(name):\n    return f"<label>{name}</label>"\n',
+                    encoding="utf-8",
+                )
+                expected = "<label>Wrong</label>" if python_criterion == "fail" else "<label>Ari</label>"
+                test_source = f'''import unittest
+from pathlib import Path
+
+from profile_component import render_profile
+
+
+class ProfileComponentTests(unittest.TestCase):
+    def test_name_label(self):
+        self.assertEqual(render_profile("Ari"), "{expected}")
+'''
+                if python_criterion == "drift":
+                    test_source += '''        with Path("profile_component.py").open("a", encoding="utf-8") as source:
+            source.write("\\n# fixture input edited during criterion\\n")
+'''
+                (tests / "test_profile_component.py").write_text(test_source, encoding="utf-8")
             (root / "index.html").write_text(
                 '<!doctype html><button class="add-button">Add task</button>\n',
                 encoding="utf-8",
@@ -1189,7 +1228,8 @@ test("the Add button remains blue in the page source", () => {
             (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
             runner = root / "ac1-runner.ts"
             runner.write_text(
-                '''import plugin from "./plugin.ts"
+                '''import { existsSync } from "node:fs"
+import plugin from "./plugin.ts"
 
 const definitions = []
 const permissions = []
@@ -1198,6 +1238,9 @@ const pendingReads = []
 const pendingCoreOutputCounts = []
 const checks = []
 const nativeSpawn = Bun.spawn.bind(Bun)
+const pythonCriterion = Bun.argv[2]
+const pythonChecks = []
+let corePython
 const efficiencyMetrics = process.env.EVOSPEC_EXECUTION_EFFICIENCY_METRICS === "1"
 const measurementStartedAt = performance.now()
 let scriptedToolInvocations = 0
@@ -1252,6 +1295,21 @@ Object.defineProperty(Bun, "spawn", {
   value(command, options) {
     const isCoreProtocol = Array.isArray(command)
       && command[1] === "-m" && command[2] === "evospec.agent_protocol"
+    if (pythonCriterion && isCoreProtocol) {
+      corePython = command[0]
+      // Keep Core imports from writing cache files in the framework checkout.
+      options = { ...options, env: { ...process.env, ...options.env, PYTHONDONTWRITEBYTECODE: "1" } }
+    }
+    if (pythonCriterion && command.at(-1) === "tests.test_profile_component") {
+      // Start with ordinary Python cache settings, even when the outer suite suppresses caches.
+      const env = { ...process.env }
+      for (const key of Object.keys(env)) {
+        if (["PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX"].includes(key.toUpperCase())) delete env[key]
+      }
+      const child = nativeSpawn(command, { ...options, env: { ...env, ...options.env } })
+      pythonChecks.push({ command, exited: child.exited })
+      return child
+    }
     if (options?.stdin !== undefined) {
       const slot = protocolRequests.length
       protocolRequests.push(null)
@@ -1313,6 +1371,71 @@ const call = async (operation, expectedRevision, data = {}) => {
   assert(continuity && typeof continuity.revision === "number",
     `the real provider-neutral protocol returned Core continuity for ${operation}`)
   return continuity
+}
+if (pythonCriterion) {
+  const target = "tests.test_profile_component"
+  const created = await call("specify", 0, {
+    title: "Profile label",
+    outcome: "Label the displayed profile name.",
+    criteria: [{
+      description: "The profile displays the labelled name.",
+      check_kind: "python-unittest", check_target: target,
+    }],
+    increments: [{ title: "Profile", outcome: "Label the profile name." }],
+    tasks: [{
+      title: "Label the profile name", description: "Render the labelled profile name.",
+      increment_index: 0, criteria: [0], depends_on: [],
+    }],
+  })
+  const feature = created.selected_feature
+  const data = { feature_id: feature.id, task_id: feature.tasks[0].id }
+  const started = await call("implement", created.revision, { ...data, phase: "begin" })
+  const reported = await call("implement", started.revision, {
+    ...data, phase: "report", result: "SUCCEEDED", report: "Profile label implemented.",
+  })
+  const verifyArgs = {
+    operation: "verify", expected_revision: reported.revision,
+    data: { ...data, criterion_id: feature.criteria[0].id },
+  }
+  const ledger = Bun.file(".evospec/continuity.json")
+  const before = await ledger.text()
+  const hasCache = () => existsSync("__pycache__") || existsSync("tests/__pycache__")
+  assert(!hasCache(), "the Python criterion starts in a cold consumer")
+  let first
+  try {
+    first = JSON.parse((await continuityTool.execute(verifyArgs, context())).content)
+  } catch (error) {
+    if (pythonCriterion !== "drift" || !String(error).includes("STALE_INPUT:")) throw error
+  }
+  const exitCode = pythonCriterion === "fail" ? 1 : 0
+  assert(pythonChecks.length === 1
+    && JSON.stringify(pythonChecks[0].command) === JSON.stringify([corePython, "-B", "-m", "unittest", "-q", target])
+    && await pythonChecks[0].exited === exitCode,
+  "the real Python criterion runs once with the expected interpreter, argv and exit code")
+  assert(!hasCache(), "the criterion does not leave bytecode caches in the consumer inputs")
+  await Promise.all(pendingReads)
+  const after = await ledger.text()
+  const durable = JSON.parse(after)
+  const verifies = protocolRequests.filter((request) => request.operation === "verify")
+  if (pythonCriterion === "drift") {
+    assert((await Bun.file("profile_component.py").text()).includes("# fixture input edited during criterion"),
+      "the running Python test actually changes an implementation file")
+    assert(!first && verifies.length === 0 && after === before
+      && durable.revision === reported.revision && durable.checks.length === 0,
+    "STALE_INPUT stops dispatch to Core and leaves the ledger unchanged without a receipt")
+  } else {
+    const result = exitCode === 0 ? "CHECK_RECORDED_PASS" : "CHECK_RECORDED_FAIL"
+    assert(first?.check?.result === result && first.check.exit_code === exitCode && !first.core.error,
+      "the first Python criterion execution records its actual result")
+    const receipt = durable.checks.at(-1)
+    assert(verifies.length === 1 && durable.revision === reported.revision + 1 && durable.checks.length === 1
+      && receipt.feature_id === data.feature_id && receipt.feature_cycle === feature.cycle
+      && receipt.task_id === data.task_id && receipt.criterion_id === verifyArgs.data.criterion_id
+      && receipt.exit_code === exitCode && receipt.output_sha256 === first.check.output_sha256
+      && receipt.evidence_status === (exitCode === 0 ? "VERIFIED" : "FAILED"),
+    "the first execution records one durable receipt matching its outcome and linked Feature cycle, Task and criterion")
+  }
+  process.exit(0)
 }
 const runFixtureTest = async (target) => {
   const child = Bun.spawn(["node", "--test", target], {
@@ -2414,12 +2537,16 @@ if (efficiencyMetrics) {
             if efficiency_metrics:
                 self.addCleanup(profile_path.unlink, missing_ok=True)
                 environment["EVOSPEC_EXECUTION_EFFICIENCY_PROFILE"] = str(profile_path)
+            if python_criterion:
+                environment["EVOSPEC_EXECUTION_EFFICIENCY_METRICS"] = "0"
             completed = subprocess.run(
-                ("bun", "run", str(runner)),
+                ("bun", "run", str(runner), *((python_criterion,) if python_criterion else ())),
                 cwd=root, capture_output=True, text=True, check=False,
                 env=environment,
             )
             self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+            if python_criterion:
+                return
             self.assertIn(
                 "AC1 composed ALL adapter/Core fixture and AC2/E5 lifecycle extension passed",
                 completed.stdout,
