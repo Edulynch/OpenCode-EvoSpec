@@ -158,6 +158,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("artifact-ids: ${{ steps.upload-candidate.outputs.artifact-id }}", download)
         self.assertNotIn("name:", download)
         self.assertIn("path: ${{ runner.temp }}/release-candidate-download", download)
+        self.assertIn("          merge-multiple: true\n", download)
         self.assertIn('downloaded="$RUNNER_TEMP/release-candidate-download"', verify)
         self.assertIn('cd "$downloaded"', verify)
         self.assertIn("shopt -s dotglob nullglob", verify)

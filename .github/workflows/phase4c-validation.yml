@@ -230,6 +230,7 @@ jobs:
         with:
           artifact-ids: ${{ steps.upload-candidate.outputs.artifact-id }}
           path: ${{ runner.temp }}/release-candidate-download
+          merge-multiple: true
       - name: Verify downloaded release candidate
         shell: bash
         run: |
