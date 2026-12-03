@@ -1357,6 +1357,10 @@ assert(["artifact-present", "review"].every((kind) =>
   continuityTool.input.properties.data.properties.check_kind.enum.includes(kind))
   && continuityTool.input.properties.data.properties.acceptance_id.type === "string",
 "artifact/review criteria and exact acceptance IDs are supported by the adapter schema")
+const taskEventSchema = continuityTool.input.properties.data.properties
+// Inspect registration separately; direct execute below does not exercise native schema validation.
+assert(taskEventSchema.task_event.enum.includes("REOPENED") && taskEventSchema.evidence_ref.type === "string",
+  "the registered schema exposes Task reopening and its evidence reference")
 const context = () => tool.context
 const call = async (operation, expectedRevision, data = {}) => {
   if (efficiencyMetrics) scriptedToolInvocations += 1
@@ -2167,6 +2171,57 @@ assert(permissions.at(-1).action === "evospec_continuity_verify"
   && checks.length === checksBeforeBVerify + 1
   && checks.at(-1) === featureB.criteria[0].check_target,
   "Feature B verification uses the existing host permission route")
+
+const taskEventB = {
+  feature_id: featureB.id, task_id: taskB1.id, mandate_id: mandateBID,
+  task_event: "REOPENED", reason: "Reopen the same Task after reviewing the reported blocker.",
+  evidence_ref: "fixture:reviewed-feature-b-task-one-blocker",
+}
+const blockedB = await call("tasks", verifiedB.revision, {
+  ...taskEventB, task_event: "BLOCKED", reason: "The first review needs follow-up.",
+})
+assert(blockedB.selected_feature.tasks[0].status === "BLOCKED", "the exact Task is blocked before reopening")
+const taskAuthorityB = [Bun.file(".evospec/continuity.json"), Bun.file(`specs/${featureB.directory}/tasks.md`)]
+const snapshotTaskAuthorityB = async () =>
+  JSON.stringify(await Promise.all(taskAuthorityB.map((file) => file.text())))
+const beforeRejectedTaskEventsB = await snapshotTaskAuthorityB()
+for (const [revision, data, expectedCode] of [
+  [blockedB.revision, { ...taskEventB, evidence_ref: " " }, "INVALID_REQUEST"],
+  [verifiedB.revision, taskEventB, "STALE_REVISION"],
+]) {
+  let rejection = ""
+  try {
+    await call("tasks", revision, data)
+  } catch (error) {
+    rejection = String(error)
+  }
+  assert(rejection.startsWith(`Error: ${expectedCode}:`)
+    && await snapshotTaskAuthorityB() === beforeRejectedTaskEventsB,
+  `Core rejects the ${expectedCode} Task reopening without changing the ledger or Tasks document`)
+}
+const reopenedTaskStateB = await call("tasks", blockedB.revision, taskEventB)
+await Promise.all(pendingReads)
+const taskEventRequestB = protocolRequests.at(-1)
+const taskEventPermissionB = JSON.parse(permissions.at(-1).resources[0])
+assert(taskEventRequestB.action === "continuity"
+  && taskEventRequestB.operation === "tasks"
+  && taskEventRequestB.session_id === activeSession
+  && taskEventRequestB.expected_revision === blockedB.revision
+  && Object.keys(taskEventRequestB.data).length === Object.keys(taskEventB).length
+  && Object.entries(taskEventB).every(([key, value]) => taskEventRequestB.data[key] === value)
+  && permissions.at(-1).action === "evospec_continuity_write"
+  && taskEventPermissionB.operation === "tasks"
+  && ["feature_id", "task_id", "mandate_id", "task_event", "evidence_ref"].every(
+    (key) => taskEventPermissionB[key] === taskEventB[key]),
+  "the adapter forwards the exact revision-bound Task event and simulated permission scope")
+const reopenedTaskB = reopenedTaskStateB.selected_feature.tasks[0]
+assert(reopenedTaskStateB.revision === blockedB.revision + 1
+  && reopenedTaskStateB.mandate.id === mandateBID
+  && reopenedTaskB.id === taskB1.id && reopenedTaskB.status === "READY"
+  && reopenedTaskB.attempts === 1
+  && reopenedTaskB.latest_event.event === "REOPENED"
+  && reopenedTaskB.latest_event.evidence_ref === taskEventB.evidence_ref,
+  "Core reopens the same Task with attributable evidence but without starting another attempt")
 
 const featureBSpecPath = `specs/${featureB.directory}/spec.md`
 const featureBSpec = await Bun.file(featureBSpecPath).text()

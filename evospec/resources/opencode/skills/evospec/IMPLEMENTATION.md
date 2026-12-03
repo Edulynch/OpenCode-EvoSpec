@@ -114,10 +114,10 @@ unbound call. The default close intent is false: `--all` never closes a
 Feature, and full implementation never closes it implicitly. Closure remains a
 separate explicit operation after current evidence and Core's checks pass.
 
-Before an effect, persist the current Task's `begin`; do only work inside the
-active scope and ordinary host permission; report the observed result
-afterward; verify criteria separately with their current linked Task. For the
-immediately following composed step, use a complete successful returned Core
+Before an implementation effect, persist the current Task's `begin`; work only
+inside the active scope and ordinary host permission. Report the observed
+result afterward; verify criteria separately with their current linked Task.
+For the immediately following composed step, use a complete successful returned Core
 projection only while the same session, root, Feature/mandate scope and
 revision remain current, with no interposed mutation or known document/input/
 authority drift. Otherwise refresh `status` or use supported recovery. Errors,
@@ -147,11 +147,18 @@ forward only when Core still projects them as attributable and current for the
 same Feature cycle, Task definitions, and repository inputs. If the exact
 transition is not legal from current Core status, stop at its blocker.
 
-For revalidation after input or mandate drift, refresh Core `status`. Proceed
-only if the same previously completed Task is now `READY` and Core allows it
-under the current mandate. This is not the `REOPENED` path. `begin` a new
-checkpointed attempt before running real, sufficient validation; leave the
-product unchanged if no edit is needed. `report` the observed result, then use
+For revalidation, use a complete, current Core projection as above. If only
+check inputs changed for a previously completed Task under the same current,
+compatible mandate with no unresolved checkpoint, check for `REPORTED` and a
+stale linked criterion receipt with `stale_reason: input_changed`. When those
+conditions hold and Core allows `verify` for that exact criterion, use it at
+the current revision to rerun the check and record fresh evidence. Do not
+reopen, begin another attempt, replace the mandate, or redo implementation.
+
+Separately, if a previously completed Task is now `READY` and Core allows it
+under the current mandate, `begin` a new checkpointed attempt before running
+real, sufficient validation; leave the product unchanged if no edit is needed.
+This is not the `REOPENED` path. `report` the observed result, then use
 `verify` to record evidence bound to the current Task, criterion and mandate,
 with matching current Core input snapshots. Neither `READY` nor `PASS` grants
 completion; do not infer `FIRST_MANDATE_CONTINUATION`. Use separate explicit
@@ -167,8 +174,8 @@ in history. A mandate without a normative Outcome binding is stale for
 new effects: recover only its exact checkpoint with the exact Feature,
 mandate, Task, session and evidence, then replace it before new effects.
 
-Record `BLOCKED`, `CANCELED` or `REOPENED` against the same Task ID with a
-nonblank reason and evidence reference. Cancellation is not success.
+Use `tasks` with `task_event: BLOCKED`, `CANCELED` or `REOPENED` against the same
+Task ID, with nonblank `reason` and `evidence_ref`. Cancellation is not success.
 Reopening preserves the Task ID but requires a new checkpointed attempt and a
 fresh linked check before completion. Never repeat an unresolved attempt
 blindly: a fresh session must inspect the exact checkpoint and reconcile the
