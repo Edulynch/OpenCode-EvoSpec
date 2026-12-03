@@ -48,9 +48,12 @@ This repository currently provides a source-only installation. Git access and Py
    evospec integrate opencode
    ```
 
-3. **Open OpenCode and explicitly start a Composed Feature for a fresh project.**
-   Use `/evospec.specify`; it is the only operation that initializes Composed
-   workflow state. Do not use a status/read request to initialize or recover.
+3. **Open OpenCode and explicitly start Composed work.**
+   Use `/evospec.specify` to create a Feature, with or without a Project
+   Constitution. To agree on project-wide rules first, use
+   [`/evospec.constitution`](docs/opencode.md#project-constitution); its first
+   approved record can initialize the same workflow without a Feature.
+   Status and consultation never initialize or recover.
    If old `.evospec/state.json` authority is present or the state is mixed or
    corrupt, stop and preserve it; AC4.R1 defines no migrator.
 

@@ -23,7 +23,7 @@ import evospec.persistence as persistence
 import evospec.continuity_status as continuity_status
 from evospec.continuity import ContinuityError, execute
 from evospec.continuity_documents import parse_all as parse_all_documents
-from evospec.domain import ContinuityStateData
+from evospec.domain import ContinuityStateData, validate_continuity_state
 from evospec.input_fingerprint import (
     InputFingerprintError,
     repository_input_snapshot,
@@ -742,6 +742,19 @@ def spec_request(title: str = "Three increment Feature") -> dict[str, object]:
     }
 
 
+def constitution_request() -> dict[str, object]:
+    return {
+        "terms": {
+            "identity": "Example project", "purpose": "Preserve project records.",
+            "principles": ["Use plain language."], "invariants": ["Keep historical receipts."],
+            "boundaries": ["Do not publish externally."],
+            "success_conditions": ["Readers can recover the agreed history."],
+        },
+        "rationale": "Establish limits before implementation.",
+        "decision_issuance": "a" * 64,
+    }
+
+
 def _rewrite_as_legacy_fixture(root: Path) -> ContinuityStateData:
     store = ContinuityPersistence(root)
     root = store.root
@@ -867,11 +880,12 @@ class ContinuityTests(unittest.TestCase):
         )
 
     def scoped_record_data(
-        self, root: Path, revision: int, session: str, message: str, **data: object,
+        self, root: Path, revision: int, session: str, message: str,
+        operation: str = "clarify", /, **data: object,
     ) -> dict[str, object]:
         before = _tree_snapshot(root)
         proposed = WorkflowService.open(root).continuity(
-            "clarify", revision, session, {**data, "decision_phase": "propose"},
+            operation, revision, session, {**data, "decision_phase": "propose"},
         )
         self.assertEqual(_tree_snapshot(root), before)
         proposal = cast(dict[str, object], proposed["decision_proposal"])
@@ -880,6 +894,369 @@ class ContinuityTests(unittest.TestCase):
             **data, "decision_phase": "record",
             "decision_agreement": {"message_id": message, "confirmation": proposal["confirmation"]},
         }
+
+    def test_constitution_read_and_proposal_do_not_initialize_then_record_and_specify_share_ledger(self) -> None:
+        with self._temp() as temporary, self._temp() as lock_temporary:
+            root, lock_root = Path(temporary), Path(lock_temporary)
+            with patch("evospec.persistence.tempfile.gettempdir", return_value=str(lock_root)):
+                before = (_tree_snapshot(root), _tree_snapshot(lock_root))
+                self.assertEqual(execute(root, "constitution", None, "s1", {"decision_phase": "consult"}), {
+                    "mode": "COMPOSED", "revision": 0, "constitution": None,
+                })
+                self.assertEqual(
+                    execute(root, "constitution", None, "s1", {"decision_phase": "history"})["constitution_history"], [],
+                )
+                terms = constitution_request()
+                payload = self.scoped_record_data(root, 0, "s1", "m1", "constitution", **terms)
+                self.assertEqual((_tree_snapshot(root), _tree_snapshot(lock_root)), before)
+                with self.assertRaisesRegex(ContinuityError, "observed, issued decision"):
+                    execute(root, "constitution", 0, "s1", payload)
+                self.assertEqual((_tree_snapshot(root), _tree_snapshot(lock_root)), before)
+
+                recorded = execute(root, "constitution", 0, "s1", payload, opencode_observed=True)
+                identity = recorded["recorded_decision_id"]
+                self.assertEqual(recorded["revision"], 1)
+                projected = execute(root, "status", None, "s2")
+                self.assertEqual(projected["features"], [])
+                self.assertEqual(projected["constitution_id"], identity)
+                self.assertEqual(projected["current_decisions"], [])
+                self.assertEqual({path.name for path in (root / "specs").iterdir()}, {"constitution.md", "decisions.md"})
+                self.assertNotIn("constitution_history", projected)
+                admitted = execute(root, "constitution", None, "s2", {"decision_phase": "consult"})
+                self.assertEqual(admitted["constitution"], {
+                    "id": identity, "terms": terms["terms"], "rationale": terms["rationale"],
+                    "source": "OPENCODE_SESSION_CONTEXT", "message_id": "m1", "session_id": "s1",
+                    "supersedes": None, "revision": 1,
+                })
+
+                before_feature = _tree_snapshot(root)
+                with self.assertRaises(ContinuityError) as denied:
+                    execute(root, "specify", 1, "s2", {
+                        **spec_request(), "constitution_review": {"id": identity, "status": "CONFLICT"},
+                    })
+                self.assertEqual(denied.exception.code, "CONSTITUTION_CONFLICT")
+                self.assertEqual(_tree_snapshot(root), before_feature)
+                created = execute(root, "specify", 1, "s2", {
+                    **spec_request(), "constitution_review": {"id": identity, "status": "COMPATIBLE"},
+                })
+                self.assertEqual(created["revision"], 2)
+                self.assertEqual(created["constitution_id"], identity)
+                self.assertEqual((root / "specs/constitution.md").read_bytes(), before_feature[Path("specs/constitution.md")][1])
+
+    def test_constitution_amendment_preserves_checkpoint_evidence_and_exact_history(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            init = self.call(root, "specify", 0, data=spec_request())
+            features = _selected_feature(init)
+            first, second, _ = features["tasks"]
+            checked = self.report_success(root, init, first)
+            checked = self.record_check(root, checked["revision"], first, features["criteria"][0])
+            begun = self.call(root, "implement", checked["revision"], data={"task_id": second["id"], "phase": "begin"})
+            terms = constitution_request()
+            first_request = self.scoped_record_data(root, begun["revision"], "s1", "m1", "constitution", **terms)
+            first_save = execute(root, "constitution", begun["revision"], "s1", first_request, opencode_observed=True)
+            old = first_save["recorded_decision_id"]
+            revision = cast(int, first_save["revision"])
+            prior = ContinuityPersistence(root).load()
+            assert prior is not None
+            decision_path = root / "specs/decisions.md"
+            first_document = decision_path.read_bytes()
+            compatible = {"id": old, "status": "COMPATIBLE"}
+            before = _tree_snapshot(root)
+            rejected_cases: tuple[tuple[str, dict[str, object], str], ...] = (
+                ("plan", {"plan": "Unreviewed"}, "CONSTITUTION_REVIEW_REQUIRED"),
+                ("clarify", {
+                    "decision_scope": "PROJECT", "decision_phase": "propose", "supersedes": old,
+                    "question": "Replace governance?", "decision": "Override", "constitution_review": compatible,
+                }, "INVALID_DECISION_REFERENCE"),
+                ("clarify", {
+                    "decision_scope": "PROJECT", "decision_phase": "propose",
+                    "question": "Project Constitution", "decision": "Unstructured", "constitution_review": compatible,
+                }, "INVALID_REQUEST"),
+                ("constitution", {**terms, "decision_phase": "propose"}, "INVALID_DECISION_REFERENCE"),
+            )
+            for operation, payload, code in rejected_cases:
+                with self.subTest(operation=operation, code=code), self.assertRaises(ContinuityError) as rejected:
+                    execute(root, operation, revision, "s2", payload)
+                self.assertEqual(rejected.exception.code, code)
+                self.assertEqual(_tree_snapshot(root), before)
+
+            new_terms = {**cast(dict[str, object], terms["terms"]), "purpose": "Explain how project records are kept."}
+            amendment = {**terms, "terms": new_terms, "rationale": "Clarify the purpose.", "supersedes": old}
+            new_request = self.scoped_record_data(root, revision, "s2", "m2", "constitution", **amendment)
+            with self.assertRaises(ContinuityError) as changed:
+                execute(root, "constitution", revision, "s2", {
+                    **new_request, "rationale": "Change after confirmation.",
+                }, opencode_observed=True)
+            self.assertEqual(changed.exception.code, "DECISION_AGREEMENT_REQUIRED")
+            self.assertEqual(_tree_snapshot(root), before)
+            spec_path = root / "specs" / features["directory"] / "spec.md"
+            original = spec_path.read_bytes()
+            with self.assertRaises(ContinuityError) as drift:
+                execute(root, "constitution", revision, "s2", new_request, EditOnJournalReplace(
+                    spec_path, "A third-version claim changed a read dependency.\n",
+                ), opencode_observed=True)
+            self.assertEqual(drift.exception.code, "DOCUMENT_DIVERGED")
+            pending = _tree_snapshot(root)
+            preview = cast(dict[str, object], execute(root, "status", None, "s2")["publication_recovery"])
+            dependencies = preview["conflict_paths"]
+            self.assertEqual(dependencies, [spec_path.relative_to(root).as_posix()])
+            with self.assertRaises(ContinuityError) as rebase:
+                execute(root, "resume", revision, "s2", {
+                    "publication_resolution": preview["token"], "preserve_current_paths": dependencies,
+                })
+            self.assertEqual(rebase.exception.code, "PENDING_RESOLUTION_UNSAFE")
+            self.assertEqual(_tree_snapshot(root), pending)
+            spec_path.write_bytes(original)
+            saved = execute(root, "resume", revision, "s2")
+            self.assertEqual(saved["revision"], revision + 1)
+            ledger = ContinuityPersistence(root).load()
+            assert ledger is not None
+            for key in ("features", "execution", "attempts", "checks", "task_states"):
+                self.assertEqual(ledger[key], prior[key], key)  # type: ignore[literal-required]
+            self.assertEqual(ledger.get("decision_admissions", [])[:-1], prior.get("decision_admissions"))
+            self.assertIn(first_document.split(b"<!-- evospec-notes:start -->")[0].rstrip(), decision_path.read_bytes())
+            history = execute(root, "constitution", revision + 1, "s3", {"decision_phase": "history"})
+            original = cast(list[dict[str, object]], history["constitution_history"])[0]
+            self.assertEqual((original["id"], original["rationale"], original["terms"]), (old, terms["rationale"], terms["terms"]))
+            self.assertEqual(history["constitution_total"], 2)
+            current = execute(root, "constitution", revision + 1, "s3", {
+                "decision_phase": "history", "decision_offset": history["constitution_next_offset"],
+            })
+            head = cast(list[dict[str, object]], current["constitution_history"])[0]
+            self.assertEqual((head["id"], head["supersedes"], head["terms"]), (saved["constitution_id"], old, new_terms))
+            status = execute(root, "status", None, "s3")
+            self.assertEqual(status["current_decisions"], [])
+            self.assertNotIn("Clarify the purpose.", json.dumps(status))
+            with self.assertRaises(ContinuityError) as stale:
+                execute(root, "plan", revision + 1, "s3", {"plan": "A plan", "constitution_review": compatible})
+            self.assertEqual(stale.exception.code, "STALE_CONSTITUTION")
+
+    def test_constitution_amendment_stales_exact_acceptance_without_staling_current_inputs(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            terms = constitution_request()
+            create = self.scoped_record_data(root, 0, "s1", "m1", "constitution", **terms)
+            first = execute(root, "constitution", 0, "s1", create, opencode_observed=True)
+            head = first["recorded_decision_id"]
+            review = {"id": head, "status": "COMPATIBLE"}
+            result = self.call(root, "specify", 1, data={
+                **spec_request(), "increments": [], "tasks": [{"title": "Complete the Task"}],
+                "constitution_review": review,
+            })
+            feature = _selected_feature(result)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            begun = self.call(root, "implement", result["revision"], data={
+                "task_id": task["id"], "phase": "begin", "constitution_review": review,
+            })
+            completed = self.call(root, "implement", begun["revision"], data={
+                "task_id": task["id"], "phase": "report", "result": "SUCCEEDED", "report": "The Task is complete.",
+            })
+            accepted = self.accept_feature(root, self.record_check(root, completed["revision"], task, criterion))
+            revision = accepted["revision"]
+            inputs = self.input_snapshot(root, revision)
+            acceptance = cast(dict[str, object], _selected_feature(accepted)["acceptance"])
+            self.assertEqual(acceptance["status"], "CURRENT")
+            amend = self.scoped_record_data(root, revision, "s1", "m2", "constitution", **{
+                **terms, "supersedes": head, "rationale": "Keep these terms for the next review.",
+            })
+            execute(root, "constitution", revision, "s1", amend, opencode_observed=True)
+            self.assertEqual(self.input_snapshot(root, revision + 1), inputs)
+            with self.assertRaises(ContinuityError) as close:
+                self.call(root, "close", revision + 1, data={"feature_id": feature["id"], "acceptance_id": acceptance["id"]})
+            self.assertEqual(close.exception.code, "ACCEPTANCE_STALE")
+
+    def test_constitution_first_claim_refuses_foreign_bytes_and_an_artifact_claim(self) -> None:
+        for path, claim in (("specs/constitution.md", False), ("specs/decisions.md", False), ("specs/constitution.md", True)):
+            with self.subTest(path=path, claim=claim), self._temp() as temporary:
+                root = Path(temporary)
+                revision = 0
+                if claim:
+                    revision = self.call(root, "specify", 0, data={
+                        **spec_request(), "criteria": [{
+                            "description": "Keep this artifact claim.", "check_kind": "artifact-present",
+                            "check_target": path.upper(),
+                        }],
+                    })["revision"]
+                else:
+                    (root / "specs").mkdir()
+                    (root / path).write_bytes(b"Foreign governance text\n")
+                before = _tree_snapshot(root)
+                self.assertIsNone(execute(root, "constitution", None, "s1", {"decision_phase": "consult"})["constitution"])
+                with self.assertRaises(ContinuityError) as collision:
+                    execute(root, "constitution", revision, "s1", {**constitution_request(), "decision_phase": "propose"})
+                self.assertEqual(collision.exception.code, "DECISION_PATH_IN_USE" if claim else "DOCUMENT_DIVERGED")
+                self.assertEqual(_tree_snapshot(root), before)
+
+    def test_constitution_first_publication_recovers_and_does_not_adopt_third_version(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            payload = self.scoped_record_data(root, 0, "s1", "m1", "constitution", **constitution_request())
+            with self.assertRaises(ContinuityError) as interrupted:
+                execute(root, "constitution", 0, "s1", payload, FailReplace(3), opencode_observed=True)
+            self.assertEqual(interrupted.exception.code, "RECOVERY_INCOMPLETE")
+            projected = root / "specs/constitution.md"
+            intended = projected.read_bytes()
+            projected.write_bytes(b"third version; leave untouched\n")
+            before = _tree_snapshot(root)
+            for phase in ("consult", "history"):
+                with self.assertRaises(ContinuityError) as pending:
+                    execute(root, "constitution", None, "s2", {"decision_phase": phase})
+                self.assertEqual(pending.exception.code, "RECOVERY_REQUIRED")
+            diagnostics = cast(dict[str, object], execute(root, "status", None, "s2")["publication_recovery"])
+            self.assertEqual(diagnostics["conflict_paths"], ["specs/constitution.md"])
+            self.assertNotIn("third version", json.dumps(diagnostics))
+            for payload in ({}, {
+                "publication_resolution": diagnostics["token"], "preserve_current_paths": ["specs/constitution.md"],
+            }):
+                with self.assertRaises(ContinuityError):
+                    execute(root, "resume", 0, "s2", payload)
+                self.assertEqual(_tree_snapshot(root), before)
+            projected.write_bytes(intended)
+            recovered = execute(root, "resume", 0, "s2")
+            self.assertEqual((recovered["revision"], recovered["features"]), (1, []))
+            ledger = ContinuityPersistence(root).load()
+            assert ledger is not None
+            self.assertIsNone(ledger["pending"])
+            self.assertEqual(len(ledger.get("decision_admissions", [])), 1)
+            # A matching raw byte digest does not make a projection or admission authoritative.
+            projected.write_bytes(b"foreign replacement with a matching byte digest\n")
+            marker = root / ".evospec/continuity.json"
+            changed = json.loads(marker.read_bytes())
+            changed["documents"]["specs/constitution.md"] = sha256(projected.read_bytes()).hexdigest()
+            marker.write_text(json.dumps(changed), encoding="utf-8")
+            self.assertEqual(execute(root, "status", None, "s2")["status"], "DOCUMENT_CONFLICT")
+            with self.assertRaisesRegex(ContinuityError, "exact admitted projection"):
+                execute(root, "constitution", None, "s2", {"decision_phase": "history"})
+            del changed["decision_admissions"][0]["kind"]
+            marker.write_text(json.dumps(changed), encoding="utf-8")
+            with self.assertRaises(ContinuityError) as hidden:
+                execute(root, "constitution", None, "s2", {"decision_phase": "consult"})
+            self.assertEqual(hidden.exception.code, "CORRUPT_CONTINUITY")
+
+    def test_constitution_first_publication_rejects_an_occupied_ancestor_before_lock(self) -> None:
+        with self._temp() as temporary, self._temp() as lock_temporary:
+            root, lock_root = Path(temporary), Path(lock_temporary)
+            with patch("evospec.persistence.tempfile.gettempdir", return_value=str(lock_root)):
+                terms = constitution_request()
+                record = self.scoped_record_data(root, 0, "s1", "m1", "constitution", **terms)
+                (root / "specs").write_bytes(b"unowned regular file\n")
+                before = (_tree_snapshot(root), _tree_snapshot(lock_root))
+                for data in ({**terms, "decision_phase": "propose"}, record):
+                    with self.subTest(phase=data["decision_phase"]), self.assertRaises(ContinuityError) as rejected:
+                        execute(root, "constitution", 0, "s1", dict(data), opencode_observed=True)
+                    self.assertEqual(rejected.exception.code, "UNSAFE_PATH")
+                    self.assertIn("non-directory ancestor", str(rejected.exception))
+                    self.assertEqual((_tree_snapshot(root), _tree_snapshot(lock_root)), before)
+                self.assertFalse((root / ".evospec").exists())
+
+    def test_constitution_mandate_recovery_retains_governance_dependencies_without_blocking_task_reports(self) -> None:
+        for governed in (True, False):
+            with self.subTest(governed=governed), self._temp() as temporary:
+                root = Path(temporary)
+                store = ContinuityPersistence(root)
+                marker = root / ".evospec/continuity.json"
+                terms = constitution_request()
+                review: dict[str, object] = {}
+                head: str | None = None
+                if governed:
+                    record = self.scoped_record_data(root, 0, "s1", "m1", "constitution", **terms)
+                    head = cast(str, execute(root, "constitution", 0, "s1", record, opencode_observed=True)["recorded_decision_id"])
+                    review["constitution_review"] = {"id": head, "status": "COMPATIBLE"}
+                created = self.call(root, "specify", int(governed), "s1", {**spec_request(), **review})
+                feature = _selected_feature(created)
+                revision = created["revision"]
+                start = {"phase": "start", "feature_id": feature["id"], **review}
+                with self.assertRaises(ContinuityError) as interrupted:
+                    execute(root, "implement", revision, "s1", start, FailReplace(2))
+                self.assertEqual(interrupted.exception.code, "PUBLICATION_UNCERTAIN")
+                prepared = marker.read_bytes()
+                paths = ("specs/constitution.md", "specs/decisions.md") if governed else ()
+                admitted_bytes = {path: (root / path).read_bytes() for path in paths}
+                self.assertEqual(json.loads(prepared)["pending"]["read_set"], {
+                    path: sha256(content).hexdigest() for path, content in admitted_bytes.items()
+                })
+                for path, content in admitted_bytes.items():
+                    with self.subTest(dependency=path):
+                        journal = json.loads(prepared)
+                        del journal["pending"]["read_set"][path]
+                        marker.write_text(json.dumps(journal), encoding="utf-8")
+                        before = _tree_snapshot(root)
+                        with self.assertRaisesRegex(ContinuityError, "exact governance read dependencies") as missing:
+                            execute(root, "resume", revision, "s1")
+                        self.assertEqual(missing.exception.code, "CORRUPT_CONTINUITY")
+                        self.assertEqual(_tree_snapshot(root), before)
+                        marker.write_bytes(prepared)
+                        (root / path).write_bytes(b"foreign version\n")
+                        snapshot = _tree_snapshot(root)
+                        with self.assertRaises(ContinuityError) as drift:
+                            execute(root, "resume", revision, "s1")
+                        self.assertEqual(drift.exception.code, "DOCUMENT_DIVERGED")
+                        self.assertEqual(_tree_snapshot(root), snapshot)
+                        (root / path).write_bytes(content)
+                recovered = execute(root, "resume", revision, "s1")
+                self.assertEqual(recovered["revision"], revision + 1)
+                saved = store.load()
+                assert saved is not None
+                self.assertIsNone(saved["pending"])
+                if head is None:
+                    continue
+                # A read-only status prerequisite exposes the open mandate even without a checkpoint.
+                before = _tree_snapshot(root)
+                status = execute(root, "status", None, "s1")
+                self.assertIsNone(status["execution"])
+                mandate_id = cast(dict[str, object], status["mandate"])["id"]
+                self.scoped_record_data(root, revision + 1, "s1", "m2", "constitution", **{
+                    **terms, "supersedes": head,
+                })
+                self.assertEqual(_tree_snapshot(root), before)
+                task = feature["tasks"][0]
+                self.call(root, "implement", revision + 1, "s1", {
+                    "phase": "begin", "task_id": task["id"], "mandate_id": mandate_id, **review,
+                })
+                foreign = root / "specs/decisions.md"
+                foreign.write_bytes(b"unreconciled governance edit\n")
+                reported = self.call(root, "implement", revision + 2, "s1", {
+                    "phase": "report", "task_id": task["id"], "mandate_id": mandate_id,
+                    "result": "SUCCEEDED", "report": "Preserve what the Task already did.",
+                })
+                self.assertEqual(reported["revision"], revision + 3)
+                saved = store.load()
+                assert saved is not None
+                self.assertIsNone(saved["execution"])
+                self.assertEqual(saved["attempts"][-1]["status"], "REPORTED")
+                self.assertEqual(foreign.read_bytes(), b"unreconciled governance edit\n")
+
+    def test_constitution_amendment_recovery_rejects_schema_valid_unrelated_state_delta(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            store = ContinuityPersistence(root)
+            marker = root / ".evospec/continuity.json"
+            terms = constitution_request()
+            record = self.scoped_record_data(root, 0, "s1", "m1", "constitution", **terms)
+            head = execute(root, "constitution", 0, "s1", record, opencode_observed=True)["recorded_decision_id"]
+            self.call(root, "specify", 1, "s1", {
+                **spec_request(), "constitution_review": {"id": head, "status": "COMPATIBLE"},
+            })
+            amend = self.scoped_record_data(root, 2, "s1", "m2", "constitution", **{
+                **terms, "supersedes": head, "rationale": "Clarify the existing governance record.",
+            })
+            with self.assertRaises(ContinuityError) as interrupted:
+                execute(root, "constitution", 2, "s1", amend, FailReplace(2), opencode_observed=True)
+            self.assertEqual(interrupted.exception.code, "RECOVERY_INCOMPLETE")
+            prepared = marker.read_bytes()
+            for change in ({"default_feature_id": None}, {"session_features": {}}):
+                journal = json.loads(prepared)
+                journal["pending"]["next_state"].update(change)
+                validate_continuity_state(journal["pending"]["next_state"], repository_id=store.repository_id, pending_state=True)
+                marker.write_text(json.dumps(journal), encoding="utf-8")
+                before = _tree_snapshot(root)
+                with self.assertRaisesRegex(ContinuityError, "must not change unrelated Composed state") as rejected:
+                    execute(root, "resume", 2, "s1")
+                self.assertEqual(rejected.exception.code, "CORRUPT_CONTINUITY")
+                self.assertEqual(_tree_snapshot(root), before)
+            marker.write_bytes(prepared)
+            self.assertEqual(execute(root, "resume", 2, "s1")["revision"], 3)
 
     def test_scoped_decisions_travel_across_sessions_without_leaking_other_features(self) -> None:
         with self._temp() as temporary:

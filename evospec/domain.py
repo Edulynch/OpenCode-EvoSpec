@@ -71,8 +71,9 @@ _CONTINUITY_OPTIONAL_FIELDS = frozenset((
 _CONTINUITY_ID = re.compile(r"^[FSTCD]-[0-9a-f]{32}$")
 _CONTINUITY_DIR = re.compile(r"^[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$")
 PROJECT_DECISIONS_PATH = "specs/decisions.md"
+PROJECT_CONSTITUTION_PATH = "specs/constitution.md"
 _CONTINUITY_DOC = re.compile(
-    r"^(?:specs/(?:README|decisions)\.md|specs/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*/"
+    r"^(?:specs/(?:README|decisions|constitution)\.md|specs/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*/"
     r"(?:spec|plan|tasks|decisions)\.md)$"
 )
 
@@ -174,6 +175,50 @@ class ContinuityDecisionAdmission(TypedDict):
     message_id: str
     session_id: str
     revision: int
+    kind: NotRequired[Literal["CONSTITUTION"]]
+
+
+class ContinuityConstitution(TypedDict):
+    identity: str
+    purpose: str
+    principles: list[str]
+    invariants: list[str]
+    boundaries: list[str]
+    success_conditions: list[str]
+
+
+CONSTITUTION_TEXT_FIELDS = ("identity", "purpose")
+CONSTITUTION_LIST_FIELDS = ("principles", "invariants", "boundaries", "success_conditions")
+
+
+def constitution_terms(value: object, rationale: object) -> tuple[ContinuityConstitution, str]:
+    """Validate the same bounded terms at admission and when reading approved history."""
+    def line(text: object, limit: int) -> bool:
+        if (
+            not isinstance(text, str) or not text or text != text.strip()
+            or text.splitlines() != [text] or "<!-- evospec-" in text
+            or any(ord(char) < 32 or ord(char) == 127 for char in text)
+        ):
+            return False
+        try:
+            return len(text.encode("utf-8")) <= limit
+        except UnicodeEncodeError:
+            return False
+
+    if (
+        type(value) is not dict or set(value) != set(CONSTITUTION_TEXT_FIELDS + CONSTITUTION_LIST_FIELDS)
+        or not all(line(value[key], 240) for key in CONSTITUTION_TEXT_FIELDS)
+        or not all(
+            type(value[key]) is list and 1 <= len(value[key]) <= 5
+            and all(line(item, 240) for item in value[key])
+            and len(set(value[key])) == len(value[key])
+            for key in CONSTITUTION_LIST_FIELDS
+        )
+        or not line(rationale, 512)
+        or len(json.dumps([value, rationale], ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 2048
+    ):
+        raise ContinuityError("INVALID_REQUEST", "Constitution needs exact, concise single-line terms and rationale (2 KiB total)")
+    return cast(ContinuityConstitution, cast(object, value)), cast(str, rationale)
 
 
 class ContinuityTaskState(TypedDict):
@@ -466,11 +511,13 @@ def _validate_decision_admissions(
     metadata = cast(dict[str, dict[str, object]], state.get("identity_metadata", {}))
     revision = cast(int, state["revision"])
     known_decisions: dict[str, object] = {}
+    constitution_ids: set[str] = set()
+    constitution_head: str | None = None
     replaced_decisions: set[str] = set()
     agreement_ids: set[tuple[str, str, str]] = set()
     last_decision_revision = 0
     for entry in cast(list[object], state.get("decision_admissions", [])):
-        if type(entry) is not dict or set(entry) != {
+        if type(entry) is not dict or set(entry) - {"kind"} != {
             "id", "feature_id", "supersedes", "content_digest",
             "source", "message_id", "session_id", "revision",
         }:
@@ -500,6 +547,16 @@ def _validate_decision_admissions(
             ):
                 invalid("decision supersession must reference a prior active decision in the same scope")
             replaced_decisions.add(target)
+        if "kind" in entry:
+            if (
+                entry["kind"] != "CONSTITUTION" or owner is not None
+                or entry["source"] != "OPENCODE_SESSION_CONTEXT" or target != constitution_head
+            ):
+                invalid("Constitution admissions must form one observed project decision chain")
+            constitution_ids.add(identity)
+            constitution_head = identity
+        elif target in constitution_ids:
+            invalid("a generic decision cannot supersede a Constitution")
         if owner is None:
             if PROJECT_DECISIONS_PATH not in documents or identity in metadata:
                 invalid("project decision has no exclusively project-owned document")
@@ -517,6 +574,8 @@ def _validate_decision_admissions(
         owner is None for owner in known_decisions.values()
     ):
         invalid("project decision document has no admission history")
+    if (PROJECT_CONSTITUTION_PATH in documents) != (constitution_head is not None):
+        invalid("Constitution publication does not have an admitted head")
 
 
 def validate_continuity_state(
@@ -2142,12 +2201,13 @@ def validate_continuity_state(
     validate_continuity_state(
         next_state, repository_id=repository_id, pending_state=True,
     )
-    seen_paths: set[str] = set()
+    write_digests: dict[str, str] = {}
+    next_documents = cast(dict[str, object], next_state["documents"])
     for item in writes:
         if (
             type(item) is not dict or set(item) != {"path", "before", "content", "sha256"}
             or not isinstance(item["path"], str) or _CONTINUITY_DOC.fullmatch(item["path"]) is None
-            or item["path"] in seen_paths
+            or item["path"] in write_digests
             or (item["before"] is not None and (
                 not isinstance(item["before"], str)
                 or re.fullmatch(r"[0-9a-f]{64}", item["before"]) is None
@@ -2155,7 +2215,7 @@ def validate_continuity_state(
             or not isinstance(item["content"], str)
             or not isinstance(item["sha256"], str)
             or re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) is None
-            or cast(dict[str, object], next_state["documents"]).get(item["path"]) != item["sha256"]
+            or next_documents.get(item["path"]) != item["sha256"]
         ):
             invalid("recovery journal write is invalid")
         try:
@@ -2164,4 +2224,46 @@ def validate_continuity_state(
             invalid("recovery journal text is not valid UTF-8")
         if len(content_bytes) > 512 * 1024 or sha256(content_bytes).hexdigest() != item["sha256"]:
             invalid("recovery journal document digest or size is invalid")
-        seen_paths.add(item["path"])
+        write_digests[item["path"]] = item["sha256"]
+    governance_paths = {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH}
+    next_mandates = cast(dict[str, ContinuityMandate], next_state.get("mandates", {}))
+    if PROJECT_CONSTITUTION_PATH in document_map and any(
+        item["recorded_revision"] == revision + 1 for item in next_mandates.values()
+    ) and (
+        write_digests or any(
+            read_set_value.get(path) != document_map[path] or next_documents.get(path) != document_map[path]
+            for path in governance_paths
+        )
+    ):
+        invalid("a new governed mandate must retain both exact governance read dependencies")
+    prior_admissions = cast(list[dict[str, object]], state.get("decision_admissions", []))
+    next_admissions = cast(list[dict[str, object]], next_state.get("decision_admissions", []))
+    prior_constitutions = [item for item in prior_admissions if item.get("kind") == "CONSTITUTION"]
+    next_constitutions = [item for item in next_admissions if item.get("kind") == "CONSTITUTION"]
+    if prior_constitutions != next_constitutions:
+        if (
+            next_constitutions[:-1] != prior_constitutions
+            or next_admissions[:-1] != prior_admissions
+            or next_admissions[-1:] != next_constitutions[-1:]
+            or next_constitutions[-1].get("revision") != revision + 1
+            or write_digests.keys() != governance_paths
+            or read_set_value != {**document_map, **{path: document_map.get(path) for path in governance_paths}}
+            or any(
+                cast(dict[str, object], item)["before"] != document_map.get(cast(dict[str, str], item)["path"])
+                for item in writes
+            )
+        ):
+            invalid("a Constitution journal must append one admission and publish both project documents")
+        expected = {
+            **state, "revision": revision + 1, "pending": None,
+            "decision_admissions": [*prior_admissions, next_constitutions[-1]],
+            "ids": [*ids, next_constitutions[-1]["id"]],
+            "documents": {**document_map, **write_digests},
+        }
+        if next_state != expected:
+            invalid("a Constitution journal must not change unrelated Composed state")
+    elif PROJECT_CONSTITUTION_PATH in write_digests or (
+        next_documents.get(PROJECT_CONSTITUTION_PATH)
+        != document_map.get(PROJECT_CONSTITUTION_PATH)
+    ):
+        invalid("only a Constitution admission may replace its publication")

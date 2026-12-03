@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import tempfile
 import threading
 from contextlib import contextmanager
@@ -12,9 +11,14 @@ from copy import deepcopy
 from collections.abc import Callable, Iterator
 from hashlib import sha256
 from pathlib import Path
+from stat import S_ISDIR
 from typing import Final, Protocol, TypeAlias, TypeVar, cast
 
+from .continuity_documents import admitted_constitutions
 from .domain import (
+    PROJECT_CONSTITUTION_PATH,
+    PROJECT_DECISIONS_PATH,
+    _CONTINUITY_DOC,
     ContinuityError,
     ContinuityPending,
     ContinuityPendingWrite,
@@ -319,6 +323,11 @@ class ContinuityPersistence:
                 "legacy state.json and composed continuity cannot coexist; no migration or automatic mode switch is supported",
             )
 
+    def check_constitution_paths(self) -> None:
+        """Check the two exact targets before Constitution recording takes a writer lock."""
+        for relative in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH):
+            self.__safe_document_path(relative)
+
     def load(self) -> ContinuityStateData | None:
         marker = _artifact_path(self.__root, "continuity.json")
         self.assert_legacy_absent()
@@ -392,7 +401,7 @@ class ContinuityPersistence:
         for relative in conflicts[:8]:
             write = writes.get(relative)
             intended = None if write is None else write["content"].encode("utf-8")
-            redact = relative.endswith("/decisions.md")
+            redact = relative == PROJECT_CONSTITUTION_PATH or relative.endswith("/decisions.md")
             current_preview, current_truncated = preview(current[relative], redact)
             intended_preview, intended_truncated = preview(intended, redact)
             visible.append({
@@ -444,8 +453,10 @@ class ContinuityPersistence:
         if pending is None:
             raise ContinuityError("NO_RECOVERY", "there is no pending document transaction")
         selected = set(paths)
-        next_state = cast(ContinuityStateData, cast(object, pending["next_state"]))
         written = {item["path"] for item in pending["writes"]}
+        if PROJECT_CONSTITUTION_PATH in written or selected & {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH}:
+            raise ContinuityError("PENDING_RESOLUTION_UNSAFE", "restore exact governance bytes before recovery")
+        next_state = cast(ContinuityStateData, cast(object, pending["next_state"]))
         for admission in next_state.get("decision_admissions", []):
             feature_id = admission["feature_id"]
             if feature_id is None:
@@ -622,6 +633,13 @@ class ContinuityPersistence:
         final_state["pending"] = None
         validate_continuity_state(final_state, repository_id=self.repository_id)
         final_state_bytes = _encode_recoverable_continuity(final_state, "state")
+        governance = {
+            item["path"]: item["content"].encode("utf-8")
+            for item in pending["writes"]
+            if item["path"] in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH)
+        }
+        if PROJECT_CONSTITUTION_PATH in governance:
+            admitted_constitutions(governance.get(PROJECT_DECISIONS_PATH), governance[PROJECT_CONSTITUTION_PATH], final_state)
         read_set = pending.get("read_set", {})
         if not isinstance(read_set, dict):
             raise ContinuityError("CORRUPT_CONTINUITY", "recovery read set is invalid")
@@ -713,21 +731,29 @@ class ContinuityPersistence:
             raise ContinuityError("DOCUMENT_UNREADABLE", f"{path.name} cannot be read") from error
 
     def __safe_document_path(self, relative: object) -> Path:
-        if type(relative) is not str or re.fullmatch(
-            r"(?:\.evospec/continuity\.json|specs/(?:README|decisions)\.md|"
-            r"specs/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*/"
-            r"(?:spec|plan|tasks|decisions)\.md)",
-            relative,
-        ) is None:
+        if type(relative) is not str or (
+            relative != ".evospec/continuity.json" and _CONTINUITY_DOC.fullmatch(relative) is None
+        ):
             raise ContinuityError("UNSAFE_PATH", "continuity path is outside the managed document set")
         path = self.__root / Path(relative)
         current = self.__root
         try:
-            for part in Path(relative).parts:
+            parts = Path(relative).parts
+            for index, part in enumerate(parts):
                 current = current / part
                 if current.is_symlink():
                     raise ContinuityError("UNSAFE_PATH", "continuity refuses symbolic-link targets")
-            if not path.resolve().is_relative_to(self.__root):
+                if index < len(parts) - 1 and relative in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH):
+                    try:
+                        mode = current.stat().st_mode
+                    except FileNotFoundError:
+                        continue
+                    if not S_ISDIR(mode):
+                        raise ContinuityError("UNSAFE_PATH", f"{relative} has a non-directory ancestor")
+            resolved = path.resolve()
+            if not resolved.is_relative_to(self.__root) or (
+                relative == PROJECT_CONSTITUTION_PATH and resolved != path
+            ):
                 raise ContinuityError("UNSAFE_PATH", "continuity path escapes the repository")
         except OSError as error:
             raise ContinuityError("UNSAFE_PATH", "continuity path cannot be resolved") from error

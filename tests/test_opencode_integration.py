@@ -42,6 +42,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             "evospec.tasks.md", "evospec.implement.md", "evospec.use.md",
             "evospec.change.md", "evospec.status.md", "evospec.verify.md",
             "evospec.pause.md", "evospec.resume.md", "evospec.close.md",
+            "evospec.constitution.md",
         )
         self.assertEqual(COMMANDS, expected_commands)
         self.assertEqual(set(resources), {
@@ -53,6 +54,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn('action: "continuity"', plugin)
         self.assertIn('"evospec_continuity"', plugin)
         self.assertIn('"clarify"', plugin)
+        self.assertIn('"constitution"', plugin)
         self.assertIn('"status"', plugin)
         self.assertIn('"reconcile", "upgrade_markdown"', plugin)
         self.assertIn("retire_ids: stringArray", plugin)
@@ -86,6 +88,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("target-only request stays narrowed", implementation_folded)
         self.assertIn("same Feature cycle, Task definitions, and repository inputs", implementation)
         self.assertNotIn("LEGACY.md", implementation)
+        self.assertIn("STE-inspired", implementation)
 
     def test_natural_recovery_uses_composed_status_and_commands_only(self) -> None:
         resources = _resources()
@@ -96,6 +99,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         resume = resources[".opencode/commands/evospec.resume.md"]
         close = resources[".opencode/commands/evospec.close.md"]
         specify = resources[".opencode/commands/evospec.specify.md"]
+        constitution = " ".join(resources[".opencode/commands/evospec.constitution.md"].split())
         self.assertIn("call only `evospec_continuity` status", skill)
         self.assertIn("no legacy dispatcher or fallback", skill)
         self.assertIn("exact Core `CONTINUITY_NOT_INITIALIZED` result", skill)
@@ -123,6 +127,8 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertNotIn("LEGACY.md", resume)
         self.assertIn("exact Feature ID", close)
         self.assertIn("Never auto-renew stale acceptance", close)
+        self.assertIn('also read `operation: "status"` to assess affected work, even an open mandate without a checkpoint', constitution)
+        self.assertIn("Propose and record only with `constitution`", constitution)
 
     def test_context_hook_registers_only_composed_protocol_and_routes_continuity(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -607,6 +613,110 @@ Object.defineProperty(Bun, "spawn", { value: () => ({
   stderr: new Blob([""]).stream(), exited: Promise.resolve(0),
 }) })
 assert.equal(JSON.parse(await invoke("status", null, {})).error.code, "PROTOCOL_RESPONSE_TOO_LARGE")
+''',
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False,
+                env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+            )
+            self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
+
+    def test_constitution_uses_observed_transcript_before_permission_and_records_only_on_allow(self) -> None:
+        with TemporaryDirectory(prefix="evospec-ac7-adapter-") as temporary:
+            root = Path(temporary)
+            (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
+            runner = root / "constitution.ts"
+            runner.write_text(
+                '''import assert from "node:assert/strict"
+import plugin from "./plugin.ts"
+
+const definitions = [], permissions = []
+let transcript = [], deny = false
+const runtime = {
+  tool: {
+    transform: async (fn) => fn({ add: (tool) => definitions.push(tool) }),
+    list: async () => definitions.map((tool) => ({ id: tool.name })),
+  },
+  session: {
+    get: async () => ({ location: { directory: process.cwd() } }),
+    hook: async () => {},
+    context: async () => transcript,
+  },
+  permission: { assert: async (request) => {
+    permissions.push(JSON.parse(request.resources[0]))
+    if (deny) throw new Error("fixture denied permission")
+  } },
+}
+await plugin.setup(runtime)
+const [tool] = definitions
+const ctx = (label) => ({
+  sessionID: "ses_constitution", agent: "build", messageID: "msg_" + label, id: "call_" + label,
+  signal: new AbortController().signal,
+})
+const invoke = async (args, label) => (await tool.execute(args, ctx(label))).content
+const call = (label, input, output) => ({
+  type: "assistant", id: ctx(label).messageID, content: [{
+    type: "tool", name: tool.name, id: ctx(label).id,
+    state: output === undefined
+      ? { status: "running", input }
+      : { status: "completed", input, content: [{ type: "text", text: output }] },
+  }],
+})
+const request = (phase, data = {}) => ({
+  operation: "constitution", expected_revision: 0, data: { decision_phase: phase, ...data },
+})
+const consult = request("consult")
+const state = Bun.file(".evospec/continuity.json")
+assert.equal(JSON.parse(await invoke(consult, "read")).continuity.constitution, null)
+const terms = {
+  identity: "Example", purpose: "Preserve records.", principles: ["Keep records simple."],
+  invariants: ["Keep original receipts."], boundaries: ["Keep records local."],
+  success_conditions: ["Users can review records."],
+}
+const data = { terms, rationale: "Agree on a limit before planning." }
+const propose = request("propose", data)
+transcript = [call("propose", propose)]
+const output = await invoke(propose, "propose")
+assert.equal(await state.exists(), false)
+const { decision_proposal, decision_presentation } = JSON.parse(output).continuity
+assert.ok(decision_presentation.includes(data.rationale))
+assert.ok(decision_presentation.includes(terms.invariants[0]))
+const proposalCall = call("propose", propose, output)
+const presentation = { type: "assistant", id: "msg_shown", content: [{ type: "text", text: decision_presentation }] }
+const user = { type: "user", id: "msg_confirm", text: decision_proposal.compact_confirmation }
+const record = request("record", data)
+const invocation = call("record", record)
+const valid = [proposalCall, presentation, user, invocation]
+for (const messages of [
+  [proposalCall, presentation, invocation],
+  [proposalCall, presentation, user, { ...user }, invocation],
+  [proposalCall, presentation, { ...user, text: "CONFIRM 00000000000000000000" }, invocation],
+  [proposalCall, presentation, user, { ...invocation }, invocation],
+]) {
+  transcript = messages
+  await assert.rejects(invoke(record, "record"), /DECISION_AGREEMENT_REQUIRED/)
+}
+assert.deepEqual(permissions, [])
+assert.equal(await state.exists(), false)
+transcript = valid
+deny = true
+await assert.rejects(invoke(record, "record"), /fixture denied permission/)
+assert.equal(await state.exists(), false)
+assert.equal(await Bun.file("specs/constitution.md").exists(), false)
+deny = false
+const saved = JSON.parse(await invoke(record, "record")).continuity
+assert.equal(saved.revision, 1)
+assert.deepEqual(permissions.at(-1).terms, terms)
+assert.equal(permissions.at(-1).operation, "constitution")
+await assert.rejects(invoke(record, "record"), /STALE_REVISION/)
+assert.equal(permissions.length, 2)
+const current = await invoke({ operation: "constitution", data: { decision_phase: "consult" } }, "read")
+assert.ok(Buffer.byteLength(current) < 1024)
+assert.equal(JSON.parse(current).continuity.constitution.id, saved.recorded_decision_id)
+const status = JSON.parse(await invoke({ operation: "status" }, "status")).continuity
+assert.deepEqual(status.features, [])
+assert.equal(status.constitution_id, saved.recorded_decision_id)
 ''',
                 encoding="utf-8",
             )

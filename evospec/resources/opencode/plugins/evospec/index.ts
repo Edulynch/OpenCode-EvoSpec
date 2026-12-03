@@ -218,7 +218,7 @@ function continuityWrites(operation, data) {
 function scopedDecisionCalls(message) {
   return message?.type === "assistant" && Array.isArray(message.content)
     ? message.content.filter((part) => part?.type === "tool" && part.name === "evospec_continuity" &&
-        part.state?.input?.operation === "clarify" &&
+        ["clarify", "constitution"].includes(part.state?.input?.operation) &&
         ["propose", "record"].includes(part.state.input.data?.decision_phase))
     : []
 }
@@ -282,13 +282,16 @@ function presentDecisionProposal(coreText) {
   if (!proposal) return coreText
   response.continuity.decision_presentation = [
     "```text",
-    "EvoSpec scoped decision",
+    proposal.kind === "CONSTITUTION" ? "EvoSpec Project Constitution" : "EvoSpec scoped decision",
     `Scope: ${proposal.decision_scope}`,
     `Feature: ${proposal.feature_id ?? "(none)"}`,
     `Supersedes: ${proposal.supersedes ?? "(none)"}`,
     `Revision: ${proposal.basis_revision}`,
-    `Question: ${proposal.question}`,
-    `Decision: ${proposal.decision}`,
+    ...(proposal.kind === "CONSTITUTION" ? [
+      `Checkpointed Task (unchanged): ${proposal.active_task_id ?? "(none)"}`,
+      `Terms: ${JSON.stringify(proposal.terms, null, 2)}`,
+      `Rationale: ${proposal.rationale}`,
+    ] : [`Question: ${proposal.question}`, `Decision: ${proposal.decision}`]),
     "",
     "To confirm, reply with only:",
     proposal.compact_confirmation,
@@ -347,7 +350,8 @@ async function observedDecisionAgreement(runtime, requester, args, proposalArgs)
   return { issuance, proposalText, presentation, command, agreement: { confirmation: user.text, message_id: user.id } }
 }
 
-async function executeScopedClarify(runtime, args, context, root) {
+async function executeScopedDecision(runtime, args, context, root) {
+  const operation = args.operation
   const data = args.data
   if (!["propose", "record"].includes(data.decision_phase)) {
     throw new Error("Scoped clarify requires decision_phase propose or record")
@@ -360,7 +364,7 @@ async function executeScopedClarify(runtime, args, context, root) {
   }
   const proposalArgs = { ...args, data: { ...data, decision_phase: "propose" } }
   const recompute = async (issuance) => presentDecisionProposal(await rawExecuteRequest(runtime, continuityRequest(
-    "clarify", args.expected_revision ?? null, requester.sessionID,
+    operation, args.expected_revision ?? null, requester.sessionID,
     { ...proposalArgs.data, decision_issuance: issuance },
   ), context, root))
   const sameRoot = async () => {
@@ -380,6 +384,7 @@ async function executeScopedClarify(runtime, args, context, root) {
   const canonical = await recompute(observed.issuance)
   const { decision_proposal: proposal, decision_presentation: presentation } = continuityValue(canonical)
   if (canonical !== observed.proposalText || !proposal || proposal.basis_revision !== args.expected_revision ||
+      (proposal.kind === "CONSTITUTION") !== (operation === "constitution") ||
       typeof proposal.confirmation !== "string" ||
       !/^CONFIRM [0-9a-f]{20}$/.test(proposal.compact_confirmation || "")) {
     throw decisionAgreementRequired("the latest proposal output no longer matches Core")
@@ -397,11 +402,17 @@ async function executeScopedClarify(runtime, args, context, root) {
   }
   context.signal?.throwIfAborted()
   await authorizeContinuityWrite(
-    runtime, context, root, "clarify", proposal, "evospec_continuity_write", {
+    runtime, context, root, operation, proposal, "evospec_continuity_write", {
       decision_scope: proposal.decision_scope,
       expected_revision: proposal.basis_revision,
       question: proposal.question,
       supersedes: proposal.supersedes,
+      ...(operation === "constitution" ? {
+        decision_kind: proposal.kind,
+        terms: proposal.terms,
+        rationale: proposal.rationale,
+        active_task_id: proposal.active_task_id,
+      } : {}),
     },
   )
   context.signal?.throwIfAborted()
@@ -415,7 +426,7 @@ async function executeScopedClarify(runtime, args, context, root) {
     throw decisionAgreementRequired("the decision reply, presentation, issuance, requester, or repository changed while permission was pending")
   }
   context.signal?.throwIfAborted()
-  return rawExecuteRequest(runtime, continuityRequest("clarify", args.expected_revision, requester.sessionID, {
+  return rawExecuteRequest(runtime, continuityRequest(operation, args.expected_revision, requester.sessionID, {
     ...data, decision_issuance: fresh.issuance, decision_agreement: fresh.agreement,
   }), context, root, true)
 }
@@ -538,8 +549,14 @@ async function executeContinuity(runtime, args, context) {
   if (Object.hasOwn(data, "decision_agreement") || Object.hasOwn(data, "decision_issuance")) {
     throw new Error("OpenCode decision provenance is observed by the adapter, not supplied by the caller")
   }
-  if (operation === "clarify" && (Object.hasOwn(data, "decision_scope") || Object.hasOwn(data, "decision_phase"))) {
-    return executeScopedClarify(runtime, structuredClone(args), context, root)
+  if (data.constitution_review?.status === "CONFLICT") {
+    throw new Error("CONSTITUTION_CONFLICT: hold the effect; amend explicitly or replan and revalidate")
+  }
+  if (
+    (operation === "clarify" && (Object.hasOwn(data, "decision_scope") || Object.hasOwn(data, "decision_phase"))) ||
+    (operation === "constitution" && ["propose", "record"].includes(data.decision_phase))
+  ) {
+    return executeScopedDecision(runtime, structuredClone(args), context, root)
   }
   if (operation === "reopen" &&
       (typeof data.feature_id !== "string" || !data.feature_id.trim())) {
@@ -759,6 +776,8 @@ const continuityCriterion = object({
   check_kind: { type: "string", enum: ["python-unittest", "node-test", "artifact-present", "review"] },
   check_target: string,
 }, ["description", "check_kind", "check_target"])
+const constitutionLine = { type: "string", minLength: 1, maxLength: 240 }
+const constitutionList = { type: "array", items: constitutionLine, minItems: 1, maxItems: 5 }
 const continuityData = object({
   title: string,
   outcome: string,
@@ -779,7 +798,20 @@ const continuityData = object({
   question: string,
   decision: string,
   decision_scope: { type: "string", enum: ["PROJECT", "FEATURE"] },
-  decision_phase: { type: "string", enum: ["propose", "record"] },
+  decision_phase: { type: "string", enum: ["propose", "record", "consult", "history"] },
+  terms: object({
+    identity: constitutionLine,
+    purpose: constitutionLine,
+    principles: constitutionList,
+    invariants: constitutionList,
+    boundaries: constitutionList,
+    success_conditions: constitutionList,
+  }),
+  rationale: { type: "string", minLength: 1, maxLength: 512 },
+  constitution_review: object({
+    id: string,
+    status: { type: "string", enum: ["COMPATIBLE", "CONFLICT"] },
+  }),
   decision_view: { type: "string", enum: ["current", "history"] },
   decision_offset: nonnegativeInteger,
   supersedes: string,
@@ -820,7 +852,7 @@ const tools = [
     "evospec_continuity",
     "Read or mutate document-backed Composed continuity for this OpenCode worktree. The host supplies session identity; mutations and checks require host permission. A permission result is not Feature acceptance.",
     object({
-      operation: { type: "string", enum: ["specify", "clarify", "plan", "tasks", "implement", "use", "change", "status", "verify", "review_decision", "accept", "pause", "resume", "close", "reopen", "reconcile", "upgrade_markdown"] },
+      operation: { type: "string", enum: ["constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change", "status", "verify", "review_decision", "accept", "pause", "resume", "close", "reopen", "reconcile", "upgrade_markdown"] },
       expected_revision: { type: ["integer", "null"], minimum: 0 },
       data: continuityData,
     }, ["operation"]),
@@ -845,7 +877,7 @@ export default {
     await runtime.session.hook("context", (event) => {
       event.system.push({
         type: "text",
-        text: "For EvoSpec repository work, read `evospec_continuity` status first. This integration exposes only the Composed continuity protocol; use its current Core projection, revision and legal operation. Recover applicable decisions from `current_decisions`, not historical records. A decision does not grant implementation authority. Only an exact Core `CONTINUITY_NOT_INITIALIZED` result for this executing root establishes fresh continuity; then only a separate explicit user request to create a Feature may use `specify` with `expected_revision=0` and ordinary host write permission. Status is diagnostic and read-only. Missing tool/results, malformed or incomplete projections, other errors, and corrupt, mixed, divergent or ambiguous authority are stops; never initialize generically or route legacy. Load the packaged `IMPLEMENTATION.md` guidance for scoped clarify and other implementation procedures. Only explicit Composed operations are available; there is no State dispatcher or legacy fallback.",
+        text: "For EvoSpec repository work, read `evospec_continuity` status first. Use its current Core projection, revision and legal operation. Route natural-language Project Constitution requests to `constitution`; consult current terms before relevant research or effects, and request history only explicitly. Surface material conflicts before effects and hold until resolved. Neither a decision nor a Constitution grants implementation authority. Recover other applicable decisions from `current_decisions`, not history. Only an exact Core `CONTINUITY_NOT_INITIALIZED` result for this executing root establishes fresh continuity. An explicit Feature request may `specify` with `expected_revision=0` and ordinary host write permission; an explicit Constitution request uses proposal and separate observed approval, not generic initialization. Status and consultation are read-only. Missing, malformed, corrupt, mixed, divergent or ambiguous authority is a stop. Load packaged `IMPLEMENTATION.md` for governance, technical English and approval procedures. There is no State dispatcher or legacy fallback.",
       })
     })
   },

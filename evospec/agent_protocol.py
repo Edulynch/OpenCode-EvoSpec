@@ -37,8 +37,8 @@ def execute(root: Path, payload: str, *, opencode_observed: bool = False) -> str
         action = parse_action(request)
         validate_action_request(request, action)
         operation, expected_revision, session_id, data = parse_continuity_request(request)
-        if opencode_observed and (operation != "clarify" or data.get("decision_phase") != "record"):
-            raise ProtocolError("the OpenCode observation route only records scoped clarifications")
+        if opencode_observed and (operation not in ("clarify", "constitution") or data.get("decision_phase") != "record"):
+            raise ProtocolError("the OpenCode observation route only records scoped clarifications or Constitutions")
         result = WorkflowService.open(root).continuity(
             operation, expected_revision, session_id, dict(data),
             opencode_observed=opencode_observed,

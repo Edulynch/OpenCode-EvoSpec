@@ -12,7 +12,10 @@ from typing import Final, NotRequired, TypeVar, TypedDict, cast
 from uuid import uuid4
 
 from .continuity_documents import (
+    CONSTITUTION_QUESTION,
     admitted_project_decisions,
+    constitution_decision,
+    constitution_publication,
     decisions_write as _write_decisions,
 )
 from .continuity_documents import (
@@ -81,6 +84,7 @@ from .domain import (
     CONTINUITY_CHECK_METHODS,
     CONTINUITY_INPUT_POLICY_DIGEST,
     CONTINUITY_INPUT_POLICY_ID,
+    PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
     ContinuityAttempt,
     ContinuityAcceptance,
@@ -89,7 +93,9 @@ from .domain import (
     ContinuityAcceptanceTask,
     ContinuityCheck,
     ContinuityClosure,
+    ContinuityConstitution,
     ContinuityCriterionDocument,
+    ContinuityDecisionAdmission,
     ContinuityDecisionDocument,
     ContinuityDetour,
     ContinuityError,
@@ -108,6 +114,7 @@ from .domain import (
     ContinuityTaskEvent,
     ContinuityTaskDocument,
     continuity_check_descriptor_valid,
+    constitution_terms,
 )
 from .input_fingerprint import (
     InputSnapshot,
@@ -131,6 +138,7 @@ from .continuity_status import (
     _acceptance_basis,
     _active_attempt,
     _active_attempt_projection,
+    _constitution_history,
     _continuity_feature_view,
     _continuity_state_view,
     _continuity_task_view,
@@ -156,7 +164,7 @@ _MAX_CRITERIA = 200
 _MAX_INCREMENTS = 100
 _MAX_DECISIONS = 1000
 _COMMANDS = frozenset((
-    "specify", "clarify", "plan", "tasks", "implement", "use", "change",
+    "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change",
     "status", "input_snapshot", "verify", "review_decision", "accept",
     "pause", "resume", "close", "reopen",
     "reconcile", "upgrade_markdown",
@@ -335,12 +343,20 @@ def execute(
         data = {}
     if type(data) is not dict:
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
+    if operation == "constitution" and data.get("decision_phase") == "record" and (
+        not opencode_observed or not isinstance(data.get("decision_issuance"), str)
+        or re.fullmatch(r"[0-9a-f]{64}", cast(str, data["decision_issuance"])) is None
+    ):
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "Constitution recording requires an observed, issued decision")
     store = ContinuityPersistence(root, operations)
 
     # Keep the legacy guard before any lock path is created; load() checks again.
     store.assert_legacy_absent()
+    if operation == "constitution" and data.get("decision_phase") == "record":
+        store.check_constitution_paths()
     if (
         operation in ("status", "input_snapshot")
+        or operation == "constitution" and data.get("decision_phase") != "record"
         or operation == "clarify" and data.get("decision_phase") == "propose"
         or operation == "tasks" and set(data) <= {"feature_id"}
         or operation == "use" and not data
@@ -366,6 +382,11 @@ def _execute_operation(
     if operation == "specify" and state is None:
         _expect_revision(expected_revision, 0)
         return _specify(root, store, session_id, data)
+    if operation == "constitution":
+        return _constitution(
+            store, state if state is not None else _empty_state(root),
+            expected_revision, session_id, data, opencode_observed,
+        )
     if state is None:
         raise ContinuityError(
             "CONTINUITY_NOT_INITIALIZED",
@@ -453,14 +474,84 @@ def _execute_operation(
             _expect_revision(expected_revision, state["revision"])
         return _project(store, state, session_id, decision_view=view, decision_offset=offset)
     _expect_revision(expected_revision, state["revision"])
+    if (
+        operation in ("specify", "clarify", "plan", "change", "reconcile")
+        or operation == "implement" and data.get("phase") in ("start", "begin")
+        or operation == "tasks" and "task_title" in data
+    ):
+        data = _check_constitution_review(store, state, data)
     if operation == "clarify" and {"decision_scope", "decision_phase"} & data.keys():
         return _scoped_clarify(store, state, session_id, data, opencode_observed)
     return _mutate(store, state, operation, session_id, data)
 
 
+def _constitution(
+    store: ContinuityPersistence, state: ContinuityStateData, expected_revision: int | None,
+    session_id: str, data: dict[str, object], opencode_observed: bool,
+) -> dict[str, object]:
+    if state["pending"] is not None:
+        raise ContinuityError("RECOVERY_REQUIRED", "a publication is pending; inspect status and recover before consulting or changing governance")
+    phase = data.get("decision_phase")
+    if phase in ("consult", "history"):
+        _keys(data, {"decision_phase", "decision_offset"} if phase == "history" else {"decision_phase"})
+        offset = data.get("decision_offset", 0)
+        if type(offset) is not int or offset < 0:
+            raise ContinuityError("INVALID_REQUEST", "Constitution history offset must be nonnegative")
+        if expected_revision is not None or offset:
+            _expect_revision(expected_revision, state["revision"])
+        history = _constitution_history(store, state)
+        result: dict[str, object] = {"mode": "COMPOSED", "revision": state["revision"]}
+        if phase == "consult":
+            return {**result, "constitution": history[-1] if history else None}
+        if offset > len(history):
+            raise ContinuityError("INVALID_REQUEST", "Constitution history offset is past the end")
+        return {
+            **result, "constitution_history": history[offset:offset + 1],
+            "constitution_total": len(history),
+            "constitution_next_offset": offset + 1 if offset + 1 < len(history) else None,
+        }
+    if phase not in ("propose", "record"):
+        raise ContinuityError("INVALID_REQUEST", "Constitution requires decision_phase consult, history, propose, or record")
+    fields = {"decision_phase", "terms", "rationale", "supersedes", "decision_issuance"}
+    _keys(data, fields if phase == "propose" else fields | {"decision_agreement"})
+    _expect_revision(expected_revision, state["revision"])
+    store.check_documents(state)
+    if _has_legacy_documents(store.root, state):
+        raise ContinuityError("UPGRADE_REQUIRED", "upgrade clean JSON-in-Markdown before changing governance")
+    history = _constitution_history(store, state)
+    if data.get("supersedes") != (history[-1]["id"] if history else None):
+        raise ContinuityError("INVALID_DECISION_REFERENCE", "an amendment must supersede the exact current Constitution")
+    terms, rationale = constitution_terms(data.get("terms"), data.get("rationale"))
+    if not history:
+        _check_project_path_claim(store, state, PROJECT_CONSTITUTION_PATH, include_historical=True)
+    return _scoped_clarify(
+        store, state, session_id, {
+            **{key: value for key, value in data.items() if key not in ("terms", "rationale")},
+            "decision_scope": "PROJECT",
+        }, opencode_observed, constitution=(terms, rationale),
+    )
+
+
+def _check_constitution_review(
+    store: ContinuityPersistence, state: ContinuityStateData, data: dict[str, object],
+) -> dict[str, object]:
+    history = _constitution_history(store, state)
+    if not history and "constitution_review" not in data:
+        return data
+    review = data.get("constitution_review")
+    if type(review) is not dict or set(review) != {"id", "status"} or review["status"] not in ("COMPATIBLE", "CONFLICT"):
+        raise ContinuityError("CONSTITUTION_REVIEW_REQUIRED", "consult the current Constitution and assess the exact requested effect")
+    if not history or review["id"] != history[-1]["id"]:
+        raise ContinuityError("STALE_CONSTITUTION", "consult the current Constitution before revalidating this effect")
+    if review["status"] == "CONFLICT":
+        raise ContinuityError("CONSTITUTION_CONFLICT", "hold the effect; amend explicitly or replan and revalidate under the current Constitution")
+    return {key: value for key, value in data.items() if key != "constitution_review"}
+
+
 def _scoped_clarify(
     store: ContinuityPersistence, state: ContinuityStateData, session_id: str,
     data: dict[str, object], opencode_observed: bool,
+    *, constitution: tuple[ContinuityConstitution, str] | None = None,
 ) -> dict[str, object]:
     phase = data.get("decision_phase")
     if phase not in ("propose", "record"):
@@ -501,12 +592,10 @@ def _scoped_clarify(
         project_content = store.read_document_bytes(PROJECT_DECISIONS_PATH)
     project_records = admitted_project_decisions(project_content, state)
     if feature_id is None:
-        if not project_owned and any(
-            _project_decision_artifact(criterion["check_kind"], criterion["check_target"])
-            for owner in state["features"]
-            for criterion in _read_feature(store.root, state, owner)["criteria"]
-        ):
-            raise ContinuityError("DECISION_PATH_IN_USE", "specs/decisions.md is an agreed artifact target")
+        if not project_owned:
+            _check_project_path_claim(
+                store, state, PROJECT_DECISIONS_PATH, include_historical=constitution is not None,
+            )
         decisions = list(project_records.values())
     else:
         decisions = _read_decisions(store.root, state, feature_id)
@@ -516,23 +605,40 @@ def _scoped_clarify(
     supersedes = data.get("supersedes")
     if supersedes is not None and (
         not isinstance(supersedes, str)
-        or not any(item["id"] == supersedes and item["feature_id"] == feature_id for item in history)
+        or not any(
+            item["id"] == supersedes and item["feature_id"] == feature_id
+            and (item.get("kind") == "CONSTITUTION") == (constitution is not None)
+            for item in history
+        )
         or any(item["supersedes"] == supersedes for item in history)
     ):
         raise ContinuityError("INVALID_DECISION_REFERENCE", "supersedes must identify an active scoped decision here")
 
-    question = _text(data.get("question"), "question", maximum=2048).strip()
-    decision = _text(data.get("decision"), "decision", maximum=2048).strip()
-    if (
-        any(value.splitlines() != [value] or "<!-- evospec-" in value for value in (question, decision))
-        or re.match(r"^#{1,3} ", decision)
-    ):
-        raise ContinuityError("INVALID_REQUEST", "scoped decision text must not contain Markdown record structure")
+    if constitution is None:
+        question = _text(data.get("question"), "question", maximum=2048).strip()
+        decision = _text(data.get("decision"), "decision", maximum=2048).strip()
+        if feature_id is None and question.casefold() == CONSTITUTION_QUESTION.casefold():
+            raise ContinuityError("INVALID_REQUEST", "use the typed Constitution operation for this project decision")
+        if (
+            any(value.splitlines() != [value] or "<!-- evospec-" in value for value in (question, decision))
+            or re.match(r"^#{1,3} ", decision)
+        ):
+            raise ContinuityError("INVALID_REQUEST", "scoped decision text must not contain Markdown record structure")
+    else:
+        question, decision = CONSTITUTION_QUESTION, constitution_decision(*constitution)
     proposal: dict[str, object] = {
         "decision_scope": scope, "feature_id": feature_id,
-        "question": question, "decision": decision, "supersedes": supersedes,
+        "supersedes": supersedes,
         "basis_revision": state["revision"],
     }
+    if constitution is None:
+        proposal.update(question=question, decision=decision)
+    else:
+        execution = state["execution"]
+        proposal.update(
+            kind="CONSTITUTION", terms=constitution[0], rationale=constitution[1],
+            active_task_id=None if execution is None else execution["task_id"],
+        )
     binding = _digest({
         **proposal, "repository_id": state["repository_id"], "session_id": session_id,
         **({"decision_issuance": issuance} if issuance is not None else {}),
@@ -573,27 +679,58 @@ def _scoped_clarify(
         "id": _new_id("D", candidate, {item["id"] for item in decisions}),
         "question": question, "decision": decision,
     }
-    candidate.setdefault("decision_admissions", []).append({
+    admission: ContinuityDecisionAdmission = {
         "id": record["id"], "feature_id": feature_id, "supersedes": cast(str | None, supersedes),
         "content_digest": _digest(record), "source": source,
         "message_id": message_id, "session_id": session_id, "revision": state["revision"] + 1,
-    })
+    }
+    if constitution is not None:
+        admission["kind"] = "CONSTITUTION"
+    candidate.setdefault("decision_admissions", []).append(admission)
     if feature_id is not None and feature is not None:
         writes = _render_decision_write(store.root, candidate, feature_id, [*decisions, record], feature)
         parsed = _parse_document_content(writes[relative][0], relative, "decisions", feature_id)["decisions"]
     else:
-        writes = _write_project_decision(store.root, candidate, record)
+        writes = _write_project_decision(project_content, candidate, record)
         parsed = _read_project_decisions(writes[relative][0])
     if parsed != [*decisions, record]:
         raise ContinuityError("DOCUMENT_DIVERGED", "scoped clarification would not preserve exact decision history")
+    if constitution is not None:
+        writes[PROJECT_CONSTITUTION_PATH] = (
+            constitution_publication(record["id"], constitution[0]),
+            state["documents"].get(PROJECT_CONSTITUTION_PATH),
+        )
     return _publish_mutation(store, state, candidate, writes, session_id, decision_id=record["id"])
 
 
-def _project_decision_artifact(kind: str, target: str) -> bool:
+def _project_path_artifact(kind: str, target: str, relative: str) -> bool:
     if kind != "artifact-present":
         return False
     path = target.casefold()
-    return path == PROJECT_DECISIONS_PATH or path.startswith(PROJECT_DECISIONS_PATH + "/")
+    return path == relative or path.startswith(relative + "/")
+
+
+def _managed_project_artifact(state: ContinuityStateData, kind: str, target: str) -> bool:
+    return any(
+        relative in state["documents"] and _project_path_artifact(kind, target, relative)
+        for relative in (PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH)
+    )
+
+
+def _check_project_path_claim(
+    store: ContinuityPersistence, state: ContinuityStateData, relative: str, *, include_historical: bool,
+) -> None:
+    if store.read_document_bytes(relative) is not None:
+        raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} already exists and is not Core-owned")
+    if any(
+        _project_path_artifact(criterion["check_kind"], criterion["check_target"], relative)
+        for owner in state["features"]
+        for criterion in _read_feature(store.root, state, owner)["criteria"]
+    ) or include_historical and any(
+        _project_path_artifact(check["check_kind"], check["check_target"], relative)
+        for check in state["checks"]
+    ):
+        raise ContinuityError("DECISION_PATH_IN_USE", f"{relative} is a current or recorded artifact target")
 
 
 def _specify(
@@ -1137,7 +1274,12 @@ def _mutate(
                 candidate.setdefault("mandate_history", []).append(current_mandate)
             current_mandates[feature_id] = new_mandate
             candidate["mandates"] = current_mandates
-            return _publish_state_only(store, state, candidate, session_id)
+            # The review checked both exact digests against the bytes it used.
+            governance_reads = {
+                path: state["documents"][path]
+                for path in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH)
+            } if PROJECT_CONSTITUTION_PATH in state["documents"] else {}
+            return _publish_state_only(store, state, candidate, session_id, read_set=governance_reads)
         if phase == "queue" and task_id is None:
             _validate_mandate_request(
                 candidate, feature_id, data, feature, tasks,
@@ -1296,7 +1438,7 @@ def _mutate(
             target = criterion["check_target"]
             if (
                 target in state["documents"] or target == "specs/README.md"
-                or PROJECT_DECISIONS_PATH in state["documents"] and _project_decision_artifact(method, target)
+                or _managed_project_artifact(state, method, target)
             ):
                 raise ContinuityError(
                     "UNSAFE_ARTIFACT", "artifact evidence cannot target a Core-managed document",
@@ -1875,7 +2017,8 @@ def _publish_mutation(
     read_set: dict[str, str | None] = {
         path: digest for path, digest in state["documents"].items()
     }
-    _refresh_document_metadata(candidate, writes)
+    if PROJECT_CONSTITUTION_PATH not in writes:
+        _refresh_document_metadata(candidate, writes)
     store.commit(
         state, candidate, writes, read_set=read_set,
         commit_guard=commit_guard,
@@ -1910,7 +2053,7 @@ def _refresh_document_metadata(
         dict(state.get("identity_metadata", {})),
     )
     for relative, (content, _before) in writes.items():
-        if relative in ("specs/README.md", PROJECT_DECISIONS_PATH):
+        if relative in ("specs/README.md", PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH):
             continue
         name = relative.rsplit("/", 1)[-1][:-3]
         directory = relative.split("/")[1]
@@ -1993,10 +2136,18 @@ def _project_pending(
     recovery = store.pending_resolution_preview(state)
     if recovery is not None:
         result["publication_recovery"] = recovery
-        result["next_action"] = (
-            "inspect current and intended bytes; explicitly preserve every third-version path "
-            "or repair it, then refresh status"
-        )
+        conflicts = cast(list[str], recovery["conflict_paths"])
+        pending = state["pending"]
+        assert pending is not None
+        if PROJECT_CONSTITUTION_PATH in conflicts or any(
+            item["path"] == PROJECT_CONSTITUTION_PATH for item in pending["writes"]
+        ):
+            result["next_action"] = "preserve conflicting bytes separately and restore the exact journal inputs before resume"
+        else:
+            result["next_action"] = (
+                "inspect current and intended bytes; explicitly preserve every third-version path "
+                "or repair it, then refresh status"
+            )
     return result
 
 
@@ -2121,10 +2272,10 @@ def _reconcile_attempt_state_only(
 
 def _publish_state_only(
     store: ContinuityPersistence, state: ContinuityStateData,
-    candidate: ContinuityStateData, session_id: str,
+    candidate: ContinuityStateData, session_id: str, *, read_set: dict[str, str] | None = None,
 ) -> dict[str, object]:
     candidate["revision"] = state["revision"] + 1
-    store.commit(state, candidate, {}, read_set={})
+    store.commit(state, candidate, {}, read_set={} if read_set is None else dict(read_set))
     saved = store.load()
     assert saved is not None
     return _project(store, saved, session_id)
@@ -2267,10 +2418,10 @@ def _resolve_pending_publication(
     next_state = cast(ContinuityStateData, cast(object, pending["next_state"]))
     writes = {item["path"]: item for item in pending["writes"]}
     for relative in paths:
-        if relative == PROJECT_DECISIONS_PATH:
+        if relative in (PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH):
             raise ContinuityError(
                 "PENDING_RESOLUTION_UNSAFE",
-                f"{relative}: restore the exact queued or previously admitted project decision document",
+                f"{relative}: restore the exact queued or previously admitted governance document",
             )
         write = writes.get(relative)
         if write is None:
@@ -2367,11 +2518,11 @@ def _reconcile_documents(
     aliases: dict[str, str] = {}
     declarations: list[tuple[str, dict[str, object], str]] = []
     feature = cast(dict[str, object], parsed["spec"])
-    if PROJECT_DECISIONS_PATH in state["documents"] and any(
-        _project_decision_artifact(item["check_kind"], item["check_target"])
+    if any(
+        _managed_project_artifact(state, item["check_kind"], item["check_target"])
         for item in cast(ContinuityFeatureDocument, parsed["spec"])["criteria"]
     ):
-        raise ContinuityError("UNSAFE_ARTIFACT", "artifact evidence cannot target the managed project decisions document")
+        raise ContinuityError("UNSAFE_ARTIFACT", "artifact evidence cannot target managed project governance")
     tasks = cast(list[dict[str, object]], parsed["tasks"])
     decisions = cast(list[dict[str, object]], parsed["decisions"])
     declarations.extend(
@@ -2473,8 +2624,9 @@ def _reconcile_documents(
         for name in ("spec", "plan", "tasks", "decisions")
     }
     read_set: dict[str, str | None] = {}
-    if PROJECT_DECISIONS_PATH in state["documents"]:
-        read_set[PROJECT_DECISIONS_PATH] = state["documents"][PROJECT_DECISIONS_PATH]
+    for relative in (PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH):
+        if relative in state["documents"]:
+            read_set[relative] = state["documents"][relative]
     baseline = state.get("semantic_digests", {})
     parsed_docs = {
         "spec": feature,
@@ -2808,8 +2960,8 @@ def _new_criterion(
             "INVALID_REQUEST",
             "criterion check must use an allowlisted test, exact repository artifact path, or descriptive method",
         )
-    if PROJECT_DECISIONS_PATH in state["documents"] and _project_decision_artifact(kind, target):
-        raise ContinuityError("UNSAFE_ARTIFACT", "artifact evidence cannot target the managed project decisions document")
+    if _managed_project_artifact(state, kind, target):
+        raise ContinuityError("UNSAFE_ARTIFACT", "artifact evidence cannot target managed project governance")
     return {
         "id": _new_id("C", state, allocated),
         "description": description, "check_kind": kind, "check_target": target,

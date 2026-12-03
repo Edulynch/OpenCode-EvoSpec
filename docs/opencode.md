@@ -10,10 +10,11 @@
 ## Current Composed integration
 
 EvoSpec's supported OpenCode workflow uses the `evospec_continuity` tool and
-twelve Composed slash commands:
+thirteen Composed slash commands:
 
 | Command | Operation | Use |
 | --- | --- | --- |
+| `/evospec.constitution` | `constitution` | Consult governance, show requested history, or explicitly create or amend it. |
 | `/evospec.specify` | `specify` | Initialize Composed continuity on a fresh root or add a Feature. |
 | `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
 | `/evospec.plan` | `plan` | Record a selected Feature's plan. |
@@ -30,8 +31,9 @@ twelve Composed slash commands:
 The plugin exposes no State-era dispatcher or fallback. It does not install
 `/evospec.init`, `/evospec.start`, `/evospec.continue`, `/evospec.review`,
 `/evospec.converge`, `/evospec.context`, or a slash-command `doctor`. Status and
-clarification always use Composed authority. Only `/evospec.specify` initializes
-Composed state; reads never initialize, select, resume, or recovery-write.
+clarification always use Composed authority. A fresh root can start with
+`/evospec.specify` or the first approved Constitution; reads never initialize,
+select, resume, or recovery-write.
 Missing, corrupt, mixed, diverged, cross-root, or ambiguous state is a stop,
 not a reason to use another authority model.
 
@@ -54,7 +56,7 @@ layer was actually exercised by an appropriate check.
 The source installation and transactional integration registry remain:
 `evospec integrate opencode`, provider refresh, manifest-owned removal, and
 conflict preservation are unchanged. EvoSpec still distributes the packaged
-plugin, twelve command templates, one skill, and its Composed implementation
+plugin, thirteen command templates, one skill, and its Composed implementation
 companion; it does not overwrite unmanifested or foreign resources. The current
 repository remains source-only. CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
@@ -79,6 +81,23 @@ inspect the integration. When resources need reloading, use an idle session
 or a fresh host boundary rather than disrupting active shared work. These
 are source-install instructions; no public native installer/archive or PyPI
 release is claimed.
+
+### Project Constitution
+
+Ask to see the Project Constitution or use `/evospec.constitution`. This reads
+only the current terms; ask for history separately. A request to create or
+amend it produces a proposal, not authority. Review the exact typed terms,
+rationale, superseded ID (for an amendment), revision, and any checkpointed
+Task. The same [confirmation procedure](#confirm-a-scoped-decision) applies.
+Host write permission remains separate. Do not edit `specs/constitution.md`
+or use `/evospec.clarify` to replace its admitted Decision.
+
+Consult current terms before materially affected work. Report conflicts before
+effects and use explicit amendment, replan/revalidation, or hold. The
+[packaged guidance](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md#project-constitution)
+defines the approval and active-work procedure and links to the controlled
+technical English profile. Deterministic adapter tests do not establish native
+execution or that a permission prompt was displayed.
 
 ### Confirm a scoped decision
 

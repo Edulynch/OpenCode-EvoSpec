@@ -1,6 +1,6 @@
 ---
 name: evospec
-description: Use for EvoSpec Composed Feature work, natural-language status or resume questions (e.g. ¿dónde seguimos?), revision-bound clarification, implementation, verification, recovery, acceptance, and closure.
+description: Use for EvoSpec Composed Feature work, Project Constitution requests, natural-language status or resume questions (e.g. ¿dónde seguimos?), revision-bound clarification, implementation, verification, recovery, acceptance, and closure.
 ---
 
 <!-- EvoSpec-managed: opencode-v2 -->
@@ -14,11 +14,13 @@ When no Task is active, show Core-projected parked work as inactive; an accepted
 
 For an explicit work request, read `evospec_continuity` status before inspecting files or tests. This integration supports Composed continuity only; if its result is missing, malformed, incomplete, or anything other than a valid projection or the exact Core `CONTINUITY_NOT_INITIALIZED` error for the executing root, stop rather than selecting another workflow. A clear, separate user request to create a new Feature may use `specify` with `expected_revision=0` only after that exact fresh result, subject to ordinary host write permission. Do not initialize generically. Use only the canonical result; a guide is not a state probe. Load the on-demand companion only when its procedures are needed:
 
-- [IMPLEMENTATION.md](IMPLEMENTATION.md) — Composed continuity implementation, checks, and recovery.
+- [IMPLEMENTATION.md](IMPLEMENTATION.md) — Project Constitution, controlled technical English, implementation, checks, and recovery.
 
 This is a companion document for this skill, not a separate skill or command. A missing/invalid/ambiguous projection is a stop, not permission to choose a mode.
 
 A clear explicit request for a new Feature may use `specify` only when current Core context permits it: use `expected_revision=0` after the exact fresh-root result, or the exact current revision for an already-composed worktree. The host still applies ordinary write permission. Do not infer user intent, initialize implicitly, or impose a one-line request limit.
+
+Route requests to show, create, or amend the Project Constitution to `evospec_continuity` with `operation: "constitution"`. Consultation is read-only; request history only explicitly. For relevant research, specification, clarification, planning, changes, and implementation, consult the current terms and surface material conflicts before effects. Follow the companion for approval and affected-work revalidation. A Constitution is optional and never grants authority to act.
 
 ## Common interaction rules
 

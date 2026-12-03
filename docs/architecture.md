@@ -10,7 +10,7 @@
 ## Current architecture: Composed continuity
 
 ```text
-OpenCode skill / twelve Composed commands
+OpenCode skill / thirteen Composed commands
                  |
                  v
        evospec_continuity tool
@@ -98,8 +98,9 @@ orchestration; `continuity_status.py` owns read-side status, document diagnostic
 and mandate projections; `continuity_documents.py` owns Markdown codecs;
 `lifecycle.py` owns lifecycle rules and shared mandate-definition digests.
 
-Only the explicit `specify` operation initializes Composed state for a fresh
-root. Read-only `status`, `tasks`, and empty `use` calls do not initialize or
+Explicit `specify` or the first approved [Project Constitution](agent-protocol.md#project-constitution)
+initializes Composed state for a fresh root. Read-only `status`, `tasks`,
+empty `use`, and Constitution reads/proposals do not initialize or
 recovery-write. Corrupt, mixed, diverged, cross-root or ambiguous authority
 fails closed. An old `.evospec/state.json` tree is preserved byte-for-byte and
 is never read, recovered, converted or deleted by the Composed runtime. There
@@ -108,7 +109,7 @@ a compatible old version run against that copy. `upgrade_markdown` is a
 separate explicit operation only for clean older Composed JSON-in-Markdown
 documents.
 
-The installed OpenCode route is `evospec_continuity` with twelve Composed
+The installed OpenCode route is `evospec_continuity` with thirteen Composed
 commands; it has no legacy dispatcher or State fallback. The standalone CLI
 keeps read-only `status` and `doctor`, the read-only `ui` dashboard, and
 integration install/refresh/remove. It does not provide Composed lifecycle

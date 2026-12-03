@@ -23,7 +23,7 @@ request has this shape:
 }
 ```
 
-The Composed operation set is `specify`, `clarify`, `plan`, `tasks`,
+The Composed operation set is `constitution`, `specify`, `clarify`, `plan`, `tasks`,
 `implement`, `use`, `change`, `status`, `verify`, `review_decision`, `accept`,
 `pause`, `resume`, `close`, `reopen`, `reconcile`, and `upgrade_markdown`.
 The provider-neutral protocol also supports the revision-bound, read-only
@@ -38,9 +38,10 @@ permission boundary. See the [current architecture](architecture.md#current-arch
 for decision pagination and provenance; [OpenCode guidance](opencode.md#implement-and-recover-within-the-current-mandate)
 distinguishes evidence refresh from a new implementation attempt.
 
-`status`, `tasks` with no requested change, and `use` with no target are reads.
-They do not initialize state or write through recovery. Only `specify` creates
-fresh Composed state. Missing, corrupt, mixed, diverged, cross-root or
+`status`, `tasks` with no requested change, `use` with no target, and
+Constitution consultation/history/proposal are reads. They do not initialize
+state or write through recovery. Explicit `specify` or the first approved
+Constitution record can initialize fresh Composed state. Missing, corrupt, mixed, diverged, cross-root or
 ambiguous authority fails closed. A legacy `.evospec/state.json` marker is not
 read or converted. Preserve that tree; if historical inspection is needed,
 make a copy manually and use a compatible older version only against the copy.
@@ -52,6 +53,72 @@ The OpenCode command-to-operation mapping and installation boundary are in the
 in the [Composed MVP contract](ac0-consolidated-mvp.md). The static-heading and
 personal-task request-objective actions and their dedicated host/browser
 verifiers are not part of the Composed protocol.
+
+### Project Constitution
+
+Use the same `action: "continuity"` envelope. For example, consult with:
+
+```json
+{"action":"continuity","operation":"constitution","expected_revision":null,"session_id":"<host session>","data":{"decision_phase":"consult"}}
+```
+
+An uninitialized root returns revision `0` and `constitution: null` without
+initializing anything; legacy fresh `status` still returns
+`CONTINUITY_NOT_INITIALIZED`. An initialized root with no approved Constitution
+also returns `null`, at its current revision. A published head includes its
+ID, typed terms, rationale, provenance, revision, and direct supersession link.
+For `decision_phase: "history"` the first page may omit `decision_offset`.
+Use the returned `constitution_next_offset` and the same revision for
+subsequent pages; each page includes `constitution_total`. History is not
+part of ordinary current status or the generic decision pages.
+
+Example provider-neutral proposal at a fresh root (OpenCode supplies session
+and issuance itself):
+
+```json
+{
+  "action": "continuity",
+  "operation": "constitution",
+  "expected_revision": 0,
+  "session_id": "<host session>",
+  "data": {
+    "decision_phase": "propose",
+    "terms": {
+      "identity": "Sample application",
+      "purpose": "Help people track expenses.",
+      "principles": ["Keep records easy to inspect."],
+      "invariants": ["Preserve each recorded amount."],
+      "boundaries": ["Do not initiate payments."],
+      "success_conditions": ["A user can export every recorded expense."]
+    },
+    "rationale": "Establish shared limits before defining the first Feature."
+  }
+}
+```
+
+Text fields accept up to 240 UTF-8 bytes per single line, except rationale
+(512 bytes); lists allow one to five distinct lines each. Terms and rationale
+fit within 2 KiB of compact UTF-8 JSON. On amendment include `supersedes` with
+the exact current head. The observed adapter uses `decision_phase: "record"`
+with the same proposal inputs, Core revision, host-issued `decision_issuance`,
+and its observed `decision_agreement` (`confirmation`, `message_id`).
+Ordinary protocol callers cannot use caller-supplied agreement to record a
+Constitution. The digest binds the terms, rationale, direct predecessor,
+active Task ID (if any), revision, repository, session, and issuance. A record
+returns `recorded_decision_id` and the new global revision. Observe, confirm,
+and recheck through the existing trusted-local OpenCode boundary; the
+subprocess flag is not authentication against code running as the same OS user.
+
+Before `specify`, `clarify`, `plan`, `change`, `reconcile`, Task addition, and
+implementation `start`/`begin`, pass
+`data.constitution_review: {"id":"<current Constitution Decision ID>","status":"COMPATIBLE"}`
+when a Constitution exists. Core rejects missing or stale review, declared
+`CONFLICT`, or divergent authority before the effect. This is a binding to
+current governance and the agent's assessment, not an automated judgment of
+prose or additional permission. Report semantic gaps and use existing hold or
+revalidation routes. Amendments do not rewrite open work or prior receipts;
+the normal global-revision and exact mandate/evidence guards still apply.
+Later intake can consult the same boundary; no AC8 intake is implemented here.
 
 ---
 
