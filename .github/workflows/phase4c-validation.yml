@@ -190,6 +190,7 @@ jobs:
           actual="$(find dist/native-input -maxdepth 1 -type f -name '*.zip' -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
           test "$actual" = "$expected"
       - name: Assemble release candidate
+        shell: bash
         run: |
           version="$(uv run --python 3.11 python -c "import tomllib; print(tomllib.loads(open('pyproject.toml', encoding='utf-8').read())['project']['version'])")"
           mkdir -p dist/bundles
@@ -203,9 +204,52 @@ jobs:
           test "$actual_files" = "$expected_files"
           test "$(find dist/release-candidate -maxdepth 1 -type f | wc -l | tr -d ' ')" = 5
           test "$(wc -l < dist/release-candidate/SHA256SUMS | tr -d ' ')" = 2
+          commit="$(git rev-parse HEAD)"
+          printf 'release-candidate commit=%s\n' "$commit"
+          read -r -a files <<< "$expected_files"
+          (cd dist/release-candidate && sha256sum -- "${files[@]}") | tee "$RUNNER_TEMP/release-candidate.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload-candidate
         with:
           name: release-candidate
           path: dist/release-candidate
           if-no-files-found: error
           compression-level: 0
+      - name: Require uploaded release candidate artifact ID
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload-candidate.outputs.artifact-id }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'Expected one positive release-candidate artifact ID.' >&2
+            exit 1
+          fi
+          printf 'release-candidate artifact-id=%s\n' "$ARTIFACT_ID"
+      - name: Download uploaded release candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ steps.upload-candidate.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-candidate-download
+      - name: Verify downloaded release candidate
+        shell: bash
+        run: |
+          version="$(uv run --python 3.11 python -c "import tomllib; print(tomllib.loads(open('pyproject.toml', encoding='utf-8').read())['project']['version'])")"
+          downloaded="$RUNNER_TEMP/release-candidate-download"
+          (
+            cd "$downloaded"
+            export LC_ALL=C
+            shopt -s dotglob nullglob
+            files=(*)
+            test "${#files[@]}" -eq 5
+            for file in "${files[@]}"; do
+              [[ -f "$file" && ! -L "$file" ]]
+            done
+            # The digest list checks both the exact names and the bytes of all five files.
+            sha256sum -- "${files[@]}" | diff -u "$RUNNER_TEMP/release-candidate.sha256" -
+            sha256sum -- "evospec-${version}-linux-x86_64.zip" "evospec-${version}-windows-x86_64.zip" | diff -u SHA256SUMS -
+          )
+          for platform in windows-x86_64 linux-x86_64; do
+            platform_dir="$(mktemp -d "$RUNNER_TEMP/evospec-${platform}.XXXXXX")"
+            cp -- "$downloaded/evospec-${version}-${platform}.zip" "$platform_dir/"
+            uv run --python 3.11 python scripts/assemble_release_assets.py --output "$platform_dir" --platform "$platform" --validate-platform-asset
+          done

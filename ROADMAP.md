@@ -17,8 +17,8 @@ This roadmap is intentionally human-readable. It answers three questions:
 
 ### AC6 — Documentation and first-release readiness (current focus; not released)
 
-The source/package version remains `0.5.0`; a public release version has not
-been selected. The owner-approved Composed-only retirement, modularization,
+The owner selected `0.6.0` as the first public release target. The candidate
+is not yet qualified or published. The Composed-only retirement, modularization,
 and method-evolution increments are integrated. The living work and evidence
 records are [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) (AC6), [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) (AC5 evaluation),
 and [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) (context).
@@ -31,7 +31,7 @@ and [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) (context).
 | AC5 robustness and recovery | [#89](https://github.com/Edulynch/OpenCode-EvoSpec/pull/89) / [#88](https://github.com/Edulynch/OpenCode-EvoSpec/issues/88) and [#90](https://github.com/Edulynch/OpenCode-EvoSpec/pull/90) / [#87](https://github.com/Edulynch/OpenCode-EvoSpec/issues/87) closed within reproduced defect scope; [#91](https://github.com/Edulynch/OpenCode-EvoSpec/pull/91) recovery guidance merged; broader [#67](https://github.com/Edulynch/OpenCode-EvoSpec/issues/67) remains open. |
 | Additional context efficiency | Parked: two completed fixture baselines, third timed-out batch with termination unconfirmed, no candidate or measured improvement. See [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69#issuecomment-7389587170). No blind retry or speculative optimization. |
 | Controlled comparison and multiagent evaluation | Measured benchmark NO_GO; [Draft PR #85](https://github.com/Edulynch/OpenCode-EvoSpec/pull/85) HOLD, AC5.C NO_GO, [#78](https://github.com/Edulynch/OpenCode-EvoSpec/issues/78) HOLD. The exploratory pilot is not a controlled comparison. |
-| AC6 | Reconcile public documentation and review distribution readiness. Version selection, final-candidate qualification, acceptance of remaining limits, tagging and publication require separate decisions. |
+| AC6 | Prepare `0.6.0` and qualify the exact final candidate. Remaining limits and publication require owner approval; final tagging and public verification are deferred. |
 
 Current qualification and platform boundaries are maintained in
 [release readiness](docs/release-readiness.md). Neither CI success nor this
@@ -48,7 +48,7 @@ below are preserved for traceability, not current work instructions.
 The following T5–T6 and milestone notes record the earlier closeout state;
 they are retained as history, not the current active target.
 
-The E0 V2 methodology was approved on **2026-11-12**. E1 selected repository/worktree-local state **without cross-computer synchronization**, and the first accepted Feature/Slice/Task with independent-session recovery was integrated in [PR #3](https://github.com/Edulynch/OpenCode-EvoSpec/pull/3). The source package remains **0.5.0**; this public repository has no published GitHub Release or native installer assets.
+The E0 V2 methodology was approved on **2026-11-12**. E1 selected repository/worktree-local state **without cross-computer synchronization**, and the first accepted Feature/Slice/Task with independent-session recovery was integrated in [PR #3](https://github.com/Edulynch/OpenCode-EvoSpec/pull/3). At the time of this snapshot, the source package was **0.5.0** and no GitHub Release or native installer assets had been published here.
 
 **Integrated milestones (merged code/CI; not universal native qualification):**
 

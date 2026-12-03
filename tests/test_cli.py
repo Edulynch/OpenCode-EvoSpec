@@ -108,7 +108,7 @@ class CliTests(unittest.TestCase):
             version = _version()
 
         # Then: the canonical project metadata remains the source fallback
-        self.assertEqual(version, "0.5.0")
+        self.assertEqual(version, "0.6.0")
 
     def test_cli_version_falls_back_when_installed_metadata_is_empty(self) -> None:
         # Given: an installed metadata provider with no usable version
@@ -118,7 +118,7 @@ class CliTests(unittest.TestCase):
             version = _version()
 
         # Then: the canonical project metadata remains the source fallback
-        self.assertEqual(version, "0.5.0")
+        self.assertEqual(version, "0.6.0")
 
     def test_doctor_reports_recovery_and_integration_states_without_mutation(self) -> None:
         with TemporaryDirectory() as temporary:

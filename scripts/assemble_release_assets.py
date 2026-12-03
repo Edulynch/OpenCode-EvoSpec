@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import shutil
+import stat
 import tomllib
 import zipfile
 from collections.abc import Mapping
@@ -25,6 +26,7 @@ PLATFORMS: Final = (
     "macos-x86_64",
 )
 RELEASE_PLATFORMS: Final = ("windows-x86_64", "linux-x86_64")
+LICENSE_MEMBER: Final = "evospec/_internal/LICENSE"
 ZIP_TIMESTAMP: Final = (1980, 1, 1, 0, 0, 0)
 EXECUTABLE_STEMS: Final = frozenset(
     {"evospec", "evospec-agent", "evospec-agent-protocol"}
@@ -69,7 +71,7 @@ def assemble_platform_asset(version: str, platform: str, bundle: Path, output: P
 
 
 def validate_platform_asset(version: str, platform: str, output: Path) -> None:
-    """Require one safe platform archive with its exact public executable layout."""
+    """Require one safe platform archive with its exact license and executable layout."""
     _validate_version(version)
     _validate_platform(platform)
     artifact = _artifact_path(version, platform, output)
@@ -80,6 +82,17 @@ def validate_platform_asset(version: str, platform: str, output: Path) -> None:
         )
     with zipfile.ZipFile(artifact) as archive:
         members = archive.infolist()
+        notices = [member for member in members if member.filename.casefold() == LICENSE_MEMBER.casefold()]
+        if len(notices) != 1 or notices[0].filename != LICENSE_MEMBER:
+            raise ValueError(f"native archive must contain exactly one {LICENSE_MEMBER}")
+        notice = notices[0]
+        expected_notice = _license_bytes()
+        if (
+            not stat.S_ISREG(notice.external_attr >> 16)
+            or notice.file_size != len(expected_notice)
+            or archive.read(notice) != expected_notice
+        ):
+            raise ValueError(f"native archive {LICENSE_MEMBER} must be a regular file matching the repository LICENSE")
     names = [member.filename for member in members]
     if not names or len(names) != len(set(names)):
         raise ValueError("native archive has empty or duplicate paths")
@@ -148,15 +161,30 @@ def _expected_public_executables(platform: str) -> frozenset[str]:
 
 def _write_archive(bundle: Path, artifact: Path) -> None:
     """Write a byte-stable ZIP containing one top-level evospec directory."""
+    notice = _license_bytes()
+    sources: dict[str, Path | None] = {LICENSE_MEMBER: None}
+    for source in bundle.rglob("*"):
+        member = f"evospec/{source.relative_to(bundle).as_posix()}"
+        if member.casefold() == LICENSE_MEMBER.casefold():
+            if member != LICENSE_MEMBER or not source.is_file() or source.read_bytes() != notice:
+                raise ValueError(f"bundle {member} must be a regular {LICENSE_MEMBER} matching the repository LICENSE")
+        elif source.is_file():
+            sources[member] = source
     temporary = artifact.with_suffix(".zip.tmp")
     with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for source in sorted(path for path in bundle.rglob("*") if path.is_file()):
-            member = Path("evospec") / source.relative_to(bundle)
-            info = zipfile.ZipInfo(member.as_posix(), date_time=ZIP_TIMESTAMP)
+        for member, source in sorted(sources.items()):
+            info = zipfile.ZipInfo(member, date_time=ZIP_TIMESTAMP)
             info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o100755 << 16 if source.stat().st_mode & 0o111 else 0o100644 << 16
-            archive.writestr(info, source.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            info.external_attr = (0o100755 if source is not None and source.stat().st_mode & 0o111 else 0o100644) << 16
+            archive.writestr(
+                info, notice if source is None else source.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9
+            )
     _ = shutil.move(temporary, artifact)
+
+
+def _license_bytes() -> bytes:
+    """Read the complete repository notice in its canonical LF form."""
+    return (Path(__file__).parents[1] / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
 
 
 def _artifact_path(version: str, platform: str, output: Path) -> Path:

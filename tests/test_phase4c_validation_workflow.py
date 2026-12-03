@@ -141,6 +141,36 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertTrue(actions)
         self.assertTrue(all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", action) for action in actions))
 
+    def test_release_candidate_round_trip_checks_uploaded_files_and_platform_archives(self) -> None:
+        candidate = job_block("release-candidate")
+        before_upload, uploaded = candidate.split("      - uses: actions/upload-artifact@", 1)
+        upload, after_upload = uploaded.split("      - name: Require uploaded release candidate artifact ID\n", 1)
+        guard, after_guard = after_upload.split("      - name: Download uploaded release candidate\n", 1)
+        download, verify = after_guard.split("      - name: Verify downloaded release candidate\n", 1)
+        self.assertIn('commit="$(git rev-parse HEAD)"', before_upload)
+        self.assertIn('sha256sum -- "${files[@]}") | tee "$RUNNER_TEMP/release-candidate.sha256"', before_upload)
+        self.assertIn("id: upload-candidate", upload)
+        self.assertIn("name: release-candidate", upload)
+        self.assertIn("ARTIFACT_ID: ${{ steps.upload-candidate.outputs.artifact-id }}", guard)
+        self.assertIn('if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then', guard)
+        self.assertLess(guard.index("exit 1"), guard.index('printf \'release-candidate artifact-id=%s\\n\' "$ARTIFACT_ID"'))
+        self.assertIn("uses: actions/download-artifact@", download)
+        self.assertIn("artifact-ids: ${{ steps.upload-candidate.outputs.artifact-id }}", download)
+        self.assertNotIn("name:", download)
+        self.assertIn("path: ${{ runner.temp }}/release-candidate-download", download)
+        self.assertIn('downloaded="$RUNNER_TEMP/release-candidate-download"', verify)
+        self.assertIn('cd "$downloaded"', verify)
+        self.assertIn("shopt -s dotglob nullglob", verify)
+        self.assertIn("files=(*)", verify)
+        self.assertIn('sha256sum -- "${files[@]}" | diff -u "$RUNNER_TEMP/release-candidate.sha256" -', verify)
+        self.assertIn(
+            'sha256sum -- "evospec-${version}-linux-x86_64.zip" "evospec-${version}-windows-x86_64.zip" | diff -u SHA256SUMS -',
+            verify,
+        )
+        self.assertIn("for platform in windows-x86_64 linux-x86_64;", verify)
+        self.assertIn('cp -- "$downloaded/evospec-${version}-${platform}.zip" "$platform_dir/"', verify)
+        self.assertIn('--output "$platform_dir" --platform "$platform" --validate-platform-asset', verify)
+
     def test_tag_restore_uses_step_scoped_secret_and_safe_environment_ref(self) -> None:
         validate = job_block("validate")
         step = validate.split("      - name: Restore triggering tag object\n", 1)[1].split("\n      - uses:", 1)[0]
