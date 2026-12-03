@@ -7757,6 +7757,9 @@ if __name__ == "__main__":
             self.assertEqual(_mandate(verified)["status"], "PENDING")
             self.assertNotEqual(mandate_id, old_mandate_id)
 
+    def test_completed_task_check_input_drift_requires_only_verify_under_same_mandate(self) -> None:
+        self._exercise_greeting_revalidation("same_mandate")
+
     def test_partial_input_drift_requires_current_attempt_but_not_product_rewrite(self) -> None:
         self._exercise_greeting_revalidation("complete")
 
@@ -7850,6 +7853,56 @@ if __name__ == "__main__":
 
             # Add coverage under the same criterion; only the verifier's case data drifts.
             cases.write_bytes(b"Ada|Hello, Ada!\nGrace|Hello, Grace!\n")
+            if scenario == "same_mandate":
+                stale = self.call(root, "status", None)
+                stale_feature = _selected_feature(stale)
+                stale_task, = stale_feature["tasks"]
+                stale_check = _criterion_check(stale_feature["criteria"][0])
+                self.assertEqual(stale["revision"], checked["revision"])
+                self.assertEqual(_mandate_id(stale), partial_id)
+                self.assertIsNone(_mandate(stale)["next_task"])
+                self.assertIsNone(stale["execution"])
+                self.assertEqual((stale_task["id"], stale_task["status"]), (task["id"], "REPORTED"))
+                self.assertFalse(stale_check["fresh"])
+                self.assertEqual(stale_check.get("stale_reason"), "input_changed")
+                self.assertEqual(stale_check.get("evidence_ref"), old_check["evidence_ref"])
+
+                before = _tree_snapshot(root)
+                with self.assertRaises(ContinuityError) as raised:
+                    self.call(root, "implement", stale["revision"], data={**task_scope, "phase": "begin"})
+                self.assertEqual(raised.exception.code, "TASK_NOT_ELIGIBLE")
+                self.assertEqual(_tree_snapshot(root), before)
+
+                evidence = greeting_check(stale["revision"], partial_id)
+                refreshed = self.call(root, "verify", stale["revision"], data=evidence)
+                refreshed_feature = _selected_feature(refreshed)
+                refreshed_task, = refreshed_feature["tasks"]
+                refreshed_criterion, = refreshed_feature["criteria"]
+                self.assertEqual(refreshed["revision"], stale["revision"] + 1)
+                self.assertEqual(
+                    (refreshed_feature["id"], _mandate_id(refreshed)), (feature["id"], partial_id),
+                )
+                self.assertEqual(
+                    (refreshed_task["id"], refreshed_task["status"], refreshed_task["attempts"]),
+                    (task["id"], "COMPLETED", 1),
+                )
+                self.assertEqual(refreshed_criterion["id"], criterion["id"])
+                check = _criterion_check(refreshed_criterion)
+                self.assertTrue(check["fresh"] and check["passed"])
+                self.assertEqual((check["task_id"], check.get("mandate_id")), (task["id"], partial_id))
+                final = json.loads(ledger.read_bytes())
+                self.assertEqual(final["attempts"], [old_attempt])
+                self.assertEqual(final.get("task_events", []), original.get("task_events", []))
+                preserved, fresh = final["checks"]
+                self.assertEqual(preserved, old_check)
+                self.assertNotEqual(fresh["evidence_ref"], old_check["evidence_ref"])
+                self.assertEqual(fresh["evidence_ref"], check.get("evidence_ref"))
+                self.assertEqual(fresh["criterion_id"], criterion["id"])
+                self.assertEqual(fresh["observed_input_scope"], evidence["input_snapshot_after"])
+                self.assertEqual(fresh["output_sha256"], evidence["output_sha256"])
+                self.assertEqual((product.read_bytes(), product.stat().st_mtime_ns), product_before)
+                return
+
             replacement = self.call(root, "implement", checked["revision"], data={
                 **feature_scope, "phase": "start", "mode": "ALL", "close_feature": True,
                 "replace_mandate_id": partial_id,
