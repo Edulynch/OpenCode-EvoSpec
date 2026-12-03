@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
 from .domain import (
+    PROJECT_DECISIONS_PATH,
     ContinuityCheck,
     ContinuityError,
     ContinuityCriterionDocument,
@@ -187,6 +188,57 @@ def decisions_write(
                 original, render_document("decisions", value, state, feature_id, feature),
             )
     return {relative: (rendered.encode("utf-8"), state["documents"].get(relative))}
+
+
+def project_decisions_write(
+    root: Path, state: ContinuityStateData, decision: ContinuityDecisionDocument,
+) -> dict[str, tuple[bytes, str | None]]:
+    original = _read_optional(root, PROJECT_DECISIONS_PATH)
+    if original is None:
+        original = f"# Project decisions\n\n## Decisions\n\n{_NOTES_START}\n{_NOTES_END}\n"
+    rendered = _append_decisions(original, [dict(decision)])
+    return {
+        PROJECT_DECISIONS_PATH: (
+            rendered.encode("utf-8"), state["documents"].get(PROJECT_DECISIONS_PATH),
+        ),
+    }
+
+
+def read_project_decisions(content: bytes) -> list[ContinuityDecisionDocument]:
+    relative = PROJECT_DECISIONS_PATH
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} is not UTF-8") from error
+    lines = _without_block(text, _NOTES_START, _NOTES_END, relative).splitlines()
+    if not lines or lines[0] != "# Project decisions":
+        raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has no project decision heading")
+    sections = _sections(lines, relative)
+    if set(sections) != {"Decisions"}:
+        raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has unsupported or missing sections")
+    decisions = _parse_decisions(sections["Decisions"], relative)
+    _validate_decision_list(cast(list[object], cast(object, decisions)), relative)
+    return cast(list[ContinuityDecisionDocument], cast(object, decisions))
+
+
+def admitted_project_decisions(
+    content: bytes | None, state: ContinuityStateData,
+) -> dict[str, ContinuityDecisionDocument]:
+    expected = state["documents"].get(PROJECT_DECISIONS_PATH)
+    if expected is None and content is None:
+        return {}
+    if content is None or sha256(content).hexdigest() != expected:
+        raise ContinuityError(
+            "DOCUMENT_DIVERGED", f"{PROJECT_DECISIONS_PATH} must match admitted bytes; restore it before continuing",
+        )
+    records = {item["id"]: item for item in read_project_decisions(content)}
+    admissions = {
+        item["id"]: item["content_digest"]
+        for item in state.get("decision_admissions", []) if item["feature_id"] is None
+    }
+    if {identity: _continuity_digest(item) for identity, item in records.items()} != admissions:
+        raise ContinuityError("DOCUMENT_DIVERGED", "project decisions do not match their admitted identities or content")
+    return records
 
 
 def render_document(
@@ -440,13 +492,20 @@ def parse_document_content(content: bytes, relative: str, name: str, feature_id:
     )
 
 
-def replace_aliases(content: bytes, aliases: dict[str, str]) -> bytes:
+def replace_aliases(content: bytes, aliases: dict[str, str], *, name: str) -> bytes:
     if not aliases:
         return content
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ContinuityError("INVALID_DOCUMENT", "edited Markdown is not UTF-8") from error
+    if name == "decisions":
+        # An alias in decision prose is not a declaration and must not rewrite history.
+        return re.sub(
+            r"(?m)^### `([^`]+)` — ",
+            lambda match: f"### `{aliases.get(match[1], match[1])}` — ",
+            text,
+        ).encode("utf-8")
     for alias, identity in aliases.items():
         text = text.replace(f"`{alias}`", f"`{identity}`")
     return text.encode("utf-8")

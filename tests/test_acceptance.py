@@ -76,14 +76,17 @@ class AcceptanceTests(unittest.TestCase):
 
         with patch.object(
             workflow, "execute_continuity",
-            side_effect=lambda *args: calls.append(args) or {},
+            side_effect=lambda *args, opencode_observed: (
+                calls.append((*args, opencode_observed)) or {}
+            ),
         ):
             service = workflow.WorkflowService.open(root, operations)
             service.continuity("status", None, "session", supplied_data)
             service.continuity("status", None, "session")
-            service.continuity("status", None, "session")
+            service.continuity("status", None, "session", opencode_observed=True)
 
         self.assertEqual(len(calls), 3)
+        self.assertEqual([call[6] for call in calls], [False, False, True])
         self.assertEqual(calls[0][0], root.resolve())
         self.assertIs(calls[0][4], supplied_data)
         self.assertIs(calls[0][5], operations)

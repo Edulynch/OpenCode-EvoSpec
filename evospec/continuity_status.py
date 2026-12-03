@@ -12,8 +12,10 @@ from .continuity_documents import (
     _ID,
     index_write as _index_write,
     parse_all as _parse_all_documents,
+    admitted_project_decisions,
 )
 from .domain import (
+    PROJECT_DECISIONS_PATH,
     ContinuityAcceptance,
     ContinuityAcceptanceCriterion,
     ContinuityAcceptanceIncrement,
@@ -21,6 +23,7 @@ from .domain import (
     ContinuityAttempt,
     ContinuityCheck,
     ContinuityCriterionDocument,
+    ContinuityDecisionDocument,
     ContinuityError,
     ContinuityFeatureDocument,
     ContinuityInputScope,
@@ -43,6 +46,7 @@ from .lifecycle import (
     continuity_task_reports,
     continuity_task_status,
 )
+from .persistence import ContinuityPersistence
 
 
 class _ContinuityCheckView(TypedDict):
@@ -760,6 +764,7 @@ def _project_status(
     root: Path, state: ContinuityStateData, session_id: str,
     input_snapshot: ContinuityInputScope | None,
     input_snapshot_error: str | None,
+    *, decision_view: str | None = None, decision_offset: int = 0,
 ) -> dict[str, object]:
     document_changes = _document_diagnostics(root, state, input_snapshot)
     parsed_documents = cast(
@@ -767,6 +772,18 @@ def _project_status(
         document_changes.pop("_parsed_documents", {}),
     )
     selected = state["session_features"].get(session_id) or state["default_feature_id"]
+    admissions = state.get("decision_admissions", [])
+    scoped_ids = {item["id"] for item in admissions}
+    decision_history: list[dict[str, object]] = []
+    if admissions and not (
+        document_changes["identity_ref_conflicts"] or document_changes["semantic"]
+    ):
+        try:
+            decision_history = _decision_history(root, state, parsed_documents, selected)
+        except ContinuityError as error:
+            cast(list[dict[str, str]], document_changes["identity_ref_conflicts"]).append({
+                "feature_id": selected or "", "path": "specs", "detail": str(error),
+            })
     mandate_history = list(state.get("mandate_history", []))
     if document_changes["identity_ref_conflicts"] or document_changes["semantic"]:
         selected_mandate = (
@@ -812,6 +829,15 @@ def _project_status(
                 input_snapshot,
             )
         return result
+    decision_page = _decision_page(
+        decision_history, decision_view or "current", decision_offset,
+        size=1 if decision_view is not None else 2,
+    )
+    if decision_view is not None:
+        return {
+            "mode": "COMPOSED", "revision": state["revision"], "selected_feature_id": selected,
+            "decision_view": decision_view, **decision_page,
+        }
     feature_views: list[dict[str, object]] = []
     feature_coverage: dict[str, ContinuityObjectiveCoverage] = {}
     result: dict[str, object] = {
@@ -831,6 +857,7 @@ def _project_status(
         ),
         "document_changes": document_changes,
         "mandate_history": mandate_history,
+        **decision_page,
     }
     if input_snapshot_error is not None:
         result["input_snapshot_error"] = input_snapshot_error
@@ -1016,7 +1043,10 @@ def _project_status(
             "cycle": feature_state["cycle"], "criteria": criterion_projection,
             "increments": feature["increments"], "tasks": task_projection,
             "plan": cast(dict[str, object], parsed["plan"])["plan"],
-            "decisions": parsed["decisions"],
+            "decisions": [
+                item for item in cast(list[ContinuityDecisionDocument], parsed["decisions"])
+                if item["id"] not in scoped_ids
+            ],
             "paused": feature_id in state["paused_features"],
             "pause_reason": state["pause_reasons"].get(feature_id),
             "detours": [
@@ -1086,6 +1116,58 @@ def _project_status(
             and state["execution"] is None else None
         )
     return result
+
+
+def _decision_history(
+    root: Path, state: ContinuityStateData,
+    documents: dict[str, dict[str, object]], selected: str | None,
+) -> list[dict[str, object]]:
+    content = (
+        ContinuityPersistence(root).read_document_bytes(PROJECT_DECISIONS_PATH)
+        if PROJECT_DECISIONS_PATH in state["documents"] else None
+    )
+    by_owner: dict[str | None, dict[str, ContinuityDecisionDocument]] = {
+        None: admitted_project_decisions(content, state),
+    }
+    if selected is not None:
+        by_owner[selected] = {
+            item["id"]: item
+            for item in cast(list[ContinuityDecisionDocument], documents[selected]["decisions"])
+        }
+    admissions = state.get("decision_admissions", [])
+    replaced = {item["supersedes"] for item in admissions}
+    result: list[dict[str, object]] = []
+    for entry in admissions:
+        owner = entry["feature_id"]
+        if owner not in by_owner:
+            continue
+        record = by_owner[owner].get(entry["id"])
+        if record is None or (owner is not None and _digest(record) != entry["content_digest"]):
+            raise ContinuityError("DOCUMENT_DIVERGED", "scoped decision does not match its admitted content")
+        result.append({
+            **record, "decision_scope": "PROJECT" if owner is None else "FEATURE",
+            "feature_id": owner, "supersedes": entry["supersedes"],
+            "active": entry["id"] not in replaced,
+            "source": entry["source"], "message_id": entry["message_id"],
+            "session_id": entry["session_id"], "revision": entry["revision"],
+        })
+    return result
+
+
+def _decision_page(
+    history: list[dict[str, object]], view: str, offset: int, *, size: int,
+) -> dict[str, object]:
+    records = history if view == "history" else [item for item in history if item["active"]]
+    if offset > len(records):
+        raise ContinuityError("INVALID_REQUEST", "decision_offset is past the end of the selected projection")
+    # One dedicated record allows 24 KiB for ASCII-escaped text and <5 KiB for provenance.
+    page = records[offset:offset + size]
+    next_offset = offset + len(page)
+    return {
+        "decision_history" if view == "history" else "current_decisions": page,
+        "decision_total": len(records),
+        "decision_next_offset": next_offset if next_offset < len(records) else None,
+    }
 
 
 def _next_task(feature: object) -> str | None:

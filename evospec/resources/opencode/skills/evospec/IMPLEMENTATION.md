@@ -26,7 +26,7 @@ The twelve composed commands map to the same Core operations:
 | Command | Operation | Use |
 | --- | --- | --- |
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
-| `/evospec.clarify` | `clarify` | Record a decision against the current Feature revision. |
+| `/evospec.clarify` | `clarify` | Propose and record a project or Feature decision at the current revision. |
 | `/evospec.plan` | `plan` | Record the selected Feature's plan. |
 | `/evospec.tasks` | `tasks` | Read Tasks or add a Task linked to current IDs. |
 | `/evospec.implement` | `implement` | Checkpoint, implement and report eligible Tasks. |
@@ -45,6 +45,51 @@ resolve a displayed name or one-based choice against the current projection,
 and ask one concise question if it is ambiguous. Never choose the newest
 Feature. One unresolved Task checkpoint blocks another Task start, mandate
 start, or semantic document reconciliation across the worktree.
+
+## Scoped clarification
+
+When recovering work, read `current_decisions` from status for the active
+project decisions and only the selected Feature's active decisions. If
+`decision_next_offset` is not null, use read-only `status` with
+`data: { decision_view: "current", decision_offset: <next offset> }` and the
+same `expected_revision` and session. Continue until the offset is null and
+the collected count equals `decision_total`; restart from status on a stale
+revision. Use `"history"` with offset zero for the same scope's full scoped
+history, not for active constraints. A decision-only first page (offset zero)
+can also be read without a revision if mixed status does not fit; use its
+returned revision for later pages. If no Feature is selected, project
+decisions still apply. A decision records
+agreement; it is not implementation authority, a change to agreed work, or
+verification evidence. Use the existing `change`, reconciliation, and
+verification procedures for materially affected work.
+
+1. Call `clarify` directly with `decision_phase: "propose"`, the current
+   `expected_revision`, `question`, `decision`, and `decision_scope: "PROJECT"`
+   (omit `feature_id`) or `"FEATURE"` (use the exact intended Feature ID).
+   Supply `supersedes` only when explicitly replacing an active decision in
+   that same scope; show the record being replaced.
+2. After the tool returns, send the decoded `decision_presentation` block
+   verbatim as one normal, scrollable assistant chat message. Keep the fence,
+   every line, and the command together; add no prose or other messages before
+   the user replies. The block contains the full canonical question and
+   decision (each up to 2,048 UTF-8 bytes), scope, Feature (or none),
+   superseded record ID (or none), revision, and compact command. Do not
+   summarize, split, truncate, or present it only in a tool summary, popup,
+   or Native Form. The user sends only the command as a new plain reply in
+   the same session, without fences, attachments or other text. Alternatively,
+   show the full `confirmation` line for exact copy-and-paste. A generic yes or
+   a code from an earlier proposal is not agreement. Never reply on the
+   user's behalf.
+3. After that reply, call `clarify` directly again with the same revision and
+   proposal inputs, changing only `decision_phase` to `"record"`. The adapter
+   observes the reply; do not pass a message ID or claim agreement. On success
+   Core returns `recorded_decision_id` and the committed revision; recover fresh
+   status. Host permission is still required. If the proposal or
+   confirmation is stale, missing or unavailable, stop; do not silently record
+   unscoped history or replay permission.
+
+The old unscoped `clarify` shape and historical Feature decisions remain
+readable. They are not promoted to scoped agreement or supersession targets.
 
 ## Default implementation and mandates
 
@@ -150,12 +195,11 @@ before adopting a material change. For the Add-button example:
    Within current authority, checkpoint and report the Task with `implement`,
    then `verify` its linked criterion. This example has no mandate; do not
    bypass an existing one. Use the current `expected_revision` for each mutation.
-2. After the method's agreement gate, record the attributable decision and
-   evidence reference in `clarify` at the current revision for that exact
-   open Feature. If closed, stop at the existing [explicit reopening
+2. Use [scoped clarification](#scoped-clarification) for the attributable
+   decision at the current revision for that exact open Feature. If closed,
+   stop at the existing [explicit reopening
    rules](#markdown-publication-and-recovery) rather than using the open-cycle
-   example. Core records caller-supplied text; it does not authenticate the
-   agreement. In the same Feature directory, add two Increment Outcomes and
+   example. In the same Feature directory, add two Increment Outcomes and
    criteria in `spec.md`. In `tasks.md`, link one new Task to each Increment
    and its criterion with typed aliases; make create/edit depend on the
    original Add Task and responsive validation depend on create/edit. Leave
@@ -188,6 +232,7 @@ Generated checkboxes are projections, not progress.
 For pending publication, read status first. `publication_recovery` supplies an
 opaque current token, the full exact `conflict_paths`, and previews for at most
 eight paths (each capped at 4096 characters, with truncation/omission counts).
+Decision document previews are redacted; their conflict paths still appear.
 Never calculate or guess a token, infer missing paths, or edit
 `.evospec/continuity.json`. Plain `resume` recovers only destinations matching
 their journaled old or intended bytes and fails closed on a third version. If
@@ -201,6 +246,14 @@ ordinary Markdown, then refresh status and ask again only if the user's choice
 is still needed. After recovery, refresh status. Preserving bytes or
 reconciling definitions is not acceptance, verification, Task completion or
 closure.
+
+If journal recovery finds the managed project `specs/decisions.md` missing
+or changed, preserve conflicting bytes separately and restore the exact
+previously admitted or queued bytes before `resume`; do not use decision
+Markdown edits as an agreement substitute.
+If a pending operation only reads an admitted Feature decision document,
+restore its exact admitted bytes before `resume`; do not preserve a replacement
+through the pending operation.
 
 For an explicit request to adopt human Markdown edits, first read status and
 report its semantic, formatting/notes, generated-checklist and

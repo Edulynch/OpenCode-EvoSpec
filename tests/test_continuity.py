@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
-from typing import Any, NotRequired, TypedDict, TypeGuard
+from typing import Any, NotRequired, TypedDict, TypeGuard, cast
 from unittest.mock import patch
 
 import evospec.continuity as continuity
@@ -33,6 +33,7 @@ from evospec.persistence import (
     ContinuityPersistence,
     FileOperations,
 )
+from evospec.workflow import WorkflowService
 from tests._tempdir import TemporaryDirectory
 
 
@@ -864,6 +865,534 @@ class ContinuityTests(unittest.TestCase):
             prefix="evospec-ac0-",
             dir=os.environ.get("EVOSPEC_AC0_TEST_TMPDIR") or None,
         )
+
+    def scoped_record_data(
+        self, root: Path, revision: int, session: str, message: str, **data: object,
+    ) -> dict[str, object]:
+        before = _tree_snapshot(root)
+        proposed = WorkflowService.open(root).continuity(
+            "clarify", revision, session, {**data, "decision_phase": "propose"},
+        )
+        self.assertEqual(_tree_snapshot(root), before)
+        proposal = cast(dict[str, object], proposed["decision_proposal"])
+        self.assertEqual(proposal["basis_revision"], revision)
+        return {
+            **data, "decision_phase": "record",
+            "decision_agreement": {"message_id": message, "confirmation": proposal["confirmation"]},
+        }
+
+    def test_scoped_decisions_travel_across_sessions_without_leaking_other_features(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, "s1", {
+                **spec_request("First Feature"), "increments": [],
+                "tasks": [{"title": "First Task", "criteria": [0]}],
+            })
+            f1 = _selected_feature(initial)
+            checked = self.record_check(
+                root, initial["revision"], f1["tasks"][0], f1["criteria"][0], session="s1",
+            )
+            legacy = self.call(root, "clarify", checked["revision"], "s1", {
+                "question": "Old question?", "decision": "Legacy history",
+            })
+            legacy_records = _selected_feature(legacy)["decisions"]
+            self.assertEqual(set(legacy_records[0]), {"id", "question", "decision"})
+            self.assertTrue(_criterion_check(_selected_feature(legacy)["criteria"][0])["fresh"])
+            prior_input = self.input_snapshot(root, legacy["revision"], "s1")
+            feature_path = root / "specs" / f1["directory"] / "decisions.md"
+            old_history = feature_path.read_bytes().split(b"<!-- evospec-notes:start -->")[0]
+            project_path = root / "specs" / "decisions.md"
+            self.assertFalse(project_path.exists())
+
+            def record(revision: int, session: str, message: str, **data: object) -> dict[str, object]:
+                payload = self.scoped_record_data(root, revision, session, message, **data)
+                workflow = WorkflowService.open(root)
+                receipt = workflow.continuity("clarify", revision, session, payload)
+                self.assertIn("recorded_decision_id", receipt)
+                return workflow.continuity("status", None, session)
+
+            project = record(legacy["revision"], "s1", "m1", decision_scope="PROJECT",
+                             question="Project question?", decision="First project agreement")
+            revision = cast(int, project["revision"])
+            self.assertTrue(project_path.is_file())
+            p1 = cast(list[dict[str, object]], project["current_decisions"])[0]
+            self.assertEqual((p1["source"], p1["message_id"], p1["revision"]),
+                             ("CALLER_SUPPLIED", "m1", revision))
+            self.assertEqual(prior_input, self.input_snapshot(root, revision, "s2"))
+            self.assertEqual(_selected_feature(_continuity_view(project)), _selected_feature(legacy))
+
+            local_decision = "F1-only agreement refers to `D-note`"
+            first = record(revision, "s1", "m2", decision_scope="FEATURE",
+                           question="First Feature question?", decision=local_decision)
+            self.assertTrue(feature_path.read_bytes().startswith(old_history))
+            self.assertEqual(_selected_feature(_continuity_view(first))["decisions"], legacy_records)
+            feature_bytes = feature_path.read_bytes()
+            feature_path.write_bytes(feature_bytes.replace(b"F1-only agreement", b"Unagreed change"))
+            before = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as raised:
+                execute(root, "reconcile", cast(int, first["revision"]), "s1", {"feature_id": f1["id"]})
+            self.assertEqual(raised.exception.code, "DECISION_HISTORY_IMMUTABLE")
+            self.assertEqual(_tree_snapshot(root), before)
+            feature_path.write_bytes(feature_bytes.replace(
+                b"<!-- evospec-notes:start -->",
+                b"### `D-note` \xe2\x80\x94 Legacy observation\n\nNot a scoped decision.\n\n<!-- evospec-notes:start -->",
+            ))
+            reconciled = self.call(
+                root, "reconcile", cast(int, first["revision"]), "s1", {"feature_id": f1["id"]},
+            )
+            second = self.call(
+                root, "specify", reconciled["revision"], "s2", spec_request("Second Feature"),
+            )
+            f2 = _selected_feature(second)
+            self.assertNotEqual(f1["id"], f2["id"])
+            other = record(second["revision"], "s2", "m3", decision_scope="FEATURE",
+                           question="Second Feature question?", decision="F2-only agreement")
+            replace = record(cast(int, other["revision"]), "s2", "m4", decision_scope="PROJECT",
+                             supersedes=p1["id"], question="Project question?", decision="New project agreement")
+            f1_status = WorkflowService.open(root).continuity("status", None, "s1")
+            f2_status = WorkflowService.open(root).continuity("status", None, "another-session")
+            for session, view, selected, local, foreign in (
+                ("s1", f1_status, f1, local_decision, "F2-only agreement"),
+                ("another-session", f2_status, f2, "F2-only agreement", local_decision),
+            ):
+                self.assertEqual(view["selected_feature_id"], selected["id"])
+                self.assertNotIn(foreign, json.dumps(view))
+                history: list[dict[str, object]] = []
+                offset: int | None = 0
+                while offset is not None:
+                    page = execute(root, "status", cast(int, view["revision"]), session, {
+                        "decision_view": "history", "decision_offset": offset,
+                    })
+                    self.assertNotIn(foreign, json.dumps(page))
+                    history.extend(cast(list[dict[str, object]], page["decision_history"]))
+                    offset = cast(int | None, page["decision_next_offset"])
+                old, replacement = [item for item in history if item["decision_scope"] == "PROJECT"]
+                self.assertEqual(old, {**p1, "active": False})
+                self.assertEqual(replacement["supersedes"], p1["id"])
+                self.assertEqual(
+                    {item["decision"] for item in cast(list[dict[str, object]], view["current_decisions"])},
+                    {local, "New project agreement"},
+                )
+            self.assertEqual(replace["current_decisions"], f2_status["current_decisions"])
+            self.assertIn(b"First project agreement", project_path.read_bytes())
+
+    def test_scoped_clarify_rejects_missing_mismatched_stale_and_out_of_scope_agreements(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, "s1", {
+                **spec_request("Protected Feature"), "increments": [],
+                "tasks": [{"title": "Complete work", "criteria": [0]}],
+            })
+            f1 = _selected_feature(initial)
+            project = {"decision_scope": "PROJECT", "question": "What policy?", "decision": "Policy A"}
+            p1 = self.scoped_record_data(root, initial["revision"], "s1", "m1", **project)
+            committed = execute(root, "clarify", initial["revision"], "s1", p1)
+            revision = cast(int, committed["revision"])
+            project_id = committed["recorded_decision_id"]
+            replacement = self.scoped_record_data(
+                root, revision, "s1", "m2", **{**project, "decision": "Policy B", "supersedes": project_id},
+            )
+            before = _tree_snapshot(root)
+            attempts: tuple[tuple[int, str, dict[str, object], str], ...] = (
+                (revision, "s1", {**project, "decision_phase": "record"}, "DECISION_AGREEMENT_REQUIRED"),
+                (revision, "s1", {**replacement, "decision": "Unagreed change"}, "DECISION_AGREEMENT_REQUIRED"),
+                (revision, "s2", replacement, "DECISION_AGREEMENT_REQUIRED"),
+                (revision, "s1", {**replacement, "decision_scope": "FEATURE"}, "INVALID_DECISION_REFERENCE"),
+                (revision, "s1", {**replacement, "supersedes": "D-" + "0" * 32}, "INVALID_DECISION_REFERENCE"),
+                (initial["revision"], "s1", p1, "STALE_REVISION"),
+                (revision, "s1", self.scoped_record_data(root, revision, "s1", "m1", **project),
+                 "DECISION_AGREEMENT_REPLAY"),
+            )
+            for basis, session, payload, code in attempts:
+                with self.subTest(code=code), self.assertRaises(ContinuityError) as raised:
+                    execute(root, "clarify", basis, session, payload)
+                self.assertEqual(raised.exception.code, code)
+                self.assertEqual(_tree_snapshot(root), before)
+            replaced = execute(root, "clarify", revision, "s1", replacement)
+            new_revision = cast(int, replaced["revision"])
+            before = _tree_snapshot(root)
+            with self.assertRaisesRegex(ContinuityError, "active scoped decision"):
+                execute(root, "clarify", new_revision, "s1", {
+                    **project, "supersedes": project_id, "decision_phase": "propose",
+                })
+            self.assertEqual(_tree_snapshot(root), before)
+            reported = self.report_success(root, self.call(root, "status", None), f1["tasks"][0])
+            checked = self.record_check(root, reported["revision"], f1["tasks"][0], f1["criteria"][0])
+            closed = self.close_accepted(root, self.accept_feature(root, checked))
+            before = _tree_snapshot(root)
+            with self.assertRaisesRegex(ContinuityError, "closed Feature"):
+                execute(root, "clarify", closed["revision"], "s1", {
+                    **project, "decision_scope": "FEATURE", "decision_phase": "propose",
+                })
+            self.assertEqual(_tree_snapshot(root), before)
+            # Initialized Composed fixture with no project default or session selection.
+            state_path = root / ".evospec" / "continuity.json"
+            state = json.loads(state_path.read_bytes())
+            state["default_feature_id"] = None
+            state["session_features"] = {}
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+            payload = self.scoped_record_data(root, closed["revision"], "s3", "m3", **project)
+            execute(root, "clarify", closed["revision"], "s3", payload)
+            standalone = execute(root, "status", None, "s3")
+            self.assertIsNone(standalone["selected_feature_id"])
+            self.assertEqual(len(cast(list[object], standalone["current_decisions"])), 2)
+
+    def test_compact_scoped_decision_binds_observed_reply_to_current_terms_and_issuance(self) -> None:
+        with self._temp() as temporary, self._temp() as other_temporary:
+            root, other = Path(temporary), Path(other_temporary)
+            revision = self.call(root, "specify", 0, "s1", spec_request())["revision"]
+            self.call(other, "specify", 0, "s1", spec_request())
+            terms = {"decision_scope": "PROJECT", "question": "Which café?", "decision": "Use café A"}
+            first, second = "a" * 64, "b" * 64
+
+            def propose(issuance: str) -> dict[str, str]:
+                return cast(dict[str, str], execute(root, "clarify", revision, "s1", {
+                    **terms, "decision_phase": "propose", "decision_issuance": issuance,
+                })["decision_proposal"])
+
+            older, latest = propose(first), propose(second)
+            compact = latest["compact_confirmation"]
+            self.assertNotEqual(older["compact_confirmation"], compact)
+            self.assertNotEqual(older["confirmation"], latest["confirmation"])
+            raw = f" \t\r\n{compact}\n\t"
+            payload: dict[str, object] = {
+                **terms, "decision_phase": "record", "decision_issuance": second,
+                "decision_agreement": {"message_id": "m1", "confirmation": raw},
+            }
+            before = {path: _tree_snapshot(path) for path in (root, other)}
+            for path, session, basis, data, observed, code in (
+                (other, "s1", revision, payload, True, "DECISION_AGREEMENT_REQUIRED"),
+                (root, "s2", revision, payload, True, "DECISION_AGREEMENT_REQUIRED"),
+                (root, "s1", revision - 1, payload, True, "STALE_REVISION"),
+                (root, "s1", revision, payload, False, "INVALID_REQUEST"),
+                (root, "s1", revision, {**payload, "decision_issuance": first}, True, "DECISION_AGREEMENT_REQUIRED"),
+                (root, "s1", revision, {**payload, "decision_issuance": None}, True, "INVALID_REQUEST"),
+                (root, "s1", revision, {**payload, "decision": "Use café B"}, True, "DECISION_AGREEMENT_REQUIRED"),
+                (root, "s1", revision, {**payload, "decision_scope": "FEATURE"}, True, "DECISION_AGREEMENT_REQUIRED"),
+            ):
+                with self.subTest(session=session, code=code), self.assertRaises(ContinuityError) as raised:
+                    execute(path, "clarify", basis, session, data, opencode_observed=observed)
+                self.assertEqual(raised.exception.code, code)
+                self.assertEqual(_tree_snapshot(path), before[path])
+            for reply in (f"{compact}\n{compact}", f"{compact}\v", older["confirmation"], compact.upper()):
+                with self.assertRaisesRegex(ContinuityError, "latest proposal"):
+                    execute(root, "clarify", revision, "s1", {
+                        **payload, "decision_agreement": {"message_id": "m1", "confirmation": reply},
+                    }, opencode_observed=True)
+                self.assertEqual(_tree_snapshot(root), before[root])
+            saved = execute(root, "clarify", revision, "s1", payload, opencode_observed=True)
+            saved_revision = saved["revision"]
+            if type(saved_revision) is not int:
+                raise AssertionError("expected integer continuity revision")
+            self.assertEqual(saved_revision, revision + 1)
+            page = execute(root, "status", saved_revision, "s2", {"decision_view": "current"})
+            (entry,) = cast(list[dict[str, object]], page["current_decisions"])
+            self.assertEqual({key: entry[key] for key in terms}, terms)
+            self.assertEqual((entry["source"], entry["session_id"], entry["message_id"]),
+                             ("OPENCODE_SESSION_CONTEXT", "s1", "m1"))
+            self.assertNotIn(compact, (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"))
+
+    def test_legacy_scoped_confirmation_remains_exact_copy(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            revision = self.call(root, "specify", 0, "s1", spec_request())["revision"]
+            payload = self.scoped_record_data(root, revision, "s1", "m1", decision_scope="PROJECT",
+                                              question="Which café?", decision="Use café A")
+            agreement = cast(dict[str, str], payload["decision_agreement"])
+            full = agreement["confirmation"]
+            prefix, encoded = full.split(" {", 1)
+            terms = json.loads("{" + encoded)
+            before = _tree_snapshot(root)
+            for reply in (
+                *(full + suffix for suffix in (" ", "\t", "\v", "\f", "\r", "\n", "\r\n")),
+                prefix + " " + json.dumps(dict(reversed(list(terms.items()))), ensure_ascii=False, separators=(",", ":")),
+                full.replace("{", "{ ", 1),
+                prefix + " " + json.dumps(terms, ensure_ascii=False, indent=2),
+                prefix + " " + json.dumps(terms, ensure_ascii=False, indent=2).replace("\n", "\r\n"),
+                full.replace("é", "\\u00e9"),
+                full.replace("Use café A", "Use café B"),
+            ):
+                with self.assertRaisesRegex(ContinuityError, "exact fresh"):
+                    execute(root, "clarify", revision, "s1", {
+                        **payload, "decision_agreement": {**agreement, "confirmation": reply},
+                    })
+                self.assertEqual(_tree_snapshot(root), before)
+            saved = execute(root, "clarify", revision, "s1", payload)
+            self.assertEqual(saved["revision"], revision + 1)
+
+    def test_project_decision_journal_recovers_once_and_refuses_foreign_bytes(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, data=spec_request())
+            revision = initial["revision"]
+            project = {"decision_scope": "PROJECT", "question": "Which?", "decision": "Use A"}
+            path = root / "specs" / "decisions.md"
+            path.write_bytes(b"Foreign decision document")
+            before = _tree_snapshot(root)
+            with self.assertRaisesRegex(ContinuityError, "not Core-owned"):
+                execute(root, "clarify", revision, "s1", {**project, "decision_phase": "propose"})
+            self.assertEqual(_tree_snapshot(root), before)
+            path.unlink()
+            payload = self.scoped_record_data(root, revision, "s1", "m1", **project)
+            with self.assertRaises(ContinuityError) as raised:
+                execute(root, "clarify", revision, "s1", payload, FailReplace(2))
+            self.assertEqual(raised.exception.code, "RECOVERY_INCOMPLETE")
+            self.assertFalse(path.exists())
+            journal = json.loads((root / ".evospec" / "continuity.json").read_bytes())["pending"]
+            path.write_bytes(b"Do not overwrite these third-version bytes")
+            pending = execute(root, "status", None, "s2")
+            self.assertEqual(pending["status"], "RECOVERY_REQUIRED")
+            self.assertNotIn("current_decisions", pending)
+            resolution = cast(dict[str, object], pending["publication_recovery"])
+            before = _tree_snapshot(root)
+            with self.assertRaisesRegex(ContinuityError, "restore the exact queued"):
+                execute(root, "resume", revision, "s2", {
+                    "publication_resolution": resolution["token"],
+                    "preserve_current_paths": resolution["conflict_paths"],
+                })
+            self.assertEqual(_tree_snapshot(root), before)
+            path.write_bytes(journal["writes"][0]["content"].encode("utf-8"))
+            recovered = execute(root, "resume", revision, "s2")
+            history = cast(list[dict[str, object]], recovered["current_decisions"])
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0]["id"], journal["next_state"]["decision_admissions"][0]["id"])
+            self.assertEqual(history[0]["session_id"], "s1")
+            self.assertEqual(recovered["revision"], revision + 1)
+            before = _tree_snapshot(root)
+            for target in ("specs/DECISIONS.md", "Specs/DECISIONS.md/receipt.txt"):
+                with self.subTest(target=target), self.assertRaisesRegex(ContinuityError, "artifact evidence cannot target"):
+                    self.call(root, "specify", revision + 1, data={
+                        **spec_request(),
+                        "criteria": [{
+                            "description": "This must not become product evidence.",
+                            "check_kind": "artifact-present", "check_target": target,
+                        }],
+                    })
+                self.assertEqual(_tree_snapshot(root), before)
+            path.write_bytes(path.read_bytes().replace(b"Use A", b"Forged"))
+            status = execute(root, "status", None, "s2")
+            self.assertEqual(status["status"], "DOCUMENT_CONFLICT")
+            self.assertNotIn("current_decisions", status)
+
+    def test_project_decision_lost_after_replace_cannot_finalize_commit_or_resume(self) -> None:
+        class LoseWrittenDecision(FileOperations):
+            def replace(self, source: Path, target: Path) -> None:
+                super().replace(source, target)
+                if target.name == "decisions.md":
+                    target.unlink()
+
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data=spec_request())
+            revision = created["revision"]
+            payload = self.scoped_record_data(
+                root, revision, "s1", "m1",
+                decision_scope="PROJECT", question="Which?", decision="Recover me exactly once",
+            )
+            with self.assertRaisesRegex(ContinuityError, "before state publication") as failed:
+                execute(root, "clarify", revision, "s1", payload, LoseWrittenDecision())
+            self.assertEqual(failed.exception.code, "DOCUMENT_DIVERGED")
+            marker = root / ".evospec" / "continuity.json"
+            journal_bytes = marker.read_bytes()
+            ledger = json.loads(journal_bytes)
+            self.assertEqual(ledger["revision"], revision)
+            self.assertIsNotNone(ledger["pending"])
+            self.assertFalse((root / "specs" / "decisions.md").exists())
+            self.assertEqual(execute(root, "status", None, "s2")["status"], "RECOVERY_REQUIRED")
+            with self.assertRaisesRegex(ContinuityError, "before state publication"):
+                execute(root, "resume", revision, "s2", operations=LoseWrittenDecision())
+            self.assertEqual(marker.read_bytes(), journal_bytes)
+            self.assertFalse((root / "specs" / "decisions.md").exists())
+            recovered = execute(root, "resume", revision, "s2")
+            self.assertEqual(recovered["revision"], revision + 1)
+            admitted = cast(list[dict[str, object]], recovered["current_decisions"])
+            self.assertEqual(
+                [item["id"] for item in admitted],
+                [ledger["pending"]["next_state"]["decision_admissions"][0]["id"]],
+            )
+            self.assertIsNone(json.loads(marker.read_bytes())["pending"])
+
+    def test_project_decision_read_dependency_must_survive_commit_and_recovery(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, data=spec_request())
+            feature = _selected_feature(initial)
+            payload = self.scoped_record_data(
+                root, initial["revision"], "s1", "m1",
+                decision_scope="PROJECT", question="Which?", decision="Keep this decision",
+            )
+            receipt = execute(root, "clarify", initial["revision"], "s1", payload)
+            revision = cast(int, receipt["revision"])
+            project = root / "specs" / "decisions.md"
+            admitted = project.read_bytes()
+            plan = root / "specs" / feature["directory"] / "plan.md"
+            original_plan = plan.read_bytes()
+            plan.write_bytes(original_plan.replace(b"Build each", b"Update each"))
+            project.unlink()
+            before = _tree_snapshot(root)
+            with self.assertRaisesRegex(ContinuityError, "specs/decisions.md changed"):
+                execute(root, "reconcile", revision, "s1", {"feature_id": feature["id"]})
+            self.assertEqual(_tree_snapshot(root), before)
+            project.write_bytes(admitted)
+            plan.write_bytes(original_plan)
+            with self.assertRaises(ContinuityError) as raised:
+                execute(root, "plan", revision, "s1", {"plan": "New plan."}, FailReplace(2))
+            self.assertEqual(raised.exception.code, "RECOVERY_INCOMPLETE")
+            project.unlink()
+            before = _tree_snapshot(root)
+            pending = execute(root, "status", None, "s2")
+            resolution = cast(dict[str, object], pending["publication_recovery"])
+            self.assertEqual(resolution["conflict_paths"], ["specs/decisions.md"])
+            with self.assertRaisesRegex(ContinuityError, "before document publication"):
+                execute(root, "resume", revision, "s2")
+            with self.assertRaisesRegex(ContinuityError, "restore the exact queued or previously admitted"):
+                execute(root, "resume", revision, "s2", {
+                    "publication_resolution": resolution["token"],
+                    "preserve_current_paths": resolution["conflict_paths"],
+                })
+            self.assertEqual(_tree_snapshot(root), before)
+            project.write_bytes(admitted)
+
+            class RemoveDecisionAfterPlan(FileOperations):
+                def replace(self, source: Path, target: Path) -> None:
+                    super().replace(source, target)
+                    if target.name == "plan.md":
+                        project.unlink()
+
+            journal = (root / ".evospec" / "continuity.json").read_bytes()
+            with self.assertRaisesRegex(ContinuityError, "before state publication"):
+                execute(root, "resume", revision, "s2", operations=RemoveDecisionAfterPlan())
+            self.assertEqual((root / ".evospec" / "continuity.json").read_bytes(), journal)
+            project.write_bytes(admitted)
+            self.assertEqual(execute(root, "resume", revision, "s2")["revision"], revision + 1)
+            self.assertEqual(project.read_bytes(), admitted)
+
+    def test_scoped_feature_decision_read_dependency_cannot_be_rebased_by_resume(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initialized = self.call(root, "specify", 0, data=spec_request())
+            folder = _selected_feature(initialized)["directory"]
+            payload = self.scoped_record_data(
+                root, initialized["revision"], "s1", "m1",
+                decision_scope="FEATURE", question="Which?", decision="Original Feature decision",
+            )
+            receipt = execute(root, "clarify", initialized["revision"], "s1", payload)
+            revision = cast(int, receipt["revision"])
+            with self.assertRaises(ContinuityError) as raised:
+                execute(root, "plan", revision, "s1", {"plan": "Unrelated pending plan"}, FailReplace(2))
+            self.assertEqual(raised.exception.code, "RECOVERY_INCOMPLETE")
+            relative = f"specs/{folder}/decisions.md"
+            path = root / relative
+            admitted = path.read_bytes()
+            path.unlink()
+            for content in (None, admitted.replace(b"Original Feature decision", b"Forged decision")):
+                if content is not None:
+                    path.write_bytes(content)
+                before = _tree_snapshot(root)
+                status = execute(root, "status", None, "s2")
+                recovery = cast(dict[str, object], status["publication_recovery"])
+                self.assertEqual(recovery["conflict_paths"], [relative])
+                with self.assertRaises(ContinuityError) as refused:
+                    execute(root, "resume", revision, "s2", {
+                        "publication_resolution": recovery["token"],
+                        "preserve_current_paths": recovery["conflict_paths"],
+                    })
+                self.assertEqual(refused.exception.code, "PENDING_RESOLUTION_UNSAFE")
+                self.assertEqual(_tree_snapshot(root), before)
+            path.write_bytes(admitted)
+            recovered = execute(root, "resume", revision, "s2")
+            self.assertEqual(recovered["revision"], revision + 1)
+            decisions = cast(list[dict[str, object]], recovered["current_decisions"])
+            self.assertEqual(decisions[0]["id"], receipt["recorded_decision_id"])
+            self.assertEqual(path.read_bytes(), admitted)
+
+    def test_scoped_clarify_checks_admission_even_when_document_byte_hash_matches(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, data=spec_request())
+            terms: dict[str, object] = {
+                "decision_scope": "PROJECT", "question": "What policy?", "decision": "Admitted text",
+            }
+            data = self.scoped_record_data(root, initial["revision"], "s1", "m1", **terms)
+            saved = execute(root, "clarify", initial["revision"], "s1", data)
+            revision = cast(int, saved["revision"])
+            next_data = self.scoped_record_data(root, revision, "s1", "m2", **terms)
+            path = root / "specs" / "decisions.md"
+            content = path.read_bytes().replace(b"Admitted text", b"Forged text")
+            path.write_bytes(content)
+            marker = root / ".evospec" / "continuity.json"
+            ledger = json.loads(marker.read_bytes())
+            ledger["documents"]["specs/decisions.md"] = sha256(content).hexdigest()
+            marker.write_text(json.dumps(ledger), encoding="utf-8")
+            before = _tree_snapshot(root)
+            for request in (
+                {**terms, "decision_phase": "propose"}, next_data,
+                {**terms, "decision_phase": "propose", "decision_scope": "FEATURE"},
+            ):
+                with self.assertRaisesRegex(ContinuityError, "admitted identities or content"):
+                    execute(root, "clarify", revision, "s1", request)
+                self.assertEqual(_tree_snapshot(root), before)
+            self.assertEqual(execute(root, "status", None, "s1")["status"], "DOCUMENT_CONFLICT")
+
+    def test_project_decision_first_claim_preserves_an_absent_agreed_artifact_target(self) -> None:
+        for target in ("specs/decisions.md", "Specs/DECISIONS.md/receipt.txt"):
+            with self.subTest(target=target), self._temp() as temporary:
+                root = Path(temporary)
+                initial = self.call(root, "specify", 0, "s1", {
+                    **spec_request("Artifact owner"),
+                    "criteria": [{
+                        "description": "The agreed product artifact exists.",
+                        "check_kind": "artifact-present", "check_target": target,
+                    }],
+                })
+                other = self.call(root, "specify", initial["revision"], "s2", spec_request("Unrelated Feature"))
+                before = _tree_snapshot(root)
+                for phase in ("propose", "record"):
+                    with self.assertRaises(ContinuityError) as raised:
+                        execute(root, "clarify", other["revision"], "s2", {
+                            "decision_phase": phase, "decision_scope": "PROJECT",
+                            "question": "Which?", "decision": "Would occupy the agreed artifact path",
+                        })
+                    self.assertEqual(raised.exception.code, "DECISION_PATH_IN_USE")
+                    self.assertEqual(_tree_snapshot(root), before)
+                self.assertFalse((root / "specs" / "decisions.md").exists())
+
+    def test_scoped_proposal_can_read_clean_legacy_documents_without_adopting_them(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, data=spec_request())
+            _rewrite_as_legacy_fixture(root)
+            before = _tree_snapshot(root)
+            for scope in ("PROJECT", "FEATURE"):
+                payload = self.scoped_record_data(
+                    root, initial["revision"], "s1", "m1",
+                    decision_scope=scope, question="Which?", decision="Preview only",
+                )
+                with self.assertRaises(ContinuityError) as raised:
+                    execute(root, "clarify", initial["revision"], "s1", payload)
+                self.assertEqual(raised.exception.code, "UPGRADE_REQUIRED")
+                self.assertEqual(_tree_snapshot(root), before)
+
+    def test_pending_status_does_not_preview_another_features_decision(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            first = self.call(root, "specify", 0, "s1", spec_request("First Feature"))
+            second = self.call(root, "specify", first["revision"], "s2", spec_request("Second Feature"))
+            feature = _selected_feature(second)
+            payload = self.scoped_record_data(
+                root, second["revision"], "s2", "m1",
+                decision_scope="FEATURE", question="Second Feature question?", decision="Queued private text",
+            )
+            with self.assertRaises(ContinuityError) as raised:
+                execute(root, "clarify", second["revision"], "s2", payload, FailReplace(2))
+            self.assertEqual(raised.exception.code, "RECOVERY_INCOMPLETE")
+            path = f"specs/{feature['directory']}/decisions.md"
+            (root / path).write_bytes(b"Conflicting private text")
+            status = execute(root, "status", None, "s1")
+            recovery = cast(dict[str, object], status["publication_recovery"])
+            self.assertEqual(recovery["conflict_paths"], [path])
+            self.assertNotIn("private text", json.dumps(status))
+            self.assertIn("<redacted>", json.dumps(status))
 
     def call(
         self, root: Path, operation: str, revision: int | None,
@@ -8174,8 +8703,8 @@ if __name__ == "__main__":
             self.assertEqual(
                 recovery["conflict_paths"], [write["path"]],
             )
-            self.assertIn("External note kept byte-for-byte.", recovery["conflicts"][0]["current"])
-            self.assertIn(decision_id, recovery["conflicts"][0]["intended"])
+            self.assertEqual(recovery["conflicts"][0]["current"], "<redacted>")
+            self.assertEqual(recovery["conflicts"][0]["intended"], "<redacted>")
             with self.assertRaises(ContinuityError) as raised:
                 self.call(root, "resume", started["revision"])
             self.assertEqual(raised.exception.code, "DOCUMENT_DIVERGED")
@@ -8308,8 +8837,8 @@ if __name__ == "__main__":
                 [f"specs/{feature['directory']}/decisions.md"],
             )
             conflict = recovery["conflicts"][0]
-            self.assertIn(invalid, conflict["current"])
-            self.assertIn(result_decision_id, conflict["intended"])
+            self.assertEqual(conflict["current"], "<redacted>")
+            self.assertEqual(conflict["intended"], "<redacted>")
             self.assertEqual(_execution(pending_response)["task_id"], task["id"])
             self.assertEqual(
                 before_recovery["attempts"][0]["checkpoint"],
@@ -8361,7 +8890,7 @@ if __name__ == "__main__":
             ))
             fresh_recovery = _publication_recovery(fresh_response)
             self.assertNotEqual(fresh_recovery["token"], stale_token)
-            self.assertIn("External author note retained.", fresh_recovery["conflicts"][0]["current"])
+            self.assertEqual(fresh_recovery["conflicts"][0]["current"], "<redacted>")
             with self.assertRaises(ContinuityError) as raised:
                 self.call(root, "resume", paused["revision"] - 1, data={
                     "publication_resolution": fresh_recovery["token"],

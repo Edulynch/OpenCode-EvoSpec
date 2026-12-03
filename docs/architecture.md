@@ -40,6 +40,56 @@ criterion, Increment, Task, plan and decision definitions. The delimited
 `specs/README.md` index links to Feature documents but is not a separate
 authority.
 
+Scoped clarification is additive. `specs/decisions.md` is first claimed only
+when a project decision is explicitly admitted; neither an unowned file nor
+an agreed artifact target at or beneath that path is adopted. Feature decision
+content stays in the Feature's `decisions.md`.
+The same revision-bound journal commits Markdown and an admission record
+(content digest, provenance, message/session IDs, committed revision and
+supersession link). Historic three-field decisions, including detours, retain
+their old view and are not eligible for scoped supersession. Status exposes
+revision-bound current or history pages (one record per dedicated page) for
+the project and selected Feature. Follow `decision_next_offset` until null and
+check `decision_total`; a decision-only first page can establish the revision
+when mixed status is too large. No other Feature's decisions or pending
+decision previews are exposed. Scoped writes return a compact ID/revision
+receipt. A replacement appends; it never edits the original. Decision
+admission does not change requirements, Tasks,
+mandates, or check validity. The existing global revision and exact-revision
+gates (including a pending close) still apply.
+Pre-admission state needs no migration. Older Core versions do not understand
+the optional admission history or the managed project decision path; do not
+downgrade a ledger after adding scoped decisions.
+
+OpenCode reads the executing session's active V2 context. It requires a
+separate user-role reply after the latest matching direct proposal tool call
+and before the matching record call. Both the compact command and the exact
+full line bind the canonical scope, Feature, question, decision, superseded
+ID and revision to the repository, session and host-observed issuance.
+Reissuing identical terms creates a new command. For compact confirmation the
+adapter adds a deterministic `decision_presentation` block to the proposal
+output and requires it verbatim in one ordinary assistant text part between
+the proposal call and the user reply, with no other visible assistant text
+in that interval. That text shows the terms and command together; it is
+presentation evidence, never approval. The adapter recomputes the full proposal
+output and after ordinary write permission rechecks it, the presentation
+identity and text (compact path), the unique user reply, the original tool
+requester, root and transcript calls. Exact-copy does not require this block.
+Core checks the actual reply under its existing atomic revision and replay
+gates; neither reply text nor issuance is persisted. Missing or ambiguous
+history, a visible compact-code collision, or compaction across the exchange
+fails closed. Obtain a fresh proposal rather than reconstructing consent. This
+uses V2 session context, not a legacy message endpoint or Code Mode wrapper.
+`OPENCODE_SESSION_CONTEXT` describes what the
+adapter observed, not human authentication: a client can submit a programmatic
+user-role prompt.
+Provider-neutral callers may explicitly supply a matching exact-copy confirmation and
+message identifier; Core labels these `CALLER_SUPPLIED`, never host-observed
+on the ordinary protocol route. The adapter's local subprocess boundary is
+not a signature or protection against arbitrary code running as the same OS
+user. Model-free adapter tests are not evidence of host execution or a real
+permission dialog.
+
 `WorkflowService` is the single application facade. It resolves the repository
 root and forwards each operation, including injected `FileOperations`, to
 `continuity.execute`. The continuity module retains dispatch and persistence

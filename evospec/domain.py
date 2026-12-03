@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import PurePosixPath
@@ -65,12 +66,13 @@ _CONTINUITY_SEMANTIC_FIELDS = _CONTINUITY_FIELDS | frozenset(("semantic_digests"
 _CONTINUITY_IDENTITY_FIELDS = _CONTINUITY_SEMANTIC_FIELDS | frozenset(("identity_metadata",))
 _CONTINUITY_OPTIONAL_FIELDS = frozenset((
     "mandate", "mandates", "mandate_history", "task_events",
-    "review_decisions", "acceptances",
+    "review_decisions", "acceptances", "decision_admissions",
 ))
 _CONTINUITY_ID = re.compile(r"^[FSTCD]-[0-9a-f]{32}$")
 _CONTINUITY_DIR = re.compile(r"^[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$")
+PROJECT_DECISIONS_PATH = "specs/decisions.md"
 _CONTINUITY_DOC = re.compile(
-    r"^(?:specs/README\.md|specs/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*/"
+    r"^(?:specs/(?:README|decisions)\.md|specs/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*/"
     r"(?:spec|plan|tasks|decisions)\.md)$"
 )
 
@@ -161,6 +163,17 @@ class ContinuityDecisionDocument(TypedDict):
     id: str
     question: str
     decision: str
+
+
+class ContinuityDecisionAdmission(TypedDict):
+    id: str
+    feature_id: str | None
+    supersedes: str | None
+    content_digest: str
+    source: Literal["OPENCODE_SESSION_CONTEXT", "CALLER_SUPPLIED"]
+    message_id: str
+    session_id: str
+    revision: int
 
 
 class ContinuityTaskState(TypedDict):
@@ -440,6 +453,70 @@ class ContinuityStateData(TypedDict):
     task_events: NotRequired[list[ContinuityTaskEvent]]
     review_decisions: NotRequired[list[ContinuityReviewDecision]]
     acceptances: NotRequired[list[ContinuityAcceptance]]
+    decision_admissions: NotRequired[list[ContinuityDecisionAdmission]]
+
+
+def _validate_decision_admissions(
+    state: dict[str, object], valid_text: Callable[[object, int], bool],
+    invalid: Callable[[str], NoReturn],
+) -> None:
+    ids = set(cast(list[str], state["ids"]))
+    features = cast(dict[str, object], state["features"])
+    documents = cast(dict[str, object], state["documents"])
+    metadata = cast(dict[str, dict[str, object]], state.get("identity_metadata", {}))
+    revision = cast(int, state["revision"])
+    known_decisions: dict[str, object] = {}
+    replaced_decisions: set[str] = set()
+    agreement_ids: set[tuple[str, str, str]] = set()
+    last_decision_revision = 0
+    for entry in cast(list[object], state.get("decision_admissions", [])):
+        if type(entry) is not dict or set(entry) != {
+            "id", "feature_id", "supersedes", "content_digest",
+            "source", "message_id", "session_id", "revision",
+        }:
+            invalid("decision admission shape is invalid")
+        identity, owner, target = entry["id"], entry["feature_id"], entry["supersedes"]
+        if (
+            not isinstance(identity, str) or not identity.startswith("D-")
+            or identity not in ids or identity in known_decisions
+            or (owner is not None and (not isinstance(owner, str) or owner not in features))
+            or not isinstance(entry["content_digest"], str)
+            or re.fullmatch(r"[0-9a-f]{64}", entry["content_digest"]) is None
+            or entry["source"] not in ("OPENCODE_SESSION_CONTEXT", "CALLER_SUPPLIED")
+            or not valid_text(entry["message_id"], 256)
+            or not valid_text(entry["session_id"], 1024)
+            or len(entry["session_id"]) > 256
+            or type(entry["revision"]) is not int
+            or not last_decision_revision < entry["revision"] <= revision
+        ):
+            invalid("decision admission identity or provenance is invalid")
+        agreement_id = (entry["source"], entry["session_id"], entry["message_id"])
+        if agreement_id in agreement_ids:
+            invalid("decision agreement was consumed more than once")
+        if target is not None:
+            if (
+                not isinstance(target, str) or target not in known_decisions
+                or known_decisions[target] != owner or target in replaced_decisions
+            ):
+                invalid("decision supersession must reference a prior active decision in the same scope")
+            replaced_decisions.add(target)
+        if owner is None:
+            if PROJECT_DECISIONS_PATH not in documents or identity in metadata:
+                invalid("project decision has no exclusively project-owned document")
+        else:
+            record = metadata.get(identity, {})
+            if (
+                record.get("feature_id") != owner or record.get("active") is not True
+                or record.get("digest") != entry["content_digest"]
+            ):
+                invalid("Feature decision does not match its historical document identity")
+        known_decisions[identity] = owner
+        agreement_ids.add(agreement_id)
+        last_decision_revision = entry["revision"]
+    if (PROJECT_DECISIONS_PATH in documents) != any(
+        owner is None for owner in known_decisions.values()
+    ):
+        invalid("project decision document has no admission history")
 
 
 def validate_continuity_state(
@@ -486,6 +563,7 @@ def validate_continuity_state(
         or ("mandate_history" in state and type(state["mandate_history"]) is not list)
         or ("review_decisions" in state and type(state["review_decisions"]) is not list)
         or ("acceptances" in state and type(state["acceptances"]) is not list)
+        or ("decision_admissions" in state and type(state["decision_admissions"]) is not list)
         or (
             "mandate" in state
             and ("mandates" in state or "mandate_history" in state)
@@ -919,6 +997,7 @@ def validate_continuity_state(
         for identity, record in identity_metadata.items()
     ):
         invalid("typed identity metadata is invalid")
+    _validate_decision_admissions(state, valid_text, invalid)
     mandate_ids: set[str] = set()
     metadata_records = cast(
         dict[str, dict[str, object]],
