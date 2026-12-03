@@ -3,6 +3,8 @@ name: Phase 4C validation
 on:
   pull_request:
   push:
+    branches-ignore:
+      - qualify/ac6-g4-real-upgrade
   workflow_dispatch:
     inputs:
       smoke_only:
