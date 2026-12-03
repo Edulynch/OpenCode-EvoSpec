@@ -324,6 +324,7 @@ def _verify_integration(bundle: Path, workspace: Path, pythonless_path: Path, su
         ".opencode/plugins/evospec/index.ts",
         ".opencode/skills/evospec/SKILL.md",
         ".opencode/skills/evospec/IMPLEMENTATION.md",
+        ".opencode/commands/evospec.constitution.md",
         ".opencode/commands/evospec.specify.md",
         ".opencode/commands/evospec.plan.md",
         ".opencode/commands/evospec.tasks.md",
