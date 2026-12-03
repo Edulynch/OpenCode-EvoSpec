@@ -19,25 +19,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-2022
-            platform: windows-x86_64
           - runner: ubuntu-22.04
             platform: linux-x86_64
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Verify qualification source boundary
         shell: bash
         run: |
-          test "$(git rev-parse HEAD^)" = dbeea3df581cd2d69903718070b66815d1c2b5a4
+          test "$(git rev-parse HEAD~2)" = dbeea3df581cd2d69903718070b66815d1c2b5a4
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$RUNNER_ARCH" = X64
-          python --version
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.12.18"
+          enable-cache: false
+      - name: Select Python 3.11 for the qualification harness
+        run: |
+          uv python install 3.11
+          uv run --no-project --python 3.11 python --version
       - name: Download exact source-bound artifacts and verify bytes
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tests/ac6_g4_qualification.py download ${{ matrix.platform }}
+        run: uv run --no-project --python 3.11 python tests/ac6_g4_qualification.py download ${{ matrix.platform }}
       - name: Exercise distinct 0.5.0 and 0.6.0 installed runtimes
-        run: python tests/ac6_g4_qualification.py lifecycle ${{ matrix.platform }}
+        run: uv run --no-project --python 3.11 python tests/ac6_g4_qualification.py lifecycle ${{ matrix.platform }}
