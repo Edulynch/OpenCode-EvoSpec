@@ -72,7 +72,8 @@ function criterionCommand(kind, target) {
   // Only a human-accepted, bounded test module or test file may become argv.
   // No shell or free-form command text ever enters this verifier.
   if (kind === "python-unittest" && /^tests(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/.test(target)) {
-    return [AGENT_COMMAND[0], "-m", "unittest", "-q", target]
+    // Ordinary import caches are not criterion input edits.
+    return [AGENT_COMMAND[0], "-B", "-m", "unittest", "-q", target]
   }
   if (kind === "node-test" && /^tests\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.test\.mjs$/.test(target)) {
     return ["node", "--test", target]
