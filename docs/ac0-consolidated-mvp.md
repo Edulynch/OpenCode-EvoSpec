@@ -16,19 +16,14 @@ it does not own consumer Feature or Task state. See
 > completed successfully for that merge SHA, not former PR head
 > `3a7f5ba773d9fd6885dc5d0c17e4581ea60bc46d`.
 >
-> **AC4.R2 status:** Draft PR #82 received `AC4_R2_PRODUCT_REVIEW=PASS_SCOPED`
-> and `AC4_R2_REVIEW=DOCUMENTATION_CORRECTIONS_REQUIRED`; `MERGE_GO=NO`.
-> CI passed for its prior head `58f4e869b5ddd7d593909642eb97d8767bf4b8a9`
-> (run [46348194932](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46348194932));
-> CI for this documentation-follow-up SHA is pending. `NATIVE_E2E=NOT_QUALIFIED`;
-> no release is claimed. See the [AC4.R2 mini-spec](ac4-r2-core-modularization.md).
+> **AC4.R2–R3 status:** [PR #82](https://github.com/Edulynch/OpenCode-EvoSpec/pull/82) and [PR #83](https://github.com/Edulynch/OpenCode-EvoSpec/pull/83) are merged. Their mini-specs record the scoped evidence, not a new implementation authorization. AC5 follow-ups are tracked in [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68). See [release readiness](release-readiness.md) for the current qualification boundary; no release is claimed.
 
 ## ADR — Composed as the sole supported workflow authority
 
-**Status:** Composed is implemented in source and the selected AC4.R1
-retirement is merged. Native-host qualification remains separate. The current
-AC4.R2 documentation follow-up is in Draft PR #82; see its mini-spec for
-head-specific review and CI evidence.
+**Status:** Composed is the sole supported workflow; AC4.R1 retirement and
+AC4.R2–R3 follow-ups are merged. Native-host qualification remains separate.
+See the [AC4.R2 mini-spec](ac4-r2-core-modularization.md) for scoped replay
+and integration evidence.
 
 **Context.** The existing lifecycle path routes requests through the
 provider-neutral protocol and the public `WorkflowService` facade into

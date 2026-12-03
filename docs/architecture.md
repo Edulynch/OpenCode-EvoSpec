@@ -1,10 +1,11 @@
 # EvoSpec Architecture
 
-> **Current operational boundary — Composed only.** The AC4.R1 retirement is
-> merged. AC4.R2 is the current documentation follow-up in Draft PR #82; CI for
-> this follow-up SHA is pending. `NATIVE_E2E=NOT_QUALIFIED`; no release is
-> claimed. See the [AC4.R2 mini-spec](ac4-r2-core-modularization.md) for
-> head-specific review and CI evidence.
+> **Current operational boundary — Composed only.** AC4.R1–R3 and the scoped
+> AC5 follow-ups are integrated. See [project status](../ROADMAP.md#current-focus)
+> and [release readiness](release-readiness.md) for the current evidence and
+> remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
+> workflow; no published release is claimed. Historical sections below do not
+> authorize retired commands or supersede the current contract.
 
 ## Current architecture: Composed continuity
 

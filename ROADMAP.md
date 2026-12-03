@@ -15,25 +15,33 @@ This roadmap is intentionally human-readable. It answers three questions:
 
 ## Current focus
 
-### AC4.R1 — Composed-only authority retirement (in progress; not released)
+### AC6 — Documentation and first-release readiness (current focus; not released)
 
-The owner selected Composed continuity as the sole supported workflow. Retire
-the legacy `.evospec/state.json`/`State` lifecycle and both
-`request_scoped_objective` variants (static heading and personal-task browser),
-including the dedicated Windows browser verifier, optional extra, and browser
-CI gate. Preserve Composed continuity, read-only CLI diagnostics, the dashboard,
-and OpenCode integration install/refresh/remove behavior; do not add standalone
-CLI mutation parity. See the [AC4.R1 disposition](docs/ac4-r1-legacy-retirement.md)
-for the exact before/after and preservation boundary.
+The source/package version remains `0.5.0`; a public release version has not
+been selected. The owner-approved Composed-only retirement, modularization,
+and method-evolution increments are integrated. The living work and evidence
+records are [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) (AC6), [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) (AC5 evaluation),
+and [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) (context).
 
-The exact baseline CI run
-[46296028470](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46296028470)
-passed at `3adff3bd39e5ed9560d3ee31ca7a3d9c8c3acbcc`; it predates this
-retirement. Source removal, focused retirement evidence, final CI, and installed
-artifact checks are pending. No final SHA, native-host qualification, merge,
-or publication is claimed. The owner decision in [#70](https://github.com/Edulynch/OpenCode-EvoSpec/issues/70)
-and [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) supersedes
-the earlier migration policy in [#64](https://github.com/Edulynch/OpenCode-EvoSpec/issues/64).
+| Work | Disposition |
+| --- | --- |
+| AC-DOC, AC1–AC3, intent/evidence and execution efficiency | Source/fixture scope integrated ([#74](https://github.com/Edulynch/OpenCode-EvoSpec/pull/74)–[#77](https://github.com/Edulynch/OpenCode-EvoSpec/pull/77), [#79](https://github.com/Edulynch/OpenCode-EvoSpec/pull/79), [#80](https://github.com/Edulynch/OpenCode-EvoSpec/pull/80)); broader native UX and cost criteria remain open. |
+| AC4.R1–R3 | Integrated ([#81](https://github.com/Edulynch/OpenCode-EvoSpec/pull/81), [#82](https://github.com/Edulynch/OpenCode-EvoSpec/pull/82), [#83](https://github.com/Edulynch/OpenCode-EvoSpec/pull/83)); no State fallback or migrator; existing Composed compatibility preserved. |
+| AC5.A and longitudinal dogfood | Scoped functional results reported complete; [#84](https://github.com/Edulynch/OpenCode-EvoSpec/pull/84), [#86](https://github.com/Edulynch/OpenCode-EvoSpec/pull/86) integrated. Partial native positive and deterministic negative confirmation coverage; exclusive causal attribution and full native E2E not established. |
+| AC5 robustness and recovery | [#89](https://github.com/Edulynch/OpenCode-EvoSpec/pull/89) / [#88](https://github.com/Edulynch/OpenCode-EvoSpec/issues/88) and [#90](https://github.com/Edulynch/OpenCode-EvoSpec/pull/90) / [#87](https://github.com/Edulynch/OpenCode-EvoSpec/issues/87) closed within reproduced defect scope; [#91](https://github.com/Edulynch/OpenCode-EvoSpec/pull/91) recovery guidance merged; broader [#67](https://github.com/Edulynch/OpenCode-EvoSpec/issues/67) remains open. |
+| Additional context efficiency | Parked: two completed fixture baselines, third timed-out batch with termination unconfirmed, no candidate or measured improvement. See [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69#issuecomment-7389587170). No blind retry or speculative optimization. |
+| Controlled comparison and multiagent evaluation | Measured benchmark NO_GO; [Draft PR #85](https://github.com/Edulynch/OpenCode-EvoSpec/pull/85) HOLD, AC5.C NO_GO, [#78](https://github.com/Edulynch/OpenCode-EvoSpec/issues/78) HOLD. The exploratory pilot is not a controlled comparison. |
+| AC6 | Reconcile public documentation and review distribution readiness. Version selection, final-candidate qualification, acceptance of remaining limits, tagging and publication require separate decisions. |
+
+Current qualification and platform boundaries are maintained in
+[release readiness](docs/release-readiness.md). Neither CI success nor this
+roadmap authorizes a release (`RELEASE_GO=NO`). The blocked efficiency
+execution is independent of documentation work; its unresolved termination
+and missing measurements remain recorded, not treated as completed.
+
+The earlier migration decision is superseded by the owner-approved
+[AC4.R1 disposition](docs/ac4-r1-legacy-retirement.md). Historical records
+below are preserved for traceability, not current work instructions.
 
 ### Earlier T5–T6 closeout status (historical snapshot; superseded as current focus)
 
@@ -52,7 +60,7 @@ The E0 V2 methodology was approved on **2026-11-12**. E1 selected repository/wor
 
 **Independent native qualification (separate from CI and publication):** [T1 #35](https://github.com/Edulynch/OpenCode-EvoSpec/issues/35) isolated preflight PASS; [T2 #36](https://github.com/Edulynch/OpenCode-EvoSpec/issues/36) R3-B PASS; [T3 #37](https://github.com/Edulynch/OpenCode-EvoSpec/issues/37) second-Slice and idempotent acceptance PASS with three owner-confirmed `Allow once` prompts during the final replay; [T4 #38](https://github.com/Edulynch/OpenCode-EvoSpec/issues/38) PASS for **normal** recovery between two independent OpenCode sessions, preserving the same Core revision and fingerprint. Earlier blocked/uncertain attempts remain recorded in their issues.
 
-**Active closeout:** [T5 #39](https://github.com/Edulynch/OpenCode-EvoSpec/issues/39) reconciles documentation and follow-up issues; [T6 #40](https://github.com/Edulynch/OpenCode-EvoSpec/issues/40) will independently evaluate installation/upgrade smokes and a release-candidate `GO/NO_GO`. **`RELEASE_GO=NOT_APPROVED`** until the owner explicitly authorizes publication.
+**Historical closeout plan:** [T5 #39](https://github.com/Edulynch/OpenCode-EvoSpec/issues/39) reconciles documentation and follow-up issues; [T6 #40](https://github.com/Edulynch/OpenCode-EvoSpec/issues/40) will independently evaluate installation/upgrade smokes and a release-candidate `GO/NO_GO`. **`RELEASE_GO=NOT_APPROVED`** until the owner explicitly authorizes publication.
 
 **Limits:** R3-B local operational evidence is not an OS sandbox. The OpenCode v2.3.2 TUI generic custom-tool dialog displays a tool name but not the `repository_root` resource/metadata; the specifically approved qualification boundary used a separate root/fingerprint preflight and human-observed `Allow once`. Windows physical power-loss recovery, cross-machine synchronization and generalized native R6 testing are **not** claimed. E0 method-level proposals remain distinct from installed runtime commands. The historical Autonomy Pass below stays paused.
 

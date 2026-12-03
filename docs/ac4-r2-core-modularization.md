@@ -1,6 +1,12 @@
 # AC4.R2 — Core modularization mini-spec and replay contract
 
-**Status:** AC4.R2 is in Draft PR #82. The owner review records
+**Current disposition:** [PR #82](https://github.com/Edulynch/OpenCode-EvoSpec/pull/82) is merged at
+`64f8b339a8924af9063625e607454c09120b33ed`; [postmerge CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46359273006)
+passed. See [#70](https://github.com/Edulynch/OpenCode-EvoSpec/issues/70) and [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) for the accepted
+scope and operational closure. The following candidate-specific evidence
+remains historical, not current merge authorization or native qualification.
+
+**Historical draft status:** The owner review recorded
 `AC4_R2_PRODUCT_REVIEW=PASS_SCOPED`,
 `AC4_R2_REVIEW=DOCUMENTATION_CORRECTIONS_REQUIRED`, and `MERGE_GO=NO`
 ([review comment](https://github.com/Edulynch/OpenCode-EvoSpec/pull/82#issuecomment-7268653499)).

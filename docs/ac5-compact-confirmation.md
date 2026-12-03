@@ -1,11 +1,21 @@
 # AC5: compact scoped decision confirmation
 
-This source candidate changes only the confirmation step for a scoped
+**Current disposition:** [PR #86](https://github.com/Edulynch/OpenCode-EvoSpec/pull/86) is merged at
+`5542e410f123569d129ba30e97bcee3ed4adc47f`; [postmerge CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/47031110007)
+passed. The owner accepted scoped compact-confirmation evidence: a positive
+Windows OpenCode 2.4.4 interaction reported by the operator, a bounded
+inspection of the persisted admission, and deterministic negative coverage.
+The live negative replies were rejected by the agent before adapter execution.
+This is not exhaustive native qualification, proof of human authentication,
+or a controlled comparative result. See the PR's qualification record.
+
+The historical source candidate changes only the confirmation step for a scoped
 `clarify` decision. See [design context #70](https://github.com/Edulynch/OpenCode-EvoSpec/issues/70)
 and [Composed workflow context #72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72).
 For use, see the [chat procedure](opencode.md#confirm-a-scoped-decision); for the
 authority boundary, see [architecture](architecture.md#current-architecture-composed-continuity).
-This is not a release, live OpenCode qualification, or AC5.B.
+The historical matrix and Native Forms probe below are not a release or a
+qualification of the current complete workflow.
 
 ## Candidate contract
 
@@ -85,7 +95,7 @@ earlier reported native confirmation rejections; that cause remains unknown.
 The adapter regression also observes the exact generated assistant block in
 the simulated transcript and records a superseding proposal with a 2,048-byte
 question and 2,048-byte decision. This checks transport and exact binding,
-not native rendering. **Current native preflight: `BLOCKED`; real TUI
+not native rendering. **Historical preflight at this stage: `BLOCKED`; real TUI
 `NOT RUN`.** The pinned V2 public definitions did not evidence a supported
 inference-free production dispatch, and binary/helper prelaunch verification
 was incomplete. No native operation was launched for this correction.
@@ -113,5 +123,6 @@ were separate observations; an authenticated client could settle a form
 even under write deny or while a separate ask remained pending.
 This does not establish human origin, production-adapter integration, or
 visibility for the compact chat candidate. Raw screens and transcripts were
-not inspected for this report. Compact native presentation, permission UI,
-and end-to-end execution remain unverified.
+not inspected for this report. This historical Native Forms probe does not establish compact native
+presentation or permission UI behavior. The later, scoped compact positive
+interaction and its limits are summarized above.

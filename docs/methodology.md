@@ -1,13 +1,13 @@
 # EvoSpec V2 Methodology Contract (E0 approved)
 
-> **Status: product-owner approved on 2026-11-12 as the E0 method contract.** This defines intended method-level UX and record responsibilities, not a selected Core, schema, storage engine, CLI, or integration design. The command names are approved as method-level UX, not implemented commands or API specifications. E1 and implementation require separate authorization.
+> **Status: product-owner approved on 2026-11-12 as the E0 method contract.** This defines intended method-level UX and record responsibilities, not a selected Core, schema, storage engine, CLI, or integration design. The command names are approved as method-level UX, not implemented commands or API specifications. E1 and subsequent implementation decisions are tracked separately; this historical approval is not a new authorization.
 
 EvoSpec defines how project intent, decisions, tasks, acceptance, evidence, and continuity are kept understandable across interruptions. It does **not** orchestrate agents, measure or benchmark models, provide a sandbox, scheduler, network service, or Docker/runtime requirement. A host and its agents execute the work; project permission systems authorize actual effects.
 
 The detailed desktop walkthroughs and E1 authorization boundary are in
 [`e0-v2-validation.md`](e0-v2-validation.md). The installed workflow's
-selected operational target is Composed-only; AC4.R1 source retirement and
-final validation are still pending. The runtime snapshot retained at the end
+supported operational target is Composed-only; AC4.R1 retirement is merged.
+See the [current roadmap](../ROADMAP.md#current-focus) for subsequent work. The runtime snapshot retained at the end
 of this page is historical and is not current command guidance. See the
 [AC4.R1 mini-spec](ac4-r1-legacy-retirement.md) and
 [Composed MVP contract](ac0-consolidated-mvp.md).

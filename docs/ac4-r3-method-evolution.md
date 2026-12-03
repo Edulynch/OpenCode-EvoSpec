@@ -1,6 +1,11 @@
 # AC4.R3 — Method Evolution mini-spec
 
-**Status:** approved scope, local candidate evidence only. See [context #72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72),
+**Current disposition:** [PR #83](https://github.com/Edulynch/OpenCode-EvoSpec/pull/83) is merged at
+`0507a17dfe803c65dc6f3e8518fe45c1f8978494`; [postmerge CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/46367624531)
+passed. The scoped method-evolution evidence below is historical; the complete
+native workflow remains unqualified.
+
+**Historical candidate scope:** approved scope, local candidate evidence only. See [context #72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72),
 [design #70](https://github.com/Edulynch/OpenCode-EvoSpec/issues/70#issuecomment-7269864298)
 and [owner GO](https://github.com/Edulynch/OpenCode-EvoSpec/issues/70#issuecomment-7269907676).
 These references authorize this source increment, not execution in a consumer

@@ -1,10 +1,11 @@
 # Standalone CLI
 
-> **Current CLI boundary — Composed-only.** The AC4.R1 retirement is merged.
-> AC4.R2 is the current documentation follow-up in Draft PR #82; CI for this
-> follow-up SHA is pending. `NATIVE_E2E=NOT_QUALIFIED`; no release is claimed.
-> See the [AC4.R2 mini-spec](ac4-r2-core-modularization.md) for head-specific
-> review and CI evidence.
+> **Current operational boundary — Composed only.** AC4.R1–R3 and the scoped
+> AC5 follow-ups are integrated. See [project status](../ROADMAP.md#current-focus)
+> and [release readiness](release-readiness.md) for the current evidence and
+> remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
+> workflow; no published release is claimed. Historical sections below do not
+> authorize retired commands or supersede the current contract.
 
 ## Supported CLI surface
 
@@ -33,7 +34,11 @@ The explicit Composed `upgrade_markdown` operation is not a State converter:
 it only handles clean older Composed JSON-in-Markdown documents. There is no
 dedicated static-heading or personal-task browser objective CLI path.
 
-Install from the source checkout with Python 3.11 or newer:
+Install from the source checkout with Python 3.11 or newer. Keep the
+interpreter environment outside the consumer repository root: verification
+fingerprints ignored and untracked files as well as tracked inputs. A local
+virtual environment is not implicitly excluded. See [release readiness](release-readiness.md)
+for the distribution boundary:
 
 ```sh
 git clone https://github.com/Edulynch/OpenCode-EvoSpec.git
