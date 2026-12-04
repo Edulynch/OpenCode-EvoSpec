@@ -21,10 +21,11 @@ adapter supplies the current host session and applies ordinary host permission.
 Never edit `.evospec` directly or initialize, combine or switch modes
 automatically.
 
-The twelve composed commands map to the same Core operations:
+The thirteen Composed commands map to the same Core operations:
 
 | Command | Operation | Use |
 | --- | --- | --- |
+| `/evospec.constitution` | `constitution` | Consult or explicitly propose and record project governance. |
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
 | `/evospec.clarify` | `clarify` | Propose and record a project or Feature decision at the current revision. |
 | `/evospec.plan` | `plan` | Record the selected Feature's plan. |
@@ -45,6 +46,85 @@ resolve a displayed name or one-based choice against the current projection,
 and ask one concise question if it is ambiguous. Never choose the newest
 Feature. One unresolved Task checkpoint blocks another Task start, mandate
 start, or semantic document reconciliation across the worktree.
+
+## Project Constitution
+
+For natural-language requests or `/evospec.constitution`, use `constitution`
+through the same `evospec_continuity` tool. Use `decision_phase: "consult"` for
+current approved terms or absence (`constitution: null`); use `"history"` only
+on request. Each history page returns one version. Follow
+`constitution_next_offset` with the same revision until it is null. Status
+shows only the current `constitution_id` if present. Never treat a file, prior
+version, imported claim, or an unapproved proposal as current governance.
+
+On explicit creation or amendment intent, consult current governance and
+`status` for affected work. Propose at the exact current revision (zero if no
+Composed state). Supply `terms` with `identity`, `purpose`, `principles`,
+`invariants`, `boundaries`, and `success_conditions`; the last four are
+nonempty short lists. Include `rationale`. Omit `supersedes` on creation;
+amendments must name the exact approved head. Use the same presentation and
+separate reply procedure as [scoped clarification](#scoped-clarification),
+with `constitution` in both calls and all typed terms and rationale visible.
+Do not supply issuance, message ID, or agreement as tool arguments. The host
+observes the same-session proposal and reply before ordinary write permission;
+this is not proof of human identity. An approved first record can initialize
+revision 1 without a Feature. A Feature can also initialize without a
+Constitution. Never create a placeholder Feature or use generic clarification
+to publish governance. `specs/constitution.md` is an exact managed projection;
+`specs/decisions.md` preserves admitted versions and their rationale. Neither
+path adopts foreign bytes or an agreed or recorded artifact claim.
+
+Consult the head before relevant scope research, specification, clarification,
+planning, changes, or implementation. Assess the exact intended effect
+against the terms. Name any material conflict and hold the effect. Seek an
+explicit compatible amendment, revise the work through existing
+revalidation/replan/approval, or leave the work on hold. If a Task is already
+checkpointed, explain its disposition before requesting approval; preserve the
+checkpoint and report/reconcile already-performed effects through the existing
+route. Do not silently replace, cancel, renew, or widen a mandate.
+
+Core checks the current governance bytes, head, revision, and
+`constitution_review: { id, status: "COMPATIBLE" | "CONFLICT" }` on `specify`,
+`clarify`, `plan`, `change`, `reconcile`, Task addition, and implementation
+`start`/`begin` when governance is present. It rejects missing and stale
+reviews and declared conflicts. A review is the agent's assessment, not human
+approval; Core does not infer semantic compatibility or protect OS effects.
+An amendment advances the global revision: refresh any pending close and
+obtain a fresh exact-revision acceptance where still intended. It does not
+itself revoke a host permission or unrelated mandate. Recheck the existing
+scope and evidence; reuse receipts only where Core still projects them current
+and they cover the revised work. Rerun only checks made stale or no longer
+sufficient. The same boundary is available to a later intake integration; it
+does not implement another intake method.
+
+## Controlled technical English
+
+Use American English for new EvoSpec technical statements. Use the same
+canonical term for the same concept. State the actor, applicable condition,
+and action in active voice. Put one requirement per statement. Use observable
+outcomes, concrete verbs, and short sentences. Define specialist terms when
+first needed. Preserve identifiers, quotations, and historical records
+verbatim; do not rewrite them to fit this profile. This profile is
+[STE-inspired](https://www.asd-ste100.org/STE_faq.html), not ASD-STE100
+conformance. EvoSpec does not run a grammar validator.
+
+Use **MUST** for a requirement, **MUST NOT** for a prohibition, **SHOULD** for
+a recommendation that may be departed from with a reason, and **MAY** for an
+option. Reserve these words for normative statements.
+
+| Term | Meaning |
+| --- | --- |
+| Project | Repository-scoped context in which EvoSpec coordinates work. |
+| Constitution | Current approved project-wide identity, purpose, principles, invariants, boundaries, and success conditions. |
+| Feature | Agreed outcome and its observable acceptance criteria. |
+| Increment | A coherent portion of a Feature outcome. |
+| Task | A bounded unit of work linked to current Feature scope. |
+| Decision | An admitted resolution with scope, provenance, and rationale where required. |
+| Proposal | Suggested terms that are not yet approved and grant no authority. |
+| Evidence | An attributable observation that bears on a criterion; model output alone is not Evidence. |
+| Provenance | Recorded source and context of a claim, Decision, or Evidence. Provenance alone does not authenticate identity or establish approval. |
+| Knowledge Gap | A material unknown that needs Evidence or an explicit decision before it can be resolved. |
+| Adoption | Explicit, validated acceptance into current EvoSpec authority. Import or observation alone is a claim, not Adoption. |
 
 ## Scoped clarification
 
@@ -239,7 +319,7 @@ Generated checkboxes are projections, not progress.
 For pending publication, read status first. `publication_recovery` supplies an
 opaque current token, the full exact `conflict_paths`, and previews for at most
 eight paths (each capped at 4096 characters, with truncation/omission counts).
-Decision document previews are redacted; their conflict paths still appear.
+Decision and Constitution previews are redacted; their conflict paths still appear.
 Never calculate or guess a token, infer missing paths, or edit
 `.evospec/continuity.json`. Plain `resume` recovers only destinations matching
 their journaled old or intended bytes and fails closed on a third version. If
@@ -254,10 +334,11 @@ is still needed. After recovery, refresh status. Preserving bytes or
 reconciling definitions is not acceptance, verification, Task completion or
 closure.
 
-If journal recovery finds the managed project `specs/decisions.md` missing
-or changed, preserve conflicting bytes separately and restore the exact
-previously admitted or queued bytes before `resume`; do not use decision
-Markdown edits as an agreement substitute.
+If recovery finds `specs/decisions.md` or `specs/constitution.md` missing or
+changed, preserve conflicting bytes separately. Restore the exact queued or
+previously admitted bytes (or the prior absence on a first publication) before
+`resume`. Do not use `preserve_current_paths` or Markdown edits to adopt
+governance.
 If a pending operation only reads an admitted Feature decision document,
 restore its exact admitted bytes before `resume`; do not preserve a replacement
 through the pending operation.

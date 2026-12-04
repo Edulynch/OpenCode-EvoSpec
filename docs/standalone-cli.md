@@ -21,10 +21,13 @@ The CLI is not a second Composed lifecycle writer. The retained commands are:
 
 There is no standalone CLI mutation parity for Composed workflow operations.
 Use the installed OpenCode Composed integration for authority changes.
-`/evospec.specify` is the only Composed initializer for a fresh root; status,
-doctor, and dashboard reads do not initialize or recovery-write. Do not use
-legacy lifecycle or schema-upgrade CLI instructions from the historical
-section below.
+Status, doctor, and dashboard reads do not initialize or recover state.
+In OpenCode, Constitution consultation, history, and proposal do not
+initialize state. An explicitly approved [Constitution record](agent-protocol.md#project-constitution)
+can initialize a fresh Composed ledger without creating a Feature.
+`/evospec.specify` can initialize without a Constitution or add a Feature to
+the same ledger. Do not use the historical CLI lifecycle or schema-upgrade
+instructions below.
 
 If `.evospec/state.json` is present, including a corrupt or symlink marker,
 stop and preserve its bytes/tree. The Composed runtime does not read, recover,

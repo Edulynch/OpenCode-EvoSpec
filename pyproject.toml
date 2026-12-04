@@ -1,6 +1,6 @@
 [project]
 name = "evospec"
-version = "0.5.0"
+version = "0.6.0"
 description = "EvoSpec workflow authority and OpenCode integration"
 requires-python = ">=3.11"
 dependencies = []

@@ -48,9 +48,12 @@ This repository currently provides a source-only installation. Git access and Py
    evospec integrate opencode
    ```
 
-3. **Open OpenCode and explicitly start a Composed Feature for a fresh project.**
-   Use `/evospec.specify`; it is the only operation that initializes Composed
-   workflow state. Do not use a status/read request to initialize or recover.
+3. **Open OpenCode and explicitly start Composed work.**
+   Use `/evospec.specify` to create a Feature, with or without a Project
+   Constitution. To agree on project-wide rules first, use
+   [`/evospec.constitution`](docs/opencode.md#project-constitution); its first
+   approved record can initialize the same workflow without a Feature.
+   Status and consultation never initialize or recover.
    If old `.evospec/state.json` authority is present or the state is mixed or
    corrupt, stop and preserve it; AC4.R1 defines no migrator.
 
@@ -96,13 +99,13 @@ Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
 
 ## Project Status
 
-**Source/package version:** `0.5.0`. This public repository is **source-only**: a source version is not a published GitHub Release, native installer/archive or PyPI distribution. The supported installation path uses Python 3.11+ from a source checkout.
+**Source/package version:** `0.6.0`, the selected first-release candidate version. The repository remains **source-only**: use Python 3.11+ from a source checkout. No GitHub Release, native installer/archive, or PyPI distribution is claimed for this candidate.
 
-**Current focus — AC6 release readiness (not a release):** EvoSpec uses Composed continuity as its sole supported workflow. The legacy State runtime is retired ([#81](https://github.com/Edulynch/OpenCode-EvoSpec/pull/81)); Core modularization and method evolution are integrated ([#82](https://github.com/Edulynch/OpenCode-EvoSpec/pull/82), [#83](https://github.com/Edulynch/OpenCode-EvoSpec/pull/83)). Scoped decisions with compact confirmation, Python verification robustness, Windows executable fingerprinting, and recovery guidance are integrated ([#86](https://github.com/Edulynch/OpenCode-EvoSpec/pull/86), [#89](https://github.com/Edulynch/OpenCode-EvoSpec/pull/89), [#90](https://github.com/Edulynch/OpenCode-EvoSpec/pull/90), [#91](https://github.com/Edulynch/OpenCode-EvoSpec/pull/91)).
+**Current focus — AC6 release readiness:** Composed continuity is the sole supported workflow. The legacy State runtime is retired without automatic migration. See the [candidate notes](CHANGELOG.md#060--first-release-candidate-unpublished) for changes and compatibility limits.
 
 The longitudinal dogfood demonstrated scoped decision continuity and recovery in reported scenarios, not universal autonomous operation or a controlled cost advantage. The complete current native OpenCode workflow is not qualified. The measured benchmark remains on hold; additional context-efficiency work is parked without a demonstrated optimization.
 
-See the [roadmap](ROADMAP.md#current-focus) for work priorities and [release readiness](docs/release-readiness.md) for exact-source CI, artifact evidence, and remaining publication gates. Source/package version does not establish a public distribution.
+See the [roadmap](ROADMAP.md#current-focus) for work priorities and [release readiness](docs/release-readiness.md) for the planned Windows/Linux x86_64 assets, exact-candidate qualification, and publication gates.
 
 **Earlier master history (before the selected AC4.R1 retirement):**
 
@@ -122,9 +125,9 @@ historical tests do not qualify the complete current Composed-only workflow
 or its native host behavior. See the [OpenCode integration](docs/opencode.md) for the
 current boundary.
 
-**Historical gate distinctions (pre-AC4.R1):** Task progress `REPORTED_UNVERIFIED` is not a criterion `VERIFIED`; a Slice outcome `CURRENT` is not a terminal Slice or completed Feature. Windows **physical power-loss durability remains NOT TESTED**, cross-computer synchronization is out of scope, and the local evidence/permission model is not cryptographic same-user attestation or an OS sandbox. The earlier **T5 documentation and T6 release assessment** are historical tracking. Current installed-artifact and bundle evidence is recorded separately in [release readiness](docs/release-readiness.md); it does not qualify the complete native OpenCode workflow. No tag or release is authorized by test results.
+**Historical gate distinctions (pre-AC4.R1):** Task progress `REPORTED_UNVERIFIED` is not a criterion `VERIFIED`; a Slice outcome `CURRENT` is not a terminal Slice or completed Feature. Windows **physical power-loss durability remains NOT TESTED**, cross-computer synchronization is out of scope, and the local evidence/permission model is not cryptographic same-user attestation or an OS sandbox. The earlier **T5 documentation and T6 release assessment** are historical tracking. Historical installed-artifact and bundle evidence is recorded separately in [release readiness](docs/release-readiness.md); it does not qualify this candidate. No tag or release is authorized by test results.
 
-The historical **v0.6.0 Autonomy Pass** remains paused in [ROADMAP.md](ROADMAP.md); it does not select the first public release version.
+The historical **v0.6.0 Autonomy Pass** remains paused in [ROADMAP.md](ROADMAP.md); it is not the scope of this first-release candidate.
 
 ## ⌨️ Optional Composed Commands
 Natural language is the default. Use one of the installed Composed commands when you want a direct control point:

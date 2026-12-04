@@ -17,6 +17,41 @@ def request(action: str, **values: JsonValue) -> str:
 
 
 class AgentProtocolTests(unittest.TestCase):
+    def test_constitution_uses_composed_envelope_and_record_requires_observed_root_and_session(self) -> None:
+        with TemporaryDirectory() as temporary, TemporaryDirectory() as other:
+            root = Path(temporary)
+            terms: dict[str, JsonValue] = {
+                "identity": "Project", "purpose": "Keep records.",
+                "principles": ["Prefer simple records."], "invariants": ["Preserve history."],
+                "boundaries": ["Keep files local."], "success_conditions": ["Users can read the records."],
+            }
+            base: dict[str, JsonValue] = {"operation": "constitution", "session_id": "s1", "expected_revision": 0}
+            consult: dict[str, JsonValue] = {"decision_phase": "consult"}
+            result = json.loads(execute(root, request("continuity", **base, data=consult)))
+            self.assertEqual(result["continuity"], {"mode": "COMPOSED", "revision": 0, "constitution": None})
+            observed_read = json.loads(execute(root, request("continuity", **base, data=consult), opencode_observed=True))
+            self.assertEqual(observed_read["error"]["code"], "INVALID_REQUEST")
+            proposal: dict[str, JsonValue] = {
+                "decision_phase": "propose", "terms": terms, "rationale": "Agree on limits.",
+                "decision_issuance": "a" * 64,
+            }
+            reply = json.loads(execute(root, request("continuity", **base, data=proposal)))
+            record: dict[str, JsonValue] = {
+                **proposal, "decision_phase": "record", "decision_agreement": {
+                    "confirmation": reply["continuity"]["decision_proposal"]["compact_confirmation"],
+                    "message_id": "m1",
+                },
+            }
+            for target, session, observed in (
+                (root, "s1", False), (root, "s2", True), (Path(other), "s1", True),
+            ):
+                payload = request("continuity", **{**base, "session_id": session}, data=record)
+                denied = json.loads(execute(target, payload, opencode_observed=observed))
+                self.assertEqual(denied["error"]["code"], "DECISION_AGREEMENT_REQUIRED")
+                self.assertEqual(list(target.iterdir()), [])
+            approved = json.loads(execute(root, request("continuity", **base, data=record), opencode_observed=True))
+            self.assertEqual(approved["continuity"]["revision"], 1)
+
     def test_fresh_status_returns_exact_read_only_initialization_result(self) -> None:
         with TemporaryDirectory(
             prefix="evospec-fresh-status-protocol-",

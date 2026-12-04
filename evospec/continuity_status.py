@@ -10,11 +10,14 @@ from typing import NotRequired, TypedDict, cast
 from .continuity_documents import (
     _ALIAS,
     _ID,
+    ConstitutionVersion,
+    admitted_constitutions,
     index_write as _index_write,
     parse_all as _parse_all_documents,
     admitted_project_decisions,
 )
 from .domain import (
+    PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
     ContinuityAcceptance,
     ContinuityAcceptanceCriterion,
@@ -760,6 +763,18 @@ def _implementation_projection(
     return view
 
 
+def _constitution_history(
+    store: ContinuityPersistence, state: ContinuityStateData,
+) -> list[ConstitutionVersion]:
+    if PROJECT_CONSTITUTION_PATH not in state["documents"]:
+        return []
+    return admitted_constitutions(
+        store.read_document_bytes(PROJECT_DECISIONS_PATH),
+        store.read_document_bytes(PROJECT_CONSTITUTION_PATH),
+        state,
+    )
+
+
 def _project_status(
     root: Path, state: ContinuityStateData, session_id: str,
     input_snapshot: ContinuityInputScope | None,
@@ -775,10 +790,13 @@ def _project_status(
     admissions = state.get("decision_admissions", [])
     scoped_ids = {item["id"] for item in admissions}
     decision_history: list[dict[str, object]] = []
+    constitution_id = None
     if admissions and not (
         document_changes["identity_ref_conflicts"] or document_changes["semantic"]
     ):
         try:
+            constitutions = _constitution_history(ContinuityPersistence(root), state)
+            constitution_id = constitutions[-1]["id"] if constitutions else None
             decision_history = _decision_history(root, state, parsed_documents, selected)
         except ContinuityError as error:
             cast(list[dict[str, str]], document_changes["identity_ref_conflicts"]).append({
@@ -859,6 +877,8 @@ def _project_status(
         "mandate_history": mandate_history,
         **decision_page,
     }
+    if constitution_id is not None:
+        result["constitution_id"] = constitution_id
     if input_snapshot_error is not None:
         result["input_snapshot_error"] = input_snapshot_error
     for feature_id in sorted(state["features"]):
@@ -1139,7 +1159,7 @@ def _decision_history(
     result: list[dict[str, object]] = []
     for entry in admissions:
         owner = entry["feature_id"]
-        if owner not in by_owner:
+        if owner not in by_owner or entry.get("kind") == "CONSTITUTION":
             continue
         record = by_owner[owner].get(entry["id"])
         if record is None or (owner is not None and _digest(record) != entry["content_digest"]):

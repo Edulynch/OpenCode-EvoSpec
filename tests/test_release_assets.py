@@ -4,8 +4,12 @@ import hashlib
 import unittest
 import zipfile
 from pathlib import Path
+from typing import Final
 
 from tests._tempdir import TemporaryDirectory
+
+LICENSE_MEMBER: Final = "evospec/_internal/LICENSE"
+CANONICAL_LICENSE: Final = (Path(__file__).parents[1] / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
 
 
 class ReleaseAssetTests(unittest.TestCase):
@@ -44,8 +48,21 @@ class ReleaseAssetTests(unittest.TestCase):
                     for name in expected
                 ],
             )
-            with zipfile.ZipFile(output / expected[0]) as archive:
-                self.assertEqual(archive.namelist(), ["evospec/README.txt"])
+            extracted: dict[str, Path] = {}
+            for platform, artifact in zip(sorted(bundles), first, strict=True):
+                destination = root / "extracted" / platform
+                with zipfile.ZipFile(artifact) as archive:
+                    self.assertEqual(archive.namelist(), ["evospec/README.txt", LICENSE_MEMBER])
+                    self.assertEqual(archive.read(LICENSE_MEMBER), CANONICAL_LICENSE)
+                    archive.extractall(destination)
+                extracted[platform] = destination / "evospec"
+
+            # Reassembly reuses the notice byte-for-byte, but refuses an altered input notice.
+            reassembled = assemble_release_assets("1.2.3", extracted, output)
+            self.assertEqual(first_bytes, {path.name: path.read_bytes() for path in reassembled})
+            (extracted["linux-x86_64"] / "_internal" / "LICENSE").write_bytes(b"incorrect notice")
+            with self.assertRaisesRegex(ValueError, "matching the repository LICENSE"):
+                _ = assemble_release_assets("1.2.3", extracted, output)
 
     def test_assembly_rejects_missing_duplicate_or_unsafe_bundle_content(self) -> None:
         # Given: a valid current-distribution platform map with a source symlink
@@ -109,6 +126,36 @@ class ReleaseAssetTests(unittest.TestCase):
                 archive.writestr("evospec/../unsafe", "unsafe")
             with self.assertRaises(ValueError):
                 validate_platform_asset("1.2.3", "windows-x86_64", output)
+
+    def test_platform_validation_rejects_missing_or_inexact_license(self) -> None:
+        from scripts.assemble_release_assets import assemble_platform_asset, validate_platform_asset
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bundle = self._bundle(root / "windows", "windows-x86_64")
+            for name in ("evospec.exe", "evospec-agent.exe", "evospec-agent-protocol.exe"):
+                (bundle / name).touch()
+            output = root / "native"
+            asset = assemble_platform_asset("1.2.3", "windows-x86_64", bundle, output)
+            with zipfile.ZipFile(asset) as archive:
+                entries = [(member, archive.read(member)) for member in archive.infolist()]
+                self.assertEqual(archive.read(LICENSE_MEMBER), CANONICAL_LICENSE)
+
+            for name, notice in (
+                ("missing", None),
+                ("same-length mutation", bytes([CANONICAL_LICENSE[0] ^ 1]) + CANONICAL_LICENSE[1:]),
+                ("noncanonical CRLF", CANONICAL_LICENSE.replace(b"\n", b"\r\n")),
+            ):
+                with self.subTest(notice=name):
+                    with zipfile.ZipFile(asset, "w") as archive:
+                        for member, data in entries:
+                            if member.filename == LICENSE_MEMBER:
+                                if notice is None:
+                                    continue
+                                data = notice
+                            archive.writestr(member, data)
+                    with self.assertRaisesRegex(ValueError, LICENSE_MEMBER):
+                        validate_platform_asset("1.2.3", "windows-x86_64", output)
 
     def _bundle(self, root: Path, platform: str) -> Path:
         _ = root.mkdir(parents=True)

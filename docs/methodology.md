@@ -157,6 +157,27 @@ E0 specifies the behavior and record responsibilities only. It does not select a
 
 ---
 
+## Composed Project Constitution
+
+A Project Constitution is optional governance, not a Feature, backlog,
+authority grant, or acceptance of work. Explicit approval can establish
+project identity and purpose, principles, invariants, boundaries, and success
+conditions before the first Feature or in an existing project. Amendments
+name the current approval they replace and preserve prior terms, rationale,
+and provenance.
+
+Apply current terms during relevant research, specification, clarification,
+planning, changes, and implementation. If an effect conflicts with those
+terms, describe the conflict and hold the effect pending an explicit
+compatible amendment, replan, or revalidation. Preserve open work and
+Evidence; do not silently reissue authority or assume every receipt is stale.
+Consultation does not grant authority. Distinguish approved governance from a
+Proposal, imported claim, Evidence, and Knowledge Gap.
+
+See the [Composed wire contract](agent-protocol.md#project-constitution) for
+Core checks and the [controlled technical English profile](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md#controlled-technical-english)
+for normative writing and the canonical glossary.
+
 ## Historical State-era runtime documentation (not current operating guidance)
 
 > The following text is retained as a historical documentation snapshot. It

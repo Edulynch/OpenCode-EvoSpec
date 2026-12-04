@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from hashlib import sha256
+from html import escape
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
 from .domain import (
+    CONSTITUTION_LIST_FIELDS,
+    CONSTITUTION_TEXT_FIELDS,
+    PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
     ContinuityCheck,
+    ContinuityConstitution,
     ContinuityError,
     ContinuityCriterionDocument,
     ContinuityDecisionDocument,
@@ -22,6 +27,7 @@ from .domain import (
     ContinuityStateData,
     ContinuityTaskDocument,
     continuity_check_descriptor_valid,
+    constitution_terms,
 )
 from .lifecycle import (
     ContinuityFeatureView,
@@ -45,6 +51,7 @@ _NOTES_START = "<!-- evospec-notes:start -->"
 _NOTES_END = "<!-- evospec-notes:end -->"
 _FEATURE = re.compile(r"^<!-- evospec-feature: (F-[0-9a-f]{32}) -->\r?$", re.M)
 _DOCUMENT_NAMES = {"spec": "spec", "plan": "plan", "tasks": "tasks", "decisions": "decisions"}
+CONSTITUTION_QUESTION = "Project Constitution"
 
 
 class _ContinuityCheckView(TypedDict):
@@ -191,11 +198,12 @@ def decisions_write(
 
 
 def project_decisions_write(
-    root: Path, state: ContinuityStateData, decision: ContinuityDecisionDocument,
+    content: bytes | None, state: ContinuityStateData, decision: ContinuityDecisionDocument,
 ) -> dict[str, tuple[bytes, str | None]]:
-    original = _read_optional(root, PROJECT_DECISIONS_PATH)
-    if original is None:
-        original = f"# Project decisions\n\n## Decisions\n\n{_NOTES_START}\n{_NOTES_END}\n"
+    original = (
+        content.decode("utf-8") if content is not None
+        else f"# Project decisions\n\n## Decisions\n\n{_NOTES_START}\n{_NOTES_END}\n"
+    )
     rendered = _append_decisions(original, [dict(decision)])
     return {
         PROJECT_DECISIONS_PATH: (
@@ -239,6 +247,77 @@ def admitted_project_decisions(
     if {identity: _continuity_digest(item) for identity, item in records.items()} != admissions:
         raise ContinuityError("DOCUMENT_DIVERGED", "project decisions do not match their admitted identities or content")
     return records
+
+
+def constitution_decision(terms: ContinuityConstitution, rationale: str) -> str:
+    return json.dumps({"terms": terms, "rationale": rationale}, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def read_constitution_decision(record: ContinuityDecisionDocument) -> tuple[ContinuityConstitution, str]:
+    try:
+        value = json.loads(record["decision"])
+        if record["question"] != CONSTITUTION_QUESTION or type(value) is not dict or set(value) != {"terms", "rationale"}:
+            raise ValueError("invalid Constitution decision")
+        terms, rationale = constitution_terms(value["terms"], value["rationale"])
+        if constitution_decision(terms, rationale) == record["decision"]:
+            return terms, rationale
+    except (ValueError, ContinuityError, RecursionError):
+        pass
+    raise ContinuityError("DOCUMENT_DIVERGED", "an admitted Constitution has malformed terms or rationale")
+
+
+def constitution_publication(identity: str, terms: ContinuityConstitution) -> bytes:
+    def plain(text: str) -> str:
+        return escape(re.sub(r"([\\`*_\[\]~#=\-+])", r"\\\1", text), quote=False)
+
+    rows = [
+        "# Project Constitution", "",
+        "<!-- EvoSpec-managed projection. Amend through Core; do not edit. -->",
+        f"Approved Decision: `{identity}`. See [Project decisions](decisions.md) for history.",
+    ]
+    fields: Mapping[str, object] = terms
+    for key in CONSTITUTION_TEXT_FIELDS + CONSTITUTION_LIST_FIELDS:
+        value = fields[key]
+        rows.extend(("", f"## {key.replace('_', ' ').capitalize()}", ""))
+        rows.extend([plain(value)] if isinstance(value, str) else [f"- {plain(item)}" for item in cast(list[str], value)])
+    return ("\n".join(rows) + "\n").encode("utf-8")
+
+
+class ConstitutionVersion(TypedDict):
+    id: str
+    terms: ContinuityConstitution
+    rationale: str
+    supersedes: str | None
+    source: str
+    session_id: str
+    message_id: str
+    revision: int
+
+
+def admitted_constitutions(
+    decisions_bytes: bytes | None, publication_bytes: bytes | None, state: ContinuityStateData,
+) -> list[ConstitutionVersion]:
+    decisions = admitted_project_decisions(decisions_bytes, state)
+    history: list[ConstitutionVersion] = []
+    for entry in state.get("decision_admissions", []):
+        if entry.get("kind") != "CONSTITUTION":
+            continue
+        terms, rationale = read_constitution_decision(decisions[entry["id"]])
+        history.append({
+            "id": entry["id"], "terms": terms, "rationale": rationale,
+            "supersedes": entry["supersedes"], "source": entry["source"],
+            "session_id": entry["session_id"], "message_id": entry["message_id"],
+            "revision": entry["revision"],
+        })
+    if not history:
+        raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution publication is missing its admission history")
+    head = history[-1]
+    if (
+        publication_bytes is None or publication_bytes != constitution_publication(head["id"], head["terms"])
+        or sha256(publication_bytes).hexdigest() != state["documents"].get(PROJECT_CONSTITUTION_PATH)
+    ):
+        raise ContinuityError("DOCUMENT_DIVERGED", f"{PROJECT_CONSTITUTION_PATH} must match the exact admitted projection")
+    return history
 
 
 def render_document(
