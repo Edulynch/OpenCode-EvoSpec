@@ -727,6 +727,46 @@ const user = { type: "user", id: "msg_confirm", text: decision_proposal.compact_
 const record = request("record", data)
 const invocation = call("record", record)
 const valid = [proposalCall, presentation, user, invocation]
+const withOutput = (state) => ({
+  ...proposalCall,
+  content: [{ ...proposalCall.content[0], state: { ...proposalCall.content[0].state, ...state } }],
+})
+const withText = (text) => ({ ...presentation, content: [{ type: "text", text }] })
+const secretMarker = "fixture-private-transcript-marker"
+const cases = [
+  [[withOutput({ status: "running" }), presentation, user, invocation], "tool output: status not completed"],
+  [[withOutput({ content: null }), presentation, user, invocation], "tool output: content is not an array"],
+  [[withOutput({ content: [] }), presentation, user, invocation], "tool output: expected one content part, observed 0"],
+  [[withOutput({ content: [{ type: "text", text: output }, { type: "text", text: secretMarker }] }), presentation, user, invocation],
+    "tool output: expected one content part, observed 2"],
+  [[withOutput({ content: [{ type: "reasoning", text: secretMarker }] }), presentation, user, invocation], "tool output: content part is not text"],
+  [[withOutput({ content: [{ type: "text", text: null }] }), presentation, user, invocation], "tool output: text is not a string"],
+  [[proposalCall, user, invocation], "presentation unavailable: expected one assistant text part, observed 0"],
+  [[proposalCall, { ...presentation, content: [...presentation.content, { type: "text", text: secretMarker }] }, user, invocation],
+    "presentation unavailable: expected one assistant text part, observed 2"],
+  [[proposalCall, { ...presentation, id: "" }, user, invocation], "presentation unavailable: invalid presentation message identity"],
+  [[proposalCall, withText(null), user, invocation], "presentation unavailable: presentation text is not a string"],
+  [[proposalCall, presentation, { ...presentation, content: [{ type: "reasoning", text: secretMarker }] }, user, invocation],
+    "presentation unavailable: ambiguous presentation message identity"],
+  [[proposalCall, withText(decision_presentation + secretMarker), user, invocation], "presentation text mismatch:"],
+]
+for (const [messages, detail] of cases) {
+  transcript = messages
+  await assert.rejects(invoke(record, "record"), (error) => {
+    const message = String(error)
+    assert.ok(message.includes("DECISION_AGREEMENT_REQUIRED") && message.includes(detail), message)
+    assert.ok(!message.includes(secretMarker), "diagnostics must not disclose transcript text")
+    if (detail === "presentation text mismatch:") {
+      assert.ok(message.includes(`expected ${Buffer.byteLength(decision_presentation)} bytes, SHA-256 `))
+      assert.ok(message.includes(`observed ${Buffer.byteLength(decision_presentation + secretMarker)} bytes, SHA-256 `))
+    }
+    return true
+  })
+  assert.deepEqual(permissions, [])
+  assert.equal(await state.exists(), false)
+  assert.equal(await Bun.file("specs/constitution.md").exists(), false)
+  assert.equal(await Bun.file("specs/adoption-history.json").exists(), false)
+}
 for (const messages of [
   [proposalCall, presentation, invocation],
   [proposalCall, presentation, user, { ...user }, invocation],
@@ -747,6 +787,7 @@ if (adopting) {
 transcript = valid
 deny = true
 await assert.rejects(invoke(record, "record"), /fixture denied permission/)
+assert.equal(permissions.length, 1, "an exact presentation reaches the existing permission gate")
 assert.equal(await state.exists(), false)
 assert.equal(await Bun.file("specs/constitution.md").exists(), false)
 deny = false
