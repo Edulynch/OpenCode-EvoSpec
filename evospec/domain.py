@@ -594,24 +594,9 @@ def _validate_decision_admissions(
         invalid("adoption history does not match its Constitution admission")
 
 
-def validate_continuity_state(
-    value: object, *, repository_id: str | None = None, pending_state: bool = False,
-) -> None:
-    """Validate the bounded operational index; Feature definitions remain in Markdown."""
-    def invalid(detail: str) -> NoReturn:
-        raise ContinuityError("CORRUPT_CONTINUITY", detail)
-
-    def valid_text(value: object, maximum: int) -> bool:
-        if (
-            type(value) is not str or not value.strip()
-            or any(ord(char) < 32 and char != "\t" for char in value)
-        ):
-            return False
-        try:
-            return len(value.encode("utf-8")) <= maximum
-        except UnicodeEncodeError:
-            return False
-
+def _validate_continuity_envelope(
+    value: object, repository_id: str | None, pending_state: bool, invalid: Callable[[str], NoReturn],
+) -> dict[str, object]:
     if type(value) is not dict or (
         frozenset(value) - _CONTINUITY_OPTIONAL_FIELDS
     ) not in (
@@ -649,7 +634,28 @@ def validate_continuity_state(
         invalid("continuity state values are invalid or belong to another root")
     if pending_state and state["pending"] is not None:
         invalid("journal next state cannot contain another pending transaction")
+    return state
 
+
+def validate_continuity_state(
+    value: object, *, repository_id: str | None = None, pending_state: bool = False,
+) -> None:
+    """Validate the bounded operational index; Feature definitions remain in Markdown."""
+    def invalid(detail: str) -> NoReturn:
+        raise ContinuityError("CORRUPT_CONTINUITY", detail)
+
+    def valid_text(value: object, maximum: int) -> bool:
+        if (
+            type(value) is not str or not value.strip()
+            or any(ord(char) < 32 and char != "\t" for char in value)
+        ):
+            return False
+        try:
+            return len(value.encode("utf-8")) <= maximum
+        except UnicodeEncodeError:
+            return False
+
+    state = _validate_continuity_envelope(value, repository_id, pending_state, invalid)
     features = cast(dict[str, object], state["features"])
     session_features = cast(dict[str, object], state["session_features"])
     task_states = cast(dict[str, object], state["task_states"])

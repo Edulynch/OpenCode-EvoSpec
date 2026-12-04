@@ -125,11 +125,13 @@ def _local(root: Path, relative: str) -> tuple[Path, int] | None:
                 or (index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode))
             ):
                 raise ContinuityError("UNSAFE_PATH", "adoption refuses links and non-directory ancestors")
+            if index == len(parts) - 1:
+                return path, info.st_mode
     except FileNotFoundError:
         return None
     except OSError as error:
         raise ContinuityError("ADOPTION_SOURCE_UNAVAILABLE", "could not inspect selected source path") from error
-    return path, info.st_mode
+    return None
 
 
 def _local_bytes(root: Path, relative: str) -> bytes:

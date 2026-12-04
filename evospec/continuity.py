@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Final, NotRequired, TypeVar, TypedDict, cast
 from uuid import uuid4
 
-from . import adoption
+import evospec.adoption as adoption
 
 from .continuity_documents import (
     CONSTITUTION_QUESTION,
@@ -684,13 +684,17 @@ def _recover_adoption_admission(
         or adoption.material(snapshot, originals, selection, terms, rationale) != history
     ):
         raise ContinuityError("ADOPTION_ALREADY_RECORDED", "the request does not match the completed adoption")
-    material = _adoption_proposal_material(history, admitted["adoption_digest"])
+    digest = admitted.get("adoption_digest")
+    issuance = admitted.get("adoption_issuance")
+    if digest is None or issuance is None:
+        raise ContinuityError("CORRUPT_CONTINUITY", "adoption history requires the first observed Constitution admission")
+    material = _adoption_proposal_material(history, digest)
     proposal = _constitution_proposal(0, None, None, terms, rationale, material)
     confirmation, compact = _decision_confirmation(proposal, state, session_id, data.get("decision_issuance"))
     message_id = _decision_agreement_message(data.get("decision_agreement"), confirmation, compact)
     if (
         admitted["session_id"] != session_id or admitted["message_id"] != message_id
-        or admitted["adoption_issuance"] != data.get("decision_issuance")
+        or issuance != data.get("decision_issuance")
     ):
         raise ContinuityError("DECISION_AGREEMENT_REPLAY", "only the original adoption admission can be recovered")
     result: dict[str, object] = {
@@ -704,7 +708,7 @@ def _recover_adoption_admission(
 
 def _adoption_archive(store: ContinuityPersistence, admission: ContinuityDecisionAdmission) -> bytes:
     archive = store.read_document_bytes(PROJECT_ADOPTION_PATH)
-    if archive is None or sha256(archive).hexdigest() != admission["adoption_digest"]:
+    if archive is None or sha256(archive).hexdigest() != admission.get("adoption_digest"):
         raise ContinuityError("DOCUMENT_DIVERGED", "restore the exact admitted adoption history")
     return archive
 
