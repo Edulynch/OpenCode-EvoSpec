@@ -10,7 +10,8 @@
 ## Current architecture: Composed continuity
 
 ```text
-OpenCode skill / thirteen Composed commands
+OpenCode skill / fourteen Composed commands
+  (e.g. /evospec.adopt or an explicit adoption request)
                  |
                  v
        evospec_continuity tool
@@ -28,7 +29,7 @@ OpenCode skill / thirteen Composed commands
          ContinuityPersistence
            /             \
           v               v
-.evospec/continuity.json  managed Markdown in specs/
+.evospec/continuity.json  managed documents in specs/
 ```
 
 Composed continuity is the sole supported operational authority in the selected
@@ -77,7 +78,8 @@ output and after ordinary write permission rechecks it, the presentation
 identity and text (compact path), the unique user reply, the original tool
 requester, root and transcript calls. Exact-copy does not require this block.
 Core checks the actual reply under its existing atomic revision and replay
-gates; neither reply text nor issuance is persisted. Missing or ambiguous
+gates. Ordinary scoped decisions and Constitution records do not retain the
+reply text or issuance. Missing or ambiguous
 history, a visible compact-code collision, or compaction across the exchange
 fails closed. Obtain a fresh proposal rather than reconstructing consent. This
 uses V2 session context, not a legacy message endpoint or Code Mode wrapper.
@@ -85,11 +87,12 @@ uses V2 session context, not a legacy message endpoint or Code Mode wrapper.
 adapter observed, not human authentication: a client can submit a programmatic
 user-role prompt.
 Provider-neutral callers may explicitly supply a matching exact-copy confirmation and
-message identifier; Core labels these `CALLER_SUPPLIED`, never host-observed
-on the ordinary protocol route. The adapter's local subprocess boundary is
-not a signature or protection against arbitrary code running as the same OS
-user. Model-free adapter tests are not evidence of host execution or a real
-permission dialog.
+message identifier for ordinary scoped clarification; Core labels these
+`CALLER_SUPPLIED`, never host-observed on the ordinary protocol route. The
+Constitution and adoption require the observed route. The adapter's local
+subprocess boundary is not a signature or protection against arbitrary code
+running as the same OS user. Model-free adapter tests are not evidence of host
+execution or a real permission dialog.
 
 `WorkflowService` is the single application facade. It resolves the repository
 root and forwards each operation, including injected `FileOperations`, to
@@ -98,10 +101,11 @@ orchestration; `continuity_status.py` owns read-side status, document diagnostic
 and mandate projections; `continuity_documents.py` owns Markdown codecs;
 `lifecycle.py` owns lifecycle rules and shared mandate-definition digests.
 
-Explicit `specify` or the first approved [Project Constitution](agent-protocol.md#project-constitution)
-initializes Composed state for a fresh root. Read-only `status`, `tasks`,
-empty `use`, and Constitution reads/proposals do not initialize or
-recovery-write. Corrupt, mixed, diverged, cross-root or ambiguous authority
+Explicit `specify`, the first approved [Project Constitution](agent-protocol.md#project-constitution),
+or approved [project adoption](project-adoption.md) initializes Composed state
+for a fresh root. Read-only `status`, `tasks`, empty `use`, and Constitution
+and adoption reads/proposals do not initialize or recovery-write.
+Corrupt, mixed, diverged, cross-root or ambiguous authority
 fails closed. An old `.evospec/state.json` tree is preserved byte-for-byte and
 is never read, recovered, converted or deleted by the Composed runtime. There
 is no migrator; historical inspection requires a manually preserved copy and
@@ -109,7 +113,17 @@ a compatible old version run against that copy. `upgrade_markdown` is a
 separate explicit operation only for clean older Composed JSON-in-Markdown
 documents.
 
-The installed OpenCode route is `evospec_continuity` with thirteen Composed
+`/evospec.adopt` and an explicit adoption request both route to read-only
+`adopt` discovery. An exact, separately approved proposal uses the existing
+first Constitution admission and continuity journal to publish the Constitution,
+project decision, and `specs/adoption-history.json` together. The adoption
+admission retains the issuance digest for exact retries, not the reply text.
+The archive preserves historical evidence; it is not a second ledger and
+does not create current Features, Tasks, mandates, checks, or acceptance.
+Default status exposes an archive reference; history and relevant gaps are
+retrieved on demand.
+
+The installed OpenCode route is `evospec_continuity` with fourteen Composed
 commands; it has no legacy dispatcher or State fallback. The standalone CLI
 keeps read-only `status` and `doctor`, the read-only `ui` dashboard, and
 integration install/refresh/remove. It does not provide Composed lifecycle

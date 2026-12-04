@@ -72,8 +72,9 @@ _CONTINUITY_ID = re.compile(r"^[FSTCD]-[0-9a-f]{32}$")
 _CONTINUITY_DIR = re.compile(r"^[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$")
 PROJECT_DECISIONS_PATH = "specs/decisions.md"
 PROJECT_CONSTITUTION_PATH = "specs/constitution.md"
+PROJECT_ADOPTION_PATH = "specs/adoption-history.json"
 _CONTINUITY_DOC = re.compile(
-    r"^(?:specs/(?:README|decisions|constitution)\.md|specs/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*/"
+    r"^(?:specs/(?:README|decisions|constitution)\.md|specs/adoption-history\.json|specs/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*/"
     r"(?:spec|plan|tasks|decisions)\.md)$"
 )
 
@@ -176,6 +177,8 @@ class ContinuityDecisionAdmission(TypedDict):
     session_id: str
     revision: int
     kind: NotRequired[Literal["CONSTITUTION"]]
+    adoption_digest: NotRequired[str]
+    adoption_issuance: NotRequired[str]
 
 
 class ContinuityConstitution(TypedDict):
@@ -513,11 +516,12 @@ def _validate_decision_admissions(
     known_decisions: dict[str, object] = {}
     constitution_ids: set[str] = set()
     constitution_head: str | None = None
+    adoption_digest: str | None = None
     replaced_decisions: set[str] = set()
     agreement_ids: set[tuple[str, str, str]] = set()
     last_decision_revision = 0
     for entry in cast(list[object], state.get("decision_admissions", [])):
-        if type(entry) is not dict or set(entry) - {"kind"} != {
+        if type(entry) is not dict or set(entry) - {"kind", "adoption_digest", "adoption_issuance"} != {
             "id", "feature_id", "supersedes", "content_digest",
             "source", "message_id", "session_id", "revision",
         }:
@@ -557,6 +561,16 @@ def _validate_decision_admissions(
             constitution_head = identity
         elif target in constitution_ids:
             invalid("a generic decision cannot supersede a Constitution")
+        if {"adoption_digest", "adoption_issuance"} & entry.keys():
+            archive, issuance = entry.get("adoption_digest"), entry.get("adoption_issuance")
+            if (
+                adoption_digest is not None or entry.get("kind") != "CONSTITUTION"
+                or entry["revision"] != 1 or target is not None
+                or not isinstance(archive, str) or re.fullmatch(r"[0-9a-f]{64}", archive) is None
+                or not isinstance(issuance, str) or re.fullmatch(r"[0-9a-f]{64}", issuance) is None
+            ):
+                invalid("adoption history requires the first observed Constitution admission")
+            adoption_digest = archive
         if owner is None:
             if PROJECT_DECISIONS_PATH not in documents or identity in metadata:
                 invalid("project decision has no exclusively project-owned document")
@@ -576,26 +590,13 @@ def _validate_decision_admissions(
         invalid("project decision document has no admission history")
     if (PROJECT_CONSTITUTION_PATH in documents) != (constitution_head is not None):
         invalid("Constitution publication does not have an admitted head")
+    if documents.get(PROJECT_ADOPTION_PATH) != adoption_digest:
+        invalid("adoption history does not match its Constitution admission")
 
 
-def validate_continuity_state(
-    value: object, *, repository_id: str | None = None, pending_state: bool = False,
-) -> None:
-    """Validate the bounded operational index; Feature definitions remain in Markdown."""
-    def invalid(detail: str) -> NoReturn:
-        raise ContinuityError("CORRUPT_CONTINUITY", detail)
-
-    def valid_text(value: object, maximum: int) -> bool:
-        if (
-            type(value) is not str or not value.strip()
-            or any(ord(char) < 32 and char != "\t" for char in value)
-        ):
-            return False
-        try:
-            return len(value.encode("utf-8")) <= maximum
-        except UnicodeEncodeError:
-            return False
-
+def _validate_continuity_envelope(
+    value: object, repository_id: str | None, pending_state: bool, invalid: Callable[[str], NoReturn],
+) -> dict[str, object]:
     if type(value) is not dict or (
         frozenset(value) - _CONTINUITY_OPTIONAL_FIELDS
     ) not in (
@@ -633,7 +634,28 @@ def validate_continuity_state(
         invalid("continuity state values are invalid or belong to another root")
     if pending_state and state["pending"] is not None:
         invalid("journal next state cannot contain another pending transaction")
+    return state
 
+
+def validate_continuity_state(
+    value: object, *, repository_id: str | None = None, pending_state: bool = False,
+) -> None:
+    """Validate the bounded operational index; Feature definitions remain in Markdown."""
+    def invalid(detail: str) -> NoReturn:
+        raise ContinuityError("CORRUPT_CONTINUITY", detail)
+
+    def valid_text(value: object, maximum: int) -> bool:
+        if (
+            type(value) is not str or not value.strip()
+            or any(ord(char) < 32 and char != "\t" for char in value)
+        ):
+            return False
+        try:
+            return len(value.encode("utf-8")) <= maximum
+        except UnicodeEncodeError:
+            return False
+
+    state = _validate_continuity_envelope(value, repository_id, pending_state, invalid)
     features = cast(dict[str, object], state["features"])
     session_features = cast(dict[str, object], state["session_features"])
     task_states = cast(dict[str, object], state["task_states"])
@@ -1028,7 +1050,7 @@ def validate_continuity_state(
         for path, digest in document_map.items()
     ):
         invalid("document digest index is invalid")
-    if type(semantic_map) is not dict or any(
+    if type(semantic_map) is not dict or PROJECT_ADOPTION_PATH in semantic_map or any(
         not isinstance(path, str) or _CONTINUITY_DOC.fullmatch(path) is None
         or path not in document_map
         or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
@@ -2226,23 +2248,37 @@ def validate_continuity_state(
             invalid("recovery journal document digest or size is invalid")
         write_digests[item["path"]] = item["sha256"]
     governance_paths = {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH}
+    existing_archive = document_map.get(PROJECT_ADOPTION_PATH)
+    if existing_archive is not None and (
+        next_documents.get(PROJECT_ADOPTION_PATH) != existing_archive
+        or (
+            "read_set" in pending_record
+            and read_set_value.get(PROJECT_ADOPTION_PATH) != existing_archive
+        )
+    ):
+        invalid("an adopted journal must retain the exact admitted archive dependency")
+    mandate_dependencies = (
+        governance_paths | {PROJECT_ADOPTION_PATH} if existing_archive is not None else governance_paths
+    )
     next_mandates = cast(dict[str, ContinuityMandate], next_state.get("mandates", {}))
     if PROJECT_CONSTITUTION_PATH in document_map and any(
         item["recorded_revision"] == revision + 1 for item in next_mandates.values()
     ) and (
         write_digests or any(
             read_set_value.get(path) != document_map[path] or next_documents.get(path) != document_map[path]
-            for path in governance_paths
+            for path in mandate_dependencies
         )
     ):
-        invalid("a new governed mandate must retain both exact governance read dependencies")
+        invalid("a new governed mandate must retain exact governance read dependencies")
     prior_admissions = cast(list[dict[str, object]], state.get("decision_admissions", []))
     next_admissions = cast(list[dict[str, object]], next_state.get("decision_admissions", []))
     prior_constitutions = [item for item in prior_admissions if item.get("kind") == "CONSTITUTION"]
     next_constitutions = [item for item in next_admissions if item.get("kind") == "CONSTITUTION"]
     if prior_constitutions != next_constitutions:
+        if next_constitutions and "adoption_digest" in next_constitutions[-1]:
+            governance_paths.add(PROJECT_ADOPTION_PATH)
         if (
-            next_constitutions[:-1] != prior_constitutions
+            not next_constitutions or next_constitutions[:-1] != prior_constitutions
             or next_admissions[:-1] != prior_admissions
             or next_admissions[-1:] != next_constitutions[-1:]
             or next_constitutions[-1].get("revision") != revision + 1
@@ -2267,3 +2303,8 @@ def validate_continuity_state(
         != document_map.get(PROJECT_CONSTITUTION_PATH)
     ):
         invalid("only a Constitution admission may replace its publication")
+    if PROJECT_ADOPTION_PATH not in governance_paths and (
+        PROJECT_ADOPTION_PATH in write_digests
+        or next_documents.get(PROJECT_ADOPTION_PATH) != document_map.get(PROJECT_ADOPTION_PATH)
+    ):
+        invalid("only the initial adoption approval may publish adoption history")

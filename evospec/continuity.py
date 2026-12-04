@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Final, NotRequired, TypeVar, TypedDict, cast
 from uuid import uuid4
 
+import evospec.adoption as adoption
+
 from .continuity_documents import (
     CONSTITUTION_QUESTION,
     admitted_project_decisions,
@@ -84,6 +86,7 @@ from .domain import (
     CONTINUITY_CHECK_METHODS,
     CONTINUITY_INPUT_POLICY_DIGEST,
     CONTINUITY_INPUT_POLICY_ID,
+    PROJECT_ADOPTION_PATH,
     PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
     ContinuityAttempt,
@@ -164,7 +167,7 @@ _MAX_CRITERIA = 200
 _MAX_INCREMENTS = 100
 _MAX_DECISIONS = 1000
 _COMMANDS = frozenset((
-    "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change",
+    "adopt", "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change",
     "status", "input_snapshot", "verify", "review_decision", "accept",
     "pause", "resume", "close", "reopen",
     "reconcile", "upgrade_markdown",
@@ -343,20 +346,25 @@ def execute(
         data = {}
     if type(data) is not dict:
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
-    if operation == "constitution" and data.get("decision_phase") == "record" and (
+    if (
+        operation in ("constitution", "adopt") and data.get("decision_phase") == "record"
+        or operation == "adopt" and data.get("decision_phase") == "recover_admission"
+    ) and (
         not opencode_observed or not isinstance(data.get("decision_issuance"), str)
         or re.fullmatch(r"[0-9a-f]{64}", cast(str, data["decision_issuance"])) is None
     ):
-        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "Constitution recording requires an observed, issued decision")
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "governance recording requires an observed, issued decision")
     store = ContinuityPersistence(root, operations)
 
     # Keep the legacy guard before any lock path is created; load() checks again.
     store.assert_legacy_absent()
     if operation == "constitution" and data.get("decision_phase") == "record":
         store.check_constitution_paths()
+    if operation == "adopt" and data.get("decision_phase") == "record":
+        store.check_adoption_paths()
     if (
         operation in ("status", "input_snapshot")
-        or operation == "constitution" and data.get("decision_phase") != "record"
+        or operation in ("adopt", "constitution") and data.get("decision_phase") != "record"
         or operation == "clarify" and data.get("decision_phase") == "propose"
         or operation == "tasks" and set(data) <= {"feature_id"}
         or operation == "use" and not data
@@ -387,10 +395,15 @@ def _execute_operation(
             store, state if state is not None else _empty_state(root),
             expected_revision, session_id, data, opencode_observed,
         )
+    if operation == "adopt":
+        return _adopt(
+            store, state if state is not None else _empty_state(root),
+            expected_revision, session_id, data, opencode_observed,
+        )
     if state is None:
         raise ContinuityError(
             "CONTINUITY_NOT_INITIALIZED",
-            "only specify may opt a fresh repository into composed continuity",
+            "use explicit specify, approved Constitution creation, or approved adoption to initialize Composed continuity",
         )
     if state["pending"] is not None:
         if operation in ("status", "tasks", "use"):
@@ -474,12 +487,15 @@ def _execute_operation(
             _expect_revision(expected_revision, state["revision"])
         return _project(store, state, session_id, decision_view=view, decision_offset=offset)
     _expect_revision(expected_revision, state["revision"])
+    gap_decision = operation == "clarify" and _is_gap_decision(data)
+    if gap_decision and data.get("decision_phase") == "record" and not opencode_observed:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a gap rule requires the observed decision route")
     if (
         operation in ("specify", "clarify", "plan", "change", "reconcile")
         or operation == "implement" and data.get("phase") in ("start", "begin")
         or operation == "tasks" and "task_title" in data
     ):
-        data = _check_constitution_review(store, state, data)
+        data = _check_constitution_review(store, state, data, gap_decision=gap_decision)
     if operation == "clarify" and {"decision_scope", "decision_phase"} & data.keys():
         return _scoped_clarify(store, state, session_id, data, opencode_observed)
     return _mutate(store, state, operation, session_id, data)
@@ -532,8 +548,210 @@ def _constitution(
     )
 
 
+def _adopt(
+    store: ContinuityPersistence, state: ContinuityStateData, expected_revision: int | None,
+    session_id: str, data: dict[str, object], opencode_observed: bool,
+) -> dict[str, object]:
+    if state["pending"] is not None:
+        raise ContinuityError("RECOVERY_REQUIRED", "inspect status and resume the existing publication before adopting")
+    phase = data.get("decision_phase")
+    result: dict[str, object] = {"mode": "COMPOSED", "revision": state["revision"]}
+    if phase in ("discover", "source"):
+        _keys(data, {"decision_phase", "adoption"})
+        selection = adoption.fields(
+            data.get("adoption", {}),
+            {"sources", "snapshot_id", "source_id", "offset"} if phase == "source" else set(),
+            {"sources"} if phase == "discover" else None,
+        )
+        if expected_revision is not None or phase == "source":
+            _expect_revision(expected_revision, state["revision"])
+        snapshot, originals = adoption.observe(store.root, store.repository_id, selection.get("sources", []))
+        if phase == "discover":
+            governance = _constitution_history(store, state)
+            return {
+                **result, "adoption_inventory": snapshot,
+                "current_authority": {
+                    "status": "COMPOSED" if store.load() is not None else "UNINITIALIZED",
+                    "constitution_id": governance[-1]["id"] if governance else None,
+                    "feature_count": len(state["features"]),
+                },
+            }
+        if selection["snapshot_id"] != snapshot["id"]:
+            raise ContinuityError("ADOPTION_SOURCE_DRIFT", "refresh discovery before retrieving source bytes")
+        return {**result, "adoption_source": adoption.source_page(originals, selection["source_id"], selection["offset"])}
+
+    admitted = next((item for item in state.get("decision_admissions", []) if "adoption_digest" in item), None)
+    if phase in ("history", "impact"):
+        _keys(data, {"decision_phase", "adoption"})
+        _expect_revision(expected_revision, state["revision"])
+        if admitted is None:
+            return {**result, "adoption": None}
+        history, originals = adoption.read_archive(_adoption_archive(store, admitted))
+        if phase == "impact":
+            entry = adoption.fields(data.get("adoption"), {"paths"})
+            return {**result, "adoption_impact": _adoption_impact(store, state, history, adoption.impact_paths(entry["paths"]))}
+        entry = adoption.fields(data.get("adoption", {}), set(), {"view", "offset", "source_id"})
+        offset = entry.get("offset", 0)
+        view = entry.get("view", "summary")
+        if type(offset) is not int or offset < 0 or (
+            ("source_id" in entry) != (view == "source")
+        ):
+            raise ContinuityError("INVALID_REQUEST", "adoption history requires an exact view and offset")
+        if view == "source":
+            return {**result, "adoption_source": adoption.source_page(originals, entry["source_id"], offset)}
+        inventory = cast(dict[str, object], history["snapshot"])
+        if view == "summary" and offset == 0:
+            return {**result, "adoption_history": {
+                **{key: value for key, value in history.items() if key not in ("snapshot", "gaps", "mappings")},
+                "snapshot": {key: value for key, value in inventory.items() if key != "sources"},
+                "counts": {
+                    "sources": len(cast(list[object], inventory["sources"])),
+                    "gaps": len(cast(list[object], history["gaps"])),
+                    "mappings": len(cast(list[object], history["mappings"])),
+                },
+                "adoption_decision_id": admitted["id"],
+                "current_constitution_id": _constitution_history(store, state)[-1]["id"],
+            }}
+        if view not in ("sources", "mappings", "gaps"):
+            raise ContinuityError("INVALID_REQUEST", "unsupported adoption history view")
+        records = cast(list[object], inventory["sources"] if view == "sources" else history[view])
+        if offset > len(records):
+            raise ContinuityError("INVALID_REQUEST", "adoption history offset is past the end")
+        return {**result, "adoption_history": {
+            "view": view, "items": records[offset:offset + 1], "total": len(records),
+            "next_offset": offset + 1 if offset + 1 < len(records) else None,
+        }}
+
+    if phase not in ("propose", "record", "recover_admission"):
+        raise ContinuityError("INVALID_REQUEST", "adopt requires discover, source, propose, record, history, or impact")
+    allowed = {"decision_phase", "decision_issuance", "adoption", "terms", "rationale"}
+    _keys(data, allowed if phase == "propose" else allowed | {"decision_agreement"})
+    revision = state["revision"] if phase == "propose" else 0
+    _expect_revision(expected_revision, revision)
+    if phase == "recover_admission" and admitted is None:
+        raise ContinuityError("ADOPTION_NOT_ADMITTED", "no completed adoption admission can be recovered")
+    if admitted is not None and phase in ("record", "recover_admission"):
+        return _recover_adoption_admission(store, state, session_id, data, admitted)
+    store.check_adoption_paths()
+    store.check_documents(state)
+    if admitted is None:
+        if store.load() is not None:
+            raise ContinuityError("ADOPTION_EXISTING_AUTHORITY", "adoption initializes only a fresh Composed ledger; do not replace current governance or work")
+        for relative in (PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH):
+            _check_project_path_claim(store, state, relative, include_historical=True)
+    selection = adoption.fields(data.get("adoption"), {"sources", "snapshot_id", "mappings", "gaps", "limitations"})
+    terms, rationale = constitution_terms(data.get("terms"), data.get("rationale"))
+    snapshot, originals = adoption.observe(store.root, store.repository_id, selection["sources"])
+    if selection["snapshot_id"] != snapshot["id"]:
+        raise ContinuityError("ADOPTION_SOURCE_DRIFT", "refresh the exact inventory and evaluate the changed snapshot")
+    history = adoption.material(snapshot, originals, selection, terms, rationale)
+    archive = adoption.encode({**history, "originals": originals})
+    material = _adoption_proposal_material(history, sha256(archive).hexdigest())
+    if admitted is not None:
+        if material["archive_sha256"] != admitted["adoption_digest"]:
+            raise ContinuityError("ADOPTION_ALREADY_RECORDED", "the historical import is immutable; use AC7 for an explicit current governance amendment")
+        return {**result, "status": "ALREADY_ADOPTED", "recorded_decision_id": admitted["id"]}
+    return _scoped_clarify(
+        store, state, session_id, {
+            **{key: value for key, value in data.items() if key not in ("terms", "rationale", "adoption")},
+            "decision_scope": "PROJECT",
+        }, opencode_observed, constitution=(terms, rationale), adoption_publication=(material, archive),
+    )
+
+
+def _adoption_proposal_material(history: dict[str, object], digest: str) -> dict[str, object]:
+    preview = {key: value for key, value in history.items() if key not in ("terms", "rationale")}
+    if len(adoption.encode(preview)) > 8192:
+        raise ContinuityError("LIMIT_EXCEEDED", "narrow adoption proposal metadata to 8 KiB without shortening original evidence")
+    return {"history": preview, "archive_sha256": digest, "authority_before": "UNINITIALIZED"}
+
+
+def _recover_adoption_admission(
+    store: ContinuityPersistence, state: ContinuityStateData, session_id: str,
+    data: dict[str, object], admitted: ContinuityDecisionAdmission,
+) -> dict[str, object]:
+    """Confirm only the exact admission at its completed revision, without re-reading original sources."""
+    _expect_revision(admitted["revision"], state["revision"])
+    store.check_documents(state)
+    history, originals = adoption.read_archive(_adoption_archive(store, admitted))
+    selection = adoption.fields(data.get("adoption"), {"sources", "snapshot_id", "mappings", "gaps", "limitations"})
+    terms, rationale = constitution_terms(data.get("terms"), data.get("rationale"))
+    snapshot = cast(dict[str, object], history["snapshot"])
+    sources = [row["selector"] for row in cast(list[dict[str, object]], snapshot["sources"])]
+    if (
+        selection["snapshot_id"] != snapshot["id"]
+        or adoption.selectors(selection["sources"]) != sources
+        or adoption.material(snapshot, originals, selection, terms, rationale) != history
+    ):
+        raise ContinuityError("ADOPTION_ALREADY_RECORDED", "the request does not match the completed adoption")
+    digest = admitted.get("adoption_digest")
+    issuance = admitted.get("adoption_issuance")
+    if digest is None or issuance is None:
+        raise ContinuityError("CORRUPT_CONTINUITY", "adoption history requires the first observed Constitution admission")
+    material = _adoption_proposal_material(history, digest)
+    proposal = _constitution_proposal(0, None, None, terms, rationale, material)
+    confirmation, compact = _decision_confirmation(proposal, state, session_id, data.get("decision_issuance"))
+    message_id = _decision_agreement_message(data.get("decision_agreement"), confirmation, compact)
+    if (
+        admitted["session_id"] != session_id or admitted["message_id"] != message_id
+        or issuance != data.get("decision_issuance")
+    ):
+        raise ContinuityError("DECISION_AGREEMENT_REPLAY", "only the original adoption admission can be recovered")
+    result: dict[str, object] = {
+        "mode": "COMPOSED", "revision": state["revision"], "status": "ALREADY_ADOPTED",
+        "recorded_decision_id": admitted["id"],
+    }
+    if data.get("decision_phase") == "recover_admission":
+        result["decision_proposal"] = {**proposal, "confirmation": confirmation, "compact_confirmation": compact}
+    return result
+
+
+def _adoption_archive(store: ContinuityPersistence, admission: ContinuityDecisionAdmission) -> bytes:
+    archive = store.read_document_bytes(PROJECT_ADOPTION_PATH)
+    if archive is None or sha256(archive).hexdigest() != admission.get("adoption_digest"):
+        raise ContinuityError("DOCUMENT_DIVERGED", "restore the exact admitted adoption history")
+    return archive
+
+
+def _adoption_impact(
+    store: ContinuityPersistence, state: ContinuityStateData, history: dict[str, object], paths: set[str],
+) -> list[dict[str, object]]:
+    records = admitted_project_decisions(store.read_document_bytes(PROJECT_DECISIONS_PATH), state)
+    admissions = state.get("decision_admissions", [])
+    superseded = {item["supersedes"] for item in admissions}
+    result: list[dict[str, object]] = []
+    for gap in cast(list[dict[str, object]], history["gaps"]):
+        gap_paths = cast(list[str], gap["paths"])
+        if not (paths & {adoption.path_key(path) for path in gap_paths}):
+            continue
+        status = cast(list[dict[str, object]], gap["assessments"])[-1]["status"]
+        question = f"Adoption gap {gap['id']}"
+        decision = next((
+            item["id"] for item in reversed(admissions)
+            if item["id"] not in superseded and item["source"] == "OPENCODE_SESSION_CONTEXT"
+            and item["id"] in records and records[item["id"]]["question"] == question
+        ), None)
+        result.append({
+            "gap_id": gap["id"], "question": gap["question"], "status": status,
+            "paths": gap_paths,
+            "decision_question": question, "current_decision_id": decision,
+            "hold_if_material": status != "DOCUMENTED" and decision is None,
+        })
+    return result
+
+
+def _is_gap_decision(data: dict[str, object]) -> bool:
+    question = data.get("question")
+    return (
+        data.get("decision_phase") in ("propose", "record")
+        and data.get("decision_scope") == "PROJECT" and "feature_id" not in data
+        and isinstance(question, str) and re.fullmatch(r"Adoption gap GAP-[0-9a-f]{64}", question) is not None
+    )
+
+
 def _check_constitution_review(
     store: ContinuityPersistence, state: ContinuityStateData, data: dict[str, object],
+    *, gap_decision: bool = False,
 ) -> dict[str, object]:
     history = _constitution_history(store, state)
     if not history and "constitution_review" not in data:
@@ -545,19 +763,78 @@ def _check_constitution_review(
         raise ContinuityError("STALE_CONSTITUTION", "consult the current Constitution before revalidating this effect")
     if review["status"] == "CONFLICT":
         raise ContinuityError("CONSTITUTION_CONFLICT", "hold the effect; amend explicitly or replan and revalidate under the current Constitution")
-    return {key: value for key, value in data.items() if key != "constitution_review"}
+    if gap_decision:
+        # Only scoped clarification can take this branch; it validates the exact gap and declared paths.
+        return {key: value for key, value in data.items() if key != "constitution_review"}
+    if adopted := next((item for item in state.get("decision_admissions", []) if "adoption_digest" in item), None):
+        inferred: set[str] = set()
+        criteria = data.get("criteria")
+        if type(criteria) is list:
+            inferred.update(
+                adoption.path_key(item["check_target"]) for item in criteria
+                if type(item) is dict and item.get("check_kind") == "artifact-present"
+                and isinstance(item.get("check_target"), str)
+            )
+        explicit = adoption.impact_paths(data["adoption_paths"]) if "adoption_paths" in data else set()
+        if inferred or explicit:
+            adoption_history, _ = adoption.read_archive(_adoption_archive(store, adopted))
+            hits = _adoption_impact(store, state, adoption_history, inferred | explicit)
+            if held := [str(hit["gap_id"]) for hit in hits if hit["hold_if_material"]]:
+                raise ContinuityError("ADOPTION_GAP_REVIEW_REQUIRED", "inspect relevant gaps with adopt impact: " + ", ".join(held))
+    return {key: value for key, value in data.items() if key not in ("constitution_review", "adoption_paths")}
+
+
+def _constitution_proposal(
+    revision: int, supersedes: object, active_task_id: str | None,
+    terms: ContinuityConstitution, rationale: str, adoption_material: dict[str, object] | None,
+) -> dict[str, object]:
+    return {
+        "decision_scope": "PROJECT", "feature_id": None, "supersedes": supersedes,
+        "basis_revision": revision, "kind": "CONSTITUTION", "terms": terms, "rationale": rationale,
+        "active_task_id": active_task_id,
+        **({"adoption": adoption_material} if adoption_material is not None else {}),
+    }
+
+
+def _decision_confirmation(
+    proposal: dict[str, object], state: ContinuityStateData, session_id: str, issuance: object,
+) -> tuple[str, str | None]:
+    binding = _digest({
+        **proposal, "repository_id": state["repository_id"], "session_id": session_id,
+        **({"decision_issuance": issuance} if issuance is not None else {}),
+    })
+    terms = json.dumps(proposal, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return f"CONFIRM EVOSPEC DECISION {binding} {terms}", f"CONFIRM {binding[:20]}" if issuance is not None else None
+
+
+def _decision_agreement_message(agreement: object, confirmation: str, compact: str | None) -> str:
+    reply = agreement.get("confirmation") if type(agreement) is dict else None
+    if type(agreement) is not dict or set(agreement) != {"confirmation", "message_id"} or not (
+        isinstance(reply, str) and (
+            reply == confirmation or (compact is not None and reply.strip(" \t\r\n") == compact)
+        )
+    ):
+        raise ContinuityError(
+            "DECISION_AGREEMENT_REQUIRED",
+            "review the latest proposal and reply separately with its compact command or exact full line"
+            if compact is not None else "an exact fresh decision confirmation is required",
+        )
+    return _text(agreement["message_id"], "agreement message_id", maximum=256)
 
 
 def _scoped_clarify(
     store: ContinuityPersistence, state: ContinuityStateData, session_id: str,
     data: dict[str, object], opencode_observed: bool,
     *, constitution: tuple[ContinuityConstitution, str] | None = None,
+    adoption_publication: tuple[dict[str, object], bytes] | None = None,
 ) -> dict[str, object]:
     phase = data.get("decision_phase")
     if phase not in ("propose", "record"):
         raise ContinuityError("INVALID_REQUEST", "scoped clarify requires decision_phase propose or record")
     fields = {"decision_phase", "decision_scope", "feature_id", "question", "decision", "supersedes",
               "decision_issuance"}
+    if _is_gap_decision(data):
+        fields.add("adoption_paths")
     _keys(data, fields if phase == "propose" else fields | {"decision_agreement"})
     issuance = data.get("decision_issuance")
     if "decision_issuance" in data and (
@@ -614,6 +891,7 @@ def _scoped_clarify(
     ):
         raise ContinuityError("INVALID_DECISION_REFERENCE", "supersedes must identify an active scoped decision here")
 
+    gap_paths: list[str] | None = None
     if constitution is None:
         question = _text(data.get("question"), "question", maximum=2048).strip()
         decision = _text(data.get("decision"), "decision", maximum=2048).strip()
@@ -624,6 +902,32 @@ def _scoped_clarify(
             or re.match(r"^#{1,3} ", decision)
         ):
             raise ContinuityError("INVALID_REQUEST", "scoped decision text must not contain Markdown record structure")
+        if feature_id is None and isinstance(supersedes, str):
+            predecessor = project_records[supersedes]["question"]
+            if predecessor.casefold().startswith("adoption gap ") and question != predecessor:
+                raise ContinuityError("INVALID_DECISION_REFERENCE", "an active gap rule may only be superseded on the same exact gap")
+        if feature_id is None and question.casefold().startswith("adoption gap "):
+            if not _is_gap_decision(data):
+                raise ContinuityError("INVALID_DECISION_REFERENCE", "use the exact decision question from adopt impact")
+            adopted = next((item for item in history if "adoption_digest" in item), None)
+            if adopted is None:
+                raise ContinuityError("INVALID_DECISION_REFERENCE", "there is no adopted history")
+            archived, _ = adoption.read_archive(_adoption_archive(store, adopted))
+            gap = next((
+                item for item in cast(list[dict[str, object]], archived["gaps"])
+                if question == f"Adoption gap {item['id']}"
+            ), None)
+            if gap is None:
+                raise ContinuityError("INVALID_DECISION_REFERENCE", "use the exact decision question from adopt impact")
+            gap_paths = cast(list[str], gap["paths"])
+            if set(adoption.relevance_paths(data.get("adoption_paths"))) != set(gap_paths):
+                raise ContinuityError("INVALID_DECISION_REFERENCE", "disclose the complete canonical path set for this exact gap")
+            replaced = {item["supersedes"] for item in history}
+            previous = next((old["id"] for old in decisions if old["question"] == question and old["id"] not in replaced), None)
+            if supersedes != previous:
+                raise ContinuityError("INVALID_DECISION_REFERENCE", "supersede the exact active future rule for this gap")
+            if phase == "record" and (not opencode_observed or issuance is None):
+                raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a future rule for a historical gap requires an observed, issued scoped decision")
     else:
         question, decision = CONSTITUTION_QUESTION, constitution_decision(*constitution)
     proposal: dict[str, object] = {
@@ -633,19 +937,15 @@ def _scoped_clarify(
     }
     if constitution is None:
         proposal.update(question=question, decision=decision)
+        if gap_paths is not None:
+            proposal["adoption_paths"] = gap_paths
     else:
         execution = state["execution"]
-        proposal.update(
-            kind="CONSTITUTION", terms=constitution[0], rationale=constitution[1],
-            active_task_id=None if execution is None else execution["task_id"],
+        proposal = _constitution_proposal(
+            state["revision"], supersedes, None if execution is None else execution["task_id"],
+            *constitution, None if adoption_publication is None else adoption_publication[0],
         )
-    binding = _digest({
-        **proposal, "repository_id": state["repository_id"], "session_id": session_id,
-        **({"decision_issuance": issuance} if issuance is not None else {}),
-    })
-    terms = json.dumps(proposal, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    confirmation = f"CONFIRM EVOSPEC DECISION {binding} {terms}"
-    compact = f"CONFIRM {binding[:20]}" if issuance is not None else None
+    confirmation, compact = _decision_confirmation(proposal, state, session_id, issuance)
     if phase == "propose":
         return {
             "mode": "COMPOSED", "revision": state["revision"],
@@ -654,19 +954,7 @@ def _scoped_clarify(
                 **({"compact_confirmation": compact} if compact is not None else {}),
             },
         }
-    agreement = data.get("decision_agreement")
-    reply = agreement.get("confirmation") if type(agreement) is dict else None
-    if type(agreement) is not dict or set(agreement) != {"confirmation", "message_id"} or not (
-        isinstance(reply, str) and (
-            reply == confirmation or (compact is not None and reply.strip(" \t\r\n") == compact)
-        )
-    ):
-        raise ContinuityError(
-            "DECISION_AGREEMENT_REQUIRED",
-            "review the latest proposal and reply separately with its compact command or exact full line"
-            if compact is not None else "an exact fresh decision confirmation is required",
-        )
-    message_id = _text(agreement["message_id"], "agreement message_id", maximum=256)
+    message_id = _decision_agreement_message(data.get("decision_agreement"), confirmation, compact)
     source = "OPENCODE_SESSION_CONTEXT" if opencode_observed else "CALLER_SUPPLIED"
     if any(
         (item["source"], item["session_id"], item["message_id"]) == (source, session_id, message_id)
@@ -686,6 +974,10 @@ def _scoped_clarify(
     }
     if constitution is not None:
         admission["kind"] = "CONSTITUTION"
+    if adoption_publication is not None:
+        adoption_bytes = adoption_publication[1]
+        admission["adoption_digest"] = sha256(adoption_bytes).hexdigest()
+        admission["adoption_issuance"] = cast(str, issuance)
     candidate.setdefault("decision_admissions", []).append(admission)
     if feature_id is not None and feature is not None:
         writes = _render_decision_write(store.root, candidate, feature_id, [*decisions, record], feature)
@@ -700,6 +992,21 @@ def _scoped_clarify(
             constitution_publication(record["id"], constitution[0]),
             state["documents"].get(PROJECT_CONSTITUTION_PATH),
         )
+    if adoption_publication is not None:
+        archive = adoption_publication[1]
+        writes[PROJECT_ADOPTION_PATH] = (archive, None)
+
+        def adoption_guard() -> None:
+            adoption.verify_snapshot(store.root, store.repository_id, archive)
+            if store.load() is not None:
+                raise ContinuityError("ADOPTION_EXISTING_AUTHORITY", "the target continuity ledger appeared after preflight")
+            for path in writes:
+                _check_project_path_claim(store, state, path, include_historical=True)
+
+        return _publish_mutation(
+            store, state, candidate, writes, session_id, decision_id=record["id"],
+            commit_guard=adoption_guard,
+        )
     return _publish_mutation(store, state, candidate, writes, session_id, decision_id=record["id"])
 
 
@@ -713,7 +1020,7 @@ def _project_path_artifact(kind: str, target: str, relative: str) -> bool:
 def _managed_project_artifact(state: ContinuityStateData, kind: str, target: str) -> bool:
     return any(
         relative in state["documents"] and _project_path_artifact(kind, target, relative)
-        for relative in (PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH)
+        for relative in (PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_ADOPTION_PATH)
     )
 
 
@@ -1274,11 +1581,7 @@ def _mutate(
                 candidate.setdefault("mandate_history", []).append(current_mandate)
             current_mandates[feature_id] = new_mandate
             candidate["mandates"] = current_mandates
-            # The review checked both exact digests against the bytes it used.
-            governance_reads = {
-                path: state["documents"][path]
-                for path in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH)
-            } if PROJECT_CONSTITUTION_PATH in state["documents"] else {}
+            governance_reads = _governance_read_digests(state) if PROJECT_CONSTITUTION_PATH in state["documents"] else {}
             return _publish_state_only(store, state, candidate, session_id, read_set=governance_reads)
         if phase == "queue" and task_id is None:
             _validate_mandate_request(
@@ -2107,7 +2410,7 @@ def _refresh_document_metadata(
 
 def _has_legacy_documents(root: Path, state: ContinuityStateData) -> bool:
     for relative in state["documents"]:
-        if relative == "specs/README.md":
+        if relative in ("specs/README.md", PROJECT_ADOPTION_PATH):
             continue
         path = root / Path(relative)
         if _file_digest(path) is None:
@@ -2140,7 +2443,7 @@ def _project_pending(
         pending = state["pending"]
         assert pending is not None
         if (
-            {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH}.intersection(conflicts)
+            {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH, PROJECT_ADOPTION_PATH}.intersection(conflicts)
             or any(item["path"] == PROJECT_CONSTITUTION_PATH for item in pending["writes"])
         ):
             result["next_action"] = "preserve conflicting bytes separately and restore the exact journal inputs before resume"
@@ -2282,6 +2585,14 @@ def _publish_state_only(
     return _project(store, saved, session_id)
 
 
+def _governance_read_digests(state: ContinuityStateData) -> dict[str, str]:
+    return {
+        path: state["documents"][path]
+        for path in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH, PROJECT_ADOPTION_PATH)
+        if path in state["documents"]
+    }
+
+
 
 
 
@@ -2419,7 +2730,7 @@ def _resolve_pending_publication(
     next_state = cast(ContinuityStateData, cast(object, pending["next_state"]))
     writes = {item["path"]: item for item in pending["writes"]}
     for relative in paths:
-        if relative in (PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH):
+        if relative in (PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_ADOPTION_PATH):
             raise ContinuityError(
                 "PENDING_RESOLUTION_UNSAFE",
                 f"{relative}: restore the exact queued or previously admitted governance document",
@@ -2624,10 +2935,7 @@ def _reconcile_documents(
         name: f"specs/{state['features'][feature_id]['directory']}/{name}.md"
         for name in ("spec", "plan", "tasks", "decisions")
     }
-    read_set: dict[str, str | None] = {}
-    for relative in (PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH):
-        if relative in state["documents"]:
-            read_set[relative] = state["documents"][relative]
+    read_set: dict[str, str | None] = dict(_governance_read_digests(state))
     baseline = state.get("semantic_digests", {})
     parsed_docs = {
         "spec": feature,

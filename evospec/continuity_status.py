@@ -17,6 +17,7 @@ from .continuity_documents import (
     admitted_project_decisions,
 )
 from .domain import (
+    PROJECT_ADOPTION_PATH,
     PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
     ContinuityAcceptance,
@@ -791,6 +792,16 @@ def _project_status(
     scoped_ids = {item["id"] for item in admissions}
     decision_history: list[dict[str, object]] = []
     constitution_id = None
+    adopted = next((item for item in admissions if "adoption_digest" in item), None)
+    if adopted is not None:
+        try:
+            archive = ContinuityPersistence(root).read_document_bytes(PROJECT_ADOPTION_PATH)
+            if archive is None or sha256(archive).hexdigest() != adopted["adoption_digest"]:
+                raise ContinuityError("DOCUMENT_DIVERGED", "restore the exact admitted adoption history")
+        except ContinuityError as error:
+            cast(list[dict[str, str]], document_changes["identity_ref_conflicts"]).append({
+                "feature_id": "", "path": PROJECT_ADOPTION_PATH, "detail": str(error),
+            })
     if admissions and not (
         document_changes["identity_ref_conflicts"] or document_changes["semantic"]
     ):
@@ -879,6 +890,8 @@ def _project_status(
     }
     if constitution_id is not None:
         result["constitution_id"] = constitution_id
+    if adopted is not None:
+        result["adoption"] = {"decision_id": adopted["id"], "archive_sha256": adopted["adoption_digest"]}
     if input_snapshot_error is not None:
         result["input_snapshot_error"] = input_snapshot_error
     for feature_id in sorted(state["features"]):

@@ -7,7 +7,7 @@ target (Python 3.11 or newer, MIT). See the [candidate notes](../CHANGELOG.md#06
 The supported public installation remains a source checkout, not a published
 native archive, installer or PyPI distribution. See the [CLI guide](standalone-cli.md#supported-cli-surface)
 for source installation, the [OpenCode guide](opencode.md#current-composed-integration)
-for the current twelve commands, and the [roadmap](../ROADMAP.md#current-focus)
+for the current fourteen commands, and the [roadmap](../ROADMAP.md#current-focus)
 for integrated work and open evaluation criteria.
 
 **RELEASE_GO=NO.** Exact-candidate qualification and publication approval

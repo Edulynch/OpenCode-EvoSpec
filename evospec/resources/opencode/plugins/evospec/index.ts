@@ -157,7 +157,7 @@ async function preflightSpecify(runtime, context, root, expectedRevision) {
         error && typeof error === "object" && !Array.isArray(error) &&
         Object.keys(error).sort().join(",") === "code,detail" &&
         error.code === "CONTINUITY_NOT_INITIALIZED" &&
-        error.detail === "only specify may opt a fresh repository into composed continuity") {
+        error.detail === "use explicit specify, approved Constitution creation, or approved adoption to initialize Composed continuity") {
       if (expectedRevision !== 0) {
         throw new Error("CONTINUITY_NOT_INITIALIZED: an explicit fresh specify requires expected_revision=0")
       }
@@ -218,7 +218,7 @@ function continuityWrites(operation, data) {
 function scopedDecisionCalls(message) {
   return message?.type === "assistant" && Array.isArray(message.content)
     ? message.content.filter((part) => part?.type === "tool" && part.name === "evospec_continuity" &&
-        ["clarify", "constitution"].includes(part.state?.input?.operation) &&
+        ["clarify", "constitution", "adopt"].includes(part.state?.input?.operation) &&
         ["propose", "record"].includes(part.state.input.data?.decision_phase))
     : []
 }
@@ -282,7 +282,8 @@ function presentDecisionProposal(coreText) {
   if (!proposal) return coreText
   response.continuity.decision_presentation = [
     "```text",
-    proposal.kind === "CONSTITUTION" ? "EvoSpec Project Constitution" : "EvoSpec scoped decision",
+    proposal.adoption ? "EvoSpec project adoption (historical evidence, not current work)" :
+      proposal.kind === "CONSTITUTION" ? "EvoSpec Project Constitution" : "EvoSpec scoped decision",
     `Scope: ${proposal.decision_scope}`,
     `Feature: ${proposal.feature_id ?? "(none)"}`,
     `Supersedes: ${proposal.supersedes ?? "(none)"}`,
@@ -292,6 +293,11 @@ function presentDecisionProposal(coreText) {
       `Terms: ${JSON.stringify(proposal.terms, null, 2)}`,
       `Rationale: ${proposal.rationale}`,
     ] : [`Question: ${proposal.question}`, `Decision: ${proposal.decision}`]),
+    ...(proposal.adoption_paths ? [`Affected paths: ${JSON.stringify(proposal.adoption_paths)}`] : []),
+    ...(proposal.adoption ? [
+      "Review the entire snapshot and historical mapping below. Originals are available by source ID.",
+      `Adoption: ${JSON.stringify(proposal.adoption).replaceAll("`", "\\u0060")}`,
+    ] : []),
     "",
     "To confirm, reply with only:",
     proposal.compact_confirmation,
@@ -300,7 +306,7 @@ function presentDecisionProposal(coreText) {
   return JSON.stringify(response)
 }
 
-async function observedDecisionAgreement(runtime, requester, args, proposalArgs) {
+async function observedDecisionAgreement(runtime, requester, args, proposalArgs, allowAdoptionRecovery = false) {
   const { messages, current } = await decisionTranscript(runtime, requester, args)
   const before = messages.slice(0, current)
   const index = before.findLastIndex((message) => message?.type === "user")
@@ -313,9 +319,10 @@ async function observedDecisionAgreement(runtime, requester, args, proposalArgs)
   }
   const priorUser = before.slice(0, index).findLastIndex((message) => message?.type === "user")
   const turn = before.slice(priorUser + 1)
+  const priorAttempts = before.slice(index + 1).flatMap(scopedDecisionCalls)
   if (turn.some((message) => ["location-switched", "compaction"].includes(message?.type) ||
       unreadableDecisionContext(message)) ||
-      before.slice(index + 1).some((message) => scopedDecisionCalls(message).length > 0)) {
+      priorAttempts.some((call) => !allowAdoptionRecovery || !isDeepStrictEqual(call.state.input, args))) {
     throw decisionAgreementRequired("the confirmation turn was interrupted or already attempted")
   }
   const proposalIndex = before.findLastIndex((message, i) => i > priorUser && i < index &&
@@ -347,7 +354,10 @@ async function observedDecisionAgreement(runtime, requester, args, proposalArgs)
       presentation = visible[0]
     }
   }
-  return { issuance, proposalText, presentation, command, agreement: { confirmation: user.text, message_id: user.id } }
+  return {
+    issuance, proposalText, presentation, command, priorAttempts: priorAttempts.length,
+    agreement: { confirmation: user.text, message_id: user.id },
+  }
 }
 
 async function executeScopedDecision(runtime, args, context, root) {
@@ -379,12 +389,44 @@ async function executeScopedDecision(runtime, args, context, root) {
     }
     throw decisionAgreementRequired("the proposal requester or repository changed")
   }
-  const observe = () => observedDecisionAgreement(runtime, requester, args, proposalArgs)
+  const observe = () => observedDecisionAgreement(runtime, requester, args, proposalArgs, operation === "adopt")
   const observed = await observe()
+  if (operation === "adopt") {
+    if (!await sameRoot() || !sameRequester(context, requester)) {
+      throw decisionAgreementRequired("the adoption requester or repository changed")
+    }
+    context.signal?.throwIfAborted()
+    const recovery = await rawExecuteRequest(runtime, continuityRequest(
+      operation, args.expected_revision ?? null, requester.sessionID, {
+        ...data, decision_phase: "recover_admission", decision_issuance: observed.issuance,
+        decision_agreement: observed.agreement,
+      },
+    ), context, root, true)
+    if (JSON.parse(recovery)?.error?.code === "ADOPTION_NOT_ADMITTED") {
+      if (observed.priorAttempts > 0) {
+        throw decisionAgreementRequired("an earlier attempt has no completed admission; inspect Core status before any new proposal")
+      }
+    } else {
+      const { decision_proposal: recovered, decision_presentation: shown, ...receipt } =
+        continuityValue(presentDecisionProposal(recovery))
+      const issued = continuityValue(observed.proposalText)
+      if (receipt.status !== "ALREADY_ADOPTED" || !decisionIdentity(receipt.recorded_decision_id) ||
+          !recovered || recovered.basis_revision !== args.expected_revision || !recovered.adoption ||
+          !isDeepStrictEqual(recovered, issued.decision_proposal) || shown !== issued.decision_presentation ||
+          (observed.agreement.confirmation !== recovered.confirmation &&
+            (observed.command !== recovered.compact_confirmation || observed.presentation?.text !== shown)) ||
+          !isDeepStrictEqual(await observe(), observed) || !await sameRoot() || !sameRequester(context, requester)) {
+        throw decisionAgreementRequired("the completed adoption no longer matches the original proposal, reply, or requester")
+      }
+      context.signal?.throwIfAborted()
+      return JSON.stringify({ continuity: receipt })
+    }
+  }
   const canonical = await recompute(observed.issuance)
   const { decision_proposal: proposal, decision_presentation: presentation } = continuityValue(canonical)
   if (canonical !== observed.proposalText || !proposal || proposal.basis_revision !== args.expected_revision ||
-      (proposal.kind === "CONSTITUTION") !== (operation === "constitution") ||
+      (proposal.kind === "CONSTITUTION") !== (["constitution", "adopt"].includes(operation)) ||
+      Boolean(proposal.adoption) !== (operation === "adopt") ||
       typeof proposal.confirmation !== "string" ||
       !/^CONFIRM [0-9a-f]{20}$/.test(proposal.compact_confirmation || "")) {
     throw decisionAgreementRequired("the latest proposal output no longer matches Core")
@@ -407,11 +449,17 @@ async function executeScopedDecision(runtime, args, context, root) {
       expected_revision: proposal.basis_revision,
       question: proposal.question,
       supersedes: proposal.supersedes,
-      ...(operation === "constitution" ? {
+      ...(proposal.adoption_paths ? { adoption_paths: proposal.adoption_paths } : {}),
+      ...(["constitution", "adopt"].includes(operation) ? {
         decision_kind: proposal.kind,
         terms: proposal.terms,
         rationale: proposal.rationale,
         active_task_id: proposal.active_task_id,
+      } : {}),
+      ...(proposal.adoption ? {
+        snapshot_id: proposal.adoption.history.snapshot.id,
+        archive_sha256: proposal.adoption.archive_sha256,
+        target_paths: proposal.adoption.history.targets,
       } : {}),
     },
   )
@@ -554,7 +602,7 @@ async function executeContinuity(runtime, args, context) {
   }
   if (
     (operation === "clarify" && (Object.hasOwn(data, "decision_scope") || Object.hasOwn(data, "decision_phase"))) ||
-    (operation === "constitution" && ["propose", "record"].includes(data.decision_phase))
+    (["constitution", "adopt"].includes(operation) && ["propose", "record"].includes(data.decision_phase))
   ) {
     return executeScopedDecision(runtime, structuredClone(args), context, root)
   }
@@ -778,6 +826,31 @@ const continuityCriterion = object({
 }, ["description", "check_kind", "check_target"])
 const constitutionLine = { type: "string", minLength: 1, maxLength: 240 }
 const constitutionList = { type: "array", items: constitutionLine, minItems: 1, maxItems: 5 }
+const adoptionSource = object({
+  kind: { type: "string", enum: ["LOCAL", "GIT_FILE", "GIT_COMMIT", "PUBLIC_COPY"] },
+  disposition: { type: "string", enum: ["SELECTED", "EXCLUDED", "NOT_OBSERVED"] },
+  role: { type: "string", enum: ["DOCUMENT", "CODE", "TEST", "HISTORY", "ISSUE", "PR"] },
+  path: constitutionLine, revision: string, url: constitutionLine, note: constitutionLine,
+}, ["kind", "disposition", "role"])
+const adoptionData = object({
+  sources: { type: "array", items: adoptionSource, maxItems: 16 },
+  snapshot_id: string, source_id: string, offset: nonnegativeInteger,
+  view: { type: "string", enum: ["summary", "sources", "mappings", "gaps", "source"] },
+  paths: { type: "array", items: constitutionLine, maxItems: 32 },
+  mappings: { type: "array", maxItems: 24, items: object({
+    key: string, source: string, anchor: string, target: string, classification: string,
+    summary: string, original_id: string, supersedes: string,
+  }, ["key", "source", "anchor", "target", "classification", "summary"]) },
+  gaps: { type: "array", maxItems: 12, items: object({
+    question: string,
+    paths: { type: "array", items: constitutionLine, maxItems: 8 },
+    assessments: { type: "array", maxItems: 5, items: object({
+      status: string, sources: { type: "array", items: string, maxItems: 8 },
+      findings: string, missing: string,
+    }) },
+  }) },
+  limitations: { type: "array", items: constitutionLine, maxItems: 8 },
+}, [])
 const continuityData = object({
   title: string,
   outcome: string,
@@ -798,7 +871,9 @@ const continuityData = object({
   question: string,
   decision: string,
   decision_scope: { type: "string", enum: ["PROJECT", "FEATURE"] },
-  decision_phase: { type: "string", enum: ["propose", "record", "consult", "history"] },
+  decision_phase: { type: "string", enum: ["propose", "record", "consult", "history", "discover", "source", "impact"] },
+  adoption: adoptionData,
+  adoption_paths: { type: "array", items: constitutionLine, maxItems: 32 },
   terms: object({
     identity: constitutionLine,
     purpose: constitutionLine,
@@ -852,7 +927,7 @@ const tools = [
     "evospec_continuity",
     "Read or mutate document-backed Composed continuity for this OpenCode worktree. The host supplies session identity; mutations and checks require host permission. A permission result is not Feature acceptance.",
     object({
-      operation: { type: "string", enum: ["constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change", "status", "verify", "review_decision", "accept", "pause", "resume", "close", "reopen", "reconcile", "upgrade_markdown"] },
+      operation: { type: "string", enum: ["adopt", "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change", "status", "verify", "review_decision", "accept", "pause", "resume", "close", "reopen", "reconcile", "upgrade_markdown"] },
       expected_revision: { type: ["integer", "null"], minimum: 0 },
       data: continuityData,
     }, ["operation"]),
@@ -877,7 +952,7 @@ export default {
     await runtime.session.hook("context", (event) => {
       event.system.push({
         type: "text",
-        text: "For EvoSpec repository work, read `evospec_continuity` status first. Use its current Core projection, revision and legal operation. Route natural-language Project Constitution requests to `constitution`; consult current terms before relevant research or effects, and request history only explicitly. Surface material conflicts before effects and hold until resolved. Neither a decision nor a Constitution grants implementation authority. Recover other applicable decisions from `current_decisions`, not history. Only an exact Core `CONTINUITY_NOT_INITIALIZED` result for this executing root establishes fresh continuity. An explicit Feature request may `specify` with `expected_revision=0` and ordinary host write permission; an explicit Constitution request uses proposal and separate observed approval, not generic initialization. Status and consultation are read-only. Missing, malformed, corrupt, mixed, divergent or ambiguous authority is a stop. Load packaged `IMPLEMENTATION.md` for governance, technical English and approval procedures. There is no State dispatcher or legacy fallback.",
+        text: "For EvoSpec repository work, read `evospec_continuity` status first. Use its current Core projection, revision and legal operation. Route explicit natural-language project adoption (same as `/evospec.adopt`) to `adopt` discovery, never to initialization or Markdown reconciliation; follow the EvoSpec skill for bounded evidence and separate observed approval. Route natural-language Project Constitution requests to `constitution`; consult current terms before relevant research or effects, and request history only explicitly. Surface material conflicts before effects and hold until resolved. Neither a decision nor a Constitution grants implementation authority. Recover other applicable decisions from `current_decisions`, not history. Only an exact Core `CONTINUITY_NOT_INITIALIZED` result for this executing root establishes fresh continuity. An explicit Feature request may `specify` with `expected_revision=0` and ordinary host write permission; an explicit Constitution request uses proposal and separate observed approval, not generic initialization. Status and consultation are read-only. Missing, malformed, corrupt, mixed, divergent or ambiguous authority is a stop. Load packaged `IMPLEMENTATION.md` for governance, technical English and approval procedures. There is no State dispatcher or legacy fallback.",
       })
     })
   },
