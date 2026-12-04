@@ -69,7 +69,7 @@ class AgentProtocolTests(unittest.TestCase):
                 response,
                 {"error": {
                     "code": "CONTINUITY_NOT_INITIALIZED",
-                    "detail": "only specify may opt a fresh repository into composed continuity",
+                    "detail": "use explicit specify, approved Constitution creation, or approved adoption to initialize Composed continuity",
                 }},
             )
             self.assertEqual(tuple(root.rglob("*")), before)

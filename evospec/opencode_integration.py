@@ -30,6 +30,7 @@ COMMANDS = (
     "evospec.change.md", "evospec.status.md", "evospec.verify.md",
     "evospec.pause.md", "evospec.resume.md", "evospec.close.md",
     "evospec.constitution.md",
+    "evospec.adopt.md",
 )
 AGENT_COMMAND_PLACEHOLDER = "__EVOSPEC_AGENT_COMMAND__"
 _RETIRED_RESOURCES = frozenset({

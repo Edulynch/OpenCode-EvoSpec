@@ -11,11 +11,13 @@ from copy import deepcopy
 from collections.abc import Callable, Iterator
 from hashlib import sha256
 from pathlib import Path
-from stat import S_ISDIR
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISLNK, S_ISREG
 from typing import Final, Protocol, TypeAlias, TypeVar, cast
 
+from .adoption import read_archive, verify_snapshot
 from .continuity_documents import admitted_constitutions
 from .domain import (
+    PROJECT_ADOPTION_PATH,
     PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
     _CONTINUITY_DOC,
@@ -328,14 +330,33 @@ class ContinuityPersistence:
         for relative in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH):
             self.__safe_document_path(relative)
 
-    def load(self) -> ContinuityStateData | None:
-        marker = _artifact_path(self.__root, "continuity.json")
-        self.assert_legacy_absent()
+    def check_adoption_paths(self) -> None:
+        self.check_constitution_paths()
+        self.__safe_document_path(PROJECT_ADOPTION_PATH)
         self.__safe_document_path(".evospec/continuity.json")
-        if not marker.exists():
-            return None
+
+    def load(self) -> ContinuityStateData | None:
+        self.assert_legacy_absent()
+        marker = self.__safe_document_path(".evospec/continuity.json")
         try:
-            with marker.open("rb") as handle:
+            try:
+                before = marker.lstat()
+            except FileNotFoundError:
+                return None
+            if not S_ISREG(before.st_mode) or before.st_nlink != 1 or not before.st_ino:
+                raise ContinuityError("UNSAFE_PATH", "continuity.json must be an identifiable unaliased regular file")
+            fd = os.open(
+                marker, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0),
+            )
+            with os.fdopen(fd, "rb") as handle:
+                opened = os.fstat(handle.fileno())
+                current = self.__safe_document_path(".evospec/continuity.json").lstat()
+                if (
+                    not S_ISREG(opened.st_mode) or opened.st_nlink != 1 or current.st_nlink != 1
+                    or not os.path.samestat(before, opened) or not os.path.samestat(current, opened)
+                ):
+                    raise ContinuityError("UNSAFE_PATH", "continuity.json identity changed before reading")
                 encoded = handle.read(_CONTINUITY_RECOVERY_MAX_BYTES + 1)
             if len(encoded) > _CONTINUITY_RECOVERY_MAX_BYTES:
                 raise ContinuityError(
@@ -401,7 +422,7 @@ class ContinuityPersistence:
         for relative in conflicts[:8]:
             write = writes.get(relative)
             intended = None if write is None else write["content"].encode("utf-8")
-            redact = relative == PROJECT_CONSTITUTION_PATH or relative.endswith("/decisions.md")
+            redact = relative in (PROJECT_CONSTITUTION_PATH, PROJECT_ADOPTION_PATH) or relative.endswith("/decisions.md")
             current_preview, current_truncated = preview(current[relative], redact)
             intended_preview, intended_truncated = preview(intended, redact)
             visible.append({
@@ -454,7 +475,7 @@ class ContinuityPersistence:
             raise ContinuityError("NO_RECOVERY", "there is no pending document transaction")
         selected = set(paths)
         written = {item["path"] for item in pending["writes"]}
-        if PROJECT_CONSTITUTION_PATH in written or selected & {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH}:
+        if PROJECT_CONSTITUTION_PATH in written or selected & {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH, PROJECT_ADOPTION_PATH}:
             raise ContinuityError("PENDING_RESOLUTION_UNSAFE", "restore exact governance bytes before recovery")
         next_state = cast(ContinuityStateData, cast(object, pending["next_state"]))
         for admission in next_state.get("decision_admissions", []):
@@ -477,7 +498,7 @@ class ContinuityPersistence:
             item for item in replacement_pending["writes"]
             if item["path"] not in selected
         ]
-        read_set = dict(replacement_pending.get("read_set", {}))
+        read_set = self.__pending_read_set(state, pending)
         for relative in paths:
             read_set[relative] = fresh_digests[relative]
         replacement_pending["read_set"] = read_set
@@ -507,7 +528,7 @@ class ContinuityPersistence:
         if pending is None:
             raise ContinuityError("NO_RECOVERY", "there is no pending document transaction")
         writes = {item["path"]: item for item in pending["writes"]}
-        read_set = pending.get("read_set", {})
+        read_set = self.__pending_read_set(state, pending)
         affected = sorted(set(writes) | set(read_set))
         current: dict[str, bytes | None] = {}
         digests: dict[str, str | None] = {}
@@ -551,6 +572,8 @@ class ContinuityPersistence:
         observed: dict[str, str | None] = (
             dict(current["documents"]) if read_set is None else dict(read_set)
         )
+        if PROJECT_ADOPTION_PATH in current["documents"]:
+            observed.setdefault(PROJECT_ADOPTION_PATH, current["documents"][PROJECT_ADOPTION_PATH])
         for relative, (content, before_hash) in sorted(writes.items()):
             self.__safe_document_path(relative)
             if type(content) is not bytes or len(content) > 512 * 1024:
@@ -636,13 +659,19 @@ class ContinuityPersistence:
         governance = {
             item["path"]: item["content"].encode("utf-8")
             for item in pending["writes"]
-            if item["path"] in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH)
+            if item["path"] in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH, PROJECT_ADOPTION_PATH)
         }
+        archive = governance.get(PROJECT_ADOPTION_PATH)
         if PROJECT_CONSTITUTION_PATH in governance:
-            admitted_constitutions(governance.get(PROJECT_DECISIONS_PATH), governance[PROJECT_CONSTITUTION_PATH], final_state)
-        read_set = pending.get("read_set", {})
-        if not isinstance(read_set, dict):
-            raise ContinuityError("CORRUPT_CONTINUITY", "recovery read set is invalid")
+            constitutions = admitted_constitutions(
+                governance.get(PROJECT_DECISIONS_PATH), governance[PROJECT_CONSTITUTION_PATH], final_state,
+            )
+            if archive is not None:
+                history, _ = read_archive(archive)
+                if history.get("terms") != constitutions[-1]["terms"] or history.get("rationale") != constitutions[-1]["rationale"]:
+                    raise ContinuityError("CORRUPT_CONTINUITY", "adoption history does not match the approved Constitution")
+                verify_snapshot(self.__root, self.repository_id, archive)
+        read_set = self.__pending_read_set(state, pending)
         self.__check_read_set(
             read_set, pending["writes"], "before document publication; manual reconciliation is required",
         )
@@ -697,6 +726,8 @@ class ContinuityPersistence:
             {**read_set, **{item["path"]: item["sha256"] for item in pending["writes"]}},
             [], "before state publication; manual reconciliation is required",
         )
+        if archive is not None:
+            verify_snapshot(self.__root, self.repository_id, archive)
         try:
             _atomic_replace(
                 _artifact_path(self.__root, "continuity.json"),
@@ -709,6 +740,25 @@ class ContinuityPersistence:
                 "PUBLICATION_UNCERTAIN",
                 "documents are published but the journal may still be pending; reread before retrying",
             ) from error
+
+    @staticmethod
+    def __pending_read_set(state: ContinuityStateData, pending: ContinuityPending) -> dict[str, str | None]:
+        if "read_set" in pending:
+            return dict(pending["read_set"])
+        if PROJECT_ADOPTION_PATH not in state["documents"]:
+            return {}
+        # Without a recorded read set, only unchanged admitted governance is provable.
+        next_state = cast(ContinuityStateData, cast(object, pending["next_state"]))
+        reads: dict[str, str | None] = {}
+        for path in (PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH):
+            digest = state["documents"].get(path)
+            if digest is None or next_state["documents"].get(path) != digest:
+                raise ContinuityError(
+                    "CORRUPT_CONTINUITY",
+                    f"{path}: old-format journal cannot prove unchanged admitted governance; recovery cannot advance",
+                )
+            reads[path] = digest
+        return reads
 
     def __check_read_set(
         self, read_set: dict[str, str | None], writes: list[ContinuityPendingWrite], detail: str,
@@ -741,18 +791,20 @@ class ContinuityPersistence:
             parts = Path(relative).parts
             for index, part in enumerate(parts):
                 current = current / part
-                if current.is_symlink():
+                try:
+                    info = current.lstat()
+                except FileNotFoundError:
+                    continue
+                if S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT:
                     raise ContinuityError("UNSAFE_PATH", "continuity refuses symbolic-link targets")
-                if index < len(parts) - 1 and relative in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH):
-                    try:
-                        mode = current.stat().st_mode
-                    except FileNotFoundError:
-                        continue
-                    if not S_ISDIR(mode):
+                if index < len(parts) - 1 and relative in (
+                    PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH, PROJECT_ADOPTION_PATH, ".evospec/continuity.json",
+                ):
+                    if not S_ISDIR(info.st_mode):
                         raise ContinuityError("UNSAFE_PATH", f"{relative} has a non-directory ancestor")
             resolved = path.resolve()
             if not resolved.is_relative_to(self.__root) or (
-                relative == PROJECT_CONSTITUTION_PATH and resolved != path
+                relative in (PROJECT_CONSTITUTION_PATH, PROJECT_ADOPTION_PATH) and resolved != path
             ):
                 raise ContinuityError("UNSAFE_PATH", "continuity path escapes the repository")
         except OSError as error:

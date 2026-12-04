@@ -23,7 +23,7 @@ request has this shape:
 }
 ```
 
-The Composed operation set is `constitution`, `specify`, `clarify`, `plan`, `tasks`,
+The Composed operation set is `adopt`, `constitution`, `specify`, `clarify`, `plan`, `tasks`,
 `implement`, `use`, `change`, `status`, `verify`, `review_decision`, `accept`,
 `pause`, `resume`, `close`, `reopen`, `reconcile`, and `upgrade_markdown`.
 The provider-neutral protocol also supports the revision-bound, read-only
@@ -39,9 +39,10 @@ for decision pagination and provenance; [OpenCode guidance](opencode.md#implemen
 distinguishes evidence refresh from a new implementation attempt.
 
 `status`, `tasks` with no requested change, `use` with no target, and
-Constitution consultation/history/proposal are reads. They do not initialize
-state or write through recovery. Explicit `specify` or the first approved
-Constitution record can initialize fresh Composed state. Missing, corrupt, mixed, diverged, cross-root or
+Constitution consultation/history/proposal and non-recording adoption phases
+are reads. They do not initialize state or write through recovery. Explicit
+`specify`, the first approved Constitution record, or approved adoption can
+initialize fresh Composed state. Missing, corrupt, mixed, diverged, cross-root or
 ambiguous authority fails closed. A legacy `.evospec/state.json` marker is not
 read or converted. Preserve that tree; if historical inspection is needed,
 make a copy manually and use a compatible older version only against the copy.
@@ -53,6 +54,62 @@ The OpenCode command-to-operation mapping and installation boundary are in the
 in the [Composed MVP contract](ac0-consolidated-mvp.md). The static-heading and
 personal-task request-objective actions and their dedicated host/browser
 verifiers are not part of the Composed protocol.
+
+### Adoption operation
+
+Use the same `action: "continuity"` envelope with `operation: "adopt"`.
+Set `data.decision_phase` and pass the fields below as `data.adoption`.
+
+| Phase | `data.adoption` | Revision |
+| --- | --- | --- |
+| `discover` | Optional `sources` list; omit to probe only fixed structure and local Git HEAD. | `null` or exact current revision |
+| `source` | `sources`, `snapshot_id`, `source_id`, `offset` (byte offset). | Exact inventory revision |
+| `propose` | `sources`, `snapshot_id`, `mappings`, `gaps`, `limitations`; also supply AC7 `data.terms` and `data.rationale`. | `0` for initial adoption; current revision to identify an already adopted snapshot |
+| `record` | Identical draft and terms, using the AC7 adapter-observed issuance and separate confirmation. | Original basis `0` |
+| `history` | Optional `view: "summary"`, `"sources"`, `"mappings"`, `"gaps"` or `"source"`, and `offset`; `"source"` additionally requires `source_id`. | Exact current revision |
+| `impact` | `paths`: exact repository-relative relevance paths. | Exact current revision |
+
+A source has `kind`, `disposition`, and `role`. Use `LOCAL` with `path`,
+`GIT_FILE` with `path` and full commit `revision`, `GIT_COMMIT` with full commit
+`revision`, or `PUBLIC_COPY` with `path` and canonical HTTPS GitHub issue or
+pull request `url`. Roles: `DOCUMENT`, `CODE`, `TEST`, `HISTORY`, `ISSUE`, or
+`PR`. `SELECTED` reads bytes; `EXCLUDED` and `NOT_OBSERVED` read no bytes and
+require a short `note`. Core returns `SRC-…` source IDs, hashes and byte
+counts. `source` and history source pages return base64 and `next_offset`;
+metadata pages return at most one item, with a page-index `next_offset`.
+Safe Unicode path spellings are retained exactly. Case and Unicode
+normalization are used only for conservative alias checks, not to rewrite
+the supplied source path.
+
+Each mapping requires `key`, `source` (selected `SRC-…`), `anchor` (an exact
+locator in that source), `target` (`CONSTITUTION`, `FEATURE`, `INCREMENT`,
+`PLAN`, `TASK`, `DECISION`, `CRITERION`, `EVIDENCE`, `HISTORY`),
+`classification` (`SOURCE_CLAIM` or `OBSERVED_FACT`), and `summary`. Optional
+`original_id` preserves a source identity; optional `supersedes` names the
+earlier mapping key of the same kind. Classification is the mapper's
+assessment, not Core's authentication or verification. Gaps require
+`question`, `paths`, and chronological `assessments`; each assessment includes
+`status`, selected source IDs in `sources`, `findings`, and `missing`
+(empty only for `DOCUMENTED`). The [adoption guide](project-adoption.md)
+defines the states, transitions, and limits. `limitations` is a nonempty list
+of bounded study-scope statements.
+
+For governed operations already requiring `constitution_review`, optional
+`data.adoption_paths` supplies additional exact effect paths for impact
+checking. Core also checks exact `artifact-present` targets supplied under
+`criteria`. No match is not proof there is no semantic relationship; the
+caller must disclose relevant paths and consult impact. A current, separately
+approved project decision uses the exact `decision_question` from impact
+and nonempty `adoption_paths` belonging to that gap. Replacing a future rule
+requires its exact active `supersedes` ID, never a different question or
+gap. The proposal binds the disclosed paths and transition without granting
+execution or changing the historical status. `record` is not a raw caller
+approval route; OpenCode observation and permission requirements are the same
+as for AC7. The adapter's internal read-only `recover_admission` matches the
+original draft, observed issuance and reply, session, and still-current
+admission. It never records or requests write permission. In all other cases
+use status or history to recover context; provider-neutral archive reads work
+without a host.
 
 ### Project Constitution
 

@@ -42,7 +42,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             "evospec.tasks.md", "evospec.implement.md", "evospec.use.md",
             "evospec.change.md", "evospec.status.md", "evospec.verify.md",
             "evospec.pause.md", "evospec.resume.md", "evospec.close.md",
-            "evospec.constitution.md",
+            "evospec.constitution.md", "evospec.adopt.md",
         )
         self.assertEqual(COMMANDS, expected_commands)
         self.assertEqual(set(resources), {
@@ -105,6 +105,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         close = resources[".opencode/commands/evospec.close.md"]
         specify = resources[".opencode/commands/evospec.specify.md"]
         constitution = " ".join(resources[".opencode/commands/evospec.constitution.md"].split())
+        adoption = resources[".opencode/commands/evospec.adopt.md"]
         self.assertIn("call only `evospec_continuity` status", skill)
         self.assertIn("no legacy dispatcher or fallback", skill)
         self.assertIn("exact Core `CONTINUITY_NOT_INITIALIZED` result", skill)
@@ -134,6 +135,9 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("Never auto-renew stale acceptance", close)
         self.assertIn('also read `operation: "status"` to assess affected work, even an open mandate without a checkpoint', constitution)
         self.assertIn("Propose and record only with `constitution`", constitution)
+        for text in (adoption, skill):
+            self.assertIn('operation: "adopt"', text)
+            self.assertIn('decision_phase: "discover"', text)
 
     def test_context_hook_registers_only_composed_protocol_and_routes_continuity(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -628,6 +632,12 @@ assert.equal(JSON.parse(await invoke("status", null, {})).error.code, "PROTOCOL_
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
 
     def test_constitution_uses_observed_transcript_before_permission_and_records_only_on_allow(self) -> None:
+        self._exercise_governance_observation("constitution")
+
+    def test_adoption_uses_observed_transcript_and_rechecks_snapshot_after_permission(self) -> None:
+        self._exercise_governance_observation("adopt")
+
+    def _exercise_governance_observation(self, operation: Literal["constitution", "adopt"]) -> None:
         with TemporaryDirectory(prefix="evospec-ac7-adapter-") as temporary:
             root = Path(temporary)
             (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
@@ -637,7 +647,8 @@ assert.equal(JSON.parse(await invoke("status", null, {})).error.code, "PROTOCOL_
 import plugin from "./plugin.ts"
 
 const definitions = [], permissions = []
-let transcript = [], deny = false
+const operation = Bun.argv[2], adopting = operation === "adopt"
+let transcript = [], deny = false, drift = false
 const runtime = {
   tool: {
     transform: async (fn) => fn({ add: (tool) => definitions.push(tool) }),
@@ -651,6 +662,7 @@ const runtime = {
   permission: { assert: async (request) => {
     permissions.push(JSON.parse(request.resources[0]))
     if (deny) throw new Error("fixture denied permission")
+    if (drift) await Bun.write("README.md", "Changed after permission.")
   } },
 }
 await plugin.setup(runtime)
@@ -669,9 +681,9 @@ const call = (label, input, output) => ({
   }],
 })
 const request = (phase, data = {}) => ({
-  operation: "constitution", expected_revision: 0, data: { decision_phase: phase, ...data },
+  operation, expected_revision: 0, data: { decision_phase: phase, ...data },
 })
-const consult = request("consult")
+const consult = { ...request("consult"), operation: "constitution" }
 const state = Bun.file(".evospec/continuity.json")
 assert.equal(JSON.parse(await invoke(consult, "read")).continuity.constitution, null)
 const terms = {
@@ -680,6 +692,28 @@ const terms = {
   success_conditions: ["Users can review records."],
 }
 const data = { terms, rationale: "Agree on a limit before planning." }
+if (adopting) {
+  await Bun.write("README.md", "Historical source.\\r\\n")
+  const sources = [{ kind: "LOCAL", path: "README.md", disposition: "SELECTED", role: "DOCUMENT" }]
+  const inventory = JSON.parse(await invoke(request("discover", { adoption: { sources } }), "discover")).continuity.adoption_inventory
+  const [source] = inventory.sources
+  data.adoption = {
+    sources, snapshot_id: inventory.id, limitations: ["Only this original was observed."],
+    gaps: [{
+      question: "What did the old policy require?", paths: ["README.md", "docs/policy.md"],
+      assessments: [{
+        status: "UNDOCUMENTED", sources: [source.id],
+        findings: "The source does not explain the policy.", missing: "Historical rationale.",
+      }],
+    }],
+    mappings: [{
+      key: "history", source: source.id, anchor: "line 1", target: "HISTORY", classification: "SOURCE_CLAIM",
+      summary: "The source reports historical material.",
+    }],
+  }
+  assert.equal(await state.exists(), false)
+  assert.deepEqual(permissions, [])
+}
 const propose = request("propose", data)
 transcript = [call("propose", propose)]
 const output = await invoke(propose, "propose")
@@ -704,29 +738,97 @@ for (const messages of [
 }
 assert.deepEqual(permissions, [])
 assert.equal(await state.exists(), false)
+if (adopting) {
+  transcript = [proposalCall, presentation, user, call("earlier_unconfirmed_result", record), invocation]
+  await assert.rejects(invoke(record, "record"), /earlier attempt has no completed admission/)
+  assert.deepEqual(permissions, [])
+  assert.equal(await state.exists(), false)
+}
 transcript = valid
 deny = true
 await assert.rejects(invoke(record, "record"), /fixture denied permission/)
 assert.equal(await state.exists(), false)
 assert.equal(await Bun.file("specs/constitution.md").exists(), false)
 deny = false
+if (adopting) {
+  drift = true
+  await assert.rejects(invoke(record, "record"), /ADOPTION_SOURCE_DRIFT/)
+  assert.equal(await state.exists(), false)
+  await Bun.write("README.md", "Historical source.\\r\\n")
+  drift = false
+}
 const saved = JSON.parse(await invoke(record, "record")).continuity
 assert.equal(saved.revision, 1)
 assert.deepEqual(permissions.at(-1).terms, terms)
-assert.equal(permissions.at(-1).operation, "constitution")
-await assert.rejects(invoke(record, "record"), /STALE_REVISION/)
-assert.equal(permissions.length, 2)
+assert.equal(permissions.at(-1).operation, operation)
+if (adopting) {
+  assert.ok(decision_presentation.includes(data.adoption.snapshot_id))
+  assert.ok(decision_presentation.includes(data.adoption.mappings[0].summary))
+  assert.equal(permissions.at(-1).snapshot_id, data.adoption.snapshot_id)
+  assert.ok(permissions.at(-1).target_paths.includes("specs/adoption-history.json"))
+  const archive = Bun.file("specs/adoption-history.json"), before = await state.text(), history = await archive.text()
+  await Bun.write("README.md", "A later source version, not the approved original.")
+  const phases = [], spawn = Bun.spawn.bind(Bun)
+  Object.defineProperty(Bun, "spawn", { value(command, options) {
+    phases.push(options.stdin.text().then((text) => JSON.parse(text).data.decision_phase))
+    return spawn(command, options)
+  } })
+  transcript = [proposalCall, presentation, user, invocation, call("recover", record)]
+  const recovered = JSON.parse(await invoke(record, "recover")).continuity
+  assert.deepEqual(recovered, { ...saved, status: "ALREADY_ADOPTED" })
+  assert.deepEqual(await Promise.all(phases), ["recover_admission"])
+  assert.equal(await state.text(), before)
+  assert.equal(await archive.text(), history)
+  Object.defineProperty(Bun, "spawn", { value: spawn })
+  const changed = request("record", { ...data, rationale: "Different terms were not approved." })
+  transcript = [proposalCall, presentation, user, invocation, call("changed", changed)]
+  await assert.rejects(invoke(changed, "changed"), /DECISION_AGREEMENT_REQUIRED/)
+  transcript = [proposalCall, { ...presentation, content: [{ type: "text", text: "Incomplete presentation." }] },
+    user, invocation, call("unshown", record)]
+  await assert.rejects(invoke(record, "unshown"), /DECISION_AGREEMENT_REQUIRED/)
+} else {
+  await assert.rejects(invoke(record, "record"), /STALE_REVISION/)
+}
+assert.equal(permissions.length, adopting ? 3 : 2)
 const current = await invoke({ operation: "constitution", data: { decision_phase: "consult" } }, "read")
 assert.ok(Buffer.byteLength(current) < 1024)
 assert.equal(JSON.parse(current).continuity.constitution.id, saved.recorded_decision_id)
 const status = JSON.parse(await invoke({ operation: "status" }, "status")).continuity
 assert.deepEqual(status.features, [])
 assert.equal(status.constitution_id, saved.recorded_decision_id)
+if (adopting) {
+  const affected = ["README.md", "docs/policy.md"]
+  const impact = JSON.parse(await invoke({
+    ...request("impact", { adoption: { paths: ["README.md"] } }), expected_revision: 1,
+  }, "impact")).continuity.adoption_impact[0]
+  assert.deepEqual(impact.paths, affected)
+  const gap = {
+    operation: "clarify", expected_revision: 1, data: {
+      decision_phase: "propose", decision_scope: "PROJECT", question: impact.decision_question,
+      decision: "Keep future policy explicit.", adoption_paths: affected,
+      constitution_review: { id: saved.recorded_decision_id, status: "COMPATIBLE" },
+    },
+  }
+  transcript = [call("gap_propose", gap)]
+  const draft = await invoke(gap, "gap_propose")
+  const proposal = JSON.parse(draft).continuity
+  assert.deepEqual(proposal.decision_proposal.adoption_paths, affected)
+  assert.ok(proposal.decision_presentation.includes(`Affected paths: ${JSON.stringify(affected)}`))
+  const recordGap = { ...gap, data: { ...gap.data, decision_phase: "record" } }
+  transcript = [
+    call("gap_propose", gap, draft),
+    { ...presentation, content: [{ type: "text", text: proposal.decision_presentation }] },
+    { ...user, id: "msg_confirm_gap", text: proposal.decision_proposal.compact_confirmation },
+    call("gap_record", recordGap),
+  ]
+  assert.equal(JSON.parse(await invoke(recordGap, "gap_record")).continuity.revision, 2)
+  assert.deepEqual(permissions.at(-1).adoption_paths, affected)
+}
 ''',
                 encoding="utf-8",
             )
             completed = subprocess.run(
-                ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False,
+                ("bun", "run", str(runner), operation), cwd=root, capture_output=True, text=True, check=False,
                 env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
@@ -797,7 +899,7 @@ const run = async (results, expectedRevision) => {
 const notInitialized = {
   error: {
     code: "CONTINUITY_NOT_INITIALIZED",
-    detail: "only specify may opt a fresh repository into composed continuity",
+    detail: "use explicit specify, approved Constitution creation, or approved adoption to initialize Composed continuity",
   },
 }
 const accepted = await run([notInitialized, { continuity: { mode: "COMPOSED", revision: 1 } }], 0)

@@ -10,11 +10,12 @@
 ## Current Composed integration
 
 EvoSpec's supported OpenCode workflow uses the `evospec_continuity` tool and
-thirteen Composed slash commands:
+fourteen Composed slash commands:
 
 | Command | Operation | Use |
 | --- | --- | --- |
 | `/evospec.constitution` | `constitution` | Consult governance, show requested history, or explicitly create or amend it. |
+| `/evospec.adopt` | `adopt` | Inventory an existing project, propose exact historical adoption, or retrieve adopted history on demand. |
 | `/evospec.specify` | `specify` | Initialize Composed continuity on a fresh root or add a Feature. |
 | `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
 | `/evospec.plan` | `plan` | Record a selected Feature's plan. |
@@ -56,7 +57,7 @@ layer was actually exercised by an appropriate check.
 The source installation and transactional integration registry remain:
 `evospec integrate opencode`, provider refresh, manifest-owned removal, and
 conflict preservation are unchanged. EvoSpec still distributes the packaged
-plugin, thirteen command templates, one skill, and its Composed implementation
+plugin, fourteen command templates, one skill, and its Composed implementation
 companion; it does not overwrite unmanifested or foreign resources. The current
 repository remains source-only. CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
@@ -81,6 +82,13 @@ inspect the integration. When resources need reloading, use an idle session
 or a fresh host boundary rather than disrupting active shared work. These
 are source-install instructions; no public native installer/archive or PyPI
 release is claimed.
+
+### Adopt an existing project
+
+Use `/evospec.adopt` or explicitly ask to adopt the project. Both route to
+the same read-only discovery before any proposal. [Project adoption](project-adoption.md)
+explains source selection, exact approval, recovery, and limits. The command
+does not authorize initialization, legacy conversion, or cleanup.
 
 ### Project Constitution
 

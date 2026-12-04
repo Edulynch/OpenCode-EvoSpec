@@ -407,6 +407,7 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
         ".opencode/skills/evospec/SKILL.md",
         ".opencode/skills/evospec/IMPLEMENTATION.md",
         ".opencode/commands/evospec.constitution.md",
+        ".opencode/commands/evospec.adopt.md",
         *(
             f".opencode/commands/evospec.{name}.md"
             for name in (
