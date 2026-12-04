@@ -970,6 +970,8 @@ const tools = [
       data: continuityData,
     }, ["operation"]),
     (args, context, runtime) => executeContinuity(runtime, args, context),
+    // Scoped decisions require a directly attributable native tool call.
+    { codemode: false },
   ),
 ]
 
