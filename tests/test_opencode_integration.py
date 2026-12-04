@@ -640,7 +640,13 @@ assert.equal(JSON.parse(await invoke("status", null, {})).error.code, "PROTOCOL_
     def test_adoption_uses_observed_transcript_and_rechecks_snapshot_after_permission(self) -> None:
         self._exercise_governance_observation("adopt")
 
-    def _exercise_governance_observation(self, operation: Literal["constitution", "adopt"]) -> None:
+    def test_adoption_padded_full_confirmation_admits_and_recovers_without_rewriting(self) -> None:
+        self._exercise_governance_observation("adopt", confirmation_mode="padded_full")
+
+    def _exercise_governance_observation(
+        self, operation: Literal["constitution", "adopt"], *,
+        confirmation_mode: Literal["compact", "padded_full"] = "compact",
+    ) -> None:
         with TemporaryDirectory(prefix="evospec-ac7-adapter-") as temporary:
             root = Path(temporary)
             (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
@@ -651,6 +657,9 @@ import plugin from "./plugin.ts"
 
 const definitions = [], permissions = []
 const operation = Bun.argv[2], adopting = operation === "adopt"
+const confirmationMode = Bun.argv[3]
+assert.ok(["compact", "padded_full"].includes(confirmationMode))
+assert.ok(adopting || confirmationMode === "compact")
 let transcript = [], deny = false, drift = false
 const runtime = {
   tool: {
@@ -862,8 +871,9 @@ assert.equal(await state.exists(), false)
 assert.equal(await Bun.file("specs/constitution.md").exists(), false)
 assert.equal(await Bun.file("specs/adoption-history.json").exists(), false)
 deny = false
-// Exercise full-line admission/recovery for Adoption and retain compact Constitution admission.
-transcript = adopting ? fullTurn : valid
+// Each positive confirmation route starts in its own fresh fixture.
+const admissionTurn = confirmationMode === "padded_full" ? fullTurn : valid
+transcript = admissionTurn
 if (adopting) {
   drift = true
   await assert.rejects(invoke(record, "record"), /ADOPTION_SOURCE_DRIFT/)
@@ -880,19 +890,22 @@ if (adopting) {
   assert.ok(decision_presentation.includes(data.adoption.mappings[0].summary))
   assert.equal(permissions.at(-1).snapshot_id, data.adoption.snapshot_id)
   assert.ok(permissions.at(-1).target_paths.includes("specs/adoption-history.json"))
-  const archive = Bun.file("specs/adoption-history.json"), before = await state.text(), history = await archive.text()
+  const archive = Bun.file("specs/adoption-history.json")
+  const before = Buffer.from(await state.arrayBuffer()), history = Buffer.from(await archive.arrayBuffer())
+  const permissionsBeforeRecovery = permissions.length
   await Bun.write("README.md", "A later source version, not the approved original.")
   const phases = [], spawn = Bun.spawn.bind(Bun)
   Object.defineProperty(Bun, "spawn", { value(command, options) {
     phases.push(options.stdin.text().then((text) => JSON.parse(text).data.decision_phase))
     return spawn(command, options)
   } })
-  transcript = [proposalCall, fullUser, invocation, call("recover", record)]
+  transcript = [...admissionTurn, call("recover", record)]
   const recovered = JSON.parse(await invoke(record, "recover")).continuity
   assert.deepEqual(recovered, { ...saved, status: "ALREADY_ADOPTED" })
   assert.deepEqual(await Promise.all(phases), ["recover_admission"])
-  assert.equal(await state.text(), before)
-  assert.equal(await archive.text(), history)
+  assert.equal(permissions.length, permissionsBeforeRecovery, "recovery requires no additional write permission")
+  assert.deepEqual(Buffer.from(await state.arrayBuffer()), before)
+  assert.deepEqual(Buffer.from(await archive.arrayBuffer()), history)
   Object.defineProperty(Bun, "spawn", { value: spawn })
   const changed = request("record", { ...data, rationale: "Different terms were not approved." })
   transcript = [proposalCall, presentation, user, invocation, call("changed", changed)]
@@ -942,7 +955,8 @@ if (adopting) {
                 encoding="utf-8",
             )
             completed = subprocess.run(
-                ("bun", "run", str(runner), operation), cwd=root, capture_output=True, text=True, check=False,
+                ("bun", "run", str(runner), operation, confirmation_mode),
+                cwd=root, capture_output=True, text=True, check=False,
                 env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
