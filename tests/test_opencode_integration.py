@@ -715,7 +715,55 @@ if (adopting) {
   assert.deepEqual(permissions, [])
 }
 const propose = request("propose", data)
-transcript = [call("propose", propose)]
+const active = call("propose", propose)
+const activePart = active.content[0]
+const activeWithPart = (part) => ({ ...active, content: [{ ...activePart, ...part }] })
+const activeSecretMarker = "fixture-private-active-call-marker"
+const invalidActiveCases = [
+  [null, "session context is unavailable"],
+  [[], "active call: requester message missing"],
+  [[active, active], "active call: duplicate requester message identity"],
+  [[{ ...active, content: null }], "active call: requester decision context unreadable"],
+  [[activeWithPart({ state: { ...activePart.state, input: {} } })], "active call: requester decision context unreadable"],
+  [[{ ...active, content: [] }], "active call: expected one scoped decision call, observed 0"],
+  [[{ ...active, content: [activePart, activePart] }], "active call: expected one scoped decision call, observed 2"],
+  [[activeWithPart({ id: activeSecretMarker })], "active call: tool call identity mismatch"],
+  [[activeWithPart({ state: { ...activePart.state, status: "completed" } })], "active call: tool call status not running"],
+  [[activeWithPart({ state: { ...activePart.state, input: request("propose", { ...data, rationale: activeSecretMarker }) } })],
+    "active call: tool call input mismatch"],
+  [[active, { type: "user", id: "msg_later", text: activeSecretMarker }], "active call: subsequent user event"],
+  [[active, { type: "location-switched" }], "active call: subsequent location-switched event"],
+  [[active, { type: "compaction" }], "active call: subsequent compaction event"],
+  [[active, { type: "assistant", content: null }], "active call: subsequent decision context unreadable"],
+  [[active, call("later", propose)], "active call: subsequent scoped decision call"],
+]
+// Every malformed active invocation must stop before any Core process or permission.
+const activeSpawn = Bun.spawn
+let activeDispatches = 0
+Object.defineProperty(Bun, "spawn", { value() {
+  activeDispatches++
+  throw new Error("unexpected Core dispatch for invalid active invocation")
+} })
+try {
+  for (const [messages, detail] of invalidActiveCases) {
+    transcript = messages
+    await assert.rejects(invoke(propose, "propose"), (error) => {
+      const message = String(error)
+      assert.ok(message.includes("DECISION_AGREEMENT_REQUIRED") && message.includes(detail), message)
+      assert.ok(!message.includes(activeSecretMarker), "diagnostics must not disclose active call contents")
+      return true
+    })
+    assert.equal(activeDispatches, 0)
+    assert.deepEqual(permissions, [])
+    assert.equal(await state.exists(), false)
+    assert.equal(await Bun.file("specs/constitution.md").exists(), false)
+    assert.equal(await Bun.file("specs/adoption-history.json").exists(), false)
+  }
+} finally {
+  Object.defineProperty(Bun, "spawn", { value: activeSpawn })
+}
+// The original exact invocation is still accepted by Core.
+transcript = [active]
 const output = await invoke(propose, "propose")
 assert.equal(await state.exists(), false)
 const { decision_proposal, decision_presentation } = JSON.parse(output).continuity
