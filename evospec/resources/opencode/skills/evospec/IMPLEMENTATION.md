@@ -122,6 +122,7 @@ option. Reserve these words for normative statements.
 | Decision | An admitted resolution with scope, provenance, and rationale where required. |
 | Proposal | Suggested terms that are not yet approved and grant no authority. |
 | Evidence | An attributable observation that bears on a criterion; model output alone is not Evidence. |
+| Provenance | Recorded source and context of a claim, Decision, or Evidence. Provenance alone does not authenticate identity or establish approval. |
 | Knowledge Gap | A material unknown that needs Evidence or an explicit decision before it can be resolved. |
 | Adoption | Explicit, validated acceptance into current EvoSpec authority. Import or observation alone is a claim, not Adoption. |
 

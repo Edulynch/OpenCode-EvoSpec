@@ -1189,6 +1189,20 @@ class ContinuityTests(unittest.TestCase):
                         marker.write_bytes(prepared)
                         (root / path).write_bytes(b"foreign version\n")
                         snapshot = _tree_snapshot(root)
+                        pending_status = execute(root, "status", None, "s1")
+                        self.assertEqual(pending_status["next_action"], (
+                            "preserve conflicting bytes separately and restore the exact journal inputs before resume"
+                        ))
+                        preview = cast(dict[str, object], pending_status["publication_recovery"])
+                        self.assertEqual(preview["conflict_paths"], [path])
+                        self.assertEqual(_tree_snapshot(root), snapshot)
+                        with self.assertRaises(ContinuityError) as preserve:
+                            execute(root, "resume", revision, "s1", {
+                                "publication_resolution": preview["token"],
+                                "preserve_current_paths": [path],
+                            })
+                        self.assertEqual(preserve.exception.code, "PENDING_RESOLUTION_UNSAFE")
+                        self.assertEqual(_tree_snapshot(root), snapshot)
                         with self.assertRaises(ContinuityError) as drift:
                             execute(root, "resume", revision, "s1")
                         self.assertEqual(drift.exception.code, "DOCUMENT_DIVERGED")

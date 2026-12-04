@@ -89,6 +89,11 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("same Feature cycle, Task definitions, and repository inputs", implementation)
         self.assertNotIn("LEGACY.md", implementation)
         self.assertIn("STE-inspired", implementation)
+        self.assertIn(
+            "| Provenance | Recorded source and context of a claim, Decision, or Evidence. "
+            "Provenance alone does not authenticate identity or establish approval. |",
+            implementation,
+        )
 
     def test_natural_recovery_uses_composed_status_and_commands_only(self) -> None:
         resources = _resources()

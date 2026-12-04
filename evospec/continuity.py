@@ -2139,8 +2139,9 @@ def _project_pending(
         conflicts = cast(list[str], recovery["conflict_paths"])
         pending = state["pending"]
         assert pending is not None
-        if PROJECT_CONSTITUTION_PATH in conflicts or any(
-            item["path"] == PROJECT_CONSTITUTION_PATH for item in pending["writes"]
+        if (
+            {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH}.intersection(conflicts)
+            or any(item["path"] == PROJECT_CONSTITUTION_PATH for item in pending["writes"])
         ):
             result["next_action"] = "preserve conflicting bytes separately and restore the exact journal inputs before resume"
         else:
