@@ -335,10 +335,19 @@ async function observedDecisionAgreement(runtime, requester, args, proposalArgs,
     throw decisionAgreementRequired("the latest proposal call is missing, changed, or ambiguous")
   }
   const proposalText = completedDecisionOutput(calls[0])
-  if (proposalText === null) throw decisionAgreementRequired("the latest proposal has no complete tool output")
+  if (proposalText === null) {
+    const output = calls[0].state.content
+    const reason = calls[0].state.status !== "completed" ? "status not completed"
+      : !Array.isArray(output) ? "content is not an array"
+      : output.length !== 1 ? `expected one content part, observed ${output.length}`
+      : output[0]?.type !== "text" ? "content part is not text"
+      : "text is not a string"
+    throw decisionAgreementRequired(`the latest proposal has no complete tool output (tool output: ${reason})`)
+  }
   const issuance = decisionIssuance(proposalMessage.id, calls[0].id)
   const command = user.text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "")
   let presentation = null
+  let presentationIssue = null
   if (/^CONFIRM [0-9a-f]{20}$/.test(command) && proposalCompactCommand(proposalText) === command) {
     // A short code is only valid if no other visible issuance carries it.
     const collision = before.some((message) => message !== proposalMessage &&
@@ -349,13 +358,21 @@ async function observedDecisionAgreement(runtime, requester, args, proposalArgs,
       message?.type === "assistant" && Array.isArray(message.content)
         ? message.content.filter((part) => part?.type === "text").map((part) => ({ id: message.id, text: part.text }))
         : [])
-    if (visible.length === 1 && decisionIdentity(visible[0].id) && typeof visible[0].text === "string" &&
-        messages.filter((message) => message?.id === visible[0].id).length === 1) {
+    // Diagnose the effective native view without exposing any transcript text.
+    if (visible.length !== 1) {
+      presentationIssue = `expected one assistant text part, observed ${visible.length}`
+    } else if (!decisionIdentity(visible[0].id)) {
+      presentationIssue = "invalid presentation message identity"
+    } else if (typeof visible[0].text !== "string") {
+      presentationIssue = "presentation text is not a string"
+    } else if (messages.filter((message) => message?.id === visible[0].id).length !== 1) {
+      presentationIssue = "ambiguous presentation message identity"
+    } else {
       presentation = visible[0]
     }
   }
   return {
-    issuance, proposalText, presentation, command, priorAttempts: priorAttempts.length,
+    issuance, proposalText, presentation, presentationIssue, command, priorAttempts: priorAttempts.length,
     agreement: { confirmation: user.text, message_id: user.id },
   }
 }
@@ -435,8 +452,14 @@ async function executeScopedDecision(runtime, args, context, root) {
     if (observed.command !== proposal.compact_confirmation) {
       throw decisionAgreementRequired("the reply must be the latest compact command alone or the exact full line")
     }
-    if (!observed.presentation || observed.presentation.text !== presentation) {
-      throw decisionAgreementRequired("compact confirmation requires the exact proposal-and-command block in one assistant chat message before the reply")
+    const requirement = "compact confirmation requires the exact proposal-and-command block in one assistant chat message before the reply"
+    if (!observed.presentation) {
+      throw decisionAgreementRequired(`${requirement} (presentation unavailable: ${observed.presentationIssue ?? "no attributable presentation"})`)
+    }
+    if (observed.presentation.text !== presentation) {
+      // Lengths and hashes aid diagnosis; they never replace exact equality.
+      const describe = (value) => `${Buffer.byteLength(value, "utf8")} bytes, SHA-256 ${createHash("sha256").update(value, "utf8").digest("hex")}`
+      throw decisionAgreementRequired(`${requirement} (presentation text mismatch: expected ${describe(presentation)}; observed ${describe(observed.presentation.text)})`)
     }
   }
   if (!await sameRoot() || !sameRequester(context, requester)) {
