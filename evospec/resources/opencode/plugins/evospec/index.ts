@@ -360,6 +360,7 @@ async function observedDecisionAgreement(runtime, requester, args, proposalArgs,
     throw decisionAgreementRequired(`the latest proposal has no complete tool output (tool output: ${reason})`)
   }
   const issuance = decisionIssuance(proposalMessage.id, calls[0].id)
+  // Ignore only outer ASCII whitespace; retain the raw observed reply for the permission recheck.
   const command = user.text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "")
   let presentation = null
   let presentationIssue = null
@@ -445,7 +446,7 @@ async function executeScopedDecision(runtime, args, context, root) {
       if (receipt.status !== "ALREADY_ADOPTED" || !decisionIdentity(receipt.recorded_decision_id) ||
           !recovered || recovered.basis_revision !== args.expected_revision || !recovered.adoption ||
           !isDeepStrictEqual(recovered, issued.decision_proposal) || shown !== issued.decision_presentation ||
-          (observed.agreement.confirmation !== recovered.confirmation &&
+          (observed.command !== recovered.confirmation &&
             (observed.command !== recovered.compact_confirmation || observed.presentation?.text !== shown)) ||
           !isDeepStrictEqual(await observe(), observed) || !await sameRoot() || !sameRequester(context, requester)) {
         throw decisionAgreementRequired("the completed adoption no longer matches the original proposal, reply, or requester")
@@ -463,7 +464,7 @@ async function executeScopedDecision(runtime, args, context, root) {
       !/^CONFIRM [0-9a-f]{20}$/.test(proposal.compact_confirmation || "")) {
     throw decisionAgreementRequired("the latest proposal output no longer matches Core")
   }
-  if (observed.agreement.confirmation !== proposal.confirmation) {
+  if (observed.command !== proposal.confirmation) {
     if (observed.command !== proposal.compact_confirmation) {
       throw decisionAgreementRequired("the reply must be the latest compact command alone or the exact full line")
     }

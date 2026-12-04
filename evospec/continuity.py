@@ -811,7 +811,9 @@ def _decision_agreement_message(agreement: object, confirmation: str, compact: s
     reply = agreement.get("confirmation") if type(agreement) is dict else None
     if type(agreement) is not dict or set(agreement) != {"confirmation", "message_id"} or not (
         isinstance(reply, str) and (
-            reply == confirmation or (compact is not None and reply.strip(" \t\r\n") == compact)
+            reply == confirmation or (
+                compact is not None and reply.strip(" \t\r\n") in (confirmation, compact)
+            )
         )
     ):
         raise ContinuityError(

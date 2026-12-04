@@ -347,7 +347,8 @@ for (const history of [
 }
 const terms = JSON.parse(confirmation.slice(tokenOnly.length + 1))
 for (const text of [
-  ...[" ", "\\t", "\\v", "\\f", "\\r", "\\n", "\\r\\n"].map((suffix) => confirmation + suffix),
+  ...["\\v", "\\f", "\\u00a0"].map((suffix) => confirmation + suffix),
+  "\\u00a0" + confirmation, "yes " + confirmation, confirmation + "\\n" + confirmation,
   tokenOnly + " " + JSON.stringify(Object.fromEntries(Object.entries(terms).reverse())),
   tokenOnly + " " + JSON.stringify(terms).replace("{", "{ "),
   tokenOnly + " " + JSON.stringify(terms, null, 2),
@@ -466,7 +467,7 @@ assert.equal(await state.text(), newBasis)
 assert.equal(await Bun.file("specs/decisions.md").exists(), false)
 await Bun.write(".evospec/continuity.json", before)
 duringPermission = null
-transcript = [proposalMessage, reissue, { ...user, text: identical.confirmation }, invocation]
+transcript = [proposalMessage, reissue, { ...user, text: " \\t\\r\\n" + identical.confirmation + "\\r\\n\\t " }, invocation]
 
 const saved = JSON.parse(await invoke("clarify", initial.revision, record)).continuity
 const permission = permissions.at(-1)
@@ -777,6 +778,9 @@ const user = { type: "user", id: "msg_confirm", text: decision_proposal.compact_
 const record = request("record", data)
 const invocation = call("record", record)
 const valid = [proposalCall, presentation, user, invocation]
+const full = decision_proposal.confirmation
+const fullUser = { ...user, text: " \\t\\r\\n" + full + "\\r\\n\\t " }
+const fullTurn = [proposalCall, fullUser, invocation]
 const withOutput = (state) => ({
   ...proposalCall,
   content: [{ ...proposalCall.content[0], state: { ...proposalCall.content[0].state, ...state } }],
@@ -826,6 +830,17 @@ for (const messages of [
   transcript = messages
   await assert.rejects(invoke(record, "record"), /DECISION_AGREEMENT_REQUIRED/)
 }
+for (const text of [
+  full.replace(data.rationale, "Unapproved rationale."),
+  full.replace("{", "{ "),
+  full + "\\u00a0",
+  ...(adopting ? [full.replace(decision_proposal.adoption.archive_sha256, "0".repeat(64))] : []),
+]) {
+  transcript = [proposalCall, { ...user, text: " " + text + " " }, invocation]
+  await assert.rejects(invoke(record, "record"), /DECISION_AGREEMENT_REQUIRED/)
+  assert.deepEqual(permissions, [])
+  assert.equal(await state.exists(), false)
+}
 assert.deepEqual(permissions, [])
 assert.equal(await state.exists(), false)
 if (adopting) {
@@ -840,7 +855,15 @@ await assert.rejects(invoke(record, "record"), /fixture denied permission/)
 assert.equal(permissions.length, 1, "an exact presentation reaches the existing permission gate")
 assert.equal(await state.exists(), false)
 assert.equal(await Bun.file("specs/constitution.md").exists(), false)
+transcript = fullTurn
+await assert.rejects(invoke(record, "record"), /fixture denied permission/)
+assert.equal(permissions.length, 2, "padded full confirmation reaches the same permission gate")
+assert.equal(await state.exists(), false)
+assert.equal(await Bun.file("specs/constitution.md").exists(), false)
+assert.equal(await Bun.file("specs/adoption-history.json").exists(), false)
 deny = false
+// Exercise full-line admission/recovery for Adoption and retain compact Constitution admission.
+transcript = adopting ? fullTurn : valid
 if (adopting) {
   drift = true
   await assert.rejects(invoke(record, "record"), /ADOPTION_SOURCE_DRIFT/)
@@ -864,7 +887,7 @@ if (adopting) {
     phases.push(options.stdin.text().then((text) => JSON.parse(text).data.decision_phase))
     return spawn(command, options)
   } })
-  transcript = [proposalCall, presentation, user, invocation, call("recover", record)]
+  transcript = [proposalCall, fullUser, invocation, call("recover", record)]
   const recovered = JSON.parse(await invoke(record, "recover")).continuity
   assert.deepEqual(recovered, { ...saved, status: "ALREADY_ADOPTED" })
   assert.deepEqual(await Promise.all(phases), ["recover_admission"])
@@ -880,7 +903,7 @@ if (adopting) {
 } else {
   await assert.rejects(invoke(record, "record"), /STALE_REVISION/)
 }
-assert.equal(permissions.length, adopting ? 3 : 2)
+assert.equal(permissions.length, adopting ? 4 : 3)
 const current = await invoke({ operation: "constitution", data: { decision_phase: "consult" } }, "read")
 assert.ok(Buffer.byteLength(current) < 1024)
 assert.equal(JSON.parse(current).continuity.constitution.id, saved.recorded_decision_id)
