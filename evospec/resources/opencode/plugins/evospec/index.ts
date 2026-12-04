@@ -246,14 +246,29 @@ async function decisionTranscript(runtime, requester, args) {
   if (!Array.isArray(messages)) throw decisionAgreementRequired("session context is unavailable")
   const current = messages.findIndex((message) => message?.id === requester.messageID)
   const calls = scopedDecisionCalls(messages[current])
-  if (current < 0 || current !== messages.findLastIndex((message) => message?.id === requester.messageID) ||
-      unreadableDecisionContext(messages[current]) ||
-      calls.length !== 1 || calls[0].id !== requester.id || calls[0].state.status !== "running" ||
-      !isDeepStrictEqual(calls[0].state.input, args) ||
-      messages.slice(current + 1).some((message) =>
-        ["user", "location-switched", "compaction"].includes(message?.type) ||
-        unreadableDecisionContext(message) || scopedDecisionCalls(message).length > 0)) {
-    throw decisionAgreementRequired("the active decision tool call is missing, changed, or ambiguous")
+  // Keep the original predicate order and fail closed; report only structural facts.
+  let reason = current < 0 ? "requester message missing"
+    : current !== messages.findLastIndex((message) => message?.id === requester.messageID) ? "duplicate requester message identity"
+    : unreadableDecisionContext(messages[current]) ? "requester decision context unreadable"
+    : calls.length !== 1 ? `expected one scoped decision call, observed ${calls.length}`
+    : calls[0].id !== requester.id ? "tool call identity mismatch"
+    : calls[0].state.status !== "running" ? "tool call status not running"
+    : !isDeepStrictEqual(calls[0].state.input, args) ? "tool call input mismatch"
+    : null
+  if (reason === null) {
+    for (const message of messages.slice(current + 1)) {
+      if (["user", "location-switched", "compaction"].includes(message?.type)) {
+        reason = `subsequent ${message.type} event`
+      } else if (unreadableDecisionContext(message)) {
+        reason = "subsequent decision context unreadable"
+      } else if (scopedDecisionCalls(message).length > 0) {
+        reason = "subsequent scoped decision call"
+      }
+      if (reason !== null) break
+    }
+  }
+  if (reason !== null) {
+    throw decisionAgreementRequired(`the active decision tool call is missing, changed, or ambiguous (active call: ${reason})`)
   }
   return { messages, current }
 }
