@@ -169,6 +169,8 @@ const runtime = {
 await plugin.setup(runtime)
 assert(definitions.length === 1 && definitions[0].name === "evospec_continuity",
   "the Composed protocol is the only registered tool")
+assert(definitions[0].options?.codemode === false,
+  "continuity requires direct native tool attribution rather than Code Mode wrapping")
 const operations = definitions[0].input.properties.operation.enum
 assert(operations.includes("status") && operations.includes("clarify"),
   "Composed status and clarify remain available")
