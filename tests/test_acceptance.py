@@ -22,6 +22,7 @@ class AcceptanceTests(unittest.TestCase):
             actual,
             {
                 "__init__.py",
+                "adoption.py",
                 "agent_protocol.py",
                 "agent_protocol_schema.py",
                 "cli.py",
