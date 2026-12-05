@@ -37,7 +37,7 @@ release qualification.
 | AC7 — Constitution | [#94](https://github.com/Edulynch/OpenCode-EvoSpec/issues/94) complete scoped; [PR #97](https://github.com/Edulynch/OpenCode-EvoSpec/pull/97) merged. |
 | AC8 — Project Adoption | [#95](https://github.com/Edulynch/OpenCode-EvoSpec/issues/95) complete scoped; [PR #98](https://github.com/Edulynch/OpenCode-EvoSpec/pull/98) merged. |
 | AC9 — Canonical Adoption | Complete as [reported](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7434194238). Runtime refresh, source synchronization and cutover review reported complete. No repeat Adoption. |
-| AC9 — Cutover and Zero Legacy Code | [#96](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96) open, P0. Exact 35-file Spec Kit deletion-only candidate [authorized](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7442446229), implementation not yet evidenced. Additional local legacy transition reconciliation and final acceptance remain pending. |
+| AC9 — Cutover and Zero Legacy Code | [#96](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96) open, P0. Exact 35-file Spec Kit deletion-only candidate COMPLETE_LOCAL / ACCEPTED_SCOPED at `e5cc29f`: [operator receipt](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7445522850) reports byte-verified backup 35/35, eight tests PASS without skips, exact independently reviewed tree and clean local commit. Publication authorized, remote integration pending. Additional local legacy transition reconciliation and final acceptance remain pending. |
 | AC9 — Real self-dogfooding | Pending: one useful bounded change under the adopted governance, with applicable evidence, explicit acceptance and safe recovery. |
 | AC5 — Native evaluation | [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) owns remaining real-use, UX and comparative evidence; scoped longitudinal results retained. No repeat benchmark or claim of measured savings. |
 | AC6 — Release readiness | [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) owns final-candidate qualification and publication. G5 BLOCKED; G6 NOT_QUALIFIED; RELEASE_GO=NO. |
@@ -45,7 +45,8 @@ release qualification.
 
 ### Remaining AC9 acceptance
 
-- [ ] Prepare and validate the already authorized isolated 35-deletion candidate, including byte-verified backup, focused ownership tests and independent review.
+- [x] Prepare and validate the isolated 35-deletion candidate: exact commit `e5cc29fecfafda44378cba616957da85025c1a02`, sole parent `05d8fa0d8d61486b7235f08fede2b3783a858860`, tree `2cbdd9441b017b123e9b8fa4138d53b602131e90`. Owner-reported backup 35/35 and eight focused tests PASS; independent expected-tree review matched, with persistent receipts.
+- [ ] Publish the authorized exact local commit as a dedicated Draft PR; verify remote identity, exact deletion-only diff and applicable CI before integration.
 - [ ] Obtain separate approval for integration and application to the canonical checkout. Preserve local changes, the admitted authority and original archive, all current managed EvoSpec resources, historical documents and unrelated integrations.
 - [ ] Reconcile the seven old EvoSpec commands already retired locally but still tracked at the integrated baseline, current managed resource ownership, active instructions and documentation. Confirm actual discovery of 14 current commands and no retired command surface; preserve supported Composed readers, explicit upgrade and fail-closed guards.
 - [ ] Complete a useful bounded real development change and verify applicable recovery without replay. Obtain final Composed-only cutover and Zero Legacy Code acceptance.
