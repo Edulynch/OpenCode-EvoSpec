@@ -1483,6 +1483,29 @@ class ContinuityTests(unittest.TestCase):
                              ("OPENCODE_SESSION_CONTEXT", "s1", "m1"))
             self.assertNotIn(compact, (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"))
 
+    def test_observed_full_confirmation_tolerates_only_outer_ascii_whitespace(self) -> None:
+        full = 'CONFIRM EVOSPEC DECISION ' + 'a' * 64 + ' {"decision":"Use café A"}'
+        compact = 'CONFIRM ' + 'a' * 20
+        for command in (full, compact):
+            for reply in (command, f" \t\r\n{command}\r\n\t "):
+                self.assertEqual(
+                    continuity._decision_agreement_message(
+                        {"confirmation": reply, "message_id": "m1"}, full, compact,
+                    ), "m1",
+                )
+        for reply in (
+            f"{full}\v", f"{full}\f", f"{full}\u00a0", f"\u00a0{full}",
+            full.replace("DECISION ", "DECISION  ", 1),
+            full.replace("café A", "café B"), full.replace("é", "\\u00e9"),
+            full.replace("{", "{ ", 1), full.replace("a" * 64, "b" * 64, 1),
+            f"yes {full}", f"{full}\n{full}",
+        ):
+            with self.subTest(reply=reply), self.assertRaises(ContinuityError) as raised:
+                continuity._decision_agreement_message(
+                    {"confirmation": reply, "message_id": "m1"}, full, compact,
+                )
+            self.assertEqual(raised.exception.code, "DECISION_AGREEMENT_REQUIRED")
+
     def test_legacy_scoped_confirmation_remains_exact_copy(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)

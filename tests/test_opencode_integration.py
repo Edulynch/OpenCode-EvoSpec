@@ -169,6 +169,8 @@ const runtime = {
 await plugin.setup(runtime)
 assert(definitions.length === 1 && definitions[0].name === "evospec_continuity",
   "the Composed protocol is the only registered tool")
+assert(definitions[0].options?.codemode === false,
+  "continuity requires direct native tool attribution rather than Code Mode wrapping")
 const operations = definitions[0].input.properties.operation.enum
 assert(operations.includes("status") && operations.includes("clarify"),
   "Composed status and clarify remain available")
@@ -345,7 +347,8 @@ for (const history of [
 }
 const terms = JSON.parse(confirmation.slice(tokenOnly.length + 1))
 for (const text of [
-  ...[" ", "\\t", "\\v", "\\f", "\\r", "\\n", "\\r\\n"].map((suffix) => confirmation + suffix),
+  ...["\\v", "\\f", "\\u00a0"].map((suffix) => confirmation + suffix),
+  "\\u00a0" + confirmation, "yes " + confirmation, confirmation + "\\n" + confirmation,
   tokenOnly + " " + JSON.stringify(Object.fromEntries(Object.entries(terms).reverse())),
   tokenOnly + " " + JSON.stringify(terms).replace("{", "{ "),
   tokenOnly + " " + JSON.stringify(terms, null, 2),
@@ -464,7 +467,7 @@ assert.equal(await state.text(), newBasis)
 assert.equal(await Bun.file("specs/decisions.md").exists(), false)
 await Bun.write(".evospec/continuity.json", before)
 duringPermission = null
-transcript = [proposalMessage, reissue, { ...user, text: identical.confirmation }, invocation]
+transcript = [proposalMessage, reissue, { ...user, text: " \\t\\r\\n" + identical.confirmation + "\\r\\n\\t " }, invocation]
 
 const saved = JSON.parse(await invoke("clarify", initial.revision, record)).continuity
 const permission = permissions.at(-1)
@@ -637,7 +640,13 @@ assert.equal(JSON.parse(await invoke("status", null, {})).error.code, "PROTOCOL_
     def test_adoption_uses_observed_transcript_and_rechecks_snapshot_after_permission(self) -> None:
         self._exercise_governance_observation("adopt")
 
-    def _exercise_governance_observation(self, operation: Literal["constitution", "adopt"]) -> None:
+    def test_adoption_padded_full_confirmation_admits_and_recovers_without_rewriting(self) -> None:
+        self._exercise_governance_observation("adopt", confirmation_mode="padded_full")
+
+    def _exercise_governance_observation(
+        self, operation: Literal["constitution", "adopt"], *,
+        confirmation_mode: Literal["compact", "padded_full"] = "compact",
+    ) -> None:
         with TemporaryDirectory(prefix="evospec-ac7-adapter-") as temporary:
             root = Path(temporary)
             (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
@@ -648,6 +657,9 @@ import plugin from "./plugin.ts"
 
 const definitions = [], permissions = []
 const operation = Bun.argv[2], adopting = operation === "adopt"
+const confirmationMode = Bun.argv[3]
+assert.ok(["compact", "padded_full"].includes(confirmationMode))
+assert.ok(adopting || confirmationMode === "compact")
 let transcript = [], deny = false, drift = false
 const runtime = {
   tool: {
@@ -715,7 +727,55 @@ if (adopting) {
   assert.deepEqual(permissions, [])
 }
 const propose = request("propose", data)
-transcript = [call("propose", propose)]
+const active = call("propose", propose)
+const activePart = active.content[0]
+const activeWithPart = (part) => ({ ...active, content: [{ ...activePart, ...part }] })
+const activeSecretMarker = "fixture-private-active-call-marker"
+const invalidActiveCases = [
+  [null, "session context is unavailable"],
+  [[], "active call: requester message missing"],
+  [[active, active], "active call: duplicate requester message identity"],
+  [[{ ...active, content: null }], "active call: requester decision context unreadable"],
+  [[activeWithPart({ state: { ...activePart.state, input: {} } })], "active call: requester decision context unreadable"],
+  [[{ ...active, content: [] }], "active call: expected one scoped decision call, observed 0"],
+  [[{ ...active, content: [activePart, activePart] }], "active call: expected one scoped decision call, observed 2"],
+  [[activeWithPart({ id: activeSecretMarker })], "active call: tool call identity mismatch"],
+  [[activeWithPart({ state: { ...activePart.state, status: "completed" } })], "active call: tool call status not running"],
+  [[activeWithPart({ state: { ...activePart.state, input: request("propose", { ...data, rationale: activeSecretMarker }) } })],
+    "active call: tool call input mismatch"],
+  [[active, { type: "user", id: "msg_later", text: activeSecretMarker }], "active call: subsequent user event"],
+  [[active, { type: "location-switched" }], "active call: subsequent location-switched event"],
+  [[active, { type: "compaction" }], "active call: subsequent compaction event"],
+  [[active, { type: "assistant", content: null }], "active call: subsequent decision context unreadable"],
+  [[active, call("later", propose)], "active call: subsequent scoped decision call"],
+]
+// Every malformed active invocation must stop before any Core process or permission.
+const activeSpawn = Bun.spawn
+let activeDispatches = 0
+Object.defineProperty(Bun, "spawn", { value() {
+  activeDispatches++
+  throw new Error("unexpected Core dispatch for invalid active invocation")
+} })
+try {
+  for (const [messages, detail] of invalidActiveCases) {
+    transcript = messages
+    await assert.rejects(invoke(propose, "propose"), (error) => {
+      const message = String(error)
+      assert.ok(message.includes("DECISION_AGREEMENT_REQUIRED") && message.includes(detail), message)
+      assert.ok(!message.includes(activeSecretMarker), "diagnostics must not disclose active call contents")
+      return true
+    })
+    assert.equal(activeDispatches, 0)
+    assert.deepEqual(permissions, [])
+    assert.equal(await state.exists(), false)
+    assert.equal(await Bun.file("specs/constitution.md").exists(), false)
+    assert.equal(await Bun.file("specs/adoption-history.json").exists(), false)
+  }
+} finally {
+  Object.defineProperty(Bun, "spawn", { value: activeSpawn })
+}
+// The original exact invocation is still accepted by Core.
+transcript = [active]
 const output = await invoke(propose, "propose")
 assert.equal(await state.exists(), false)
 const { decision_proposal, decision_presentation } = JSON.parse(output).continuity
@@ -727,6 +787,49 @@ const user = { type: "user", id: "msg_confirm", text: decision_proposal.compact_
 const record = request("record", data)
 const invocation = call("record", record)
 const valid = [proposalCall, presentation, user, invocation]
+const full = decision_proposal.confirmation
+const fullUser = { ...user, text: " \\t\\r\\n" + full + "\\r\\n\\t " }
+const fullTurn = [proposalCall, fullUser, invocation]
+const withOutput = (state) => ({
+  ...proposalCall,
+  content: [{ ...proposalCall.content[0], state: { ...proposalCall.content[0].state, ...state } }],
+})
+const withText = (text) => ({ ...presentation, content: [{ type: "text", text }] })
+const secretMarker = "fixture-private-transcript-marker"
+const cases = [
+  [[withOutput({ status: "running" }), presentation, user, invocation], "tool output: status not completed"],
+  [[withOutput({ content: null }), presentation, user, invocation], "tool output: content is not an array"],
+  [[withOutput({ content: [] }), presentation, user, invocation], "tool output: expected one content part, observed 0"],
+  [[withOutput({ content: [{ type: "text", text: output }, { type: "text", text: secretMarker }] }), presentation, user, invocation],
+    "tool output: expected one content part, observed 2"],
+  [[withOutput({ content: [{ type: "reasoning", text: secretMarker }] }), presentation, user, invocation], "tool output: content part is not text"],
+  [[withOutput({ content: [{ type: "text", text: null }] }), presentation, user, invocation], "tool output: text is not a string"],
+  [[proposalCall, user, invocation], "presentation unavailable: expected one assistant text part, observed 0"],
+  [[proposalCall, { ...presentation, content: [...presentation.content, { type: "text", text: secretMarker }] }, user, invocation],
+    "presentation unavailable: expected one assistant text part, observed 2"],
+  [[proposalCall, { ...presentation, id: "" }, user, invocation], "presentation unavailable: invalid presentation message identity"],
+  [[proposalCall, withText(null), user, invocation], "presentation unavailable: presentation text is not a string"],
+  [[proposalCall, presentation, { ...presentation, content: [{ type: "reasoning", text: secretMarker }] }, user, invocation],
+    "presentation unavailable: ambiguous presentation message identity"],
+  [[proposalCall, withText(decision_presentation + secretMarker), user, invocation], "presentation text mismatch:"],
+]
+for (const [messages, detail] of cases) {
+  transcript = messages
+  await assert.rejects(invoke(record, "record"), (error) => {
+    const message = String(error)
+    assert.ok(message.includes("DECISION_AGREEMENT_REQUIRED") && message.includes(detail), message)
+    assert.ok(!message.includes(secretMarker), "diagnostics must not disclose transcript text")
+    if (detail === "presentation text mismatch:") {
+      assert.ok(message.includes(`expected ${Buffer.byteLength(decision_presentation)} bytes, SHA-256 `))
+      assert.ok(message.includes(`observed ${Buffer.byteLength(decision_presentation + secretMarker)} bytes, SHA-256 `))
+    }
+    return true
+  })
+  assert.deepEqual(permissions, [])
+  assert.equal(await state.exists(), false)
+  assert.equal(await Bun.file("specs/constitution.md").exists(), false)
+  assert.equal(await Bun.file("specs/adoption-history.json").exists(), false)
+}
 for (const messages of [
   [proposalCall, presentation, invocation],
   [proposalCall, presentation, user, { ...user }, invocation],
@@ -735,6 +838,17 @@ for (const messages of [
 ]) {
   transcript = messages
   await assert.rejects(invoke(record, "record"), /DECISION_AGREEMENT_REQUIRED/)
+}
+for (const text of [
+  full.replace(data.rationale, "Unapproved rationale."),
+  full.replace("{", "{ "),
+  full + "\\u00a0",
+  ...(adopting ? [full.replace(decision_proposal.adoption.archive_sha256, "0".repeat(64))] : []),
+]) {
+  transcript = [proposalCall, { ...user, text: " " + text + " " }, invocation]
+  await assert.rejects(invoke(record, "record"), /DECISION_AGREEMENT_REQUIRED/)
+  assert.deepEqual(permissions, [])
+  assert.equal(await state.exists(), false)
 }
 assert.deepEqual(permissions, [])
 assert.equal(await state.exists(), false)
@@ -747,9 +861,19 @@ if (adopting) {
 transcript = valid
 deny = true
 await assert.rejects(invoke(record, "record"), /fixture denied permission/)
+assert.equal(permissions.length, 1, "an exact presentation reaches the existing permission gate")
 assert.equal(await state.exists(), false)
 assert.equal(await Bun.file("specs/constitution.md").exists(), false)
+transcript = fullTurn
+await assert.rejects(invoke(record, "record"), /fixture denied permission/)
+assert.equal(permissions.length, 2, "padded full confirmation reaches the same permission gate")
+assert.equal(await state.exists(), false)
+assert.equal(await Bun.file("specs/constitution.md").exists(), false)
+assert.equal(await Bun.file("specs/adoption-history.json").exists(), false)
 deny = false
+// Each positive confirmation route starts in its own fresh fixture.
+const admissionTurn = confirmationMode === "padded_full" ? fullTurn : valid
+transcript = admissionTurn
 if (adopting) {
   drift = true
   await assert.rejects(invoke(record, "record"), /ADOPTION_SOURCE_DRIFT/)
@@ -766,19 +890,22 @@ if (adopting) {
   assert.ok(decision_presentation.includes(data.adoption.mappings[0].summary))
   assert.equal(permissions.at(-1).snapshot_id, data.adoption.snapshot_id)
   assert.ok(permissions.at(-1).target_paths.includes("specs/adoption-history.json"))
-  const archive = Bun.file("specs/adoption-history.json"), before = await state.text(), history = await archive.text()
+  const archive = Bun.file("specs/adoption-history.json")
+  const before = Buffer.from(await state.arrayBuffer()), history = Buffer.from(await archive.arrayBuffer())
+  const permissionsBeforeRecovery = permissions.length
   await Bun.write("README.md", "A later source version, not the approved original.")
   const phases = [], spawn = Bun.spawn.bind(Bun)
   Object.defineProperty(Bun, "spawn", { value(command, options) {
     phases.push(options.stdin.text().then((text) => JSON.parse(text).data.decision_phase))
     return spawn(command, options)
   } })
-  transcript = [proposalCall, presentation, user, invocation, call("recover", record)]
+  transcript = [...admissionTurn, call("recover", record)]
   const recovered = JSON.parse(await invoke(record, "recover")).continuity
   assert.deepEqual(recovered, { ...saved, status: "ALREADY_ADOPTED" })
   assert.deepEqual(await Promise.all(phases), ["recover_admission"])
-  assert.equal(await state.text(), before)
-  assert.equal(await archive.text(), history)
+  assert.equal(permissions.length, permissionsBeforeRecovery, "recovery requires no additional write permission")
+  assert.deepEqual(Buffer.from(await state.arrayBuffer()), before)
+  assert.deepEqual(Buffer.from(await archive.arrayBuffer()), history)
   Object.defineProperty(Bun, "spawn", { value: spawn })
   const changed = request("record", { ...data, rationale: "Different terms were not approved." })
   transcript = [proposalCall, presentation, user, invocation, call("changed", changed)]
@@ -789,7 +916,7 @@ if (adopting) {
 } else {
   await assert.rejects(invoke(record, "record"), /STALE_REVISION/)
 }
-assert.equal(permissions.length, adopting ? 3 : 2)
+assert.equal(permissions.length, adopting ? 4 : 3)
 const current = await invoke({ operation: "constitution", data: { decision_phase: "consult" } }, "read")
 assert.ok(Buffer.byteLength(current) < 1024)
 assert.equal(JSON.parse(current).continuity.constitution.id, saved.recorded_decision_id)
@@ -828,7 +955,8 @@ if (adopting) {
                 encoding="utf-8",
             )
             completed = subprocess.run(
-                ("bun", "run", str(runner), operation), cwd=root, capture_output=True, text=True, check=False,
+                ("bun", "run", str(runner), operation, confirmation_mode),
+                cwd=root, capture_output=True, text=True, check=False,
                 env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")

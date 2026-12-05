@@ -230,9 +230,12 @@ verification procedures for materially affected work.
    summarize, split, truncate, or present it only in a tool summary, popup,
    or Native Form. The user sends only the command as a new plain reply in
    the same session, without fences, attachments or other text. Alternatively,
-   show the full `confirmation` line for exact copy-and-paste. A generic yes or
-   a code from an earlier proposal is not agreement. Never reply on the
-   user's behalf.
+   show the full `confirmation` line. Both native reply forms allow leading
+   and trailing ASCII space, tab, CR, and LF only. Do not reject a reply solely
+   for those outer characters; let the adapter validate it. All interior
+   characters, evidence digests, and the compact presentation must remain
+   exact. A generic yes or a code from an earlier proposal is not agreement.
+   Never reply on the user's behalf.
 3. After that reply, call `clarify` directly again with the same revision and
    proposal inputs, changing only `decision_phase` to `"record"`. The adapter
    observes the reply; do not pass a message ID or claim agreement. On success
