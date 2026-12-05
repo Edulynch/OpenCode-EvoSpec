@@ -101,11 +101,13 @@ Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
 
 **Source/package version:** `0.6.0`, the selected first-release candidate version. The repository remains **source-only**: use Python 3.11+ from a source checkout. No GitHub Release, native installer/archive, or PyPI distribution is claimed for this candidate.
 
-**Current focus — AC6 release readiness:** Composed continuity is the sole supported workflow. The legacy State runtime is retired without automatic migration. See the [candidate notes](CHANGELOG.md#060--first-release-candidate-unpublished) for changes and compatibility limits.
+**Current focus — AC9 self-dogfooding and Composed-only cutover:** AC7 Constitution and AC8 Project Adoption are integrated within their accepted scope. EvoSpec's canonical Adoption is reported complete at COMPOSED revision 1, with preserved history. The remaining repository cutover, Zero Legacy Code acceptance and one useful real development change are tracked in [#96](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96). The isolated 35-file Spec Kit retirement candidate is complete locally ([validated receipt](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7445522850)); exact candidate publication is authorized, and remote integration and canonical application remain pending.
 
-The longitudinal dogfood demonstrated scoped decision continuity and recovery in reported scenarios, not universal autonomous operation or a controlled cost advantage. The complete current native OpenCode workflow is not qualified. The measured benchmark remains on hold; additional context-efficiency work is parked without a demonstrated optimization.
+Composed continuity is the sole supported workflow; the legacy State runtime remains retired without automatic migration. Supported earlier Composed document formats, explicit upgrade and fail-closed guards are preserved. The integrated native confirmation correction [PR #99](https://github.com/Edulynch/OpenCode-EvoSpec/pull/99) passed postmerge CI. Scoped native admission and recovery evidence is retained, but the complete native workflow and final release candidate remain unqualified.
 
-See the [roadmap](ROADMAP.md#current-focus) for work priorities and [release readiness](docs/release-readiness.md) for the planned Windows/Linux x86_64 assets, exact-candidate qualification, and publication gates.
+Experimental OlympusGate use follows AC9 acceptance. [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) owns final release readiness; `G5=BLOCKED`, `G6=NOT_QUALIFIED`, and `RELEASE_GO=NO`. [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) owns remaining native UX and evaluation evidence; measured comparison remains on hold and residual efficiency work is parked without a demonstrated improvement.
+
+See the [roadmap](ROADMAP.md#current-focus) for work priorities, [project context #72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) for the current execution queue, and [release readiness](docs/release-readiness.md) for the planned Windows/Linux x86_64 assets, exact-candidate qualification and publication gates. Historical records below do not authorize new work.
 
 **Earlier master history (before the selected AC4.R1 retirement):**
 
