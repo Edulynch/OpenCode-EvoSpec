@@ -15,6 +15,73 @@ This roadmap is intentionally human-readable. It answers three questions:
 
 ## Current focus
 
+### AC9 — Self-dogfooding and Composed-only cutover (P0)
+
+EvoSpec's source/package version is `0.6.0`, the selected first public
+release target, not a published release. AC7 Constitution and AC8 Project
+Adoption are integrated within their accepted scope. The canonical Adoption
+is recorded as COMPOSED, revision 1, according to the native execution report.
+The historical archive, eight originals, eight mappings, and three open
+Knowledge Gaps are preserved. The actual repository cutover is not complete.
+
+The integrated source baseline before this documentation reconciliation is
+[`05d8fa0`](https://github.com/Edulynch/OpenCode-EvoSpec/commit/05d8fa0d8d61486b7235f08fede2b3783a858860).
+[PR #99](https://github.com/Edulynch/OpenCode-EvoSpec/pull/99) is merged and its
+[postmerge CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/47479119237)
+passed (five jobs, two conditional skips). CI is not complete native-host or
+release qualification.
+
+| Milestone | Current disposition |
+| --- | --- |
+| AC0–AC4 and AC-DOC | Integrated within accepted source/fixture scopes ([#73–#77](https://github.com/Edulynch/OpenCode-EvoSpec/pull/73), [#79–#83](https://github.com/Edulynch/OpenCode-EvoSpec/pull/79), [#92](https://github.com/Edulynch/OpenCode-EvoSpec/pull/92)); [#64](https://github.com/Edulynch/OpenCode-EvoSpec/issues/64), [#65](https://github.com/Edulynch/OpenCode-EvoSpec/issues/65), [#66](https://github.com/Edulynch/OpenCode-EvoSpec/issues/66), [#67](https://github.com/Edulynch/OpenCode-EvoSpec/issues/67), [#70](https://github.com/Edulynch/OpenCode-EvoSpec/issues/70) and [#71](https://github.com/Edulynch/OpenCode-EvoSpec/issues/71) are closed scoped. Pending native, UX and cost criteria are consolidated, not marked passed. |
+| AC7 — Constitution | [#94](https://github.com/Edulynch/OpenCode-EvoSpec/issues/94) complete scoped; [PR #97](https://github.com/Edulynch/OpenCode-EvoSpec/pull/97) merged. |
+| AC8 — Project Adoption | [#95](https://github.com/Edulynch/OpenCode-EvoSpec/issues/95) complete scoped; [PR #98](https://github.com/Edulynch/OpenCode-EvoSpec/pull/98) merged. |
+| AC9 — Canonical Adoption | Complete as [reported](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7434194238). Runtime refresh, source synchronization and cutover review reported complete. No repeat Adoption. |
+| AC9 — Cutover and Zero Legacy Code | [#96](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96) open, P0. Exact 35-file Spec Kit deletion-only candidate [authorized](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7442446229), implementation not yet evidenced. Additional local legacy transition reconciliation and final acceptance remain pending. |
+| AC9 — Real self-dogfooding | Pending: one useful bounded change under the adopted governance, with applicable evidence, explicit acceptance and safe recovery. |
+| AC5 — Native evaluation | [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) owns remaining real-use, UX and comparative evidence; scoped longitudinal results retained. No repeat benchmark or claim of measured savings. |
+| AC6 — Release readiness | [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) owns final-candidate qualification and publication. G5 BLOCKED; G6 NOT_QUALIFIED; RELEASE_GO=NO. |
+| Deferred evaluation | [#78](https://github.com/Edulynch/OpenCode-EvoSpec/issues/78) and [Draft PR #85](https://github.com/Edulynch/OpenCode-EvoSpec/pull/85) HOLD; residual efficiency work parked, termination unconfirmed, no candidate or measured improvement. |
+
+### Remaining AC9 acceptance
+
+- [ ] Prepare and validate the already authorized isolated 35-deletion candidate, including byte-verified backup, focused ownership tests and independent review.
+- [ ] Obtain separate approval for integration and application to the canonical checkout. Preserve local changes, the admitted authority and original archive, all current managed EvoSpec resources, historical documents and unrelated integrations.
+- [ ] Reconcile the seven old EvoSpec commands already retired locally but still tracked at the integrated baseline, current managed resource ownership, active instructions and documentation. Confirm actual discovery of 14 current commands and no retired command surface; preserve supported Composed readers, explicit upgrade and fail-closed guards.
+- [ ] Complete a useful bounded real development change and verify applicable recovery without replay. Obtain final Composed-only cutover and Zero Legacy Code acceptance.
+
+### Next milestones and evidence boundaries
+
+1. Experimental [OlympusGate](https://github.com/Edulynch/OpenCode-OlympusGate/issues/1)
+   use follows AC9 acceptance and a safe pinned runtime. Actual use, rather
+   than speculative infrastructure, should justify further changes.
+2. Select the final cumulative release source and artifacts in #69 after
+   cutover. [PR #93](https://github.com/Edulynch/OpenCode-EvoSpec/pull/93)
+   is merged by ancestry; its frozen historical G1–G4 evidence remains scoped
+   to the earlier baseline. Requalify affected gates on the final candidate.
+   G7/G8 remain deferred to separately approved publication.
+3. Reuse attributable AC9 and later consumer evidence for #68. The reported
+   representative native full-line admission/recovery and canonical Adoption
+   do not establish the actual canonical confirmation form, interactive ASK
+   or canonical recovery. The host-specific ASK investigation is deferred to
+   [NativeLab #11](https://github.com/Edulynch/opencode-nativelab/issues/11);
+   no additional product-side harness trial. Full NativeLab migration is not
+   a new release prerequisite.
+4. Keep the measured comparison and post-benchmark work on HOLD. Resume
+   parked efficiency work only with attributable safe lifecycle evidence and
+   separate owner authorization; no speculative cache or compaction.
+
+The single execution queue and standing rules are in
+[#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72).
+The active work owners are #96 (cutover), #69 (release) and #68 (evaluation).
+The earlier implementation references remain available as closed historical
+records. Current qualification and platform boundaries are maintained in
+[release readiness](docs/release-readiness.md). This roadmap authorizes no
+new destructive operation, native run, merge, tag or release.
+
+<details>
+<summary>Previous AC6 focus (historical checkpoint; superseded by the current focus above)</summary>
+
 ### AC6 — Documentation and first-release readiness (current focus; not released)
 
 The owner selected `0.6.0` as the first public release target. The candidate
@@ -42,6 +109,9 @@ and missing measurements remain recorded, not treated as completed.
 The earlier migration decision is superseded by the owner-approved
 [AC4.R1 disposition](docs/ac4-r1-legacy-retirement.md). Historical records
 below are preserved for traceability, not current work instructions.
+
+
+</details>
 
 ### Earlier T5–T6 closeout status (historical snapshot; superseded as current focus)
 
