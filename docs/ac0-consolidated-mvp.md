@@ -57,7 +57,7 @@ does not establish that every user journey has passed in a live OpenCode host.
 
 ### M1 — Command and natural-language entry; read purity
 
-- The packaged integration provides twelve Composed `/evospec.*` commands and
+- The packaged integration provides fourteen Composed `/evospec.*` commands and
   one skill with an on-demand Composed implementation companion. There is no
   State-mode dispatcher, legacy companion guide, or objective-specific tool.
   The intended user experience does not require a fixed command sequence.
@@ -432,10 +432,12 @@ claimed here.
 ## OpenCode commands and protocol
 
 The packaged OpenCode V2 integration exposes the dedicated
-`evospec_continuity` tool and twelve composed commands:
+`evospec_continuity` tool and fourteen composed commands:
 
 | Command | Core operation | Use |
 | --- | --- | --- |
+| `/evospec.constitution` | `constitution` | Consult current terms without writing; show history only on request. For explicit creation or amendment, check affected work with `status` and propose the change. Record only after the host observes a separate, exact confirmation and independently permits the write. |
+| `/evospec.adopt` | `adopt` | Start with read-only discovery. Propose exact historical adoption; record only after the host observes a separate, exact confirmation and independently permits the write. Retrieve adopted history on demand. Preserve originals and the prior framework; no implicit cutover or cleanup. |
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
 | `/evospec.clarify` | `clarify` | Record a question and its decision. |
 | `/evospec.plan` | `plan` | Record the selected Feature's plan. |
