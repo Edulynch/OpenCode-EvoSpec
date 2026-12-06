@@ -1,9 +1,15 @@
-# EvoSpec source-development specifications
+# EvoSpec specifications
 
-These specifications describe the evolution of **EvoSpec itself**, not Feature/Slice records for an application consuming EvoSpec.
+## Historical source development
 
-- Keep each existing numbered feature's `spec.md`, `plan.md` and `tasks.md` together; preserve existing feature numbering and history.
-- Use specs for intended behavior, implementation plans and engineering tasks. Link decisions and scope changes to the relevant documents rather than duplicating them.
-- Never treat a source-development spec as a Core-accepted agreement, criterion receipt, completed Feature or published Living Spec.
-- Separate aspirations from implemented and tested behavior; do not silently rewrite old approvals when a later proposal changes direction.
-- New source specs should follow the repository's existing specification convention and explicit owner decisions.
+The existing numbered directories document the evolution of **EvoSpec itself**.
+Keep their original `spec.md`, `plan.md`, `tasks.md`, numbering and decisions
+intact. These records are not Core-accepted Composed agreements or evidence.
+
+## Current Composed development
+
+Follow the [repository instructions](../AGENTS.md): Core owns workflow
+authority in `.evospec/continuity.json`, paired with Core-managed Feature
+documents under `specs/`. Adopt definition changes through the supported
+revision-bound Core operation. The Core-maintained index is navigation, not
+independent authority.
