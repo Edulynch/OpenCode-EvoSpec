@@ -13,11 +13,12 @@ from tests._tempdir import TemporaryDirectory
 
 LICENSE_MEMBER: Final = "evospec/_internal/LICENSE"
 VERSION_MEMBER: Final = "evospec/_internal/.project-version"
-CANONICAL_LICENSE: Final = (Path(__file__).parents[1] / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
+ROOT: Final = Path(__file__).parents[1]
+CANONICAL_LICENSE: Final = (ROOT / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
 
 
 class ReleaseAssetTests(unittest.TestCase):
-    def test_assembly_carries_forward_exact_zip_bytes_and_sorted_checksums(self) -> None:
+    def test_assembly_carries_forward_exact_payload_bytes_and_sorted_checksums(self) -> None:
         from scripts.assemble_release_assets import assemble_release_assets
 
         with TemporaryDirectory() as temporary:
@@ -26,16 +27,20 @@ class ReleaseAssetTests(unittest.TestCase):
             incoming.mkdir()
             originals: dict[str, bytes] = {}
             for platform in ("windows-x86_64", "linux-x86_64"):
-                asset = self._native_zip(incoming, platform)
+                asset = self._native_zip(incoming, platform, version="0.7.0")
                 originals[asset.name] = asset.read_bytes()
+            for name in ("install-evospec.ps1", "install-evospec.sh"):
+                originals[name] = (ROOT / "scripts" / name).read_bytes()
             output = root / "release"
-            assembled = assemble_release_assets("1.2.3", incoming, output)
+            assembled = assemble_release_assets("0.7.0", incoming, output)
             with self.assertRaises(FileExistsError):
-                assemble_release_assets("1.2.3", incoming, output)
+                assemble_release_assets("0.7.0", incoming, output)
 
             expected = [
-                "evospec-1.2.3-linux-x86_64.zip",
-                "evospec-1.2.3-windows-x86_64.zip",
+                "evospec-0.7.0-linux-x86_64.zip",
+                "evospec-0.7.0-windows-x86_64.zip",
+                "install-evospec.ps1",
+                "install-evospec.sh",
             ]
             self.assertEqual([path.name for path in assembled], expected)
             self.assertEqual(sorted(path.name for path in output.iterdir()), ["SHA256SUMS", *expected])
@@ -158,12 +163,12 @@ class ReleaseAssetTests(unittest.TestCase):
         member.external_attr = (0o100755 if executable else 0o100644) << 16
         return member
 
-    def _native_zip(self, directory: Path, platform: str) -> Path:
-        path = directory / f"evospec-1.2.3-{platform}.zip"
+    def _native_zip(self, directory: Path, platform: str, *, version: str = "1.2.3") -> Path:
+        path = directory / f"evospec-{version}-{platform}.zip"
         suffix = ".exe" if platform == "windows-x86_64" else ""
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr(self._zip_member(LICENSE_MEMBER), CANONICAL_LICENSE)
-            archive.writestr(self._zip_member(VERSION_MEMBER), b"v1.2.3")
+            archive.writestr(self._zip_member(VERSION_MEMBER), f"v{version}".encode("ascii"))
             for launcher in ("evospec", "evospec-agent", "evospec-agent-protocol"):
                 archive.writestr(self._zip_member(f"evospec/{launcher}{suffix}", executable=not suffix), platform)
         return path

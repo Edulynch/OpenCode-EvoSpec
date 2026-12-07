@@ -12,7 +12,6 @@ from PyInstaller.building.build_main import Analysis
 
 package_resources = [
     (str(ROOT / "evospec/resources/opencode"), "evospec/resources/opencode"),
-    (str(ROOT / "evospec/resources/dashboard"), "evospec/resources/dashboard"),
     (str(ROOT / ".project-version"), "."),
 ]
 

@@ -48,7 +48,6 @@ def main() -> int:
         pythonless_path.mkdir()
         _verify_layout(copied_bundle, target)
         _verify_version(copied_bundle / f"evospec{suffix}", copied_bundle, pythonless_path)
-        _verify_dashboard_resources(copied_bundle)
         workspace = copied_bundle.parent / "workspace"
         workspace.mkdir()
         _verify_integration(copied_bundle, workspace, pythonless_path, suffix)
@@ -89,13 +88,6 @@ def _verify_version(executable: Path, cwd: Path, pythonless_path: Path) -> None:
         )
         if result.stdout != expected or result.stderr:
             raise AssertionError(f"native evospec {option} disagrees with source identity")
-
-
-def _verify_dashboard_resources(bundle: Path) -> None:
-    resources = bundle / "_internal" / "evospec" / "resources" / "dashboard"
-    missing = tuple(name for name in ("index.html", "dashboard.css", "dashboard.js") if not (resources / name).is_file())
-    if missing:
-        raise AssertionError(f"native bundle omitted dashboard resources: {missing}")
 
 
 def _snapshot_files(root: Path) -> dict[str, bytes]:

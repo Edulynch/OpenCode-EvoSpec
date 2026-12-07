@@ -98,10 +98,6 @@ jobs:
         run: uv python install ${{ matrix.python }}
       - name: Source tests
         run: uv run --python ${{ matrix.python }} python -m unittest discover -v
-      - name: Composed dashboard contract
-        # Source tests cover Core and the deterministic adapter boundary. This
-        # independent Node harness exercises the shipped read-only dashboard.
-        run: node --test tests/dashboard_acceptance_index.test.mjs
       - name: Typecheck
         shell: bash
         run: |
@@ -161,6 +157,10 @@ jobs:
         run: uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/native --platform ${{ matrix.platform }} --bundle dist/native/evospec
       - name: Validate native archive before upload
         run: uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/native --platform ${{ matrix.platform }} --validate-platform-asset
+      - name: Exercise remote installer against the local native archive
+        env:
+          EVOSPEC_TEST_NATIVE_ARCHIVE_DIR: dist/native
+        run: uv run --python 3.11 python -m unittest -v tests.test_remote_installers.RemoteInstallerTests.test_installs_and_runs_exact_native_archive
       # Extract only the versioned ZIP built and validated in this job.
       - name: Smoke extracted native bundle (Windows)
         if: matrix.platform == 'windows-x86_64'
@@ -216,10 +216,10 @@ jobs:
         run: |
           version="$(uv run --python 3.11 python scripts/validate_release_identity.py --version)"
           uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/release-candidate --archive-dir dist/native-input
-          expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip"
+          expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip install-evospec.ps1 install-evospec.sh"
           actual_files="$(find dist/release-candidate -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
           test "$actual_files" = "$expected_files"
-          test "$(wc -l < dist/release-candidate/SHA256SUMS | tr -d ' ')" = 2
+          test "$(wc -l < dist/release-candidate/SHA256SUMS | tr -d ' ')" = 4
           commit="$(git rev-parse HEAD)"
           test "$commit" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
           printf 'release-candidate commit=%s\n' "$commit"
@@ -258,13 +258,13 @@ jobs:
             export LC_ALL=C
             shopt -s dotglob nullglob
             files=(*)
-            test "${#files[@]}" -eq 3
+            test "${#files[@]}" -eq 5
             for file in "${files[@]}"; do
               [[ -f "$file" && ! -L "$file" ]]
             done
-            # The digest list checks both the exact names and the bytes of all three files.
+            # The digest list checks both the exact names and the bytes of all five files.
             sha256sum -- "${files[@]}" | diff -u "$RUNNER_TEMP/release-candidate.sha256" -
-            sha256sum -- "evospec-${version}-linux-x86_64.zip" "evospec-${version}-windows-x86_64.zip" | diff -u SHA256SUMS -
+            sha256sum -- "evospec-${version}-linux-x86_64.zip" "evospec-${version}-windows-x86_64.zip" install-evospec.ps1 install-evospec.sh | diff -u SHA256SUMS -
           )
           for platform in windows-x86_64 linux-x86_64; do
             platform_dir="$(mktemp -d "$RUNNER_TEMP/evospec-${platform}.XXXXXX")"

@@ -30,7 +30,6 @@ class AcceptanceTests(unittest.TestCase):
                 "continuity_documents.py",
                 "continuity_status.py",
                 "opencode_integration.py",
-                "dashboard.py",
                 "discovery.py",
                 "domain.py",
                 "input_fingerprint.py",

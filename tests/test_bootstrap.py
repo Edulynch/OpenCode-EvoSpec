@@ -30,7 +30,6 @@ class BootstrapTests(unittest.TestCase):
                 "AGENTS.md",
                 "resources/AGENTS.md",
                 "resources/opencode/**/*",
-                "resources/dashboard/**/*",
             ],
         )
         self.assertFalse(metadata["tool"]["setuptools"]["include-package-data"])

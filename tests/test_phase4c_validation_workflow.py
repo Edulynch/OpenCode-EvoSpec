@@ -108,8 +108,6 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
             self.assertIn(step, validate)
         self.assertIn("uv python install ${{ matrix.python }}", validate)
         self.assertIn("tests/installed_runtime_smoke.py", validate)
-        self.assertIn("Composed dashboard contract", validate)
-        self.assertIn("node --test tests/dashboard_acceptance_index.test.mjs", validate)
         typecheck = validate.split("      - name: Typecheck\n", 1)[1].split("      - name:", 1)[0]
         install_backend, check = typecheck.split("uvx --from basedpyright basedpyright", 1)
         self.assertIn("shell: bash", install_backend)
@@ -118,6 +116,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn('["uv", "pip", "install", "--python", ".venv", *requires], check=True', install_backend)
         self.assertEqual(check.strip(), "")
         for retired in (
+            "Composed dashboard contract", "dashboard_acceptance_index.test.mjs",
             "semantic-browser", "playwright install", "tests.test_request_objective_browser",
             "opencode_continuation.test.mjs", "opencode_e1_task_progress.test.mjs",
             "opencode_r3a_criterion_verification.test.mjs",
@@ -136,6 +135,8 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertNotIn("tests/native_bundle_smoke.py", build + create + validate_zip)
         self.assertIn("--output dist/native --platform ${{ matrix.platform }} --bundle dist/native/evospec", create)
         self.assertIn("--output dist/native --platform ${{ matrix.platform }} --validate-platform-asset", validate_zip)
+        self.assertIn("EVOSPEC_TEST_NATIVE_ARCHIVE_DIR: dist/native", validate_zip)
+        self.assertIn("tests.test_remote_installers.RemoteInstallerTests.test_installs_and_runs_exact_native_archive", validate_zip)
         smoke = "tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle"
         archive_path = '"dist/native/evospec-${version}-${{ matrix.platform }}.zip"'
         self.assertIn("if: matrix.platform == 'windows-x86_64'", windows)
@@ -151,9 +152,9 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("if-no-files-found: error", upload)
         candidate = job_block("release-candidate")
         self.assertIn("pattern: native-*", candidate)
-        self.assertIn('expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip"', candidate)
+        self.assertIn('expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip install-evospec.ps1 install-evospec.sh"', candidate)
         self.assertIn('test "$actual_files" = "$expected_files"', candidate)
-        self.assertIn('test "$(wc -l < dist/release-candidate/SHA256SUMS | tr -d \' \')" = 2', candidate)
+        self.assertIn('test "$(wc -l < dist/release-candidate/SHA256SUMS | tr -d \' \')" = 4', candidate)
         self.assertIn(
             "scripts/assemble_release_assets.py --output dist/release-candidate "
             "--archive-dir dist/native-input",
@@ -195,12 +196,12 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn('cd "$downloaded"', verify)
         self.assertIn("shopt -s dotglob nullglob", verify)
         self.assertIn("files=(*)", verify)
-        self.assertIn('test "${#files[@]}" -eq 3', verify)
+        self.assertIn('test "${#files[@]}" -eq 5', verify)
         self.assertIn('[[ -f "$file" && ! -L "$file" ]]', verify)
         self.assertIn('sha256sum -- "${files[@]}" | diff -u "$RUNNER_TEMP/release-candidate.sha256" -', verify)
         self.assertIn(
             'sha256sum -- "evospec-${version}-linux-x86_64.zip" "evospec-${version}-windows-x86_64.zip"'
-            " | diff -u SHA256SUMS -",
+            " install-evospec.ps1 install-evospec.sh | diff -u SHA256SUMS -",
             verify,
         )
         self.assertIn("for platform in windows-x86_64 linux-x86_64;", verify)

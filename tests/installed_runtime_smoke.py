@@ -304,54 +304,6 @@ def _exercise_composed_protocol(
     return status
 
 
-def _exercise_dashboard(
-    python: Path,
-    root: Path,
-    workspace: Path,
-    environment: Mapping[str, str],
-) -> None:
-    """Smoke the packaged dashboard server against the same installed Composed root."""
-    probe = (
-        "import json, sys, threading\n"
-        "from pathlib import Path\n"
-        "from urllib.error import HTTPError\n"
-        "from urllib.request import Request, urlopen\n"
-        "from evospec.dashboard import create_server\n"
-        "root = Path(sys.argv[1])\n"
-        "def snapshot():\n"
-        "    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*') if p.is_file()}\n"
-        "before = snapshot()\n"
-        "server = create_server(root, 0)\n"
-        "thread = threading.Thread(target=server.serve_forever, daemon=True)\n"
-        "thread.start()\n"
-        "base = f'http://127.0.0.1:{server.server_port}'\n"
-        "try:\n"
-        "    with urlopen(base + '/api/context') as response:\n"
-        "        payload = json.loads(response.read())\n"
-        "    selected = payload.get('selected_feature')\n"
-        "    assert payload.get('mode') == 'COMPOSED' and isinstance(selected, dict)\n"
-        "    assert selected.get('title') == 'Installed Composed Feature'\n"
-        "    try:\n"
-        "        urlopen(Request(base + '/api/context', method='POST'))\n"
-        "    except HTTPError as error:\n"
-        "        assert error.code == 405 and error.headers.get('Allow') == 'GET'\n"
-        "        assert json.loads(error.read()).get('error') == 'dashboard is read-only'\n"
-        "    else:\n"
-        "        raise AssertionError('dashboard accepted a write method')\n"
-        "    assert snapshot() == before, 'dashboard requests changed installed fixture bytes'\n"
-        "finally:\n"
-        "    server.shutdown()\n"
-        "    server.server_close()\n"
-        "    thread.join()\n"
-    )
-    subprocess.run(
-        (str(python), "-c", probe, str(root)),
-        check=True,
-        cwd=workspace,
-        env=environment,
-    )
-
-
 def _verify_invalid_protocol_version(
     metadata: Path, scripts: Path, suffix: str, workspace: Path, root: Path, context: RuntimeContext,
 ) -> None:
@@ -477,18 +429,9 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
         raise AssertionError("installed OpenCode manifest omitted or retained unexpected resources")
     if (root / "opencode.json").exists() or (root / ".opencode" / "package.json").exists():
         raise AssertionError("OpenCode integration created an unrelated dependency or config file")
-    dashboard_resources = ("index.html", "dashboard.css", "dashboard.js")
-    resource_check = subprocess.run(
-        (str(python), "-c", "from importlib.resources import files; import sys; sys.exit(not all(files('evospec').joinpath('resources', 'dashboard', name).is_file() for name in ('index.html', 'dashboard.css', 'dashboard.js')))"),
-        cwd=workspace,
-        env=context.environment,
-    )
-    if resource_check.returncode != 0:
-        raise AssertionError(f"installed wheel omitted dashboard resources: {dashboard_resources}")
     status = _exercise_composed_protocol(scripts, executable_suffix, workspace, context.environment, root)
     if status.get("mode") != "COMPOSED":
         raise AssertionError("installed protocol did not preserve Composed authority")
-    _exercise_dashboard(python, root, workspace, context.environment)
 
     cli = scripts / f"evospec{executable_suffix}"
     empty_legacy_root = workspace / "legacy-cli-root"

@@ -1,4 +1,4 @@
-"""Standalone read, diagnostic, dashboard, and integration commands."""
+"""Standalone read, diagnostic, and integration commands."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import sys
 from collections.abc import Sequence
 from typing import TextIO
 
-from .dashboard import DEFAULT_PORT, serve
 from .domain import ContinuityError
 from .opencode_integration import (
     IntegrationRegistry,
@@ -22,16 +21,6 @@ from .workflow import WorkflowService
 
 class _ArgumentParser(argparse.ArgumentParser):
     version: str = ""
-
-
-def _tcp_port(value: str) -> int:
-    try:
-        port = int(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("port must be an integer from 1 through 65535") from error
-    if not 1 <= port <= 65535:
-        raise argparse.ArgumentTypeError("port must be an integer from 1 through 65535")
-    return port
 
 
 def _parser() -> _ArgumentParser:
@@ -49,9 +38,6 @@ def _parser() -> _ArgumentParser:
     commands.add_parser("version")
     commands.add_parser("status")
     commands.add_parser("doctor")
-    ui = commands.add_parser("ui")
-    ui.add_argument("--port", type=_tcp_port, default=DEFAULT_PORT, metavar="PORT")
-    ui.add_argument("--no-open", action="store_true", help="Do not open the dashboard in a browser")
     integration = commands.add_parser("integrate")
     integration.add_argument("target", choices=("opencode",), nargs="?")
     integration.add_argument("--dry-run", action="store_true")
@@ -104,14 +90,6 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
             return 2
         print(" | ".join(result.changed) if result.changed else "CURRENT", file=target)
         return 0
-    if arguments.command == "ui":
-        try:
-            serve(Path(arguments.root), arguments.port, open_browser=not arguments.no_open)
-        except OSError as error:
-            print(f"ERROR {error}", file=target)
-            return 2
-        return 0
-
     workflow = WorkflowService.open(Path(arguments.root))
     if arguments.command == "status":
         try:

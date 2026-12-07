@@ -125,8 +125,8 @@ retrieved on demand.
 
 The installed OpenCode route is `evospec_continuity` with fourteen Composed
 commands; it has no legacy dispatcher or State fallback. The standalone CLI
-keeps read-only `status` and `doctor`, the read-only `ui` dashboard, and
-integration install/refresh/remove. It does not provide Composed lifecycle
+keeps `version`, read-only `status` and `doctor`, and integration
+install/refresh/remove. It does not provide Composed lifecycle
 mutation parity. The two request-scoped objective variants and their dedicated
 browser verifier are not Composed features and are retired by the selected
 scope. See [OpenCode integration](opencode.md), the

@@ -4,8 +4,9 @@
 > AC5 follow-ups are integrated. See [project status](../ROADMAP.md#current-focus)
 > and [release readiness](release-readiness.md) for the current evidence and
 > remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
-> workflow; no published release is claimed. Historical sections below do not
-> authorize retired commands or supersede the current contract.
+> workflow. For release availability, see [native distribution](standalone-cli.md#native-distribution).
+> Historical sections below do not authorize retired commands or supersede the
+> current contract.
 
 ## Current Composed integration
 
@@ -54,39 +55,31 @@ browser gate in the selected workflow. Use ordinary Composed criteria and the
 supported verification contract; do not claim a browser result unless that
 layer was actually exercised by an appropriate check.
 
-The source installation and transactional integration registry remain:
-`evospec integrate opencode`, provider refresh, manifest-owned removal, and
-conflict preservation are unchanged. EvoSpec still distributes the packaged
+The transactional integration registry still supports `evospec integrate opencode`,
+provider refresh, and manifest-owned removal while preserving conflicts.
+EvoSpec still distributes the packaged
 plugin, fourteen command templates, one skill, and its Composed implementation
-companion; it does not overwrite unmanifested or foreign resources. The current
-repository remains source-only. CI results apply only to their recorded SHAs;
+companion; it does not overwrite unmanifested or foreign resources.
+CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
 See [release readiness](release-readiness.md) for exact-snapshot evidence.
 
-Install the source package and connect the target project:
-
-```sh
-git clone https://github.com/Edulynch/OpenCode-EvoSpec.git
-cd OpenCode-EvoSpec
-python -m pip install .
-```
+Install a published v0.6.0 portable archive or use a
+[source install](standalone-cli.md#supported-cli-surface). The v0.7.0 remote
+installers are unpublished. See [native distribution](standalone-cli.md#native-distribution)
+for installation and command discovery. Then connect the target project with
+the intended runtime:
 
 ```text
 cd <target-project>
 evospec integrate opencode
 ```
 
-Keep the Python environment outside the consumer repository root. A
-[portable runtime](standalone-cli.md#native-distribution) is placed, replaced,
-and removed manually; those operations never edit project registration. A
-frozen runtime binds the plugin to its absolute sibling agent path. After
-moving or replacing the bundle, run `evospec integrate --refresh` from the
-intended runtime against the target project. Use `evospec doctor` to inspect
-the integration and preserve any conflicting user-modified files. To
-disconnect the project, run `evospec integrate opencode --remove`; it removes
-only manifest-owned integration, not the runtime or workflow authority.
+Runtime installation never edits project registration. When moving or
+replacing a bundle, follow the [explicit refresh and binding guidance](standalone-cli.md#native-distribution).
+To disconnect the project, run `evospec integrate opencode --remove`; it
+removes only manifest-owned integration, not the runtime or workflow authority.
 Reload in an idle or fresh host session rather than disrupting shared work.
-No public native archives or PyPI release are claimed.
 
 ### Adopt an existing project
 

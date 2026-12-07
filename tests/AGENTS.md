@@ -2,7 +2,7 @@
 
 Tests live here; their outputs are observations, not accepted Product Truth.
 
-- Add regression tests beside related test families (domain, persistence, protocol, integration, dashboard, packaging, CLI). Keep fixtures isolated, disposable and deterministic.
+- Add regression tests beside related test families (domain, persistence, protocol, integration, packaging, CLI). Keep fixtures isolated, disposable and deterministic.
 - Use temporary repository roots. Never rewrite a developer's real `.evospec/`, globally installed OpenCode configuration, credentials or existing worktrees to make a test pass.
 - Assert exact authorized root, schema, state revision, identity, immutable receipts and failure-closed behavior for negative cases.
 - Distinguish Core/unit PASS, adapter/integration PASS and independently witnessed OpenCode native PASS. Record skipped, blocked and unverified tests separately.

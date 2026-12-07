@@ -18,6 +18,16 @@ These rules govern agents developing, reviewing, and testing **this repository**
 - Preserve already accepted Feature/Slice/Task identities, revisions, provenance, checkpoints, and authority files during blocked tests. Never repeat user acceptance or fabricate a new Task solely to bypass model availability.
 - Report executed, skipped, blocked, and unverified gates separately. Do not infer permission to implement, merge, or release from test success.
 
+## Definition of Done — repository maintenance only
+
+Every authorized framework implementation includes proportional review and
+validation, ordinary merge into `master`, and verification of the integrated
+result. After confirming integration, safely remove the task's integrated
+branch, worktree and disposable outputs; synchronize the canonical checkout
+without overwriting user changes; and close the issue and task context with
+the observed evidence. Report any blocked step rather than forcing cleanup,
+sync or closure. This is not consumer workflow policy or release authority.
+
 ## Canonical information ownership and directory rules
 
 Apply these repository-development rules together with the closest applicable
@@ -27,7 +37,7 @@ none overrides Core authority or grants permission to write.
 | Information | Canonical owner | Do not store it in |
 | --- | --- | --- |
 | Python domain, workflow, protocol and persistence implementation | `evospec/` | `docs/`, `specs/`, generated `.evospec/` files |
-| Packaged OpenCode plugin, commands, skill and UI assets | `evospec/resources/` | Manually edited local `.opencode/` copies |
+| Packaged OpenCode plugin, commands and skill | `evospec/resources/` | Manually edited local `.opencode/` copies |
 | Composed workflow authority (Feature identity, lifecycle, revisions, evidence and checkpoints) | Core-managed project-local `.evospec/continuity.json` through supported operations, paired with managed Feature documents under `specs/` | `AGENTS.md`, chat history, arbitrary Markdown, direct JSON edits |
 | Composed Feature definitions (outcomes, criteria, Increments, Tasks, plans and decisions) | Core-validated managed Markdown in `specs/<feature-directory>/spec.md` and sibling documents; edits are adopted through the revision-bound Core operation | Legacy `.evospec/living-specs/` publication, tests, source-code comments |
 | Composed Feature navigation index | Core-maintained delimited index in `specs/README.md`; it points to Feature documents but is not workflow authority | Manual or independent claims about current Feature authority |

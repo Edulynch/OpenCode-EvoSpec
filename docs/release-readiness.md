@@ -2,26 +2,31 @@
 
 ## Current distribution and decision
 
-EvoSpec's source/package version is `0.6.0`, derived from [`.project-version`](../.project-version), the owner-selected first-release
-target (Python 3.11 or newer, MIT). See the [candidate notes](../CHANGELOG.md#060--first-release-candidate-unpublished).
-The supported public installation remains a source checkout, not a published
-native archive or PyPI distribution. See the [CLI guide](standalone-cli.md#supported-cli-surface)
-for source installation, the [OpenCode guide](opencode.md#current-composed-integration)
-for the current fourteen commands, and the [roadmap](../ROADMAP.md#current-focus)
-for integrated work and open evaluation criteria.
+The [v0.6.0 GitHub Release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.6.0)
+is published. The source/package version is `0.7.0`, derived from
+[`.project-version`](../.project-version), and is an unpublished candidate
+for [#107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107). See the
+[CLI guide](standalone-cli.md#native-distribution) for public archive and
+candidate installer instructions. No PyPI distribution is claimed.
 
-**RELEASE_GO=NO.** For #69, G5 is `BLOCKED`, G6 is `NOT_QUALIFIED`, and G7/G8
-are `DEFERRED_PUBLICATION`. Exact-candidate qualification and publication approval
-are pending. GitHub Releases were empty at the 2026-12-03 audit. The
-tag inventory and external package registries were not independently audited;
-do not infer their contents from source version or CI artifacts. Portable
-archives built by CI are not public downloads.
+**v0.7.0 publication is not authorized by this work.** Exact-candidate
+qualification and a separate owner publication decision are pending. The
+historical [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) gate
+snapshot is not the acceptance gate for #107. CI artifacts are not public
+release downloads, and neither source tests nor bundle smoke qualify native
+OpenCode execution.
 
 ## Recorded exact-source CI evidence
 
+The earlier #69 first-release snapshot recorded `G5=BLOCKED`,
+`G6=NOT_QUALIFIED`, `G7/G8=DEFERRED_PUBLICATION`, and `RELEASE_GO=NO`.
+GitHub Releases were empty at the 2026-12-03 audit; the tag inventory and
+external package registries were not independently audited. This is
+historical evidence, not the current distribution status.
+
 [PR #92's exact-base CI run 47187386383](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/47187386383)
 is historical candidate-input evidence only. Neither that run nor the
-reference below qualifies `0.6.0`; hosted CI must pass on the exact final
+reference below qualifies v0.7.0; hosted CI must pass on the exact final
 candidate commit.
 
 The frozen [#93](https://github.com/Edulynch/OpenCode-EvoSpec/pull/93)
@@ -53,17 +58,20 @@ the native distribution set assembled by CI; wheel/sdist validation is a
 separate job step, not a claim that those Python artifacts are public or in
 that native archive set. See [CI behavior](self-hosted-ci.md).
 
-## Expected 0.6.0 native release assets (not published)
+## Expected v0.7.0 native release assets (not published)
 
-- `evospec-0.6.0-windows-x86_64.zip`
-- `evospec-0.6.0-linux-x86_64.zip`
+- `install-evospec.ps1`
+- `install-evospec.sh`
+- `evospec-0.7.0-windows-x86_64.zip`
+- `evospec-0.7.0-linux-x86_64.zip`
 - `SHA256SUMS`
 
 The Python wheel and sdist are built and validated separately; neither is
-part of this three-file native set, and no PyPI publication is implied.
-`SHA256SUMS` covers exactly both archives, not itself. There are no installer
-scripts or runtime release-lookup, update, or uninstall commands.
-See [archive verification and manual placement](standalone-cli.md#after-an-authorized-release-is-published).
+part of this five-file native set. `SHA256SUMS` covers the four payloads, not
+itself. The installers are separate from the CLI; they do not integrate
+projects, update existing bundles, or uninstall anything. Release-provided
+checksums do not independently authenticate a publisher.
+See [native distribution](standalone-cli.md#native-distribution).
 
 ## Product and platform qualification boundaries
 
@@ -96,10 +104,11 @@ See [archive verification and manual placement](standalone-cli.md#after-an-autho
   No token or user-latency improvement is claimed. [PR #85](https://github.com/Edulynch/OpenCode-EvoSpec/pull/85)
   and [#78](https://github.com/Edulynch/OpenCode-EvoSpec/issues/78) remain on hold.
 
-## Remaining first-release gates
+## Remaining v0.7.0 candidate gates
 
-The current readiness record is [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69), with evaluation
-in [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) and context in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72).
+The candidate work is tracked in [#107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107),
+with broader evaluation in [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68)
+and the open roadmap in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72).
 [T6 #40](https://github.com/Edulynch/OpenCode-EvoSpec/issues/40) is the earlier assessment record, not current GO.
 
 - [ ] Confirm the supported scope and resolve or obtain explicit owner
@@ -107,9 +116,10 @@ in [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) and context in 
 - [ ] Reconcile current documentation and changelog with the exact candidate.
 - [ ] Qualify the exact final candidate commit and artifacts in hosted CI:
   tests/typecheck, Python package metadata/license/resources/entry points,
-   installed wheel and sdist-rebuilt wheel, native bundles, archive safety
-   and checksums. Record the SHA-256 digests of all three candidate files for
-  comparison after publication. Do not transfer PASS across SHAs.
+  installed wheel and sdist-rebuilt wheel, native bundles, archive safety,
+  both local installer fixtures and the five-file exact-byte candidate round
+  trip. Record SHA-256 for all five candidate files. Do not transfer PASS
+  across SHAs.
 - [ ] Verify unpacked final-candidate runtimes and offline version aliases on
    both platforms. Verify explicit manifest-scoped refresh after a runtime
    path change and distinguish isolated fixture, native host, and public
@@ -122,13 +132,13 @@ in [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) and context in 
 
 ## Post-publication verification (deferred)
 
-- Verify that the public release uses the approved annotated `v0.6.0` tag
+- Verify that the public release uses the approved annotated `v0.7.0` tag
   pointing to the exact approved candidate commit and that its
-  `.project-version` contains exactly `v0.6.0` (no newline or BOM).
-- Confirm the published native asset list contains exactly the three named
-   files and download each. Independently compute SHA-256 for the downloads:
-   compare both archive digests with `SHA256SUMS` and all three files with
-   the recorded exact-candidate digests.
+  `.project-version` contains exactly `v0.7.0` (no newline or BOM).
+- Confirm the published native asset list contains exactly the five named
+  files and download each. Independently compute SHA-256 for the downloads:
+  compare the four payload digests with `SHA256SUMS` and all five files with
+  the recorded exact-candidate digests.
 
 ## Release Policy
 

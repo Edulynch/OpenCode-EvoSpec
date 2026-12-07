@@ -49,14 +49,14 @@ class CliTests(unittest.TestCase):
     def test_cli_exposes_only_retained_standalone_commands(self) -> None:
         parser = _parser()
         action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
-        self.assertEqual(set(action.choices), {"status", "doctor", "ui", "integrate", "version"})
+        self.assertEqual(set(action.choices), {"status", "doctor", "integrate", "version"})
 
         with TemporaryDirectory(prefix="evospec-retired-cli-") as temporary:
             root = Path(temporary)
             before = _files(root)
             for command in (
                 "init", "new", "change", "clarify", "continue", "review",
-                "accept-slice", "upgrade-e1-schema", "update", "uninstall",
+                "accept-slice", "upgrade-e1-schema", "update", "uninstall", "ui",
             ):
                 with self.subTest(command=command):
                     with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:

@@ -28,23 +28,22 @@ Your intent  →  Shared direction  →  Confident building  →  A result you r
 
 ## Quick Start
 
-Install from source today with Git access and Python 3.11 or newer. The
-v0.6.0 candidate targets [portable archives and checksum verification](docs/standalone-cli.md#native-distribution)
-for Windows and Linux x86_64. No native archive or PyPI release is published
-for this candidate.
+The [published v0.6.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.6.0)
+has portable archives for Windows and Linux x86_64. The v0.7.0 candidate adds
+remote installers and is not published.
 
-1. **Clone and install EvoSpec from source.**
+1. **Install the runtime.**
 
-   ```sh
-   git clone https://github.com/Edulynch/OpenCode-EvoSpec.git
-   cd OpenCode-EvoSpec
-   python -m pip install .
-   ```
-
-   Use a Python environment outside the target project's repository root; see
-   the [CLI installation guidance](docs/standalone-cli.md#supported-cli-surface).
+   [Verify and unpack the v0.6.0 archive, or see the v0.7.0 installer and
+   command discovery instructions](docs/standalone-cli.md#native-distribution).
+   Native bundles do not need Git or Python. A
+   [source install](docs/standalone-cli.md#supported-cli-surface) is also available.
 
 2. **Connect your project once.**
+
+   After installer setup, confirm `evospec --version` in the shell you intend
+   to use. If the short command is unavailable or resolves to another runtime,
+   use the intended executable by full path.
 
    ```text
    cd <your-project>
@@ -67,14 +66,6 @@ for this candidate.
    it. Agreement, current evidence, acceptance, and closure remain distinct;
    see the [Composed MVP contract](docs/ac0-consolidated-mvp.md).
 
-5. **Optional: open the human dashboard.**
-
-   ```text
-   evospec ui
-   ```
-
-   The dashboard is local, loopback-only, read-only, and updates in realtime.
-
 ## 💬 Show Me EvoSpec
 ```text
 You:      "Add a dark mode to the dashboard. Keep it accessible and consistent."
@@ -88,7 +79,7 @@ Start with the outcome; EvoSpec helps the conversation stay grounded. Human appr
 - Giving handoffs a shared, understandable direction.
 - Making changes easier to explain, review, and trust.
 - Preserving project/work state across restarts.
-- Showing current work, blockers, features, and progress in a human-readable dashboard.
+- Showing current work, blockers, and progress through Composed status.
 
 ## 🧬 How It Works
 ```text
@@ -102,18 +93,19 @@ Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
 
 ## Project Status
 
-**Source/package version:** `0.6.0`, derived from [`.project-version`](.project-version).
-No GitHub Release, portable archive, or PyPI distribution is claimed.
+**Published native release:** `v0.6.0`. **Unpublished source/package candidate:**
+`v0.7.0`, derived from [`.project-version`](.project-version). No PyPI
+distribution is claimed.
 
-**Current focus — qualify the first portable release before experimental OlympusGate use.** AC7 Constitution and AC8 Project Adoption are integrated within their accepted scopes. AC9 operational Composed-only cutover and real self-dogfooding are `ACCEPTED_SCOPED` ([final review](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454518714)); the canonical Adoption began at revision 1, and the first real Feature, Align Composed Command Contract, closed at revision 14. The owner-reported final local checks preserve the Constitution, eight archived originals, eight mappings, three open Knowledge Gaps, and all seventeen managed resources. Core-managed records and local authority are outside the release candidate.
+**Current focus — remote installation and CLI-only distribution ([#107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107)).** AC7 Constitution and AC8 Project Adoption are integrated within their accepted scopes. AC9 operational Composed-only cutover and real self-dogfooding are `ACCEPTED_SCOPED` ([final review](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454518714)); the canonical Adoption began at revision 1, and the first real Feature, Align Composed Command Contract, closed at revision 14. The owner-reported final local checks preserve the Constitution, eight archived originals, eight mappings, three open Knowledge Gaps, and all seventeen managed resources. Core-managed records and local authority are outside the release candidate.
 
 The integrated baseline includes [PR #99](https://github.com/Edulynch/OpenCode-EvoSpec/pull/99) (native confirmation correction), [PR #101](https://github.com/Edulynch/OpenCode-EvoSpec/pull/101) (Spec Kit retirement), [PR #100](https://github.com/Edulynch/OpenCode-EvoSpec/pull/100) (roadmap reconciliation), and [PR #102](https://github.com/Edulynch/OpenCode-EvoSpec/pull/102) (local resource reconciliation). The [postmerge CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/47599525757) succeeded at `c676429b187cfdce328e646233b8a545090d78a9`, the base of this documentation update, not a new release qualification.
 
 Operator evidence establishes [native discovery and read-only status](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7450660233) (fourteen current commands, no retired EvoSpec or Spec Kit commands) and [normal fresh-session continuity](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7451074093) without replay. The [closed Feature](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454332428) had one completed Task, one implementation attempt, three accepted review reports, and separate acceptance and closure. These scoped observations do not establish full native E2E, interactive ASK, or interrupted-publication/admission recovery. Composed is the sole supported workflow; historical evidence, supported older Composed formats, explicit upgrade and fail-closed guards are retained. Operational Zero Legacy Code acceptance is not a claim of universal dead-code elimination.
 
-[#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) owns final release readiness: `G5=BLOCKED`, `G6=NOT_QUALIFIED`, `G7/G8=DEFERRED_PUBLICATION`, and `RELEASE_GO=NO`. Release approval and experimental OlympusGate use remain separate decisions. [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) owns remaining native UX and evaluation evidence; measured comparison remains on hold and residual efficiency work is parked without a demonstrated improvement.
+Exact v0.7.0 candidate qualification is separate from publication approval and experimental OlympusGate use. [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) owns remaining native UX and evaluation evidence; measured comparison remains on hold and residual efficiency work is parked without a demonstrated improvement.
 
-See the [roadmap](ROADMAP.md#current-focus) for work priorities, [project context #72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) for the current execution queue, and [release readiness](docs/release-readiness.md) for the planned Windows/Linux x86_64 assets, exact-candidate qualification and publication gates. Historical records below do not authorize new work.
+See the [roadmap](ROADMAP.md), [open project roadmap #72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72), and [release readiness](docs/release-readiness.md) for the planned Windows/Linux x86_64 assets, exact-candidate qualification and publication gates. Historical records below do not authorize new work.
 
 **Earlier master history (before the selected AC4.R1 retirement):**
 
@@ -135,7 +127,7 @@ current boundary.
 
 **Historical gate distinctions (pre-AC4.R1):** Task progress `REPORTED_UNVERIFIED` is not a criterion `VERIFIED`; a Slice outcome `CURRENT` is not a terminal Slice or completed Feature. Windows **physical power-loss durability remains NOT TESTED**, cross-computer synchronization is out of scope, and the local evidence/permission model is not cryptographic same-user attestation or an OS sandbox. The earlier **T5 documentation and T6 release assessment** are historical tracking. Historical installed-artifact and bundle evidence is recorded separately in [release readiness](docs/release-readiness.md); it does not qualify this candidate. No tag or release is authorized by test results.
 
-The historical **v0.6.0 Autonomy Pass** remains paused in [ROADMAP.md](ROADMAP.md); it is not the scope of this first-release candidate.
+The historical **v0.6.0 Autonomy Pass** remains paused in [ROADMAP.md](ROADMAP.md); it is not the scope of this candidate.
 
 ## ⌨️ Optional Composed Commands
 Natural language is the default. Use one of the installed Composed commands when you want a direct control point:
@@ -150,7 +142,7 @@ Useful CLI commands include:
 
 ```text
 evospec status
-evospec ui
+evospec doctor
 ```
 
 See [OpenCode integration](docs/opencode.md) and the [Standalone CLI guide](docs/standalone-cli.md).
@@ -165,12 +157,12 @@ git pull
 python -m pip install .
 ```
 
-For a portable runtime, verify and [replace the whole bundle manually](docs/standalone-cli.md#native-distribution).
-Then use the intended runtime to refresh the integration in your project:
+For a portable runtime, [install the new version alongside the old one](docs/standalone-cli.md#native-distribution).
+Then use the **full path to the new executable** to refresh the integration in your project:
 
 ```text
 cd <your-project>
-evospec integrate --refresh
+<full-path-to-new-evospec> integrate --refresh
 ```
 
 ## 🗑️ Remove EvoSpec from a project

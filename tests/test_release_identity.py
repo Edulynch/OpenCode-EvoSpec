@@ -23,7 +23,7 @@ class ReleaseIdentityTests(unittest.TestCase):
             self.assertIsNone(validate_release_identity(repository))
 
     def test_version_authority_rejects_missing_malformed_and_second_declaration(self) -> None:
-        self.assertEqual((ROOT / ".project-version").read_bytes(), b"v0.6.0")
+        self.assertEqual((ROOT / ".project-version").read_bytes(), b"v0.7.0")
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             with self.assertRaisesRegex(ValueError, "missing or invalid"):

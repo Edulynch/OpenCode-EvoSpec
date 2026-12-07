@@ -8,12 +8,13 @@ push, pull-request, and manual-dispatch triggers.
 
 - Validation runs Python 3.11 source tests, type checks, release-identity checks for tags, builds, and
   installed-artifact smoke tests on both operating systems.
-- Native jobs build and test Linux x86_64 and Windows x86_64 bundles, then upload the validated
-  platform archives.
-- Pushes, same-repository pull requests, and full manual dispatches assemble exactly two versioned
-  ZIPs (Linux x86_64 and Windows x86_64) plus `SHA256SUMS`. The job downloads the uploaded artifact
-  by ID and verifies its inventory, checksums, and platform archives. Fork pull requests do not
-  run that assembly job. The workflow creates a CI artifact only; it does not publish a release or tag.
+- Native jobs build and smoke-test Linux x86_64 and Windows x86_64 bundles, exercise
+  each installer against its local native archive, then upload the validated archives.
+- Pushes, same-repository pull requests, and full manual dispatches assemble exactly five files:
+  `install-evospec.ps1`, `install-evospec.sh`, both versioned platform ZIPs, and `SHA256SUMS`.
+  The manifest covers the four payloads. The job downloads the artifact by ID and checks
+  all five files byte for byte, verifies the manifest, and revalidates both archives.
+  Fork pull requests skip assembly. The workflow does not publish a release or tag.
 - Manual dispatch defaults to the full workflow. Set `smoke_only` to `true` to run only the short
   Linux and Windows runner checks. They verify OS, X64 architecture, and the `github-hosted`
   environment, and print runner identity metadata without secrets.
