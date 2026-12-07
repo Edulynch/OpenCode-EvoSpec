@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from tests._tempdir import TemporaryDirectory
+from tests.test_remote_installers import private_fixture_home
 from evospec.version import VERSION_FILE, source_version
 from scripts.assemble_release_assets import _validate_member_paths
 
@@ -64,7 +65,11 @@ def main() -> None:
         rebuilt_wheel, = tuple(rebuilt_directory.glob("*.whl"))
         _audit_wheel(wheel, checkout, expected_version)
         _audit_wheel(rebuilt_wheel, checkout, expected_version)
-        context = RuntimeContext(workspace, environment, expected_version)
+        fixture_home = str(private_fixture_home(workspace))
+        context = RuntimeContext(
+            workspace, environment | {"HOME": fixture_home, "LOCALAPPDATA": fixture_home, "USERPROFILE": fixture_home},
+            expected_version,
+        )
         _exercise_wheel(wheel, context)
         _exercise_wheel(rebuilt_wheel, context)
 

@@ -81,6 +81,35 @@ To disconnect the project, run `evospec integrate opencode --remove`; it
 removes only manifest-owned integration, not the runtime or workflow authority.
 Reload in an idle or fresh host session rather than disrupting shared work.
 
+### Refresh enrolled projects
+
+Run `evospec integrate --refresh` in a project (or use `--project <path>`)
+with the runtime the project should use. Successful explicit integration
+or refresh enrolls that physical directory in the per-user locator; successful
+removal unregisters it. A branch switch in the same directory keeps the
+integration. Integrate each separate worktree explicitly; this does not copy
+workflow authority or managed Feature documents.
+
+```text
+evospec integrate list
+evospec integrate update --dry-run
+evospec integrate update
+```
+
+The locator is version-independent and separate from the installed runtime:
+`%USERPROFILE%\.evospec-integrations\projects.json` on Windows and
+`~/.local/share/evospec-integrations/projects.json` on Linux. Listing and
+dry runs do not write it or any project. Batch refresh only visits enrolled
+directories, checking their identity, registration, manifest, and resources.
+It reports and skips missing, redirected, replaced, incomplete, or conflicting
+integrations and continues with the rest. Review skips individually; batch
+refresh does not repair missing files or adopt a replacement directory.
+
+`evospec doctor` checks the stable native command and its three entrypoints
+offline, separately from the project's integration and workflow authority.
+Refresh an **OUTDATED** integration explicitly; a **CONFLICT
+DETECTED** or **UNABLE TO VERIFY** result calls for manual review.
+
 ### Adopt an existing project
 
 Use `/evospec.adopt` or explicitly ask to adopt the project. Both route to
@@ -203,7 +232,9 @@ From another directory, pass `--project <path>`:
 evospec --project <path> integrate opencode
 ```
 
-The integration preflights every destination before writing and commits resources, manifest, and registration as one transaction. A second run reports `CURRENT` when the installed bytes and manifest match. Byte-identical packaged V2 resources can be claimed by the manifest without rewriting them; any other occupied destination is left untouched and reported as a conflict.
+The integration preflights its destinations and rechecks expected bytes and ownership before writing. A second run reports `CURRENT` when the installed bytes and manifest match. Byte-identical packaged V2 resources can be claimed by the manifest without rewriting them; any other occupied unowned destination is reported as a conflict.
+
+Do not edit managed files or run Git operations that touch them during integration, refresh, or removal. EvoSpec refuses detected conflicts, preserves detected later edits during rollback, and reports any incomplete rollback. These checks are not atomic compare-and-swap and do not isolate the operation from external writers.
 
 Preview without writing:
 
@@ -516,7 +547,7 @@ cd <path>
 evospec integrate opencode --remove
 ```
 
-Removal deletes only resources named by a valid `.evospec/opencode-resources.json` manifest whose installed bytes still match the recorded hashes. It removes the V2 manifest and unregisters OpenCode transactionally. Modified, unsafe, or unmanifested resources are preserved and reported as conflicts. Removal does not uninstall EvoSpec itself.
+Removal deletes only resources named by a valid `.evospec/opencode-resources.json` manifest whose installed bytes still match the recorded hashes. It removes the V2 manifest and unregisters OpenCode using the same guarded writes and rollback as integration. Modified, unsafe, or unmanifested resources are preserved and reported as conflicts. Removal does not uninstall EvoSpec itself.
 
 Remove a portable bundle manually as described in the [CLI guide](standalone-cli.md#native-distribution). `integrate opencode --remove` removes only project integration.
 

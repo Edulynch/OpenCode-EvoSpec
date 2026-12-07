@@ -157,7 +157,8 @@ jobs:
         run: uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/native --platform ${{ matrix.platform }} --bundle dist/native/evospec
       - name: Validate native archive before upload
         run: uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/native --platform ${{ matrix.platform }} --validate-platform-asset
-      - name: Exercise remote installer against the local native archive
+      # Acquisition and user state are isolated; the extracted command and doctor are real.
+      - name: Exercise the exact native archive through the installer fixture
         env:
           EVOSPEC_TEST_NATIVE_ARCHIVE_DIR: dist/native
         run: uv run --python 3.11 python -m unittest -v tests.test_remote_installers.RemoteInstallerTests.test_installs_and_runs_exact_native_archive

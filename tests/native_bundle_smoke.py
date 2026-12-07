@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from tests._tempdir import TemporaryDirectory
+from tests.test_remote_installers import private_fixture_home
 from evospec.version import source_version
 
 from scripts.build_native_bundle import (
@@ -42,6 +43,7 @@ def main() -> int:
         raise ValueError(f"native smoke target {arguments.platform} does not match host {target}")
     suffix = executable_suffix(target)
     with TemporaryDirectory(prefix="evospec-native-smoke-") as temporary:
+        _ = private_fixture_home(Path(temporary))
         copied_bundle = Path(temporary) / "bundle"
         shutil.copytree(bundle, copied_bundle)
         pythonless_path = copied_bundle.parent / "pythonless-path"
@@ -64,6 +66,8 @@ def _native_environment(pythonless_path: Path) -> dict[str, str]:
         if name.upper() not in {"PATH", "PYTHONHOME", "PYTHONPATH"}
     }
     environment["PATH"] = str(pythonless_path)
+    fixture_home = str(pythonless_path.parent.resolve() / "private-profile")
+    environment.update(HOME=fixture_home, LOCALAPPDATA=fixture_home, USERPROFILE=fixture_home)
     aliases = ("python", "pip", "python3", "pip3", *(("py",) if os.name == "nt" else ()))
     for alias in aliases:
         resolved = shutil.which(alias, path=environment["PATH"])

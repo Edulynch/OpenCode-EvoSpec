@@ -157,13 +157,26 @@ git pull
 python -m pip install .
 ```
 
-For a portable runtime, [install the new version alongside the old one](docs/standalone-cli.md#native-distribution).
-Then use the **full path to the new executable** to refresh the integration in your project:
+For an installer-managed native runtime, run `evospec update` (or
+`evospec upgrade`). The stable command switches only after verifying the new
+version. The older runtime stays installed, and projects retain their existing
+bindings until you refresh them. A manually unpacked runtime can still be
+installed alongside the old one and selected by its full path.
+Upgrades leave the public command in place and switch only its private runtime reference.
+
+Windows uses the current user's verified profile (`%USERPROFILE%\.evospec-runtime`).
+Linux uses `~/.local/share/evospec` and the stable command in `~/.local/bin`;
+that directory must be on your shell's PATH. Run `evospec doctor` for an offline
+check of command discovery and the installed entrypoints.
 
 ```text
 cd <your-project>
-<full-path-to-new-evospec> integrate --refresh
+evospec integrate --refresh
 ```
+
+Use `evospec integrate list` to see your explicitly enrolled project directories.
+To preview a refresh across those directories, use the intended runtime with
+`evospec integrate update --dry-run`. See [project refresh and worktrees](docs/opencode.md#refresh-enrolled-projects).
 
 ## 🗑️ Remove EvoSpec from a project
 Remove EvoSpec's OpenCode integration from the project without disturbing unrelated setup:

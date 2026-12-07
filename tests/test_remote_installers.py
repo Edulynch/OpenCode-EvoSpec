@@ -45,6 +45,14 @@ esac
 """
 
 PS_DRIVER: Final = """$ErrorActionPreference = 'Stop'
+class FixtureProfile {
+    static [bool] GetUserProfileDirectoryW([IntPtr]$token, [Text.StringBuilder]$path, [ref]$size) {
+        if ($token -eq [IntPtr]::Zero) { throw 'Installer did not request the current token profile.' }
+        $null = $path.Append($env:FIXTURE_PROFILE)
+        $size.Value = [uint32]($path.Length + 1)
+        return $true
+    }
+}
 class FixtureNotice {
     static [IntPtr] SendMessageTimeout([IntPtr]$hwnd, [UInt32]$msg, [UIntPtr]$wParam, [string]$setting,
         [UInt32]$flags, [UInt32]$timeout, [ref]$result) {
@@ -60,6 +68,8 @@ function Add-Type {
         Microsoft.PowerShell.Utility\\Add-Type -AssemblyName $AssemblyName
     } elseif ($Namespace -ceq 'EvoSpec' -and $Name -ceq 'InstallVolume' -and $PassThru -and $MemberDefinition) {
         Microsoft.PowerShell.Utility\\Add-Type -Namespace $Namespace -Name $Name -MemberDefinition $MemberDefinition -PassThru
+    } elseif ($Namespace -ceq 'EvoSpec' -and $Name -ceq 'InstallProfile' -and $PassThru -and $MemberDefinition) {
+        [FixtureProfile]
     } elseif ($Namespace -ceq 'EvoSpec' -and $Name -ceq 'EnvironmentNotice' -and $PassThru -and $MemberDefinition) {
         Microsoft.PowerShell.Utility\\Add-Type -Namespace $Namespace -Name $Name -MemberDefinition $MemberDefinition
         [FixtureNotice]
@@ -134,17 +144,27 @@ $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $other = [Security.Principal.SecurityIdentifier]::new('S-1-5-11')
 
 function New-FixtureDirectory($path, $extra = '') {
+    if (!$path.StartsWith("$env:FIXTURE_ROOT\", [StringComparison]::OrdinalIgnoreCase)) { throw 'Not a fixture path.' }
     $private = [Security.AccessControl.DirectorySecurity]::new()
-    $private.SetSecurityDescriptorSddlForm("O:$($user.Value)D:P(A;OICI;FA;;;$($user.Value))(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)$extra")
+    $sections = [Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Access
+    $private.SetSecurityDescriptorSddlForm("O:$($user.Value)D:P(A;OICI;FA;;;$($user.Value))(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)$extra", $sections)
     $null = [IO.Directory]::CreateDirectory($path, $private)
+    if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected fixture path.' }
+    [IO.Directory]::SetAccessControl($path, $private)
 }
 if ($env:FIXTURE_ACL_CASE -eq 'isolate-root') {
-    New-FixtureDirectory (Join-Path $env:FIXTURE_ROOT 'case')
+    $caseRoot = Join-Path $env:FIXTURE_ROOT 'case'
+    New-FixtureDirectory $caseRoot
+    New-FixtureDirectory (Join-Path $caseRoot 'home')
     return
 }
-$homePath = $env:LOCALAPPDATA
+if ($env:FIXTURE_ACL_CASE -eq 'private-home') {
+    New-FixtureDirectory (Join-Path $env:FIXTURE_ROOT 'private-profile')
+    return
+}
+$homePath = $env:USERPROFILE
 if (!$homePath.StartsWith("$env:FIXTURE_ROOT\", [StringComparison]::OrdinalIgnoreCase)) { throw 'Not a fixture home.' }
-$product = Join-Path $homePath 'EvoSpec'
+$product = Join-Path $homePath '.evospec-runtime'
 $versions = Join-Path $product 'versions'
 if ($env:FIXTURE_ACL_CASE -eq 'verify-private') {
     $version = Join-Path $versions $env:FIXTURE_VERIFY_TAG
@@ -164,20 +184,38 @@ if ($env:FIXTURE_ACL_CASE -ne 'snapshot') {
     if ($env:FIXTURE_ACL_CASE -eq 'inherited-write') {
         New-FixtureDirectory $product '(A;CIIO;FW;;;AU)'
         $null = [IO.Directory]::CreateDirectory($versions)
-        $rules = (Get-Acl -LiteralPath $versions).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-        if (!($rules | Where-Object {
-            $_.IsInherited -and $_.IdentityReference.Value -eq $other.Value -and
-                ([int]$_.FileSystemRights -band [int][Security.AccessControl.FileSystemRights]::CreateFiles)
-        })) { throw 'Fixture lacks effective inherited write.' }
+        $acl = Get-Acl -LiteralPath $versions
+        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $user.Value) {
+            $acl.SetOwner($user)
+            Set-Acl -LiteralPath $versions -AclObject $acl
+            $acl = Get-Acl -LiteralPath $versions
+        }
+        $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+        if ($raw.Owner.Value -ne $user.Value -or $null -eq $raw.DiscretionaryAcl) {
+            throw 'Fixture must have the installing token as owner and a present DACL.'
+        }
+        if (!($raw.DiscretionaryAcl | Where-Object {
+            $_ -is [Security.AccessControl.CommonAce] -and $_.AceType -eq 'AccessAllowed' -and
+                $_.SecurityIdentifier.Value -eq $other.Value -and
+                ([int]$_.AceFlags -band [int][Security.AccessControl.AceFlags]::Inherited) -and
+                !([int]$_.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) -and
+                ($_.AccessMask -band [int][Security.AccessControl.FileSystemRights]::CreateFiles)
+        })) { throw 'Fixture lacks an applicable inherited allow ACE granting CreateFiles.' }
     }
     else {
         if ($env:FIXTURE_ACL_CASE -eq 'parent-delete-child') {
             New-FixtureDirectory $homePath '(A;;0x40;;;AU)'
-            $rules = (Get-Acl -LiteralPath $homePath).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-            if (!($rules | Where-Object {
-                $_.IdentityReference.Value -eq $other.Value -and
-                    ([int]$_.FileSystemRights -band [int][Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles)
-            })) { throw 'Fixture lacks parent deletion rights.' }
+            $acl = Get-Acl -LiteralPath $homePath
+            $raw = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+            $authenticated = @($raw.DiscretionaryAcl | Where-Object {
+                $_ -is [Security.AccessControl.CommonAce] -and $_.SecurityIdentifier.Value -eq $other.Value
+            })
+            if (!($authenticated | Where-Object {
+                $_.AceType -eq 'AccessAllowed' -and
+                    ($_.AccessMask -band [int][Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles)
+            })) {
+                throw "Fixture lacks parent deletion rights; Authenticated Users masks: $($authenticated.AccessMask -join ',')."
+            }
         } elseif ($env:FIXTURE_ACL_CASE -eq 'non-current-principal-ancestor') {
             New-FixtureDirectory ([IO.DirectoryInfo]::new($homePath).Parent.FullName) '(A;;0x001301BF;;;S-1-5-21-0-0-0-107)'
             New-FixtureDirectory $homePath
@@ -199,8 +237,15 @@ using System.IO;
 static class FixtureExecutable {
     public static int Main(string[] args) {
         if (args.Length != 1 || args[0] != "--version") return 2;
+        var occupied = Environment.GetEnvironmentVariable("FIXTURE_OCCUPY_COMMAND");
+        if (occupied != null) {
+            using (var file = new FileStream(occupied, FileMode.CreateNew)) {
+                var bytes = System.Text.Encoding.ASCII.GetBytes("unrelated user command");
+                file.Write(bytes, 0, bytes.Length);
+            }
+        }
         var marker = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"_internal\.project-version");
-        Console.WriteLine(File.ReadAllText(marker).Substring(1));
+        Console.WriteLine(Environment.GetEnvironmentVariable("FIXTURE_REPORT_VERSION") ?? File.ReadAllText(marker).Substring(1));
         return 0;
     }
 }
@@ -212,8 +257,33 @@ set -eu
 [ "$#" -eq 1 ] && [ "$1" = --version ] || exit 2
 exe=$(readlink -f -- "$0")
 tag=$(cat "${exe%/*}/_internal/.project-version")
-printf '%s\\n' "${tag#v}"
+if [ -n "${FIXTURE_OCCUPY_COMMAND:-}" ]; then
+    (set -C; printf '%s' 'unrelated user command' > "$FIXTURE_OCCUPY_COMMAND")
+fi
+printf '%s\\n' "${FIXTURE_REPORT_VERSION:-${tag#v}}"
 """
+
+
+def private_fixture_home(parent: Path) -> Path:
+    """Create a disposable profile without inheriting unrelated host write grants."""
+    parent = parent.resolve(strict=True)
+    home = parent / "private-profile"
+    if os.name == "nt":
+        system = Path(os.environ["SYSTEMROOT"])
+        powershell = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        environment = {
+            "SYSTEMROOT": str(system), "TEMP": str(parent), "TMP": str(parent),
+            "FIXTURE_ROOT": str(parent), "FIXTURE_ACL_CASE": "private-home",
+        }
+        result = subprocess.run(
+            (str(powershell), "-NoProfile", "-NonInteractive", "-Command", PS_FIXTURE_ACL),
+            cwd=parent, env=environment, capture_output=True, text=True, errors="replace", timeout=60,
+        )
+        if result.returncode:
+            raise AssertionError(f"Could not create private Windows fixture profile: {result.stderr}")
+    else:
+        home.mkdir(mode=0o700)
+    return home
 
 
 @final
@@ -231,17 +301,22 @@ class RemoteInstallerTests(unittest.TestCase):
             self.skipTest("installer fixtures require Windows or Linux x86_64")
         self.root = Path(self.enterContext(TemporaryDirectory[str](prefix="evospec remote installer "))).resolve()
         if self.windows:
-            result = subprocess.run(
-                (*self._powershell(), "-Command", PS_FIXTURE_ACL), cwd=self.root,
-                env={"FIXTURE_ROOT": str(self.root), "FIXTURE_ACL_CASE": "isolate-root", "TEMP": str(self.root),
-                     "TMP": str(self.root), "SYSTEMROOT": os.environ["SYSTEMROOT"]},
-                capture_output=True, timeout=30,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+            setup = self.root / "fixture-acl.ps1"
+            _ = setup.write_text(PS_FIXTURE_ACL, encoding="ascii")
+            try:
+                result = subprocess.run(
+                    (*self._powershell(), "-File", str(setup)), cwd=self.root,
+                    env={"FIXTURE_ROOT": str(self.root), "FIXTURE_ACL_CASE": "isolate-root", "TEMP": str(self.root),
+                         "TMP": str(self.root), "SYSTEMROOT": os.environ["SYSTEMROOT"]},
+                    capture_output=True, text=True, errors="replace", timeout=60,
+                )
+            except subprocess.TimeoutExpired as error:
+                self.fail(f"Fixture setup: PowerShell ACL root creation timed out before installation: {error.stderr!r}")
+            self.assertEqual(result.returncode, 0, f"Fixture setup: PowerShell ACL root creation: {result.stderr}")
             self.root /= "case"
         self.home = self.root / "home"
-        self.home.mkdir()
-        self.versions = self.home / ("EvoSpec/versions" if self.windows else ".local/share/evospec/versions")
+        self.home.mkdir(exist_ok=self.windows)
+        self.versions = self.home / (".evospec-runtime/versions" if self.windows else ".local/share/evospec/versions")
         self.fixture = self.root / "acquisition"
         self.fixture.mkdir()
         self.bin = self.root / "bin"
@@ -262,12 +337,18 @@ class RemoteInstallerTests(unittest.TestCase):
     def _zip_name(self, tag: str) -> str:
         return f"evospec-{tag[1:]}-{self.platform}.zip"
 
+    @staticmethod
+    def _payload_names(tag: str) -> tuple[str, ...]:
+        return (
+            f"evospec-{tag[1:]}-linux-x86_64.zip", f"evospec-{tag[1:]}-windows-x86_64.zip",
+            "install-evospec.ps1", "install-evospec.sh",
+        )
+
     def _release(self, tag: str, issue: str = "") -> None:
-        name = self._zip_name(tag)
         base = f"https://github.com/{REPO}/releases/download/{tag}"
         assets = [
             {"name": asset, "browser_download_url": f"{base}/{asset}", "state": "uploaded"}
-            for asset in (name, "SHA256SUMS")
+            for asset in (*self._payload_names(tag), "SHA256SUMS")
         ]
         if issue == "missing asset":
             _ = assets.pop()
@@ -289,6 +370,9 @@ class RemoteInstallerTests(unittest.TestCase):
               if not (issue == "missing launcher" and name == LAUNCHERS[-1])),
             ("evospec/_internal/LICENSE", b"MIT\n", 0o100644),
             ("evospec/_internal/.project-version", (tag if issue != "wrong marker" else "v9.9.9").encode("ascii"), 0o100644),
+            *((f"evospec/_internal/{name}", b"fixture bundled installer", 0o100644)
+              for name in ("install-evospec.ps1", "install-evospec.sh")
+              if not (issue == "missing bundled installer" and name.endswith(".sh"))),
             ("evospec/_internal/Docs/fixture.txt", b"fixture runtime data", 0o100644),
         ]
         if issue in (
@@ -320,14 +404,20 @@ class RemoteInstallerTests(unittest.TestCase):
             "duplicate": record * 2,
             "malformed": f"{digest[:63]}  {archive.name}\n",
         }.get(issue, record)
+        tag = "v" + archive.name.removeprefix("evospec-").split("-", 1)[0]
+        other_names = [name for name in self._payload_names(tag) if name != archive.name]
+        if issue == "missing other declaration":
+            _ = other_names.pop()
+        candidate += "".join(f"{'1' * 64}  {name}\n" for name in other_names)
         _ = (self.fixture / "SHA256SUMS").write_text(candidate, encoding="ascii", newline="\n")
 
     def _environment(self) -> dict[str, str]:
         # Only fixture and system command directories; never inherit a developer's commands.
-        environment = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "COMSPEC") if k in os.environ}
+        environment = {k: os.environ[k] for k in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC") if k in os.environ}
         system_path = str(Path(environment["SYSTEMROOT"]) / "System32") if self.windows else "/usr/bin:/bin"
         environment.update(
-            HOME=str(self.home), LOCALAPPDATA=str(self.home), TMPDIR=str(self.root),
+            HOME=str(self.home), USERPROFILE=str(self.home), LOCALAPPDATA=str(self.root / "legacy local data"),
+            FIXTURE_PROFILE=str(self.home), TMPDIR=str(self.root),
             TEMP=str(self.root), TMP=str(self.root), PATH=f"{self.bin}{os.pathsep}{system_path}",
             PATHEXT=".COM;.EXE;.BAT;.CMD", FIXTURE=str(self.fixture), FIXTURE_PRIOR=str(self.home / "prior commands"),
             FIXTURE_ROOT=str(self.root),
@@ -339,13 +429,20 @@ class RemoteInstallerTests(unittest.TestCase):
         path = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         return (str(path), "-NoProfile", "-NonInteractive")
 
-    def _run(self, tag: str, requested: str | None = None, *, acl_error: Path | None = None) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self, tag: str, requested: str | None = None, *, acl_error: Path | None = None,
+        reported_version: str | None = None, occupied_command: Path | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         route = "latest" if requested is None else f"tags/{requested}"
         environment = self._environment()
         environment.update(
             FIXTURE_API=f"https://api.github.com/repos/{REPO}/releases/{route}",
             FIXTURE_BASE=f"https://github.com/{REPO}/releases/download/{tag}", FIXTURE_ZIP=self._zip_name(tag),
         )
+        if reported_version is not None:
+            environment["FIXTURE_REPORT_VERSION"] = reported_version
+        if occupied_command is not None:
+            environment["FIXTURE_OCCUPY_COMMAND"] = str(occupied_command)
         if self.windows:
             environment["FIXTURE_INSTALLER"] = str(ROOT / "scripts/install-evospec.ps1")
             if acl_error is not None:
@@ -379,7 +476,7 @@ class RemoteInstallerTests(unittest.TestCase):
         )
         return (self.fixture / "fixture.exe").read_bytes()
 
-    def _assert_short_version(self, tag: str) -> None:
+    def _assert_short_version(self, tag: str, *, native_doctor: bool = False) -> None:
         environment = self._environment()
         exe = self.versions / tag / "evospec" / f"evospec{self.suffix}"
         environment["FIXTURE_EXPECTED_EXE"] = str(exe)
@@ -387,24 +484,34 @@ class RemoteInstallerTests(unittest.TestCase):
             # Model a fresh desktop shell importing the saved user PATH. Actual
             # resolution and process launch happen in Windows PowerShell.
             saved = (self.fixture / "user-path").read_text(encoding="ascii")
-            self.assertEqual(saved, rf"%FIXTURE_PRIOR%;%SYSTEMROOT%\System32;{exe.parent}")
+            stable = self.home / ".evospec-runtime/bin/evospec.cmd"
+            self.assertEqual(saved, rf"%FIXTURE_PRIOR%;%SYSTEMROOT%\System32;{stable.parent}")
             saved = saved.replace("%FIXTURE_PRIOR%", environment["FIXTURE_PRIOR"]).replace("%SYSTEMROOT%", environment["SYSTEMROOT"])
             environment["PATH"] += f";{saved}"
+            environment["FIXTURE_EXPECTED_COMMAND"] = str(stable)
             command = (
                 *self._powershell(), "-Command",
-                "$ErrorActionPreference='Stop'; if ((Get-Command evospec).Path -ne $env:FIXTURE_EXPECTED_EXE) { exit 8 }; "
+                "$ErrorActionPreference='Stop'; if ((Get-Command evospec).Path -ne $env:FIXTURE_EXPECTED_COMMAND) { exit 8 }; "
                 "evospec --version; exit $LASTEXITCODE",
             )
         else:
             link = self.home / ".local/bin/evospec"
-            self.assertEqual(link.readlink(), exe)
+            reference = self.home / ".local/share/evospec/current"
+            self.assertEqual(link.readlink(), reference / "evospec")
+            self.assertEqual(reference.readlink(), exe.parent)
             environment["PATH"] += f":{link.parent}"
             environment["FIXTURE_EXPECTED_LINK"] = str(link)
             command = ("sh", "-ec", 'p=$(command -v evospec); [ "$p" = "$FIXTURE_EXPECTED_LINK" ]; '
-                       '[ "$(readlink -- "$p")" = "$FIXTURE_EXPECTED_EXE" ]; exec evospec --version')
+                        '[ "$(readlink -f -- "$p")" = "$FIXTURE_EXPECTED_EXE" ]; exec evospec --version')
         version = subprocess.run(command, cwd=self.consumer, env=environment, capture_output=True, timeout=30)
         self.assertEqual(version.returncode, 0, version.stderr)
         self.assertEqual(version.stdout.decode("ascii").splitlines(), [tag[1:]])
+        if native_doctor:
+            doctor_command = (*command[:-1], "evospec doctor; exit $LASTEXITCODE") if self.windows else ("sh", "-ec", "evospec doctor")
+            doctor = subprocess.run(doctor_command, cwd=self.consumer, env=environment, capture_output=True, timeout=30)
+            self.assertEqual(doctor.returncode, 0, doctor.stderr)
+            self.assertIn(f"Installed runtime: READY ({tag})".encode(), doctor.stdout)
+            self.assertEqual(doctor.stdout.count(b"Native entrypoint:"), 3)
 
     def _assert_refused(self, result: subprocess.CompletedProcess[str], reason: str) -> None:
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -414,8 +521,13 @@ class RemoteInstallerTests(unittest.TestCase):
 
     def test_latest_and_explicit_version_preserve_prior_runtime_and_commands(self) -> None:
         first = f"v{source_version(ROOT)}"
+        newer = "v0.10.0"
         executable = self._fixture_executable()
-        for tag, requested in ((first, None), ("v1.2.4", "v1.2.4")):
+        legacy = self.root / "legacy local data/EvoSpec/sentinel"
+        if self.windows:
+            legacy.parent.mkdir(parents=True)
+            _ = legacy.write_bytes(b"legacy runtime data")
+        for tag, requested in ((first, None), (newer, newer)):
             self._release(tag)
             _ = self._archive(tag, executable=executable)
             result = self._run(tag, requested)
@@ -427,9 +539,7 @@ class RemoteInstallerTests(unittest.TestCase):
                 self.assertIn("new shell" if self.windows else "new login shell", result.stdout)
                 if self.windows:
                     _ = self._windows_fixture_acl("verify-private", tag)
-                self._assert_short_version(first)
-            else:
-                self.assertIn("another evospec command" if self.windows else "left unchanged", result.stdout)
+            self._assert_short_version(tag)
             self.assertEqual((bundle / "_internal/.project-version").read_bytes(), tag.encode("ascii"))
             self.assertEqual((bundle / "_internal/Docs/fixture.txt").read_bytes(), b"fixture runtime data")
             for name in LAUNCHERS:
@@ -440,12 +550,72 @@ class RemoteInstallerTests(unittest.TestCase):
 
         prior = self.versions / first / "evospec/_internal/Docs/fixture.txt"
         self.assertEqual(prior.read_bytes(), b"fixture runtime data")
-        self._assert_refused(self._run("v1.2.4", "v1.2.4"), "Refusing to overwrite")
+        same = self._run(newer, newer)
+        self.assertEqual(same.returncode, 0, same.stderr)
+        self.assertIn("already current", same.stdout)
+        self._release(first)
+        self._assert_refused(self._run(first), "Refusing to downgrade")
         self.assertEqual(prior.read_bytes(), b"fixture runtime data")
-        self._assert_short_version(first)
+        self._assert_short_version(newer)
         requests = (self.fixture / "requests").read_text(encoding="ascii").splitlines()
         api = f"https://api.github.com/repos/{REPO}/releases/"
-        self.assertEqual([url for url in requests if url.startswith(api)], [api + "latest", api + "tags/v1.2.4", api + "tags/v1.2.4"])
+        self.assertEqual([url for url in requests if url.startswith(api)],
+                         [api + "latest", api + f"tags/{newer}", api + f"tags/{newer}", api + "latest"])
+        self.assertEqual(sum(url.endswith("/SHA256SUMS") for url in requests), 2)
+        if self.windows:
+            self.assertEqual(legacy.read_bytes(), b"legacy runtime data")
+
+    def test_bad_new_runtime_preserves_the_working_command(self) -> None:
+        prior = "v1.2.3"
+        self._release(prior)
+        executable = self._fixture_executable()
+        _ = self._archive(prior, executable=executable)
+        installed = self._run(prior)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        newer = "v1.3.0"
+        self._release(newer)
+        candidate = self._archive(newer, executable=executable)
+        self._checksums(candidate, "mismatch")
+        self._assert_refused(self._run(newer), "SHA-256 mismatch")
+        self._checksums(candidate)
+        self._assert_refused(self._run(newer, reported_version=prior[1:]), "Native archive executable did not report")
+        self._assert_short_version(prior)
+        self.assertFalse((self.versions / newer).exists())
+
+    @unittest.skipUnless(platform.system() == "Windows", "Windows file sharing activation guard")
+    def test_failed_private_activation_retries_exact_candidate_without_replacing_launcher(self) -> None:
+        prior, newer = "v1.2.3", "v1.3.0"
+        executable = self._fixture_executable()
+        self._release(prior)
+        _ = self._archive(prior, executable=executable)
+        first = self._run(prior)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        product = self.versions.parent
+        launcher, current = product / "bin/evospec.cmd", product / "current.cmd"
+        launcher_before, current_before = launcher.read_bytes(), current.read_bytes()
+        launcher_id = launcher.stat().st_ino
+        self._release(newer)
+        _ = self._archive(newer, executable=executable)
+        with current.open("rb"):
+            self._assert_refused(self._run(newer), "Could not atomically switch the active runtime")
+            self.assertEqual(current.read_bytes(), current_before)
+            self.assertEqual(launcher.read_bytes(), launcher_before)
+            self._assert_short_version(prior)
+        candidate = self.versions / newer
+        self.assertTrue(candidate.is_dir())
+        candidate_id = candidate.stat().st_ino
+        retained = candidate / "evospec/_internal/Docs/fixture.txt"
+        retained.write_bytes(b"unrelated edit")
+        self._assert_refused(self._run(newer), "does not match the verified candidate")
+        self.assertEqual(retained.read_bytes(), b"unrelated edit")
+        retained.write_bytes(b"fixture runtime data")
+        with launcher.open("rb"):
+            result = self._run(newer)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(candidate.stat().st_ino, candidate_id)
+        self.assertEqual(launcher.stat().st_ino, launcher_id)
+        self.assertEqual(launcher.read_bytes(), launcher_before)
+        self._assert_short_version(newer)
 
     def test_leaves_unrelated_short_command_in_place(self) -> None:
         _ = self.user_command.write_bytes(b"user command\n")
@@ -453,14 +623,24 @@ class RemoteInstallerTests(unittest.TestCase):
         self._release(TEST_TAG)
         _ = self._archive(TEST_TAG)
         result = self._run(TEST_TAG)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("another evospec command" if self.windows else "left unchanged", result.stdout)
-        self.assertIn("Full-path fallback", result.stdout)
+        self._assert_refused(result, "another evospec command")
         self.assertEqual(self.user_command.read_bytes(), b"user command\n")
         self.assertFalse((self.home / ".local/bin/evospec").exists())
         if self.windows:
             self.assertEqual((self.fixture / "user-path").read_text(encoding="ascii"), r"%FIXTURE_PRIOR%;%SYSTEMROOT%\System32")
-        self.assertTrue((self.versions / TEST_TAG / "evospec" / f"evospec{self.suffix}").is_file())
+        self.assertFalse((self.versions / TEST_TAG).exists())
+
+    def test_first_activation_preserves_public_command_created_during_validation(self) -> None:
+        self._release(TEST_TAG)
+        _ = self._archive(TEST_TAG, executable=self._fixture_executable())
+        launcher = (
+            self.versions.parent / "bin/evospec.cmd" if self.windows else self.home / ".local/bin/evospec"
+        )
+        result = self._run(TEST_TAG, occupied_command=launcher)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("foreign evospec command" if self.windows else "stable command is already occupied", result.stderr)
+        self.assertEqual(launcher.read_bytes(), b"unrelated user command")
+        self.assertFalse((self.versions / TEST_TAG).exists())
 
     def test_refuses_missing_ambiguous_or_untrusted_release_assets(self) -> None:
         for issue, reason in (
@@ -476,7 +656,7 @@ class RemoteInstallerTests(unittest.TestCase):
     def test_refuses_missing_ambiguous_malformed_or_mismatched_checksum(self) -> None:
         self._release(TEST_TAG)
         archive = self._archive(TEST_TAG)
-        for issue in ("missing", "duplicate", "malformed", "mismatch"):
+        for issue in ("missing", "duplicate", "malformed", "missing other declaration", "mismatch"):
             with self.subTest(issue=issue):
                 self._checksums(archive, issue)
                 reason = "SHA-256 mismatch" if issue == "mismatch" else "SHA256SUMS"
@@ -487,6 +667,7 @@ class RemoteInstallerTests(unittest.TestCase):
         self._release(TEST_TAG)
         for issue in (
             "../escape", "evospec/_internal/../escape", "extra", "symlink member", "missing launcher", "wrong marker",
+            "missing bundled installer",
             "evospec/_internal/Docs/fixture.txt", "evospec/_internal/docs/other", "evospec/_internal/Docs/fixture.txt/other",
             "evospec/_internal/CON.txt", "evospec/_internal/unsafe ",
         ):
@@ -534,14 +715,14 @@ class RemoteInstallerTests(unittest.TestCase):
     @unittest.skipUnless(platform.system() == "Windows", "isolated NTFS ACL fixture")
     def test_windows_rejects_parent_replacement_rights_despite_protected_leaf(self) -> None:
         self.home /= "replacement test parent"
-        self.versions = self.home / "EvoSpec/versions"
+        self.versions = self.home / ".evospec-runtime/versions"
         self._assert_windows_location_refusal("parent-delete-child", self.home, "Unsafe install directory ACL")
 
     @unittest.skipUnless(platform.system() == "Windows", "isolated NTFS ACL fixture")
     def test_windows_rejects_non_current_principal_ancestor_with_manual_guidance(self) -> None:
         ancestor = self.home / "AppData"
         self.home = ancestor / "Local"
-        self.versions = self.home / "EvoSpec/versions"
+        self.versions = self.home / ".evospec-runtime/versions"
         self._assert_windows_location_refusal(
             "non-current-principal-ancestor", ancestor, "Unsafe install directory ACL",
             guidance="Verify the ZIP against SHA256SUMS, inspect it, and extract it into a new trusted local directory you own",
@@ -576,5 +757,5 @@ class RemoteInstallerTests(unittest.TestCase):
         self._checksums(archive)
         result = self._run(tag, tag)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self._assert_short_version(tag)
+        self._assert_short_version(tag, native_doctor=True)
         self.assertEqual(list(self.consumer.iterdir()), [])
