@@ -6,6 +6,7 @@ import subprocess
 import time
 import unittest
 from hashlib import sha256
+from io import StringIO
 from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
@@ -17,6 +18,7 @@ from evospec.opencode_integration import (
     PLUGIN,
     SKILL,
     IntegrationRegistry,
+    IntegrationResult,
     OpenCodeIntegrationProvider,
     _resource_bytes,
     _resources,
@@ -3919,6 +3921,25 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             self.assertIn(PLUGIN, result.changed)
             self.assertIn(b"V2 resource update", (root / PLUGIN).read_bytes())
             self.assertEqual(inspection.state, "CURRENT")
+
+    def test_refresh_reports_apply_time_conflict_to_cli(self) -> None:
+        from evospec.cli import main
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.registry.integrate(root, "opencode", dry_run=False, remove=False)
+            (root / "notes.md").write_bytes(b"foreign project content")
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            output = StringIO()
+            with patch.object(OpenCodeIntegrationProvider, "integrate", side_effect=(
+                IntegrationResult((PLUGIN,), ()),
+                IntegrationResult((), (PLUGIN,)),
+            )) as integrate_provider:
+                status = main(("--project", temporary, "integrate", "--refresh"), output)
+            self.assertEqual([call.kwargs["dry_run"] for call in integrate_provider.call_args_list], [True, False])
+            self.assertEqual(status, 2)
+            self.assertEqual(output.getvalue(), f"ERROR conflicts: {PLUGIN}\n")
+            self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
 
     def test_refresh_removes_digest_owned_retired_resources_and_preserves_unknown_files(self) -> None:
         with TemporaryDirectory() as temporary:

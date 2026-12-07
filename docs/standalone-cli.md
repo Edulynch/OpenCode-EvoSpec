@@ -17,7 +17,12 @@ The CLI is not a second Composed lifecycle writer. The retained commands are:
 - `evospec integrate opencode`, `evospec integrate --refresh`, and
   `evospec integrate opencode --remove` — manage manifest-owned OpenCode
   resources while preserving unowned or modified files.
-- `evospec --version` — display package version.
+- `evospec version`, `evospec --version`, and `evospec -v` — print the same
+  normalized version offline.
+
+EvoSpec is not a package manager: it does not look up releases, update the
+runtime, or uninstall it. See [native distribution](#native-distribution) for
+the portable bundle and manual runtime operations.
 
 There is no standalone CLI mutation parity for Composed workflow operations.
 Use the installed OpenCode Composed integration for authority changes.
@@ -58,7 +63,7 @@ evospec status
 evospec doctor
 ```
 
-No published PyPI package, native archive, or installer release is claimed.
+No published PyPI package or native archive is claimed.
 
 ---
 
@@ -93,7 +98,7 @@ evospec --version
 evospec status
 ```
 
-The checked-in native installer and bundle sources are for a future authorized release. Do not download or run them as release installers until matching assets are actually published.
+At this historical checkpoint, native installer and bundle sources were present but unpublished. This is not current runtime guidance.
 
 ### `doctor`
 
@@ -368,22 +373,59 @@ The utility stops on conflicts instead of overwriting unrelated files. An exact 
 
 ## Native Distribution
 
-Native bundles, when built and released, do not require Python at runtime. The current source-only snapshot has no native archive or installer release assets; its supported installation path requires Python 3.11 or newer. The source/build pipeline targets Windows x86_64 and Linux x86_64. macOS native distribution is deferred for a future release.
+This section describes the current portable candidate, not the historical CLI
+above. Native bundles do not require Python at runtime. Today the supported
+installation path is from source with Python 3.11 or newer. No portable
+archives are published for this candidate; macOS distribution is deferred.
 
-Native archive source/build layout for a future authorized release:
+Expected assets for the unpublished `0.6.0` candidate:
 
 | Platform | Archive | Included entry points |
 | --- | --- | --- |
-| Windows x86_64 | `evospec-<version>-windows-x86_64.zip` | `evospec.exe`, `evospec-agent.exe`, `evospec-agent-protocol.exe` |
-| Linux x86_64 | `evospec-<version>-linux-x86_64.zip` | `evospec`, `evospec-agent`, `evospec-agent-protocol` |
+| Windows x86_64 | `evospec-0.6.0-windows-x86_64.zip` | `evospec.exe`, `evospec-agent.exe`, `evospec-agent-protocol.exe` |
+| Linux x86_64 | `evospec-0.6.0-linux-x86_64.zip` | `evospec`, `evospec-agent`, `evospec-agent-protocol` |
 
-Each archive has exactly one top-level `evospec/` directory. The installer keeps versions under `%LOCALAPPDATA%\EvoSpec\versions\<version>` on Windows or `${XDG_DATA_HOME:-$HOME/.local/share}/evospec/versions/<version>` on POSIX systems. The `current` link or junction selects the active version. The installer owns only this root and the PATH entry it adds. It does not take ownership of an existing unmarked installation.
+The third file, `SHA256SUMS`, contains one record per ZIP.
 
-Installers verify the exact platform line in `SHA256SUMS`, reject unsafe or duplicate archive paths, stage the archive, and run `evospec --version` before activation. Activation moves the previous `current` target to a rollback location, then restores it if activation or the post-activation smoke check fails. Failed updates therefore leave the prior active version selected when rollback is possible.
+### After an authorized release is published
 
-The POSIX installer manages one marked line in the selected profile file, defaulting to `$HOME/.profile` or `$PROFILE` when supplied. The Windows installer manages the user PATH, or a caller-supplied path file for tests and controlled environments, and prepends its owned `current` directory to the invoking process PATH. Transactional failure restores the exact process PATH snapshot; uninstall removes the owned entry from both PATH scopes. Uninstall removes only an installer-owned native installation and its owned PATH entry. Native uninstall does not remove the Python package or project-local OpenCode resources.
+1. From the same official [versioned release](https://github.com/Edulynch/OpenCode-EvoSpec/releases),
+   save the ZIP for your platform and `SHA256SUMS`. Use a stable release
+   tag, not a draft or prerelease.
+2. Compute the selected archive's SHA-256 and proceed only if it matches the
+   single record for that exact filename in `SHA256SUMS`. For example:
 
-No native archives or installer release assets are published from this source snapshot. The checked-in installers resolve assets from this repository and must only be used after an authorized release publishes matching files. This repository is public, but no published release assets exist for an installer bootstrap. Installing from checked-out source remains the supported path.
+   ```powershell
+   Get-FileHash -Algorithm SHA256 .\evospec-0.6.0-windows-x86_64.zip
+   ```
+
+   ```sh
+   sha256sum evospec-0.6.0-linux-x86_64.zip
+   ```
+
+   A checksum from the same release checks integrity, not independent
+   publisher authenticity. Stop on a mismatch or missing record.
+3. Inspect the archive before extracting. Expect one top-level `evospec/`
+   directory with the three launchers and `_internal/`. Reject paths that
+   escape that directory, links, or other unexpected entries. Extract into a
+   new trusted local directory outside the project, preserving executable
+   permissions on Linux. Keep the bundle together, then run the executable
+   by its full path with `--version` and compare the result with the release
+   tag (without `v`). No PATH change is required.
+
+To replace the runtime, close running EvoSpec processes and verify/unpack the
+new bundle in a separate directory. Run its executable by full path with
+`--project <project> integrate opencode` for a new integration, or
+`--project <project> integrate --refresh` for an existing one. Refresh is
+explicit, honors manifest ownership, and stops on conflicts. Reopen the host
+when appropriate and check the new binding before removing the old bundle.
+
+To stop using a project integration, explicitly run
+`evospec --project <project> integrate opencode --remove` while a runtime is
+still available. To remove a runtime, delete only the bundle you placed and
+remove any PATH entry you added yourself, if any. These are separate actions;
+neither removes project specifications or workflow authority. See the
+[OpenCode guide](opencode.md#current-composed-integration).
 
 ## Related Boundaries
 

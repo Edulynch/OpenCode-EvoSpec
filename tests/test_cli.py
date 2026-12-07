@@ -9,13 +9,13 @@ import sys
 import unittest
 from hashlib import sha256
 from contextlib import redirect_stderr, redirect_stdout
-from importlib import metadata
 from pathlib import Path
 from unittest.mock import patch
 
-from evospec.cli import _parser, _version, main
+from evospec.cli import _parser, main
 from evospec.opencode_integration import MANIFEST, PLUGIN, _resource_bytes
 from evospec.persistence import RecoveryError
+from evospec.version import source_version
 from evospec.workflow import WorkflowService
 from tests._tempdir import TemporaryDirectory
 
@@ -49,14 +49,14 @@ class CliTests(unittest.TestCase):
     def test_cli_exposes_only_retained_standalone_commands(self) -> None:
         parser = _parser()
         action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
-        self.assertEqual(set(action.choices), {"status", "doctor", "ui", "integrate"})
+        self.assertEqual(set(action.choices), {"status", "doctor", "ui", "integrate", "version"})
 
         with TemporaryDirectory(prefix="evospec-retired-cli-") as temporary:
             root = Path(temporary)
             before = _files(root)
             for command in (
                 "init", "new", "change", "clarify", "continue", "review",
-                "accept-slice", "upgrade-e1-schema",
+                "accept-slice", "upgrade-e1-schema", "update", "uninstall",
             ):
                 with self.subTest(command=command):
                     with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
@@ -64,61 +64,29 @@ class CliTests(unittest.TestCase):
                     self.assertEqual(exited.exception.code, 2)
             self.assertEqual(_files(root), before)
 
-    def test_cli_version_option_prints_resolved_version(self) -> None:
-        # Given: installed package metadata with a distinct release version
-        output = io.StringIO()
-
-        # When: the public CLI version option is invoked
-        with patch("evospec.cli.metadata.version", return_value="9.8.7"), redirect_stdout(output), self.assertRaises(SystemExit) as exited:
-            _parser().parse_args(("--version",))
-
-        # Then: argparse exits successfully after printing the resolved version
-        self.assertEqual(exited.exception.code, 0)
-        self.assertEqual(output.getvalue(), "9.8.7\n")
-
-    def test_cli_short_version_option_prints_resolved_version(self) -> None:
-        # Given: installed package metadata with a distinct release version
-        output = io.StringIO()
-
-        # When: the short public version option is invoked
-        with patch("evospec.cli.metadata.version", return_value="9.8.7"), redirect_stdout(output), self.assertRaises(SystemExit) as exited:
-            _parser().parse_args(("-v",))
-
-        # Then: argparse exits successfully after printing the resolved version
-        self.assertEqual(exited.exception.code, 0)
-        self.assertEqual(output.getvalue(), "9.8.7\n")
-
-    def test_cli_version_uses_installed_package_metadata(self) -> None:
-        # Given: installed package metadata with a distinct release version
-        output = io.StringIO()
-
-        # When: the version option is parsed
-        with patch("evospec.cli.metadata.version", return_value="9.8.7"), redirect_stdout(output), self.assertRaises(SystemExit) as exited:
-            _parser().parse_args(("--version",))
-
-        # Then: the console surface reports the installed package metadata version
-        self.assertEqual(exited.exception.code, 0)
-        self.assertEqual(output.getvalue(), "9.8.7\n")
-
-    def test_cli_version_falls_back_to_source_package_metadata(self) -> None:
-        # Given: a source checkout without installed package metadata
-        with patch("evospec.cli.metadata.version", side_effect=metadata.PackageNotFoundError):
-
-            # When: the CLI resolves its version
-            version = _version()
-
-        # Then: the canonical project metadata remains the source fallback
-        self.assertEqual(version, "0.6.0")
-
-    def test_cli_version_falls_back_when_installed_metadata_is_empty(self) -> None:
-        # Given: an installed metadata provider with no usable version
-        with patch("evospec.cli.metadata.version", return_value=None):
-
-            # When: the CLI resolves its version
-            version = _version()
-
-        # Then: the canonical project metadata remains the source fallback
-        self.assertEqual(version, "0.6.0")
+    def test_version_aliases_are_exact_and_offline_from_consumer_directory(self) -> None:
+        expected = source_version(Path(__file__).resolve().parents[1]) + "\n"
+        with TemporaryDirectory() as temporary, patch("socket.getaddrinfo") as resolve:
+            root = Path(temporary)
+            (root / ".project-version").write_bytes(b"v9.8.7")
+            before = _files(root)
+            prior = Path.cwd()
+            try:
+                os.chdir(temporary)
+                for argument in ("version", "--version", "-v"):
+                    output = io.StringIO()
+                    with self.subTest(argument=argument), redirect_stdout(output):
+                        if argument == "version":
+                            self.assertEqual(main((argument,)), 0)
+                        else:
+                            with self.assertRaises(SystemExit) as exited:
+                                main((argument,))
+                            self.assertEqual(exited.exception.code, 0)
+                    self.assertEqual(output.getvalue(), expected)
+            finally:
+                os.chdir(prior)
+            resolve.assert_not_called()
+            self.assertEqual(_files(root), before)
 
     def test_doctor_reports_recovery_and_integration_states_without_mutation(self) -> None:
         with TemporaryDirectory() as temporary:

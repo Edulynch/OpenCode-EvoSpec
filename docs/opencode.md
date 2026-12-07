@@ -76,12 +76,17 @@ cd <target-project>
 evospec integrate opencode
 ```
 
-Keep the Python environment outside the consumer repository root. Refresh
-owned resources with `evospec integrate --refresh`; use `evospec doctor` to
-inspect the integration. When resources need reloading, use an idle session
-or a fresh host boundary rather than disrupting active shared work. These
-are source-install instructions; no public native installer/archive or PyPI
-release is claimed.
+Keep the Python environment outside the consumer repository root. A
+[portable runtime](standalone-cli.md#native-distribution) is placed, replaced,
+and removed manually; those operations never edit project registration. A
+frozen runtime binds the plugin to its absolute sibling agent path. After
+moving or replacing the bundle, run `evospec integrate --refresh` from the
+intended runtime against the target project. Use `evospec doctor` to inspect
+the integration and preserve any conflicting user-modified files. To
+disconnect the project, run `evospec integrate opencode --remove`; it removes
+only manifest-owned integration, not the runtime or workflow authority.
+Reload in an idle or fresh host session rather than disrupting shared work.
+No public native archives or PyPI release are claimed.
 
 ### Adopt an existing project
 
@@ -520,7 +525,7 @@ evospec integrate opencode --remove
 
 Removal deletes only resources named by a valid `.evospec/opencode-resources.json` manifest whose installed bytes still match the recorded hashes. It removes the V2 manifest and unregisters OpenCode transactionally. Modified, unsafe, or unmanifested resources are preserved and reported as conflicts. Removal does not uninstall EvoSpec itself.
 
-If you have a separately installed native bundle, its owning installer handles native uninstall. No native release bundle is currently published from this repository. Do not use `integrate opencode --remove` for that purpose.
+Remove a portable bundle manually as described in the [CLI guide](standalone-cli.md#native-distribution). `integrate opencode --remove` removes only project integration.
 
 ## Doctor and recovery
 

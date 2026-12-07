@@ -12,7 +12,6 @@ import os
 import subprocess
 import sys
 import tarfile
-import tomllib
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -22,6 +21,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from tests._tempdir import TemporaryDirectory
+from evospec.version import VERSION_FILE, source_version
+from scripts.assemble_release_assets import _validate_member_paths
 
 _SCRIPTS = ("evospec", "evospec-agent", "evospec-agent-protocol")
 
@@ -31,7 +32,6 @@ class RuntimeContext:
     """Inputs shared by isolated installed-wheel exercises."""
 
     workspace: Path
-    checkout: Path
     environment: Mapping[str, str]
     expected_version: str
 
@@ -45,7 +45,7 @@ def _artifact_directory() -> Path:
 def main() -> None:
     """Audit built wheel and sdist artifacts, then exercise their installed runtime surfaces."""
     checkout = Path(__file__).resolve().parents[1]
-    expected_version = tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    expected_version = source_version(checkout)
     artifacts = _artifact_directory()
     wheel, = tuple(artifacts.glob("*.whl"))
     sdist, = tuple(artifacts.glob("*.tar.gz"))
@@ -53,11 +53,8 @@ def main() -> None:
     environment.pop("PYTHONPATH", None)
     with TemporaryDirectory(prefix="evospec-smoke-") as temporary:
         workspace = Path(temporary)
-        _audit_sdist(sdist, checkout, "evospec", expected_version)
-        source = workspace / "sdist-source"
         with tarfile.open(sdist) as archive:
-            archive.extractall(source)
-        extracted, = tuple(source.iterdir())
+            extracted = _extract_sdist(archive, checkout, expected_version, workspace / "sdist-source")
         rebuilt_directory = workspace / "rebuilt-wheel"
         _ = subprocess.run(
             ("uv", "build", "--wheel", "--out-dir", str(rebuilt_directory)),
@@ -67,7 +64,7 @@ def main() -> None:
         rebuilt_wheel, = tuple(rebuilt_directory.glob("*.whl"))
         _audit_wheel(wheel, checkout, expected_version)
         _audit_wheel(rebuilt_wheel, checkout, expected_version)
-        context = RuntimeContext(workspace, checkout, environment, expected_version)
+        context = RuntimeContext(workspace, environment, expected_version)
         _exercise_wheel(wheel, context)
         _exercise_wheel(rebuilt_wheel, context)
 
@@ -81,23 +78,50 @@ def _package_files(checkout: Path) -> set[str]:
     }
 
 
-def _audit_sdist(sdist: Path, checkout: Path, expected_name: str, expected_version: str) -> None:
-    """Ensure the source archive retains package files and matching metadata."""
-    with tarfile.open(sdist) as archive:
-        contents = {"/".join(Path(member.name).parts[1:]) for member in archive.getmembers()}
-        metadata_member = next(member for member in archive.getmembers() if Path(member.name).name == "PKG-INFO")
-        metadata_file = archive.extractfile(metadata_member)
-        if metadata_file is None:
-            raise AssertionError("sdist PKG-INFO could not be extracted")
-        metadata = Parser().parsestr(metadata_file.read().decode("utf-8"))
-    missing = _package_files(checkout) | {"LICENSE", "pyproject.toml", "PKG-INFO"}
-    missing -= contents
+def _extract_sdist(archive: tarfile.TarFile, checkout: Path, expected_version: str, source: Path) -> Path:
+    """Validate the entire sdist before extracting those same members."""
+    expected_name = "evospec"
+    root = f"{expected_name}-{expected_version}"
+    members = archive.getmembers()
+    _validate_member_paths((member.name, member.isdir()) for member in members)
+    root_seen = False
+    contents: dict[str, tarfile.TarInfo] = {}
+    for member in members:
+        if (
+            member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE)
+            or member.issparse()
+            or member.linkname
+        ):
+            raise ValueError(f"sdist has an unsupported member type: {member.name!r}")
+        if member.name == root and member.isdir():
+            root_seen = True
+        elif not member.name.startswith(root + "/"):
+            raise ValueError(f"sdist member is outside the expected root {root}: {member.name!r}")
+        elif member.isfile():
+            contents[member.name[len(root) + 1:]] = member
+    if not root_seen:
+        raise ValueError(f"sdist is missing the expected directory root: {root}")
+    missing = _package_files(checkout) | {"LICENSE", "pyproject.toml", "PKG-INFO", VERSION_FILE, "setup.py"}
+    missing -= contents.keys()
     if missing:
         raise AssertionError(f"sdist omitted: {sorted(missing)}")
+    metadata_file = archive.extractfile(contents["PKG-INFO"])
+    if metadata_file is None:
+        raise AssertionError("sdist PKG-INFO could not be read")
+    with metadata_file:
+        metadata = Parser().parsestr(metadata_file.read().decode("utf-8"))
+    version_file = archive.extractfile(contents[VERSION_FILE])
+    if version_file is None:
+        raise AssertionError("sdist version authority could not be read")
+    with version_file:
+        if version_file.read() != f"v{expected_version}".encode("ascii"):
+            raise AssertionError("sdist version authority does not match the source")
     if metadata["Name"] != expected_name or metadata["Version"] != expected_version:
         raise AssertionError("sdist metadata does not match project metadata")
     if metadata["License-Expression"] != "MIT" or metadata["License-File"] != "LICENSE":
         raise AssertionError("sdist metadata does not declare the MIT license")
+    archive.extractall(source, members=members, filter="data")
+    return source / root
 
 
 def _audit_wheel(wheel: Path, checkout: Path, expected_version: str) -> None:
@@ -328,6 +352,39 @@ def _exercise_dashboard(
     )
 
 
+def _verify_invalid_protocol_version(
+    metadata: Path, scripts: Path, suffix: str, workspace: Path, root: Path, context: RuntimeContext,
+) -> None:
+    payload = json.dumps(_continuity_request(
+        "specify", expected_revision=0, data=_composed_specification_data("Must not dispatch"),
+    ))
+    before = _snapshot_files(root)
+    if metadata.is_symlink():
+        raise AssertionError("installed metadata fixture must not be linked")
+    lines = metadata.read_bytes().splitlines(keepends=True)
+    expected = f"Version: {context.expected_version}".encode("ascii")
+    match, = [line for line in lines if line.rstrip(b"\r\n") == expected]
+    backup = metadata.with_name("METADATA.original-fixture")
+    if os.path.lexists(backup):
+        raise AssertionError("installed metadata fixture backup is occupied")
+    # Move the original rather than overwriting bytes that may be hard-linked to a package cache.
+    metadata.rename(backup)
+    try:
+        for replacement in (b"", b"Version: invalid\n"):
+            metadata.write_bytes(b"".join(replacement if line == match else line for line in lines))
+            for entrypoint in ("evospec-agent", "evospec-agent-protocol"):
+                result = subprocess.run(
+                    (str(scripts / f"{entrypoint}{suffix}"), "--root", str(root)),
+                    cwd=workspace, env=context.environment, input=payload, capture_output=True, text=True, timeout=45,
+                )
+                if result.returncode != 2 or json.loads(result.stdout)["error"]["code"] != "INVALID_RUNTIME_IDENTITY":
+                    raise AssertionError(f"{entrypoint} accepted invalid installed metadata")
+                if _snapshot_files(root) != before:
+                    raise AssertionError("invalid installed metadata modified consumer files")
+    finally:
+        backup.replace(metadata)
+
+
 def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
     """Install one wheel in isolation and exercise its Composed runtime surfaces."""
     runtime_root = context.workspace / f"{wheel.parent.name}-{wheel.stem}"
@@ -348,8 +405,9 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
         env=context.environment,
         text=True,
     )
-    if Path(module.stdout.strip()).resolve().is_relative_to(context.checkout):
-        raise AssertionError("installed runtime imported from the source checkout")
+    installed_module = Path(module.stdout.strip()).resolve()
+    if not installed_module.is_relative_to(environment_directory.resolve()):
+        raise AssertionError("wheel runtime did not import from its isolated environment")
     _ = subprocess.run(
         (
             str(python),
@@ -364,19 +422,18 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
         env=context.environment,
         text=True,
     )
-    version = subprocess.run(
-        (str(scripts / f"evospec{executable_suffix}"), "--version"),
-        capture_output=True,
-        check=True,
-        cwd=workspace,
-        env=context.environment,
-        text=True,
-    )
-    if version.stdout.strip() != context.expected_version:
-        raise AssertionError("installed console version does not match package metadata")
+    for alias in ("version", "--version", "-v"):
+        version = subprocess.run(
+            (str(scripts / f"evospec{executable_suffix}"), alias), capture_output=True,
+            check=True, cwd=workspace, env=context.environment, text=True,
+        )
+        if version.stdout != context.expected_version + "\n" or version.stderr:
+            raise AssertionError(f"installed console alias {alias} does not match artifact metadata")
 
     root = workspace / "repository cafe\u0301 \u6f22\u5b57"
     root.mkdir()
+    metadata, = installed_module.parents[1].glob("evospec-*.dist-info/METADATA")
+    _verify_invalid_protocol_version(metadata, scripts, executable_suffix, workspace, root, context)
     _ = subprocess.run(
         (str(scripts / f"evospec{executable_suffix}"), "--project", str(root), "integrate", "opencode"),
         check=True,

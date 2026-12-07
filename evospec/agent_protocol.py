@@ -17,6 +17,7 @@ from .agent_protocol_schema import (
 )
 from .domain import ContinuityError
 from .persistence import JsonValue, RecoveryError
+from .version import runtime_version
 from .workflow import WorkflowService
 
 # Leave headroom under the host's typical 50 KiB cap for mixed workflow/decision status.
@@ -67,6 +68,12 @@ def execute(root: Path, payload: str, *, opencode_observed: bool = False) -> str
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Read one request from standard input and print one structured response."""
+    try:
+        runtime_version()
+    except (OSError, ValueError) as error:
+        response = encode_error("INVALID_RUNTIME_IDENTITY", str(error))
+        sys.stdout.buffer.write((response + "\n").encode("utf-8"))
+        return 2
     values = tuple(sys.argv[1:] if argv is None else argv)
     opencode_observed = len(values) == 3 and values[2] == "--opencode-observed-decision"
     if not values:

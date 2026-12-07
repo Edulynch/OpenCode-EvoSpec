@@ -120,22 +120,30 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         ):
             self.assertNotIn(retired, validate)
         native = job_block("native")
-        for step in ("Build native bundle", "Smoke native bundle", "Test PowerShell installer", "Test documented Windows native bootstrap", "Test POSIX installer", "Create versioned native archive", "Validate native archive before upload"):
+        for step in ("Build native bundle", "Smoke native bundle", "Create versioned native archive", "Validate native archive before upload"):
             self.assertIn(step, native)
+        self.assertIn("tests/native_bundle_smoke.py --platform ${{ matrix.platform }}", native)
         self.assertIn("name: native-${{ matrix.platform }}", native)
         self.assertIn("path: dist/native/*.zip", native)
         self.assertIn("if-no-files-found: error", native)
         self.assertLess(native.index("Validate native archive before upload"), native.index("actions/upload-artifact"))
         candidate = job_block("release-candidate")
         self.assertIn("pattern: native-*", candidate)
-        self.assertIn('expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip install.ps1 install.sh"', candidate)
+        self.assertIn('expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip"', candidate)
         self.assertIn('test "$actual_files" = "$expected_files"', candidate)
-        self.assertIn('test "$(find dist/release-candidate -maxdepth 1 -type f | wc -l | tr -d \' \')" = 5', candidate)
         self.assertIn('test "$(wc -l < dist/release-candidate/SHA256SUMS | tr -d \' \')" = 2', candidate)
-        self.assertIn("cp scripts/install.ps1 scripts/install.sh dist/release-candidate/", candidate)
+        self.assertIn(
+            "scripts/assemble_release_assets.py --output dist/release-candidate "
+            "--archive-dir dist/native-input",
+            candidate,
+        )
+        self.assertNotRegex(candidate, r"\bunzip\b|\bextractall\b|--bundle\b")
         self.assertEqual(workflow.count("uses: actions/checkout@"), 3)
         self.assertEqual(workflow.count("persist-credentials: false"), 3)
-        for forbidden in ("action-gh-release", "gh release", "git tag"):
+        for forbidden in (
+            "action-gh-release", "gh release", "git tag", "candidate-installer",
+            "native_installer_e2e", "test_install_", "install.ps1", "install.sh",
+        ):
             self.assertNotIn(forbidden, workflow)
         actions = re.findall(r"uses: ([^\s]+)", workflow)
         self.assertTrue(actions)
@@ -148,6 +156,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         guard, after_guard = after_upload.split("      - name: Download uploaded release candidate\n", 1)
         download, verify = after_guard.split("      - name: Verify downloaded release candidate\n", 1)
         self.assertIn('commit="$(git rev-parse HEAD)"', before_upload)
+        self.assertIn('test "$commit" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"', before_upload)
         self.assertIn('sha256sum -- "${files[@]}") | tee "$RUNNER_TEMP/release-candidate.sha256"', before_upload)
         self.assertIn("id: upload-candidate", upload)
         self.assertIn("name: release-candidate", upload)
@@ -163,9 +172,12 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn('cd "$downloaded"', verify)
         self.assertIn("shopt -s dotglob nullglob", verify)
         self.assertIn("files=(*)", verify)
+        self.assertIn('test "${#files[@]}" -eq 3', verify)
+        self.assertIn('[[ -f "$file" && ! -L "$file" ]]', verify)
         self.assertIn('sha256sum -- "${files[@]}" | diff -u "$RUNNER_TEMP/release-candidate.sha256" -', verify)
         self.assertIn(
-            'sha256sum -- "evospec-${version}-linux-x86_64.zip" "evospec-${version}-windows-x86_64.zip" | diff -u SHA256SUMS -',
+            'sha256sum -- "evospec-${version}-linux-x86_64.zip" "evospec-${version}-windows-x86_64.zip"'
+            " | diff -u SHA256SUMS -",
             verify,
         )
         self.assertIn("for platform in windows-x86_64 linux-x86_64;", verify)

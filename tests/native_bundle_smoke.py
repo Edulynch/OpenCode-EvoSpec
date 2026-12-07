@@ -14,11 +14,13 @@ import re
 import shutil
 import subprocess
 import sys
+from hashlib import sha256
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from tests._tempdir import TemporaryDirectory
+from evospec.version import source_version
 
 from scripts.build_native_bundle import (
     PLATFORMS,
@@ -51,6 +53,8 @@ def main() -> int:
         workspace.mkdir()
         _verify_integration(copied_bundle, workspace, pythonless_path, suffix)
         _verify_composed_protocols(copied_bundle, workspace, pythonless_path, suffix)
+        _verify_protocol_identity_rejection(copied_bundle, workspace, pythonless_path, suffix)
+        _verify_relocated_integration(copied_bundle, workspace, pythonless_path, suffix)
     return 0
 
 
@@ -77,16 +81,14 @@ def _verify_layout(bundle: Path, target: str) -> None:
 
 
 def _verify_version(executable: Path, cwd: Path, pythonless_path: Path) -> None:
-    result = subprocess.run(
-        (str(executable), "--version"),
-        check=True,
-        capture_output=True,
-        cwd=cwd,
-        env=_native_environment(pythonless_path),
-        text=True,
-    )
-    if not result.stdout.strip():
-        raise AssertionError("native evospec --version produced no version")
+    expected = source_version(Path(__file__).resolve().parents[1]) + "\n"
+    for option in ("version", "--version", "-v"):
+        result = subprocess.run(
+            (str(executable), option), check=True, capture_output=True, cwd=cwd,
+            env=_native_environment(pythonless_path), text=True,
+        )
+        if result.stdout != expected or result.stderr:
+            raise AssertionError(f"native evospec {option} disagrees with source identity")
 
 
 def _verify_dashboard_resources(bundle: Path) -> None:
@@ -102,6 +104,29 @@ def _snapshot_files(root: Path) -> dict[str, bytes]:
         for path in root.rglob("*")
         if path.is_file()
     }
+
+
+def _verify_protocol_identity_rejection(bundle: Path, workspace: Path, pythonless_path: Path, suffix: str) -> None:
+    authority = bundle / "_internal/.project-version"
+    saved = authority.with_name(".project-version-original")
+    before = _snapshot_files(workspace)
+    authority.rename(saved)
+    try:
+        for corrupt in (False, True):
+            if corrupt:
+                authority.write_bytes(b"malformed\n")
+            for entrypoint in ("evospec-agent", "evospec-agent-protocol"):
+                result = subprocess.run(
+                    (str(bundle / f"{entrypoint}{suffix}"), "--root", str(workspace)),
+                    capture_output=True, cwd=workspace, env=_native_environment(pythonless_path),
+                    input=json.dumps(_composed_request("status")), text=True, timeout=45,
+                )
+                if result.returncode != 2 or json.loads(result.stdout)["error"]["code"] != "INVALID_RUNTIME_IDENTITY":
+                    raise AssertionError(f"{entrypoint} accepted an invalid embedded version")
+                if _snapshot_files(workspace) != before:
+                    raise AssertionError("invalid embedded version modified consumer files")
+    finally:
+        saved.replace(authority)
 
 
 def _composed_request(
@@ -277,7 +302,7 @@ def _verify_composed_protocols(
         raise AssertionError("native CLI accepted or persisted the retired legacy init writer")
 
 
-def verify_native_commands(plugin: str, bundle: Path, suffix: str) -> None:
+def verify_native_commands(plugin: str, bundle: Path, suffix: str) -> str:
     if "CLI_COMMAND" in plugin:
         raise AssertionError("Composed plugin must not carry a legacy CLI command adapter")
     match = re.search(r"const AGENT_COMMAND = (\[[^\n]+\])", plugin)
@@ -299,6 +324,7 @@ def verify_native_commands(plugin: str, bundle: Path, suffix: str) -> None:
         raise AssertionError("generated V2 plugin references the wrong native agent basename")
     if not os.path.samefile(generated_agent, expected_agent):
         raise AssertionError("generated V2 plugin does not reference the sibling native agent")
+    return match.group(1)
 
 
 def _verify_integration(bundle: Path, workspace: Path, pythonless_path: Path, suffix: str) -> None:
@@ -311,7 +337,7 @@ def _verify_integration(bundle: Path, workspace: Path, pythonless_path: Path, su
     plugin_path = workspace / ".opencode" / "plugins" / "evospec" / "index.ts"
     plugin = plugin_path.read_text(encoding="utf-8")
     manifest = json.loads((workspace / ".evospec" / "opencode-resources.json").read_text(encoding="utf-8"))
-    verify_native_commands(plugin, bundle, suffix)
+    _ = verify_native_commands(plugin, bundle, suffix)
     if any(
         marker in plugin
         for marker in (
@@ -342,6 +368,39 @@ def _verify_integration(bundle: Path, workspace: Path, pythonless_path: Path, su
     }
     if set(manifest["resources"]) != expected_resources:
         raise AssertionError("native integration manifest omitted or added an unexpected resource")
+
+
+def _verify_relocated_integration(bundle: Path, project: Path, pythonless_path: Path, suffix: str) -> None:
+    """A manual move leaves the project alone; explicit refresh rebinds only owned bytes."""
+    plugin_key = ".opencode/plugins/evospec/index.ts"
+    manifest_key = ".evospec/opencode-resources.json"
+    plugin = project / plugin_key
+    foreign = project / ".opencode/commands/local-note.md"
+    _ = foreign.write_bytes(b"# Unowned command\n")
+    before = _snapshot_files(project)
+    original = before[plugin_key]
+    old_binding = verify_native_commands(original.decode("utf-8"), bundle, suffix)
+    relocated = bundle.rename(bundle.with_name("relocated bundle"))
+    if _snapshot_files(project) != before:
+        raise AssertionError("manual bundle relocation changed project files")
+    refresh = (str(relocated / f"evospec{suffix}"), "--project", str(project), "integrate", "--refresh")
+    environment = _native_environment(pythonless_path)
+    edited = original + b"\n// User change\n"
+    _ = plugin.write_bytes(edited)
+    conflict = subprocess.run(refresh, cwd=project.parent, env=environment, capture_output=True, timeout=60)
+    if (conflict.returncode != 2 or conflict.stdout.splitlines() != [f"ERROR conflicts: {plugin_key}".encode()]
+            or _snapshot_files(project) != (before | {plugin_key: edited})):
+        raise AssertionError("native refresh did not preserve the conflicting project")
+    _ = plugin.write_bytes(original)
+    _ = subprocess.run(refresh, cwd=project.parent, env=environment, check=True, timeout=60)
+    after = _snapshot_files(project)
+    new_binding = verify_native_commands(after[plugin_key].decode("utf-8"), relocated, suffix)
+    expected = original.replace(old_binding.encode(), new_binding.encode(), 1)
+    ownership = json.loads(before[manifest_key])
+    ownership["resources"][plugin_key] = sha256(expected).hexdigest()
+    if (old_binding == new_binding or after[plugin_key] != expected or json.loads(after[manifest_key]) != ownership
+            or after != (before | {plugin_key: expected, manifest_key: after[manifest_key]})):
+        raise AssertionError("native refresh changed files or ownership other than the agent binding")
 
 
 if __name__ == "__main__":

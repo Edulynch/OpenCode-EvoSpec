@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import ast
+import io
 import json
 import os
+import runpy
+import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).parents[1]
 WINDOWS_EXECUTABLES = frozenset(
@@ -116,6 +121,74 @@ class NativeBundleContractTests(unittest.TestCase):
         self.assertEqual(set(imported_targets), set(expected_targets))
         for filename, target in expected_targets.items():
             self.assertIn(target, imported_targets[filename])
+
+    def test_direct_spec_refuses_invalid_source_authority_before_pyinstaller_import(self) -> None:
+        temporary = self.enterContext(self._temporary_directory())
+        root = Path(temporary)
+        (root / "evospec").mkdir()
+        (root / "evospec/version.py").write_bytes((ROOT / "evospec/version.py").read_bytes())
+        (root / "pyproject.toml").write_text('[project]\nname = "evospec"\ndynamic = ["version"]\n', encoding="utf-8")
+        spec = ROOT / "packaging/evospec.spec"
+        for data in (None, b"v0.06.0"):
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, "missing or invalid version authority"):
+                if data is not None:
+                    (root / ".project-version").write_bytes(data)
+                runpy.run_path(str(spec), init_globals={"SPECPATH": str(root / "packaging")})
+
+    def test_source_and_frozen_protocol_reject_invalid_identity_before_dispatch(self) -> None:
+        from evospec import agent_protocol, version
+
+        temporary = self.enterContext(self._temporary_directory())
+        root = Path(temporary)
+        (root / "pyproject.toml").write_text('[project]\nname = "evospec"\ndynamic = ["version"]\n', encoding="utf-8")
+        for data in (None, b"v0.6.0\n"):
+            if data is not None:
+                (root / ".project-version").write_bytes(data)
+            for frozen in (False, True):
+                target = io.BytesIO()
+                with (
+                    self.subTest(data=data, frozen=frozen),
+                    patch.object(version, "__file__", str(root / "evospec/version.py")),
+                    patch.object(sys, "frozen", frozen, create=True),
+                    patch.object(sys, "stdout", SimpleNamespace(buffer=target)),
+                    patch.object(agent_protocol, "execute") as dispatch,
+                ):
+                    self.assertEqual(agent_protocol.main(("--root", str(root))), 2)
+                    self.assertEqual(json.loads(target.getvalue())["error"]["code"], "INVALID_RUNTIME_IDENTITY")
+                    self.assertFalse((root / ".evospec").exists())
+                    dispatch.assert_not_called()
+
+    def test_source_protocol_rejects_wrong_toml_shapes_before_dispatch(self) -> None:
+        from evospec import agent_protocol, version
+
+        root = Path(self.enterContext(self._temporary_directory()))
+        (root / ".project-version").write_bytes(b"v0.6.0")
+        project = '[project]\nname = "evospec"\ndynamic = ["version"]\n'
+        (root / "pyproject.toml").write_text(project, encoding="utf-8")
+        self.assertEqual(version.source_version(root), "0.6.0")
+        for config in (
+            "project = []",
+            "tool = false\n" + project,
+            project + "[tool]\nsetuptools = 7\n",
+            project + "[tool.setuptools]\ndynamic = []\n",
+            project + '[tool.setuptools.dynamic]\nversion = {attr = "other.version"}\n',
+            project.replace('["version"]', '"version"'),
+            project.replace('["version"]', "[true]"),
+            project.replace('"evospec"', "42"),
+        ):
+            (root / "pyproject.toml").write_text(config, encoding="utf-8")
+            target = io.BytesIO()
+            with (
+                self.subTest(config=config),
+                patch.object(version, "__file__", str(root / "evospec/version.py")),
+                patch.object(sys, "frozen", False, create=True),
+                patch.object(sys, "stdout", SimpleNamespace(buffer=target)),
+                patch.object(agent_protocol, "execute") as dispatch,
+            ):
+                self.assertEqual(agent_protocol.main(("--root", str(root))), 2)
+                self.assertEqual(json.loads(target.getvalue())["error"]["code"], "INVALID_RUNTIME_IDENTITY")
+                dispatch.assert_not_called()
+                self.assertFalse((root / ".evospec").exists())
 
     def test_driver_validates_target_architecture_suffix_and_public_layout(self) -> None:
         # Given: platform-specific public native bundle layouts
