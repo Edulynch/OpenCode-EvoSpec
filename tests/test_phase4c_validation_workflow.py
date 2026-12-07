@@ -110,6 +110,13 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("tests/installed_runtime_smoke.py", validate)
         self.assertIn("Composed dashboard contract", validate)
         self.assertIn("node --test tests/dashboard_acceptance_index.test.mjs", validate)
+        typecheck = validate.split("      - name: Typecheck\n", 1)[1].split("      - name:", 1)[0]
+        install_backend, check = typecheck.split("uvx --from basedpyright basedpyright", 1)
+        self.assertIn("shell: bash", install_backend)
+        self.assertIn("uv run --no-sync --python ${{ matrix.python }} python -c", install_backend)
+        self.assertIn('["build-system"]["requires"]', install_backend)
+        self.assertIn('["uv", "pip", "install", "--python", ".venv", *requires], check=True', install_backend)
+        self.assertEqual(check.strip(), "")
         for retired in (
             "semantic-browser", "playwright install", "tests.test_request_objective_browser",
             "opencode_continuation.test.mjs", "opencode_e1_task_progress.test.mjs",

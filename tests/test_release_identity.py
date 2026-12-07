@@ -56,6 +56,12 @@ class ReleaseIdentityTests(unittest.TestCase):
                 patch.object(metadata, "distributions", return_value=(original, alias)) as discover,
             ):
                 self.assertEqual(version.runtime_version(), "1.2.3")
+                with (
+                    patch.object(type(original), "files", original.files),
+                    patch.object(original, "locate_file", return_value=None),
+                    self.assertRaisesRegex(ValueError, "not a filesystem path"),
+                ):
+                    version.runtime_version()
                 discover.return_value = (original, metadata.Distribution.at(distinct))
                 with self.assertRaisesRegex(ValueError, "ambiguous EvoSpec distribution metadata"):
                     version.runtime_version()
@@ -71,7 +77,7 @@ class ReleaseIdentityTests(unittest.TestCase):
         reference = f"refs/tags/{tag.decode('ascii')}"
         marker = ".project-version"
         regular = f"100644 blob {'b' * 40}\t{marker}\n".encode("ascii")
-        replies = {
+        replies: dict[tuple[str, ...], GitResult] = {
             ("cat-file", "-t", reference): GitResult(0, b"tag\n", b""),
             ("cat-file", "tag", reference): GitResult(0, b"tag " + tag + b"\n\nRelease\n", b""),
             ("rev-parse", f"{reference}^{{commit}}"): GitResult(0, commit.encode("ascii") + b"\n", b""),

@@ -38,7 +38,7 @@ def source_version(root: Path) -> str:
     """Check that build configuration cannot declare a second version."""
     config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
 
-    def table(parent: dict, name: str) -> dict:
+    def table(parent: dict[str, object], name: str) -> dict[str, object]:
         value = parent.get(name, {})
         if not isinstance(value, dict):
             raise ValueError(f"pyproject.toml requires a table for {name}")
@@ -64,21 +64,26 @@ def runtime_version() -> str:
     installed = None
     owner = None
     for distribution in metadata.distributions(name="evospec"):
-        if any(
-            entry.as_posix() == "evospec/version.py"
-            and Path(distribution.locate_file(entry)).resolve() == module
-            for entry in distribution.files or ()
-        ):
-            # The filesystem finder stores the metadata directory separately from the install root.
-            path = getattr(distribution, "_path", None)
-            location = str(path.resolve(strict=True)) if isinstance(path, Path) else None
-            if installed is not None and (location is None or location != owner):
-                raise ValueError("ambiguous EvoSpec distribution metadata")
-            fields = distribution.metadata
-            observed = stable_version(fields["Version"] if "Version" in fields else "")
-            if installed is not None and observed != installed:
-                raise ValueError("EvoSpec distribution metadata changed during discovery")
-            installed, owner = observed, location
+        for entry in distribution.files or ():
+            if entry.as_posix() != "evospec/version.py":
+                continue
+            candidate = distribution.locate_file(entry)
+            if not isinstance(candidate, Path):
+                raise ValueError("EvoSpec distribution file location is not a filesystem path")
+            if candidate.resolve() == module:
+                break
+        else:
+            continue
+        # The filesystem finder stores the metadata directory separately from the install root.
+        path = getattr(distribution, "_path", None)
+        location = str(path.resolve(strict=True)) if isinstance(path, Path) else None
+        if installed is not None and (location is None or location != owner):
+            raise ValueError("ambiguous EvoSpec distribution metadata")
+        fields = distribution.metadata
+        observed = stable_version(fields["Version"] if "Version" in fields else "")
+        if installed is not None and observed != installed:
+            raise ValueError("EvoSpec distribution metadata changed during discovery")
+        installed, owner = observed, location
     if installed is None:
         return source_version(root)
     if (root / "pyproject.toml").exists() or (root / VERSION_FILE).exists():

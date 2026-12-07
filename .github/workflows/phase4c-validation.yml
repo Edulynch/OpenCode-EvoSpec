@@ -103,7 +103,18 @@ jobs:
         # independent Node harness exercises the shipped read-only dashboard.
         run: node --test tests/dashboard_acceptance_index.test.mjs
       - name: Typecheck
-        run: uvx --from basedpyright basedpyright
+        shell: bash
+        run: |
+          # Basedpyright resolves imports against the project .venv created by Source tests.
+          uv run --no-sync --python ${{ matrix.python }} python -c '
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          requires = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["build-system"]["requires"]
+          subprocess.run(["uv", "pip", "install", "--python", ".venv", *requires], check=True)
+          '
+          uvx --from basedpyright basedpyright
       - name: Validate release identity
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
