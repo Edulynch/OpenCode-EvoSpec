@@ -120,13 +120,28 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         ):
             self.assertNotIn(retired, validate)
         native = job_block("native")
-        for step in ("Build native bundle", "Smoke native bundle", "Create versioned native archive", "Validate native archive before upload"):
-            self.assertIn(step, native)
-        self.assertIn("tests/native_bundle_smoke.py --platform ${{ matrix.platform }}", native)
-        self.assertIn("name: native-${{ matrix.platform }}", native)
-        self.assertIn("path: dist/native/*.zip", native)
-        self.assertIn("if-no-files-found: error", native)
-        self.assertLess(native.index("Validate native archive before upload"), native.index("actions/upload-artifact"))
+        build, native = native.split("      - name: Create versioned native archive\n", 1)
+        create, native = native.split("      - name: Validate native archive before upload\n", 1)
+        validate_zip, native = native.split("      - name: Smoke extracted native bundle (Windows)\n", 1)
+        windows, native = native.split("      - name: Smoke extracted native bundle (Linux)\n", 1)
+        linux, upload = native.split("      - uses: actions/upload-artifact@", 1)
+        self.assertIn("Build native bundle", build)
+        self.assertNotIn("tests/native_bundle_smoke.py", build + create + validate_zip)
+        self.assertIn("--output dist/native --platform ${{ matrix.platform }} --bundle dist/native/evospec", create)
+        self.assertIn("--output dist/native --platform ${{ matrix.platform }} --validate-platform-asset", validate_zip)
+        smoke = "tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle"
+        archive_path = '"dist/native/evospec-${version}-${{ matrix.platform }}.zip"'
+        self.assertIn("if: matrix.platform == 'windows-x86_64'", windows)
+        self.assertIn(f"$archive = {archive_path}", windows)
+        self.assertIn("if: matrix.platform == 'linux-x86_64'", linux)
+        self.assertIn(f"archive={archive_path}", linux)
+        extract_windows = "Expand-Archive -LiteralPath $archive -DestinationPath $smokeDir"
+        extract_linux = 'unzip -q "$archive" -d "$smoke_dir"'
+        self.assertLess(windows.index(extract_windows), windows.index(f"{smoke} (Join-Path $smokeDir 'evospec')"))
+        self.assertLess(linux.index(extract_linux), linux.index(f'{smoke} "$smoke_dir/evospec"'))
+        self.assertIn("name: native-${{ matrix.platform }}", upload)
+        self.assertIn("path: dist/native/*.zip", upload)
+        self.assertIn("if-no-files-found: error", upload)
         candidate = job_block("release-candidate")
         self.assertIn("pattern: native-*", candidate)
         self.assertIn('expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip"', candidate)
@@ -154,7 +169,8 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         before_upload, uploaded = candidate.split("      - uses: actions/upload-artifact@", 1)
         upload, after_upload = uploaded.split("      - name: Require uploaded release candidate artifact ID\n", 1)
         guard, after_guard = after_upload.split("      - name: Download uploaded release candidate\n", 1)
-        download, verify = after_guard.split("      - name: Verify downloaded release candidate\n", 1)
+        download, after_download = after_guard.split("      - name: Verify downloaded release candidate\n", 1)
+        verify, log = after_download.split("while read -r digest file; do", 1)
         self.assertIn('commit="$(git rev-parse HEAD)"', before_upload)
         self.assertIn('test "$commit" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"', before_upload)
         self.assertIn('sha256sum -- "${files[@]}") | tee "$RUNNER_TEMP/release-candidate.sha256"', before_upload)
@@ -183,6 +199,13 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("for platform in windows-x86_64 linux-x86_64;", verify)
         self.assertIn('cp -- "$downloaded/evospec-${version}-${platform}.zip" "$platform_dir/"', verify)
         self.assertIn('--output "$platform_dir" --platform "$platform" --validate-platform-asset', verify)
+        self.assertIn('bytes="$(wc -c < "$downloaded/$file")"', log)
+        self.assertIn(
+            "printf 'release-candidate downloaded file=%s bytes=%s sha256=%s\\n' "
+            '"$file" "$bytes" "$digest"',
+            log,
+        )
+        self.assertIn('done < "$RUNNER_TEMP/release-candidate.sha256"', log)
 
     def test_tag_restore_uses_step_scoped_secret_and_safe_environment_ref(self) -> None:
         validate = job_block("validate")

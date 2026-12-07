@@ -146,12 +146,32 @@ jobs:
         run: uv python install 3.11
       - name: Build native bundle
         run: uv run --python 3.11 python scripts/build_native_bundle.py --platform ${{ matrix.platform }} --output dist/native
-      - name: Smoke native bundle
-        run: uv run --python 3.11 python tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle dist/native/evospec
       - name: Create versioned native archive
         run: uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/native --platform ${{ matrix.platform }} --bundle dist/native/evospec
       - name: Validate native archive before upload
         run: uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/native --platform ${{ matrix.platform }} --validate-platform-asset
+      # Extract only the versioned ZIP built and validated in this job.
+      - name: Smoke extracted native bundle (Windows)
+        if: matrix.platform == 'windows-x86_64'
+        shell: pwsh
+        run: |
+          $version = uv run --python 3.11 python scripts/validate_release_identity.py --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = "dist/native/evospec-${version}-${{ matrix.platform }}.zip"
+          $smokeDir = Join-Path $env:RUNNER_TEMP "evospec-native-$([guid]::NewGuid())"
+          New-Item -ItemType Directory -Path $smokeDir | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath $smokeDir
+          uv run --python 3.11 python tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle (Join-Path $smokeDir 'evospec')
+      - name: Smoke extracted native bundle (Linux)
+        if: matrix.platform == 'linux-x86_64'
+        shell: bash
+        run: |
+          version="$(uv run --python 3.11 python scripts/validate_release_identity.py --version)"
+          archive="dist/native/evospec-${version}-${{ matrix.platform }}.zip"
+          smoke_dir="$(mktemp -d "${RUNNER_TEMP:?}/evospec-native.XXXXXX")"
+          umask 022
+          env -u UNZIP -u UNZIPOPT unzip -q "$archive" -d "$smoke_dir"
+          uv run --python 3.11 python tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle "$smoke_dir/evospec"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-${{ matrix.platform }}
@@ -240,3 +260,7 @@ jobs:
             cp -- "$downloaded/evospec-${version}-${platform}.zip" "$platform_dir/"
             uv run --python 3.11 python scripts/assemble_release_assets.py --output "$platform_dir" --platform "$platform" --validate-platform-asset
           done
+          while read -r digest file; do
+            bytes="$(wc -c < "$downloaded/$file")"
+            printf 'release-candidate downloaded file=%s bytes=%s sha256=%s\n' "$file" "$bytes" "$digest"
+          done < "$RUNNER_TEMP/release-candidate.sha256"
