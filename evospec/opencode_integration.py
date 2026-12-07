@@ -241,6 +241,8 @@ class IntegrationRegistry:
                 registry_content=registry_content if index == len(selected_providers) - 1 else None,
             )
             changed.extend(result.changed)
+            if result.conflicts:
+                return IntegrationResult(tuple(changed), tuple(sorted(set(result.conflicts))))
         return IntegrationResult(tuple(changed), ())
 
     def _provider(self, name: str) -> IntegrationProvider:

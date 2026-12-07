@@ -2,7 +2,10 @@
 
 ## Scope and releases
 
-Security fixes in this source snapshot apply only to the source distributed from this repository. Package version 0.5.0 is a source/package version, not a release published here; this repository currently has no GitHub Release or native installer assets. Future distribution requires the authorized release and validation gates in [docs/release-readiness.md](docs/release-readiness.md).
+Security fixes in this source snapshot apply only to the source distributed from this repository.
+Source installation remains the supported path. The version in [`.project-version`](.project-version)
+does not imply a published release; the portable candidate is unpublished. Future distribution
+requires the authorization and validation gates in [release readiness](docs/release-readiness.md).
 
 ## Reporting a concern
 
@@ -14,6 +17,9 @@ If GitHub Security > Report a vulnerability is available for this repository, us
 
 The dashboard is intended for local loopback use and exposes read-only context. It is not designed for network exposure and does not authenticate local processes.
 
-If a future authorized release provides `SHA256SUMS`, it checks archive integrity against the downloaded manifest; it does not independently authenticate the publisher when both come from the same channel. No signing or notarization is claimed. No native assets are currently published here, and the checked-in installer sources are not downloadable release installers.
+For a future authorized portable release, verify the selected ZIP against its matching record in
+`SHA256SUMS` before extraction. A manifest from the same release checks integrity; it does not
+independently authenticate the publisher. No signing or notarization is claimed. Runtime placement,
+replacement, and removal are [manual](docs/standalone-cli.md#native-distribution).
 
 This document does not assert a readiness approval, change repository visibility, or publish a release.

@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from importlib import metadata
 from pathlib import Path
 import sys
-import tomllib
 from collections.abc import Sequence
 from typing import TextIO
 
@@ -18,6 +16,7 @@ from .opencode_integration import (
     OpenCodeIntegrationProvider,
 )
 from .persistence import IntegrationRegistryError, RecoveryError
+from .version import runtime_version as _version
 from .workflow import WorkflowService
 
 
@@ -47,6 +46,7 @@ def _parser() -> _ArgumentParser:
         help="Project directory (default: current directory)",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("version")
     commands.add_parser("status")
     commands.add_parser("doctor")
     ui = commands.add_parser("ui")
@@ -60,29 +60,23 @@ def _parser() -> _ArgumentParser:
     return parser
 
 
-def _version() -> str:
-    """Return installed package metadata, or the source project's static metadata."""
-    try:
-        installed_version = metadata.version("evospec")
-    except metadata.PackageNotFoundError:
-        installed_version = None
-    if installed_version is not None:
-        return installed_version
-    source_metadata = tomllib.loads(
-        (Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"),
-    )
-    return source_metadata["project"]["version"]
-
-
 def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int:
     """Run one supported standalone command and return a stable process status."""
-    arguments = _parser().parse_args(argv)
     target = output if output is not None else sys.stdout
+    try:
+        parser = _parser()
+    except (OSError, ValueError) as error:
+        print(f"ERROR {error}", file=target)
+        return 2
+    arguments = parser.parse_args(argv)
     if output is None:
         # Keep default CLI output UTF-8 when pipes inherit a legacy Windows codec.
         reconfigure = getattr(target, "reconfigure", None)
         if callable(reconfigure) and getattr(target, "encoding", None) != "utf-8":
             reconfigure(encoding="utf-8")
+    if arguments.command == "version":
+        print(parser.version, file=target)
+        return 0
     if arguments.command == "integrate":
         if arguments.refresh and arguments.target is not None:
             _parser().error("--refresh cannot be combined with an integration provider")

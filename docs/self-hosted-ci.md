@@ -10,12 +10,16 @@ push, pull-request, and manual-dispatch triggers.
   installed-artifact smoke tests on both operating systems.
 - Native jobs build and test Linux x86_64 and Windows x86_64 bundles, then upload the validated
   platform archives.
-- Pushes, same-repository pull requests, and full manual dispatches assemble a five-file release
-  candidate with `SHA256SUMS`. Fork pull requests do not run that assembly job. The workflow creates
-  an artifact only; it does not publish a release or tag.
+- Pushes, same-repository pull requests, and full manual dispatches assemble exactly two versioned
+  ZIPs (Linux x86_64 and Windows x86_64) plus `SHA256SUMS`. The job downloads the uploaded artifact
+  by ID and verifies its inventory, checksums, and platform archives. Fork pull requests do not
+  run that assembly job. The workflow creates a CI artifact only; it does not publish a release or tag.
 - Manual dispatch defaults to the full workflow. Set `smoke_only` to `true` to run only the short
   Linux and Windows runner checks. They verify OS, X64 architecture, and the `github-hosted`
   environment, and print runner identity metadata without secrets.
+
+This describes the workflow, not a passing run for the portable candidate. See
+[release readiness](release-readiness.md) for recorded evidence and outstanding qualification.
 
 ## Historical self-hosted runners
 

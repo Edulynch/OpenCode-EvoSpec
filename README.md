@@ -28,7 +28,10 @@ Your intent  →  Shared direction  →  Confident building  →  A result you r
 
 ## Quick Start
 
-This repository currently provides a source-only installation. Git access and Python 3.11 or newer are required. No native installer/archive assets or PyPI release are published here yet.
+Install from source today with Git access and Python 3.11 or newer. The
+v0.6.0 candidate targets [portable archives and checksum verification](docs/standalone-cli.md#native-distribution)
+for Windows and Linux x86_64. No native archive or PyPI release is published
+for this candidate.
 
 1. **Clone and install EvoSpec from source.**
 
@@ -99,15 +102,16 @@ Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
 
 ## Project Status
 
-**Source/package version:** `0.6.0`, the selected first-release candidate version. The repository remains **source-only**: use Python 3.11+ from a source checkout. No GitHub Release, native installer/archive, or PyPI distribution is claimed for this candidate.
+**Source/package version:** `0.6.0`, derived from [`.project-version`](.project-version).
+No GitHub Release, portable archive, or PyPI distribution is claimed.
 
-**Current focus — prepare experimental OlympusGate use after AC9 closeout:** AC7 Constitution and AC8 Project Adoption are integrated within their accepted scopes. AC9 operational Composed-only cutover and real self-dogfooding are `ACCEPTED_SCOPED` ([final review](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454518714)); the canonical Adoption began at revision 1, and the first real Feature, Align Composed Command Contract, closed at revision 14. The owner-reported final local checks preserve the Constitution, eight archived originals, eight mappings, three open Knowledge Gaps, and all seventeen managed resources. The closed Feature's accepted product correction is included in this documentation update; Core-managed records and local authority are not being published here.
+**Current focus — qualify the first portable release before experimental OlympusGate use.** AC7 Constitution and AC8 Project Adoption are integrated within their accepted scopes. AC9 operational Composed-only cutover and real self-dogfooding are `ACCEPTED_SCOPED` ([final review](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454518714)); the canonical Adoption began at revision 1, and the first real Feature, Align Composed Command Contract, closed at revision 14. The owner-reported final local checks preserve the Constitution, eight archived originals, eight mappings, three open Knowledge Gaps, and all seventeen managed resources. Core-managed records and local authority are outside the release candidate.
 
 The integrated baseline includes [PR #99](https://github.com/Edulynch/OpenCode-EvoSpec/pull/99) (native confirmation correction), [PR #101](https://github.com/Edulynch/OpenCode-EvoSpec/pull/101) (Spec Kit retirement), [PR #100](https://github.com/Edulynch/OpenCode-EvoSpec/pull/100) (roadmap reconciliation), and [PR #102](https://github.com/Edulynch/OpenCode-EvoSpec/pull/102) (local resource reconciliation). The [postmerge CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/47599525757) succeeded at `c676429b187cfdce328e646233b8a545090d78a9`, the base of this documentation update, not a new release qualification.
 
 Operator evidence establishes [native discovery and read-only status](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7450660233) (fourteen current commands, no retired EvoSpec or Spec Kit commands) and [normal fresh-session continuity](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7451074093) without replay. The [closed Feature](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454332428) had one completed Task, one implementation attempt, three accepted review reports, and separate acceptance and closure. These scoped observations do not establish full native E2E, interactive ASK, or interrupted-publication/admission recovery. Composed is the sole supported workflow; historical evidence, supported older Composed formats, explicit upgrade and fail-closed guards are retained. Operational Zero Legacy Code acceptance is not a claim of universal dead-code elimination.
 
-Next, complete AC9 documentation integration and administrative closeout, then separately authorize experimental OlympusGate use with a safe pinned runtime. [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) owns final release readiness; `G5=BLOCKED`, `G6=NOT_QUALIFIED`, and `RELEASE_GO=NO`. [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) owns remaining native UX and evaluation evidence; measured comparison remains on hold and residual efficiency work is parked without a demonstrated improvement.
+[#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) owns final release readiness: `G5=BLOCKED`, `G6=NOT_QUALIFIED`, `G7/G8=DEFERRED_PUBLICATION`, and `RELEASE_GO=NO`. Release approval and experimental OlympusGate use remain separate decisions. [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) owns remaining native UX and evaluation evidence; measured comparison remains on hold and residual efficiency work is parked without a demonstrated improvement.
 
 See the [roadmap](ROADMAP.md#current-focus) for work priorities, [project context #72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) for the current execution queue, and [release readiness](docs/release-readiness.md) for the planned Windows/Linux x86_64 assets, exact-candidate qualification and publication gates. Historical records below do not authorize new work.
 
@@ -161,7 +165,8 @@ git pull
 python -m pip install .
 ```
 
-Then refresh the integration in your project:
+For a portable runtime, verify and [replace the whole bundle manually](docs/standalone-cli.md#native-distribution).
+Then use the intended runtime to refresh the integration in your project:
 
 ```text
 cd <your-project>
@@ -176,7 +181,7 @@ cd <your-project>
 evospec integrate opencode --remove
 ```
 
-For runtime uninstall details, see the [Standalone CLI guide](docs/standalone-cli.md).
+This does not remove the runtime. See [manual runtime removal](docs/standalone-cli.md#native-distribution).
 
 ## 🧩 Already using another SDD tool?
 Bring EvoSpec into an existing specification-driven workflow without erasing its history.

@@ -36,6 +36,7 @@ class AcceptanceTests(unittest.TestCase):
                 "input_fingerprint.py",
                 "lifecycle.py",
                 "persistence.py",
+                "version.py",
                 "workflow.py",
             },
         )

@@ -1,15 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
 
-from PyInstaller.building.api import COLLECT, EXE, MERGE, PYZ
-from PyInstaller.building.build_main import Analysis
 from pathlib import Path
+from runpy import run_path
 
 
 ROOT = Path(SPECPATH).parent
+run_path(str(ROOT / "evospec" / "version.py"))["source_version"](ROOT)
+
+from PyInstaller.building.api import COLLECT, EXE, MERGE, PYZ
+from PyInstaller.building.build_main import Analysis
+
 package_resources = [
     (str(ROOT / "evospec/resources/opencode"), "evospec/resources/opencode"),
     (str(ROOT / "evospec/resources/dashboard"), "evospec/resources/dashboard"),
-    (str(ROOT / "pyproject.toml"), "."),
+    (str(ROOT / ".project-version"), "."),
 ]
 
 evospec_analysis = Analysis(

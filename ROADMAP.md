@@ -15,7 +15,7 @@ This roadmap is intentionally human-readable. It answers three questions:
 
 ## Current focus
 
-### Next — experimental OlympusGate use after AC9 closeout (P0)
+### Next — qualify the portable release before experimental OlympusGate use (P0)
 
 EvoSpec's source/package version is `0.6.0`, the selected first public
 release target, not a published release. AC7 Constitution and AC8 Project
@@ -48,7 +48,7 @@ update, not qualification of the final native-host or release candidate.
 | AC9 — Cutover and Zero Legacy Code | [#96](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96) technical acceptance scoped; publication and administrative closeout remain separate. Spec Kit retirement #101 and resource reconciliation #102 are merged. [Canonical sync](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7450384927), [native discovery/status](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7450660233) and [final local review](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454518714) are accepted within their operator-evidence scopes. Historical material and supported Composed compatibility remain. |
 | AC9 — Real self-dogfooding | [Feature CLOSED](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454332428) at COMPOSED revision 14: one completed Task/one attempt, three accepted review reports, separate acceptance and closure, [fresh-session recovery](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7451074093) without replay. The accepted command-catalog correction is included in this documentation update; local Core authority and managed records are excluded. |
 | AC5 — Native evaluation | [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) owns remaining real-use, UX and comparative evidence; scoped longitudinal results retained. No repeat benchmark or claim of measured savings. |
-| AC6 — Release readiness | [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) owns final-candidate qualification and publication. G5 BLOCKED; G6 NOT_QUALIFIED; RELEASE_GO=NO. |
+| AC6 — Release readiness | [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) owns the v0.6.0 portable candidate (Windows/Linux x86_64 ZIPs and checksums), final qualification, and publication. G5 BLOCKED; G6 NOT_QUALIFIED; G7/G8 DEFERRED_PUBLICATION; RELEASE_GO=NO. |
 | Deferred evaluation | [#78](https://github.com/Edulynch/OpenCode-EvoSpec/issues/78) and [Draft PR #85](https://github.com/Edulynch/OpenCode-EvoSpec/pull/85) HOLD; residual efficiency work parked, termination unconfirmed, no candidate or measured improvement. |
 
 ### AC9 acceptance and closeout
@@ -63,15 +63,14 @@ update, not qualification of the final native-host or release candidate.
 
 ### Next milestones and evidence boundaries
 
-1. Experimental [OlympusGate](https://github.com/Edulynch/OpenCode-OlympusGate/issues/1)
-   use is the next proposed development milestone after AC9 documentation
-   closeout and separate approval of a safe pinned runtime. Actual use, rather
-   than speculative infrastructure, should justify further changes.
-2. Select the final cumulative release source and artifacts in #69 after
-   cutover. [PR #93](https://github.com/Edulynch/OpenCode-EvoSpec/pull/93)
+1. Qualify the first portable release in [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69)
+   before experimental OlympusGate use. [PR #93](https://github.com/Edulynch/OpenCode-EvoSpec/pull/93)
    is merged by ancestry; its frozen historical G1–G4 evidence remains scoped
    to the earlier baseline. Requalify affected gates on the final candidate.
    G7/G8 remain deferred to separately approved publication.
+2. Experimental [OlympusGate](https://github.com/Edulynch/OpenCode-OlympusGate/issues/1)
+   use requires separate approval of a safe pinned runtime. Actual use, rather
+   than speculative infrastructure, should justify further changes.
 3. Reuse attributable AC9 and later consumer evidence for #68. The reported
    representative native full-line admission/recovery, canonical Adoption,
    and normal fresh-session continuity do not establish the actual canonical

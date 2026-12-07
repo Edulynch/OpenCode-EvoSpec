@@ -103,10 +103,27 @@ jobs:
         # independent Node harness exercises the shipped read-only dashboard.
         run: node --test tests/dashboard_acceptance_index.test.mjs
       - name: Typecheck
-        run: uvx --from basedpyright basedpyright
+        shell: bash
+        run: |
+          # Basedpyright resolves imports against the project .venv created by Source tests.
+          uv run --no-sync --python ${{ matrix.python }} python -c '
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          requires = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["build-system"]["requires"]
+          subprocess.run(["uv", "pip", "install", "--python", ".venv", *requires], check=True)
+          '
+          uvx --from basedpyright basedpyright
       - name: Validate release identity
         if: startsWith(github.ref, 'refs/tags/')
-        run: uv run --python ${{ matrix.python }} python scripts/validate_release_identity.py
+        shell: bash
+        env:
+          TRIGGERING_REF: ${{ github.ref }}
+        run: |
+          version="$(uv run --python ${{ matrix.python }} python scripts/validate_release_identity.py --version)"
+          test "$TRIGGERING_REF" = "refs/tags/v${version}"
+          uv run --python ${{ matrix.python }} python scripts/validate_release_identity.py
       - name: Build release artifacts
         run: uv build --wheel --sdist --out-dir "${{ runner.temp }}/evospec-artifacts"
       - name: Installed artifact smoke
@@ -140,21 +157,32 @@ jobs:
         run: uv python install 3.11
       - name: Build native bundle
         run: uv run --python 3.11 python scripts/build_native_bundle.py --platform ${{ matrix.platform }} --output dist/native
-      - name: Smoke native bundle
-        run: uv run --python 3.11 python tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle dist/native/evospec
-      - name: Test PowerShell installer
-        if: matrix.platform == 'windows-x86_64'
-        run: uv run --python 3.11 python -m unittest -v tests.test_install_ps1
-      - name: Test documented Windows native bootstrap
-        if: matrix.platform == 'windows-x86_64'
-        run: uv run --python 3.11 python tests/native_installer_e2e.py --bundle dist/native/evospec
-      - name: Test POSIX installer
-        if: matrix.platform != 'windows-x86_64'
-        run: uv run --python 3.11 python -m unittest -v tests.test_install_sh
       - name: Create versioned native archive
         run: uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/native --platform ${{ matrix.platform }} --bundle dist/native/evospec
       - name: Validate native archive before upload
         run: uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/native --platform ${{ matrix.platform }} --validate-platform-asset
+      # Extract only the versioned ZIP built and validated in this job.
+      - name: Smoke extracted native bundle (Windows)
+        if: matrix.platform == 'windows-x86_64'
+        shell: pwsh
+        run: |
+          $version = uv run --python 3.11 python scripts/validate_release_identity.py --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = "dist/native/evospec-${version}-${{ matrix.platform }}.zip"
+          $smokeDir = Join-Path $env:RUNNER_TEMP "evospec-native-$([guid]::NewGuid())"
+          New-Item -ItemType Directory -Path $smokeDir | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath $smokeDir
+          uv run --python 3.11 python tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle (Join-Path $smokeDir 'evospec')
+      - name: Smoke extracted native bundle (Linux)
+        if: matrix.platform == 'linux-x86_64'
+        shell: bash
+        run: |
+          version="$(uv run --python 3.11 python scripts/validate_release_identity.py --version)"
+          archive="dist/native/evospec-${version}-${{ matrix.platform }}.zip"
+          smoke_dir="$(mktemp -d "${RUNNER_TEMP:?}/evospec-native.XXXXXX")"
+          umask 022
+          env -u UNZIP -u UNZIPOPT unzip -q "$archive" -d "$smoke_dir"
+          uv run --python 3.11 python tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle "$smoke_dir/evospec"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-${{ matrix.platform }}
@@ -183,28 +211,17 @@ jobs:
           pattern: native-*
           path: dist/native-input
           merge-multiple: true
-      - name: Verify native archive set
-        run: |
-          version="$(uv run --python 3.11 python -c "import tomllib; print(tomllib.loads(open('pyproject.toml', encoding='utf-8').read())['project']['version'])")"
-          expected="evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip"
-          actual="$(find dist/native-input -maxdepth 1 -type f -name '*.zip' -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
-          test "$actual" = "$expected"
       - name: Assemble release candidate
         shell: bash
         run: |
-          version="$(uv run --python 3.11 python -c "import tomllib; print(tomllib.loads(open('pyproject.toml', encoding='utf-8').read())['project']['version'])")"
-          mkdir -p dist/bundles
-          for platform in windows-x86_64 linux-x86_64; do
-            unzip -q "dist/native-input/evospec-${version}-${platform}.zip" -d "dist/bundles/${platform}"
-          done
-          uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/release-candidate --bundle windows-x86_64=dist/bundles/windows-x86_64/evospec --bundle linux-x86_64=dist/bundles/linux-x86_64/evospec
-          cp scripts/install.ps1 scripts/install.sh dist/release-candidate/
-          expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip install.ps1 install.sh"
-          actual_files="$(find dist/release-candidate -maxdepth 1 -type f -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//')"
+          version="$(uv run --python 3.11 python scripts/validate_release_identity.py --version)"
+          uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/release-candidate --archive-dir dist/native-input
+          expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip"
+          actual_files="$(find dist/release-candidate -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
           test "$actual_files" = "$expected_files"
-          test "$(find dist/release-candidate -maxdepth 1 -type f | wc -l | tr -d ' ')" = 5
           test "$(wc -l < dist/release-candidate/SHA256SUMS | tr -d ' ')" = 2
           commit="$(git rev-parse HEAD)"
+          test "$commit" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
           printf 'release-candidate commit=%s\n' "$commit"
           read -r -a files <<< "$expected_files"
           (cd dist/release-candidate && sha256sum -- "${files[@]}") | tee "$RUNNER_TEMP/release-candidate.sha256"
@@ -234,18 +251,18 @@ jobs:
       - name: Verify downloaded release candidate
         shell: bash
         run: |
-          version="$(uv run --python 3.11 python -c "import tomllib; print(tomllib.loads(open('pyproject.toml', encoding='utf-8').read())['project']['version'])")"
+          version="$(uv run --python 3.11 python scripts/validate_release_identity.py --version)"
           downloaded="$RUNNER_TEMP/release-candidate-download"
           (
             cd "$downloaded"
             export LC_ALL=C
             shopt -s dotglob nullglob
             files=(*)
-            test "${#files[@]}" -eq 5
+            test "${#files[@]}" -eq 3
             for file in "${files[@]}"; do
               [[ -f "$file" && ! -L "$file" ]]
             done
-            # The digest list checks both the exact names and the bytes of all five files.
+            # The digest list checks both the exact names and the bytes of all three files.
             sha256sum -- "${files[@]}" | diff -u "$RUNNER_TEMP/release-candidate.sha256" -
             sha256sum -- "evospec-${version}-linux-x86_64.zip" "evospec-${version}-windows-x86_64.zip" | diff -u SHA256SUMS -
           )
@@ -254,3 +271,7 @@ jobs:
             cp -- "$downloaded/evospec-${version}-${platform}.zip" "$platform_dir/"
             uv run --python 3.11 python scripts/assemble_release_assets.py --output "$platform_dir" --platform "$platform" --validate-platform-asset
           done
+          while read -r digest file; do
+            bytes="$(wc -c < "$downloaded/$file")"
+            printf 'release-candidate downloaded file=%s bytes=%s sha256=%s\n' "$file" "$bytes" "$digest"
+          done < "$RUNNER_TEMP/release-candidate.sha256"

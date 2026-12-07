@@ -8,14 +8,19 @@ from __future__ import annotations
 
 import argparse
 import platform
-import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Final
 
 
 ROOT = Path(__file__).parents[1]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
+
+from evospec.version import source_version
+
 SPECIFICATION = ROOT / "packaging" / "evospec.spec"
 PLATFORMS: Final = frozenset(
     {"windows-x86_64", "linux-x86_64", "macos-arm64", "macos-x86_64"}
@@ -75,10 +80,11 @@ def build_native_bundle(output: Path, target: str | None = None) -> Path:
     actual_target = host_platform(platform.system(), platform.machine())
     if target is not None and target != actual_target:
         raise ValueError(f"native build target {target} does not match host {actual_target}")
+    version = source_version(ROOT)
     destination = output.resolve()
     bundle = destination / "evospec"
     if bundle.exists():
-        shutil.rmtree(bundle)
+        raise FileExistsError(f"refusing to overwrite an existing bundle: {bundle}")
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="evospec-pyinstaller-") as temporary:
         subprocess.run(
@@ -99,6 +105,8 @@ def build_native_bundle(output: Path, target: str | None = None) -> Path:
             cwd=ROOT,
         )
     validate_public_layout(bundle, actual_target)
+    if (bundle / "_internal" / ".project-version").read_bytes() != f"v{version}".encode("ascii"):
+        raise ValueError("native bundle version disagrees with source authority")
     return bundle
 
 
