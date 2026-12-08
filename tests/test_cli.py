@@ -70,7 +70,7 @@ class WindowsAclTests(unittest.TestCase):
         acl = c.create_string_buffer(b"\x02\x00\x18\x00\x01\x00\x00\x00")
         ace = c.create_string_buffer(b"\x00\x00\x10\x00\x02\x00\x00\x00")
 
-        def set_pointer(output: object, value: int | None) -> None:
+        def set_pointer(output: c.Array[c.c_char] | c._CArgObject, value: int | None) -> None:
             c.cast(output, c.POINTER(c.c_void_p))[0] = value
 
         def token_info(_token, kind, buffer, _size, returned):
@@ -101,7 +101,10 @@ class WindowsAclTests(unittest.TestCase):
             native.GetNamedSecurityInfoW.side_effect = security_info
             native.GetAce.side_effect = get_ace
             # The modeled applicable allow ACE grants a mutation right.
-            ace_sid_offset = c.cast(ace, c.c_void_p).value + 8
+            ace_address = c.cast(ace, c.c_void_p).value
+            if ace_address is None:
+                self.fail("modeled ACE buffer has no address")
+            ace_sid_offset = ace_address + 8
             path = Path("fixture-profile/private-index")
             private = {"allow_admin_owner": True}
             for owner, options, has_dacl, grantee, reason in (
@@ -125,6 +128,10 @@ class WindowsAclTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def __init__(self, methodName: str = "runTest") -> None:
+        super().__init__(methodName)
+        self.index_home: Path
+
     def setUp(self) -> None:
         self.index_home = private_fixture_home(Path(self.enterContext(TemporaryDirectory(prefix="evospec-index-home-"))))
         self.enterContext(patch.dict(

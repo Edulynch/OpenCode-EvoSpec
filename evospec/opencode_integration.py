@@ -694,6 +694,7 @@ def _apply(
         completed.append((path, observed[path], after))
         observed[path] = after
 
+    path = root
     try:
         for path, expected in observed.items():
             check(path, expected)
