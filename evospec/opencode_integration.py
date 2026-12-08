@@ -1,27 +1,36 @@
-"""Install only manifest-owned OpenCode V2 resources transactionally."""
+"""Install OpenCode V2 resources with guarded, manifest-owned effects."""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
 import sys
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from hashlib import sha256
 from importlib.resources import files
 from pathlib import Path
 from typing import Protocol, cast
 
 from .persistence import (
+    AtomicFailure,
+    ContinuityPersistence,
+    FileOperations,
     IntegrationRegistryError,
+    ProjectIdentity,
+    RecoveryError,
+    _atomic_replace,
     integration_registry_content,
-    integration_registry_path,
     load_integration_providers,
+    update_integration_index,
 )
 
 PLUGIN = ".opencode/plugins/evospec/index.ts"
 MANIFEST = ".evospec/opencode-resources.json"
+_REGISTRY = ".evospec/integrations.json"
 SKILL = ".opencode/skills/evospec/SKILL.md"
 IMPLEMENTATION_GUIDE = ".opencode/skills/evospec/IMPLEMENTATION.md"
 COMMANDS = (
@@ -83,6 +92,29 @@ class OpenCodeIntegrationInspection:
                 }.get(status, status)
         return "CURRENT"
 
+    @property
+    def label(self) -> str:
+        state = self.state
+        if state == "MISSING" and self.registration == "CURRENT" and self.manifest == "CURRENT":
+            return "OUTDATED"
+        return {
+            "CURRENT": "UP TO DATE",
+            "STALE": "OUTDATED",
+            "MISSING": "NOT INTEGRATED",
+            "CONFLICT": "CONFLICT DETECTED",
+            "UNREADABLE": "UNABLE TO VERIFY",
+        }[state]
+
+
+@dataclass(frozen=True, slots=True)
+class _Snapshot:
+    content: bytes
+    mode: int
+    identity: tuple[int, int]
+    mtime_ns: int
+    # Publication can change ctime; keep it separately for enrollment identity.
+    ctime_ns: int = field(compare=False)
+
 
 @dataclass(frozen=True, slots=True)
 class _Operation:
@@ -91,10 +123,33 @@ class _Operation:
 
 
 @dataclass(frozen=True, slots=True)
-class _Snapshot:
-    path: Path
-    exists: bool
-    content: bytes
+class _Plan:
+    root: Path
+    directory_id: tuple[int, int]
+    operations: list[_Operation]
+    observed: dict[Path, _Snapshot | None]
+
+    def finish(self, dry_run: bool) -> IntegrationResult:
+        if dry_run:
+            changes = tuple(operation.path.relative_to(self.root).as_posix() for operation in self.operations)
+            return IntegrationResult(changes, ())
+        return _apply(self.root, self.directory_id, self.operations, self.observed)
+
+
+class _Diverged(OSError):
+    def __init__(self, path: Path) -> None:
+        super().__init__("changed, unsafe, or unreadable target")
+        self.path = path
+
+
+@contextmanager
+def _integration_root(root: Path, dry_run: bool) -> Iterator[Path]:
+    persistence = ContinuityPersistence(root)
+    if dry_run:
+        yield persistence.root
+    else:
+        with persistence.transaction():
+            yield persistence.root
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,12 +201,15 @@ class OpenCodeIntegrationProvider:
                     None if ownership is None else ownership.get(target),
                 )) != "MISSING"
             )
-        try:
-            registered = self.name in load_integration_providers(root)
-        except IntegrationRegistryError:
-            registration = "UNREADABLE"
+        if not _safe_file(root / _REGISTRY, root):
+            registration = "CONFLICT"
         else:
-            registration = "CURRENT" if registered else "MISSING"
+            try:
+                registered = self.name in load_integration_providers(root)
+            except IntegrationRegistryError:
+                registration = "UNREADABLE"
+            else:
+                registration = "CURRENT" if registered else "MISSING"
         return OpenCodeIntegrationInspection(
             registration,
             manifest_state,
@@ -165,6 +223,15 @@ class OpenCodeIntegrationProvider:
             root, dry_run=dry_run, remove=remove, registry_content=registry_content,
         )
 
+    def _plan(
+        self, root: Path, *, remove: bool,
+        registry_before: _Snapshot | None, registry_content: str | None,
+    ) -> _Plan | IntegrationResult:
+        return _plan(
+            root, remove=remove,
+            registry_content=registry_content, registry_before={root / _REGISTRY: registry_before},
+        )
+
 
 class IntegrationProvider(Protocol):
     """One project-local integration provider."""
@@ -174,9 +241,10 @@ class IntegrationProvider(Protocol):
 
     def discover_legacy(self, root: Path) -> bool: ...
 
-    def integrate(
-        self, root: Path, *, dry_run: bool, remove: bool, registry_content: str | None = None
-    ) -> IntegrationResult: ...
+    def _plan(
+        self, root: Path, *, remove: bool,
+        registry_before: _Snapshot | None, registry_content: str | None,
+    ) -> _Plan | IntegrationResult: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,20 +264,30 @@ class IntegrationRegistry:
         self, root: Path, provider_name: str, *, dry_run: bool, remove: bool
     ) -> IntegrationResult:
         provider = self._provider(provider_name)
-        registered = set(load_integration_providers(root))
-        if remove:
-            registered.discard(provider.name)
-        else:
-            registered.add(provider.name)
-        return provider.integrate(
-            root,
-            dry_run=dry_run,
-            remove=remove,
-            registry_content=integration_registry_content(registered),
-        )
+        with _integration_root(root, dry_run) as root:
+            try:
+                before, registered = _registry_membership(root)
+            except OSError:
+                return IntegrationResult((), (_REGISTRY,))
+            if remove:
+                registered.discard(provider.name)
+            else:
+                registered.add(provider.name)
+            plan = provider._plan(
+                root, remove=remove, registry_before=before,
+                registry_content=integration_registry_content(registered),
+            )
+            return plan if isinstance(plan, IntegrationResult) else plan.finish(dry_run)
 
     def refresh(self, root: Path, *, dry_run: bool) -> IntegrationResult:
-        registered = set(load_integration_providers(root))
+        with _integration_root(root, dry_run) as root:
+            return self._refresh(root, dry_run=dry_run)
+
+    def _refresh(self, root: Path, *, dry_run: bool) -> IntegrationResult:
+        try:
+            before, registered = _registry_membership(root)
+        except OSError:
+            return IntegrationResult((), (_REGISTRY,))
         discovered = {provider.name for provider in self.providers if provider.discover_legacy(root)}
         selected = registered | discovered
         selected_providers = tuple(
@@ -217,29 +295,20 @@ class IntegrationRegistry:
         )
         registry_content = integration_registry_content(selected) if discovered else None
         planned = tuple(
-            provider.integrate(
+            provider._plan(
                 root,
-                dry_run=True,
                 remove=False,
+                registry_before=before,
                 registry_content=registry_content if index == len(selected_providers) - 1 else None,
             )
             for index, provider in enumerate(selected_providers)
         )
-        conflicts = tuple(conflict for result in planned for conflict in result.conflicts)
+        conflicts = {path for plan in planned if isinstance(plan, IntegrationResult) for path in plan.conflicts}
         if conflicts:
-            return IntegrationResult((), tuple(sorted(set(conflicts))))
-        if dry_run:
-            return IntegrationResult(
-                tuple(change for result in planned for change in result.changed), ()
-            )
+            return IntegrationResult((), tuple(sorted(conflicts)))
         changed: list[str] = []
-        for index, provider in enumerate(selected_providers):
-            result = provider.integrate(
-                root,
-                dry_run=False,
-                remove=False,
-                registry_content=registry_content if index == len(selected_providers) - 1 else None,
-            )
+        for plan in planned:
+            result = plan if isinstance(plan, IntegrationResult) else plan.finish(dry_run)
             changed.extend(result.changed)
             if result.conflicts:
                 return IntegrationResult(tuple(changed), tuple(sorted(set(result.conflicts))))
@@ -282,19 +351,80 @@ def _agent_command() -> tuple[str, ...]:
     return (sys.executable, "-m", "evospec.agent_protocol")
 
 
+def _redirected(info: object) -> bool:
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def project_directory_id(root: Path) -> tuple[int, int]:
+    """Require the existing physical directory at the exact, canonical location."""
+    try:
+        info = root.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode) or not info.st_ino or _redirected(info)
+            or root == Path(root.anchor) or root.drive.startswith("\\\\")
+            or root.resolve(strict=True) != root
+        ):
+            raise IntegrationRegistryError("project root is redirected or not identifiable")
+    except FileNotFoundError as error:
+        raise IntegrationRegistryError("project root is missing") from error
+    except (OSError, RuntimeError) as error:
+        raise IntegrationRegistryError("project root cannot be verified") from error
+    return info.st_dev, info.st_ino
+
+
+def _registration_id(root: Path) -> tuple[int, int, int] | None:
+    path = root / _REGISTRY
+    if not _safe_file(path, root):
+        raise IntegrationRegistryError("unsafe OpenCode provider registry")
+    if "opencode" not in load_integration_providers(root):
+        return None
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_ino or _redirected(info):
+        raise IntegrationRegistryError("OpenCode provider registry is not identifiable")
+    # The unchanged registry also distinguishes a copied tree after directory ID reuse.
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def record_integration_project(root: Path, directory_id: tuple[int, int], *, remove: bool) -> None:
+    """Record successful explicit CLI operations, not dry runs or batch refreshes."""
+    if project_directory_id(root) != directory_id:
+        raise IntegrationRegistryError("project root was replaced")
+    if remove:
+        update_integration_index(root, directory_id, None)
+    elif (registration := _registration_id(root)) is not None:
+        _, ownership = _read_manifest(root, root, _resource_bytes())
+        if not ownership:
+            raise IntegrationRegistryError("OpenCode ownership manifest is missing or invalid")
+        update_integration_index(root, directory_id, (*directory_id, *registration))
+
+
+def check_indexed_project(root: Path, identity: ProjectIdentity) -> None:
+    if project_directory_id(root) != identity[:2]:
+        raise IntegrationRegistryError("project root was replaced")
+    registration = _registration_id(root)
+    if registration is None:
+        raise IntegrationRegistryError("OpenCode is no longer registered")
+    if registration != identity[2:]:
+        raise IntegrationRegistryError("OpenCode provider registry was replaced or changed")
+
+
 def _safe_file(path: Path, root: Path) -> bool:
     try:
         relative_path = path.relative_to(root)
         candidate = root
         for part in relative_path.parts:
             candidate = candidate / part
-            if candidate.is_symlink():
+            try:
+                info = candidate.lstat()
+            except FileNotFoundError:
+                return True
+            if stat.S_ISLNK(info.st_mode) or _redirected(info):
+                return False
+            if candidate != path and not stat.S_ISDIR(info.st_mode):
                 return False
         path.resolve().relative_to(root)
-        if not path.exists():
-            return True
-        return path.is_file() and path.stat().st_nlink <= 1
-    except (OSError, ValueError):
+        return path.is_file() and path.stat().st_nlink == 1
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
@@ -317,13 +447,21 @@ def _read_manifest(
     resources: dict[str, bytes],
 ) -> tuple[str, dict[str, str] | None]:
     path = root / MANIFEST
-    if not _safe_file(path, safe_root):
-        return "CONFLICT", None
-    if not path.exists():
-        return "MISSING", None
     try:
-        text = path.read_text(encoding="utf-8")
+        snapshot = _snapshot(path, safe_root)
+    except _Diverged:
+        return "CONFLICT", None
+    except OSError:
+        return "UNREADABLE", None
+    if snapshot is None:
+        return "MISSING", None
+    return _decode_manifest(snapshot.content, resources)
 
+
+def _decode_manifest(
+    content: bytes, resources: dict[str, bytes],
+) -> tuple[str, dict[str, str] | None]:
+    try:
         def reject_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
             value: dict[str, object] = {}
             for key, item in pairs:
@@ -332,8 +470,8 @@ def _read_manifest(
                 value[key] = item
             return value
 
-        decoded: object = json.loads(text, object_pairs_hook=reject_duplicates)
-    except (OSError, UnicodeError, ValueError, RecursionError):
+        decoded: object = json.loads(content.decode("utf-8"), object_pairs_hook=reject_duplicates)
+    except (ValueError, RecursionError):
         return "UNREADABLE", None
     if not isinstance(decoded, dict) or set(decoded) != {"integration", "resources", "schema"}:
         return "UNREADABLE", None
@@ -426,19 +564,6 @@ def _inspect_unowned_retired_resource(path: Path, safe_root: Path) -> str:
     return "RETIRED_CONFLICT"
 
 
-def _inspect_unowned_resource(path: Path, safe_root: Path, expected: bytes) -> str:
-    """Allow exact packaged V2 bytes to be claimed without rewriting them."""
-    if not _safe_file(path, safe_root):
-        return "CONFLICT"
-    if not path.exists():
-        return "MISSING"
-    try:
-        current = path.read_bytes()
-    except OSError:
-        return "UNREADABLE"
-    return "CURRENT" if current == expected else "CONFLICT"
-
-
 def _legacy_v1_conflicts(root: Path, safe_root: Path) -> tuple[str, ...]:
     conflicts: list[str] = []
     for target in LEGACY_V1_ONLY_RESOURCES:
@@ -458,10 +583,44 @@ def _legacy_v1_conflicts(root: Path, safe_root: Path) -> tuple[str, ...]:
     return tuple(sorted(conflicts))
 
 
-def _snapshot(path: Path) -> _Snapshot:
-    if not path.exists():
-        return _Snapshot(path, False, b"")
-    return _Snapshot(path, True, path.read_bytes())
+def _file_image(content: bytes, info: os.stat_result) -> _Snapshot:
+    return _Snapshot(
+        content, stat.S_IMODE(info.st_mode), (info.st_dev, info.st_ino), info.st_mtime_ns, info.st_ctime_ns,
+    )
+
+
+def _content(snapshot: _Snapshot | None) -> bytes | None:
+    return None if snapshot is None else snapshot.content
+
+
+def _snapshot(path: Path, root: Path) -> _Snapshot | None:
+    if not _safe_file(path, root):
+        raise _Diverged(path)
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or _redirected(info):
+        raise _Diverged(path)
+    content = path.read_bytes()
+    current = path.lstat()
+    if (
+        not _safe_file(path, root) or _file_image(content, current) != _file_image(content, info)
+        or current.st_ctime_ns != info.st_ctime_ns
+    ):
+        raise _Diverged(path)
+    return _file_image(content, current)
+
+
+def _registry_membership(root: Path) -> tuple[_Snapshot | None, set[str]]:
+    path = root / _REGISTRY
+    before = _snapshot(path, root)
+    try:
+        providers = load_integration_providers(root)
+    finally:
+        if _snapshot(path, root) != before:
+            raise _Diverged(path)
+    return before, set(providers)
 
 
 def _missing_parents(path: Path) -> tuple[Path, ...]:
@@ -472,46 +631,135 @@ def _missing_parents(path: Path) -> tuple[Path, ...]:
     return tuple(reversed(missing))
 
 
-def _restore(snapshot: _Snapshot) -> None:
-    if snapshot.exists:
-        snapshot.path.write_bytes(snapshot.content)
-    elif snapshot.path.exists():
-        snapshot.path.unlink()
+def _publish(
+    path: Path, content: bytes | None, mode: int | None, *, exclusive: bool,
+    check: Callable[[], None], completed: Callable[[_Snapshot | None], None],
+) -> None:
+    io = FileOperations()
+    check()
+    if content is None:
+        path.unlink()
+        completed(None)
+        io.fsync_directory(path.parent)
+        return
+
+    def publish(temporary: Path) -> None:
+        after = _file_image(content, temporary.lstat())
+        if not exclusive and not os.access(path, os.W_OK):
+            check()
+            raise PermissionError("target is not writable")
+        check()
+        if exclusive:
+            try:
+                if os.name == "nt":
+                    os.rename(temporary, path)
+                else:
+                    os.link(temporary, path)
+            except FileExistsError as error:
+                raise _Diverged(path) from error
+        else:
+            io.replace(temporary, path)
+        # The destination changed even if staging cleanup or directory sync now fails.
+        completed(after)
+        if exclusive and os.name != "nt":
+            temporary.unlink()
+
+    _atomic_replace(path, content, io, strict_directory=True, publish=publish, mode=mode)
 
 
-def _apply(operations: tuple[_Operation, ...]) -> None:
-    snapshots = tuple(_snapshot(operation.path) for operation in operations)
-    journal: list[_Snapshot] = []
-    created_directories: list[Path] = []
-    active: _Snapshot | None = None
+def _apply(
+    root: Path, directory_id: tuple[int, int], operations: list[_Operation],
+    observed: dict[Path, _Snapshot | None],
+) -> IntegrationResult:
+    completed: list[tuple[Path, _Snapshot | None, _Snapshot | None]] = []
+    created_directories: dict[Path, tuple[int, int] | None] = {}
+
+    def check(path: Path, expected: _Snapshot | None) -> None:
+        try:
+            if project_directory_id(root) == directory_id and _snapshot(path, root) == expected:
+                return
+        except (OSError, IntegrationRegistryError) as error:
+            raise _Diverged(path) from error
+        raise _Diverged(path)
+
+    def check_forward(path: Path) -> None:
+        # The manifest grants resource ownership; the registry grants dispatch membership.
+        dependencies = observed if path == root / MANIFEST else (root / MANIFEST, root / _REGISTRY)
+        for dependency in dependencies:
+            if dependency != path and dependency in observed:
+                check(dependency, observed[dependency])
+        check(path, observed[path])
+
+    def record(path: Path, after: _Snapshot | None) -> None:
+        completed.append((path, observed[path], after))
+        observed[path] = after
+
+    path = root
     try:
-        for operation, snapshot in zip(operations, snapshots, strict=True):
-            active = snapshot
-            if operation.content is None:
-                operation.path.unlink()
-            else:
-                missing_parents = _missing_parents(operation.path.parent)
-                created_directories.extend(missing_parents)
-                operation.path.parent.mkdir(parents=True, exist_ok=True)
-                operation.path.write_bytes(operation.content)
-            journal.append(snapshot)
-            active = None
-    except OSError as original_error:
-        rollback_error: OSError | None = None
-        restorations = ([active] if active is not None else []) + list(reversed(journal))
-        for snapshot in restorations:
+        for path, expected in observed.items():
+            check(path, expected)
+        # Recheck blocker-only paths without replanning any validated managed target.
+        conflicts = _legacy_v1_conflicts(root, root) + tuple(
+            target for target in _RETIRED_RESOURCES
+            if root / target not in observed and _inspect_unowned_retired_resource(root / target, root) != "MISSING"
+        )
+        if conflicts:
+            return IntegrationResult((), tuple(sorted(conflicts)))
+        for operation in operations:
+            path, content = operation.path, operation.content
+            before = observed[path]
+            if content is not None and before is None:
+                check_forward(path)
+                for directory in _missing_parents(path.parent):
+                    check(path, None)
+                    directory.mkdir()
+                    created_directories[directory] = None
+                    created_directories[directory] = project_directory_id(directory)
+            _publish(
+                path, content, None if before is None else before.mode, exclusive=before is None,
+                check=lambda: check_forward(path), completed=lambda after: record(path, after),
+            )
+        if operations:
+            for path, expected in observed.items():
+                check(path, expected)
+    except (OSError, IntegrationRegistryError, AtomicFailure) as error:
+        failed_path = error.path if isinstance(error, _Diverged) else path
+        incomplete: list[str] = []
+        for path, before, after in reversed(completed):
             try:
-                _restore(snapshot)
-            except OSError as error:
-                rollback_error = error
-        for directory in reversed(created_directories):
+                _publish(
+                    path, None if before is None else before.content,
+                    None if before is None else before.mode, exclusive=after is None,
+                    check=lambda: check(path, after), completed=lambda _: None,
+                )
+                if path == root / _REGISTRY and before is not None:
+                    registration = _registration_id(root)
+                    if registration is not None and registration != (*before.identity, before.ctime_ns):
+                        incomplete.append(
+                            f"{_REGISTRY} (bytes restored but registration identity changed; "
+                            "for an enrolled project, run `evospec integrate --refresh` from the project root "
+                            "to re-enroll before batch refresh)"
+                        )
+            except (OSError, AtomicFailure, IntegrationRegistryError, RecoveryError) as rollback_error:
+                incomplete.append(f"{path.relative_to(root).as_posix()} ({rollback_error})")
+        for directory, identity in reversed(created_directories.items()):
+            if identity is None:
+                incomplete.append(
+                    f"{directory.relative_to(root).as_posix()} (created directory identity unverified; left in place)"
+                )
+                continue
             try:
+                if project_directory_id(root) != directory_id or project_directory_id(directory) != identity:
+                    raise _Diverged(directory)
                 directory.rmdir()
-            except OSError as error:
-                rollback_error = error
-        if rollback_error is not None:
-            raise original_error from rollback_error
-        raise
+            except (OSError, IntegrationRegistryError) as rollback_error:
+                incomplete.append(f"{directory.relative_to(root).as_posix()} ({rollback_error})")
+        target = failed_path.relative_to(root).as_posix()
+        if not incomplete and isinstance(error, _Diverged):
+            return IntegrationResult((), (target,))
+        detail = f"rollback incomplete: {'; '.join(incomplete)}" if incomplete else "rollback complete"
+        raise OSError(f"{target}: {error}; {detail}") from error
+    return IntegrationResult(tuple(path.relative_to(root).as_posix() for path, _, _ in completed), ())
 
 
 def integrate(
@@ -520,102 +768,111 @@ def integrate(
     dry_run: bool = False,
     remove: bool = False,
     registry_content: str | None = None,
+    indexed: ProjectIdentity | None = None,
 ) -> IntegrationResult:
     """Apply a preflighted, manifest-owned OpenCode V2 resource update."""
-    root = root.resolve()
-    resources = _resource_bytes()
-    safe_root = root
-    manifest_path = root / MANIFEST
-    manifest_state, ownership = _read_manifest(root, safe_root, resources)
-    conflicts: list[str] = []
-    operations: list[_Operation] = []
-    legacy = _legacy_v1_conflicts(root, safe_root)
-    if manifest_state in ("CONFLICT", "UNREADABLE"):
-        conflicts.append(MANIFEST)
-    conflicts.extend(legacy)
-    manifest_or_legacy_conflict = bool(conflicts)
-    if manifest_state in ("MISSING", "CURRENT", "STALE"):
-        for target in sorted(_RETIRED_RESOURCES):
-            status = _inspect_retired_resource(
-                root / target, safe_root,
-                None if ownership is None else ownership.get(target),
-            )
-            if status == "RETIRED_OWNED":
-                if ownership is not None and not remove:
-                    operations.append(_Operation(root / target, None))
-            elif status != "MISSING":
-                conflicts.append(target)
+    if indexed is not None:
+        project_directory_id(root)  # Do not canonicalize a redirected indexed root.
+    with _integration_root(root, dry_run) as safe_root:
+        if indexed is not None:
+            check_indexed_project(root, indexed)
+        plan = _plan(
+            safe_root, remove=remove,
+            registry_content=registry_content, indexed=indexed,
+        )
+        if isinstance(plan, IntegrationResult):
+            return plan
+        if indexed is not None and not dry_run:
+            check_indexed_project(safe_root, indexed)
+        return plan.finish(dry_run)
 
-    if not manifest_or_legacy_conflict and ownership is None:
-        for target, expected in resources.items():
-            path = root / target
-            status = _inspect_unowned_resource(path, safe_root, expected)
-            if status == "MISSING":
-                if not remove:
-                    operations.append(_Operation(path, expected))
-            elif status != "CURRENT" or remove:
-                conflicts.append(target)
-        if not conflicts and not remove:
-            operations.append(_Operation(manifest_path, _manifest_content(resources)))
-    elif not manifest_or_legacy_conflict and ownership is not None:
-        if remove:
-            for target, recorded_hash in ownership.items():
-                path = root / target
-                if not _safe_file(path, safe_root):
-                    conflicts.append(target)
-                    continue
-                if not path.exists():
-                    continue
-                try:
-                    current_hash = sha256(path.read_bytes()).hexdigest()
-                except OSError:
-                    conflicts.append(target)
-                    continue
-                if current_hash != recorded_hash:
-                    conflicts.append(target)
-                else:
-                    operations.append(_Operation(path, None))
-            for target in set(resources) - set(ownership):
-                path = root / target
-                if not _safe_file(path, safe_root) or path.exists():
-                    conflicts.append(target)
-            if not conflicts:
-                operations.append(_Operation(manifest_path, None))
+
+def _plan(
+    root: Path, *, remove: bool, registry_content: str | None,
+    registry_before: dict[Path, _Snapshot | None] | None = None,
+    indexed: ProjectIdentity | None = None,
+) -> _Plan | IntegrationResult:
+    directory_id = project_directory_id(root)
+    resources = _resource_bytes()
+    manifest_path = root / MANIFEST
+    conflicts = list(_legacy_v1_conflicts(root, root))
+    operations: list[_Operation] = []
+    observed = {} if registry_before is None else dict(registry_before)
+
+    def read(target: str) -> _Snapshot | None:
+        path = root / target
+        if path not in observed:
+            observed[path] = _snapshot(path, root)
+        return observed[path]
+
+    try:
+        manifest = read(MANIFEST)
+        if manifest is None:
+            manifest_state, ownership = "MISSING", None
         else:
-            for target, expected in resources.items():
-                status = _inspect_resource(
-                    root / target, safe_root, expected, ownership.get(target),
-                )
-                if status in ("CONFLICT", "UNREADABLE"):
+            manifest_state, ownership = _decode_manifest(manifest.content, resources)
+    except OSError:
+        manifest_state, ownership = "UNREADABLE", None
+    if indexed is not None and not ownership:
+        return IntegrationResult((), (MANIFEST,))
+    if manifest_state == "UNREADABLE":
+        conflicts.append(MANIFEST)
+    manifest_or_legacy_conflict = bool(conflicts)
+    if manifest_state != "UNREADABLE":
+        for target in sorted(_RETIRED_RESOURCES):
+            if ownership is None or target not in ownership:
+                if _inspect_unowned_retired_resource(root / target, root) != "MISSING":
                     conflicts.append(target)
-                elif status != "CURRENT":
-                    operations.append(_Operation(root / target, expected))
-            if not conflicts:
-                desired_manifest = _manifest_content(resources)
-                try:
-                    current_manifest = manifest_path.read_bytes()
-                except OSError:
-                    conflicts.append(MANIFEST)
-                else:
-                    if current_manifest != desired_manifest:
-                        operations.append(_Operation(manifest_path, desired_manifest))
+                continue
+            try:
+                current = read(target)
+            except OSError:
+                conflicts.append(target)
+                continue
+            if current is None:
+                if indexed is not None:
+                    conflicts.append(target)
+            elif sha256(current.content).hexdigest() != ownership[target]:
+                conflicts.append(target)
+            elif not remove:
+                operations.append(_Operation(root / target, None))
+
+    if not manifest_or_legacy_conflict:
+        targets = dict.fromkeys((*ownership, *resources)) if remove and ownership is not None else resources
+        for target in targets:
+            try:
+                current = read(target)
+            except OSError:
+                conflicts.append(target)
+                continue
+            recorded_hash = None if ownership is None else ownership.get(target)
+            if current is None:
+                if indexed is not None:
+                    conflicts.append(target)
+                elif not remove:
+                    operations.append(_Operation(root / target, resources[target]))
+            elif recorded_hash is None:
+                if remove or ownership is not None or current.content != resources[target]:
+                    conflicts.append(target)
+            elif sha256(current.content).hexdigest() != recorded_hash:
+                conflicts.append(target)
+            elif remove or current.content != resources[target]:
+                operations.append(_Operation(root / target, None if remove else resources[target]))
+        if not conflicts:
+            desired_manifest = None if remove else _manifest_content(resources)
+            if _content(observed[manifest_path]) != desired_manifest:
+                operations.append(_Operation(manifest_path, desired_manifest))
 
     if conflicts:
         return IntegrationResult((), tuple(sorted(set(conflicts))))
 
-    if registry_content is not None:
-        registry_path = integration_registry_path(root)
-        if not _safe_file(registry_path, safe_root):
-            return IntegrationResult((), (".evospec/integrations.json",))
-        desired_registry = registry_content.encode("utf-8")
+    if registry_content is not None or indexed is not None:
         try:
-            current_registry = registry_path.read_bytes() if registry_path.exists() else None
+            current_registry = read(_REGISTRY)
         except OSError:
-            return IntegrationResult((), (".evospec/integrations.json",))
-        if current_registry != desired_registry:
-            operations.append(_Operation(registry_path, desired_registry))
-    changes = tuple(operation.path.relative_to(root).as_posix() for operation in operations)
-    if dry_run:
-        return IntegrationResult(changes, ())
-    _apply(tuple(operations))
-    return IntegrationResult(changes, ())
+            return IntegrationResult((), (_REGISTRY,))
+        if registry_content is not None:
+            desired_registry = registry_content.encode("utf-8")
+            if _content(current_registry) != desired_registry:
+                operations.append(_Operation(root / _REGISTRY, desired_registry))
+    return _Plan(root, directory_id, operations, observed)

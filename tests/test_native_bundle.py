@@ -95,7 +95,9 @@ class NativeBundleContractTests(unittest.TestCase):
         self.assertEqual(names.count("MERGE"), 1)
         self.assertEqual(names.count("COLLECT"), 1)
         self.assertIn("evospec/resources/opencode", specification)
-        self.assertIn("evospec/resources/dashboard", specification)
+        for installer in ("install-evospec.ps1", "install-evospec.sh"):
+            self.assertIn(f'scripts/{installer}', specification)
+        self.assertNotIn("evospec/resources/dashboard", specification)
         self.assertNotIn("_MEIPASS", specification)
 
     def test_entrypoints_delegate_to_the_declared_runtime_mains(self) -> None:

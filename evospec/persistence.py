@@ -13,6 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISLNK, S_ISREG
 from typing import Final, Protocol, TypeAlias, TypeVar, cast
+from uuid import uuid4
 
 from .adoption import read_archive, verify_snapshot
 from .continuity_documents import admitted_constitutions
@@ -36,7 +37,9 @@ _CONTINUITY_RECOVERY_MAX_BYTES: Final = 4 * 1024 * 1024
 INTEGRATION_REGISTRY_SCHEMA: Final = 1
 _CONTINUITY_LOCKS: dict[str, threading.RLock] = {}
 _CONTINUITY_LOCKS_GUARD = threading.Lock()
+_PROJECT_INDEX_LOCK = threading.Lock()
 _ReadResult = TypeVar("_ReadResult")
+ProjectIdentity: TypeAlias = tuple[int, int, int, int, int]
 
 
 class DecodeError(Exception):
@@ -224,13 +227,21 @@ def _continuity_existing_lock(key: str, lock_path: Path) -> Iterator[None]:
 
 def _atomic_replace(
     path: Path, data: bytes, operations: FileOperations, *, strict_directory: bool = False,
+    publish: Callable[[Path], None] | None = None, mode: int | None = None,
 ) -> None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        if publish is None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        if publish is not None and mode is None:
+            # New integration files use ordinary creation permissions (including umask).
+            temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            descriptor = os.open(temporary, flags, 0o666)
+        else:
+            descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+            temporary = Path(name)
     except OSError as error:
         raise AtomicFailure("atomic temporary setup failed") from error
-    temporary = Path(name)
     try:
         handle = os.fdopen(descriptor, "wb")
     except OSError as error:
@@ -247,9 +258,14 @@ def _atomic_replace(
         if operations.write(handle, data) != len(data):
             raise OSError("incomplete atomic write")
         operations.flush(handle)
+        if mode is not None:
+            os.chmod(temporary, mode)
         operations.fsync_file(handle.fileno())
         operations.close(handle)
-        operations.replace(temporary, path)
+        if publish is None:
+            operations.replace(temporary, path)
+        else:
+            publish(temporary)
     except OSError as error:
         try:
             handle.close()
@@ -259,6 +275,8 @@ def _atomic_replace(
             operations.unlink(temporary)
         except OSError as cleanup_error:
             del cleanup_error
+        if publish is not None:
+            raise
         raise AtomicFailure("atomic publication failed before replacement") from error
     try:
         operations.fsync_directory(path.parent)
@@ -860,6 +878,232 @@ def integration_registry_content(providers: set[str]) -> str:
         "providers": cast(JsonValue, sorted(providers)),
     }
     return encode_json(value).decode("utf-8")
+
+
+def assert_windows_private_acl(
+    path: Path, *, descriptor: int | None = None, allow_admin_owner: bool = False,
+) -> None:
+    """Require TokenUser ownership unless a private caller also permits BUILTIN Administrators."""
+    if os.name != "nt":
+        return
+    import ctypes as c
+    import msvcrt
+    from ctypes import wintypes as w
+
+    security = c.WinDLL("advapi32", use_last_error=True)
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    pointer = c.POINTER(c.c_void_p)
+    kernel.LocalFree.argtypes = [c.c_void_p]
+    kernel.LocalFree.restype = c.c_void_p
+    security.ConvertSidToStringSidW.argtypes = [c.c_void_p, c.POINTER(w.LPWSTR)]
+    security.ConvertSidToStringSidW.restype = w.BOOL
+    security.GetTokenInformation.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.POINTER(w.DWORD)]
+    security.GetTokenInformation.restype = w.BOOL
+    security.GetAce.argtypes = [c.c_void_p, w.DWORD, pointer]
+    security.GetAce.restype = w.BOOL
+
+    def sid_string(sid: int | None) -> str:
+        text = w.LPWSTR()
+        if not sid or not security.ConvertSidToStringSidW(c.c_void_p(sid), c.byref(text)):
+            raise OSError("cannot identify Windows ACL principal")
+        try:
+            return c.wstring_at(text)
+        finally:
+            kernel.LocalFree(c.cast(text, c.c_void_p))
+
+    # GetCurrentProcessToken pseudo-handle, querying the TokenUser record.
+    size = w.DWORD()
+    token = w.HANDLE(-4)
+    _ = security.GetTokenInformation(token, 1, None, 0, c.byref(size))
+    if not size.value:
+        raise OSError("cannot identify the current Windows token")
+    info = c.create_string_buffer(size.value)
+    if not security.GetTokenInformation(token, 1, info, size.value, c.byref(size)):
+        raise OSError("cannot read the current Windows token")
+    user = sid_string(c.cast(info, pointer)[0])
+    administrators = "S-1-5-32-544"
+    trusted = {
+        # OWNER RIGHTS applies only to the owner, which is checked below.
+        user, "S-1-3-4", "S-1-5-18", administrators,
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    }
+    owner, dacl, acl_buffer = c.c_void_p(), c.c_void_p(), c.c_void_p()
+    if descriptor is None:
+        query = security.GetNamedSecurityInfoW
+        lead = w.LPCWSTR
+        target = w.LPCWSTR(str(path))
+    else:
+        query = security.GetSecurityInfo
+        lead = w.HANDLE
+        target = w.HANDLE(msvcrt.get_osfhandle(descriptor))
+    query.argtypes = [lead, c.c_int, w.DWORD, pointer, pointer, pointer, pointer, pointer]
+    query.restype = w.DWORD
+    # SE_FILE_OBJECT; OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
+    if query(target, 1, 5, c.byref(owner), None, c.byref(dacl), None, c.byref(acl_buffer)):
+        raise OSError("cannot verify Windows ownership and ACL")
+    try:
+        owner_sid = sid_string(owner.value)
+        if owner_sid != user and not (allow_admin_owner and owner_sid == administrators):
+            raise OSError("Windows ACL owner mismatch")
+        if not dacl.value:
+            raise OSError("unsafe Windows ACL: null DACL")
+        ace_count = int.from_bytes(c.string_at(dacl, 6)[4:6], "little")
+        for index in range(ace_count):
+            ace = c.c_void_p()
+            if not security.GetAce(dacl, index, c.byref(ace)) or ace.value is None:
+                raise OSError("cannot verify Windows ACE")
+            header = c.string_at(ace, 8)
+            if header[0] not in (0, 1) or int.from_bytes(header[2:4], "little") < 16:
+                raise OSError("unsupported Windows ACE")
+            if header[0] == 1 or header[1] & 8:  # Denied or inherit-only.
+                continue
+            allowed = 0xA01200A9  # Generic read/execute and file read/execute plus synchronize.
+            if int.from_bytes(header[4:8], "little") & ~allowed and sid_string(ace.value + 8) not in trusted:
+                raise OSError("unsafe Windows ACL: write grant to an untrusted principal")
+    finally:
+        kernel.LocalFree(acl_buffer)
+
+
+def _project_index_path() -> Path:
+    # Keep the locator separate from the installer-owned runtime directory.
+    base = Path.home()
+    if not base.is_absolute() or base == Path(base.anchor) or base.drive.startswith("\\\\"):
+        raise IntegrationRegistryError("no local per-user directory for the integration index")
+    if base.resolve(strict=True) != base or not base.is_dir():
+        raise IntegrationRegistryError("unsafe per-user directory for the integration index")
+    directory = base / ".evospec-integrations" if os.name == "nt" else base / ".local/share/evospec-integrations"
+    for parent in (*reversed(directory.parents), directory):
+        try:
+            info = parent.lstat()
+        except FileNotFoundError:
+            continue
+        if not S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT:
+            raise IntegrationRegistryError("unsafe integration index directory")
+        if parent.is_relative_to(base):
+            if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+                raise IntegrationRegistryError("integration index directory is not privately writable")
+            assert_windows_private_acl(parent, allow_admin_owner=parent == directory)
+    return directory / "projects.json"
+
+
+def _index_file_info(path: Path) -> os.stat_result:
+    info = path.lstat()
+    if (
+        not S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_ino
+        or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise IntegrationRegistryError("unsafe integration index file")
+    if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+        raise IntegrationRegistryError("integration index file is not privately writable")
+    assert_windows_private_acl(path, allow_admin_owner=True)
+    return info
+
+
+def _assert_index_handle(path: Path, fd: int, before: os.stat_result) -> None:
+    opened = os.fstat(fd)
+    if not os.path.samestat(before, opened) or opened.st_nlink != 1:
+        raise IntegrationRegistryError("integration index changed before use")
+    if os.name == "posix" and (opened.st_uid != os.getuid() or opened.st_mode & 0o022):
+        raise IntegrationRegistryError("integration index handle is not privately writable")
+    assert_windows_private_acl(path, descriptor=fd, allow_admin_owner=True)
+
+
+def _read_project_index(path: Path) -> dict[Path, ProjectIdentity]:
+    try:
+        before = _index_file_info(path)
+    except FileNotFoundError:
+        return {}
+    with path.open("rb") as handle:
+        _assert_index_handle(path, handle.fileno(), before)
+        raw = decode_json(handle.read().decode("utf-8"))
+    if (
+        not isinstance(raw, dict) or set(raw) != {"schema", "projects"}
+        or type(raw["schema"]) is not int or raw["schema"] != 1
+        or not isinstance(raw["projects"], dict)
+    ):
+        raise DecodeError("invalid integration index schema")
+    projects: dict[Path, ProjectIdentity] = {}
+    for location, identity in raw["projects"].items():
+        root = Path(location)
+        if (
+            not root.is_absolute() or root == Path(root.anchor) or root.drive.startswith("\\\\")
+            or root in projects or str(root) != location or ".." in root.parts or "\0" in location
+            or not isinstance(identity, list) or len(identity) != 5
+            or any(type(item) is not int or item < 0 for item in identity)
+            or not identity[1] or not identity[3] or not identity[4]
+        ):
+            raise DecodeError("invalid integration index entry")
+        projects[root] = cast(ProjectIdentity, tuple(identity))
+    return projects
+
+
+def load_integration_index() -> dict[Path, ProjectIdentity]:
+    """Read the last published locator snapshot without creating a lock or directory."""
+    try:
+        return _read_project_index(_project_index_path())
+    except (OSError, UnicodeError, DecodeError) as error:
+        raise IntegrationRegistryError("integration index cannot be read") from error
+
+
+@contextmanager
+def _project_index_lock(path: Path) -> Iterator[None]:
+    # This lock coordinates locator writers only, never Core operations.
+    with _PROJECT_INDEX_LOCK:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if _project_index_path().parent != path.parent:
+            raise IntegrationRegistryError("integration index directory changed")
+        flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            before = _index_file_info(path)
+        except FileNotFoundError:
+            before = None
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | flags, 0o600)
+        with os.fdopen(fd, "r+b") as handle:
+            info = _index_file_info(path)
+            if info.st_size or (before is not None and not os.path.samestat(before, info)):
+                raise IntegrationRegistryError("unsafe integration index lock")
+            _assert_index_handle(path, fd, info)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    handle.seek(0)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield  # Closing the descriptor releases the lock, without unlinking it.
+
+
+def update_integration_index(
+    root: Path, directory_id: tuple[int, int], identity: ProjectIdentity | None,
+) -> None:
+    """Publish one physical root's locator entry without replacing unrelated entries."""
+    try:
+        path = _project_index_path()
+        if identity is None and root not in _read_project_index(path):
+            return
+        with _project_index_lock(path.with_name("projects.lock")):
+            projects = _read_project_index(path)
+            prior = projects.get(root)
+            if identity is None:
+                if prior is None or prior[:2] != directory_id:
+                    return
+                del projects[root]
+            elif prior == identity:
+                return
+            else:
+                projects[root] = identity
+            serialized: dict[str, JsonValue] = {
+                str(location): list(current) for location, current in projects.items()
+            }
+            _atomic_replace(path, encode_json({"schema": 1, "projects": serialized}), FileOperations())
+    except (OSError, UnicodeError, DecodeError, AtomicFailure) as error:
+        raise IntegrationRegistryError("integration index could not be updated") from error
 
 
 __all__ = (

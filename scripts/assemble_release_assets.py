@@ -27,6 +27,7 @@ if __package__ in (None, ""):
 from evospec.version import VERSION_FILE, read_version, source_version, stable_version
 
 RELEASE_PLATFORMS: Final = ("windows-x86_64", "linux-x86_64")
+INSTALLERS: Final = ("install-evospec.ps1", "install-evospec.sh")
 LICENSE_MEMBER: Final = "evospec/_internal/LICENSE"
 VERSION_MEMBER: Final = f"evospec/_internal/{VERSION_FILE}"
 ZIP_TIMESTAMP: Final = (1980, 1, 1, 0, 0, 0)
@@ -38,7 +39,7 @@ EXECUTABLE_STEMS: Final = frozenset(
 def assemble_release_assets(
     version: str, archive_dir: Path, output: Path
 ) -> tuple[Path, ...]:
-    """Carry forward the exact validated platform ZIP bytes and checksum them."""
+    """Carry forward the exact validated ZIP and installer bytes and checksum them."""
     stable_version(version)
     platforms = sorted(RELEASE_PLATFORMS)
     sources = [_artifact_path(version, platform, archive_dir) for platform in platforms]
@@ -53,9 +54,14 @@ def assemble_release_assets(
         artifact = output / source.name
         _ = shutil.copyfile(source, artifact)
         _validate_archive(version, platform, artifact)
+        artifacts.append(artifact)
+    for name in INSTALLERS:
+        artifact = output / name
+        _ = shutil.copyfile(ROOT / "scripts" / name, artifact)
+        artifacts.append(artifact)
+    for artifact in artifacts:
         with artifact.open("rb") as stream:
             records.append(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {artifact.name}\n")
-        artifacts.append(artifact)
     (output / "SHA256SUMS").write_text("".join(records), encoding="utf-8", newline="\n")
     return tuple(artifacts)
 

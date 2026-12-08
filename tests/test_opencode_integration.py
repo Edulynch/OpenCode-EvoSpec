@@ -5,12 +5,14 @@ import os
 import subprocess
 import time
 import unittest
+from contextlib import contextmanager
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
 
+from evospec import opencode_integration as writer
 from evospec.opencode_integration import (
     COMMANDS,
     IMPLEMENTATION_GUIDE,
@@ -22,10 +24,20 @@ from evospec.opencode_integration import (
     OpenCodeIntegrationProvider,
     _resource_bytes,
     _resources,
+    check_indexed_project,
     integrate,
+    project_directory_id,
+    record_integration_project,
 )
-from evospec.persistence import integration_registry_path
+from evospec.persistence import (
+    ContinuityPersistence,
+    FileOperations,
+    IntegrationRegistryError,
+    integration_registry_path,
+    load_integration_index,
+)
 from tests._tempdir import TemporaryDirectory
+from tests.test_remote_installers import private_fixture_home
 
 
 class OpenCodeIntegrationTests(unittest.TestCase):
@@ -3926,20 +3938,63 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
         from evospec.cli import main
 
         with TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             self.registry.integrate(root, "opencode", dry_run=False, remove=False)
-            (root / "notes.md").write_bytes(b"foreign project content")
             before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            plugin = root / PLUGIN
+            plan_provider = OpenCodeIntegrationProvider._plan
+            updated = {**_resource_bytes(), SKILL: b"updated skill\n"}
+
+            def delete_after_planning(provider: OpenCodeIntegrationProvider, *args, **kwargs):
+                plan = plan_provider(provider, *args, **kwargs)
+                assert isinstance(plan, writer._Plan)
+                image = plan.observed[plugin]
+                assert image is not None
+                self.assertEqual(image.content, before[plugin])
+                plugin.unlink()
+                return plan
+
             output = StringIO()
-            with patch.object(OpenCodeIntegrationProvider, "integrate", side_effect=(
-                IntegrationResult((PLUGIN,), ()),
-                IntegrationResult((), (PLUGIN,)),
-            )) as integrate_provider:
+            with (
+                patch.object(OpenCodeIntegrationProvider, "_plan", new=delete_after_planning),
+                patch.object(writer, "_resource_bytes", return_value=updated),
+                patch.object(writer, "_publish", wraps=writer._publish) as publish,
+            ):
                 status = main(("--project", temporary, "integrate", "--refresh"), output)
-            self.assertEqual([call.kwargs["dry_run"] for call in integrate_provider.call_args_list], [True, False])
+            publish.assert_not_called()
             self.assertEqual(status, 2)
             self.assertEqual(output.getvalue(), f"ERROR conflicts: {PLUGIN}\n")
+            self.assertFalse(plugin.exists())
+            del before[plugin]
             self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
+
+    def test_batch_rejects_redirected_root_and_replaced_provider_registry(self) -> None:
+        with TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            root, home = parent / "project", private_fixture_home(parent)
+            root.mkdir()
+            with patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home)):
+                self.assertEqual(self.registry.integrate(root, "opencode", dry_run=False, remove=False).conflicts, ())
+                record_integration_project(root, project_directory_id(root), remove=False)
+                identity = load_integration_index()[root]
+                registry = integration_registry_path(root)
+                original = registry.rename(root / "original-provider-registry")
+                registry.write_bytes(original.read_bytes())
+                with self.assertRaisesRegex(IntegrationRegistryError, "registry was replaced"):
+                    check_indexed_project(root, identity)
+                registry.unlink()
+                original.rename(registry)
+                record_integration_project(root, project_directory_id(root), remove=False)
+                identity = load_integration_index()[root]
+                moved = root.rename(parent / "moved")
+                try:
+                    root.symlink_to(moved, target_is_directory=True)
+                except OSError as error:
+                    self.skipTest(f"directory symlinks not available: {error}")
+                plugin_before = (moved / PLUGIN).read_bytes()
+                with self.assertRaisesRegex(IntegrationRegistryError, "redirected"):
+                    integrate(root, indexed=identity)
+                self.assertEqual((moved / PLUGIN).read_bytes(), plugin_before)
 
     def test_refresh_removes_digest_owned_retired_resources_and_preserves_unknown_files(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -4276,34 +4331,62 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
     def test_manifest_write_failure_rolls_back_resources_and_created_directories(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
-            original_write_bytes = Path.write_bytes
+            original_publish = writer._publish
 
-            def fail_manifest(path: Path, data: bytes) -> int:
+            def fail_manifest(path: Path, *args, **kwargs) -> None:
                 if path == root / MANIFEST:
                     raise OSError("injected manifest write failure")
-                return original_write_bytes(path, data)
+                original_publish(path, *args, **kwargs)
 
             with (
-                patch.object(Path, "write_bytes", new=fail_manifest),
+                patch.object(writer, "_publish", new=fail_manifest),
                 self.assertRaisesRegex(OSError, "injected manifest write failure"),
             ):
                 integrate(root)
 
             self.assertEqual(tuple(root.iterdir()), ())
 
+    def test_mkdir_followup_failure_reports_unverified_directory_left_in_place(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            directory = (root / PLUGIN).parent
+            directory.parent.mkdir(parents=True)
+            original_identity = writer.project_directory_id
+            failed = False
+
+            def fail_once(path: Path) -> tuple[int, int]:
+                nonlocal failed
+                if path == directory and not failed:
+                    self.assertTrue(directory.is_dir())
+                    failed = True
+                    raise IntegrationRegistryError("injected mkdir identity lookup failure")
+                return original_identity(path)
+
+            with (
+                patch.object(writer, "project_directory_id", new=fail_once),
+                self.assertRaisesRegex(
+                    OSError, r"rollback incomplete: \.opencode/plugins/evospec "
+                    r"\(created directory identity unverified; left in place\)",
+                ),
+            ):
+                integrate(root)
+            self.assertTrue(failed)
+            self.assertEqual(tuple(directory.iterdir()), ())
+            self.assertFalse((root / MANIFEST).exists())
+
     def test_registry_write_failure_rolls_back_resources_manifest_and_directories(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             registry_path = integration_registry_path(root)
-            original_write_bytes = Path.write_bytes
+            original_publish = writer._publish
 
-            def fail_registry(path: Path, data: bytes) -> int:
+            def fail_registry(path: Path, *args, **kwargs) -> None:
                 if path == registry_path:
                     raise OSError("injected registry write failure")
-                return original_write_bytes(path, data)
+                original_publish(path, *args, **kwargs)
 
             with (
-                patch.object(Path, "write_bytes", new=fail_registry),
+                patch.object(writer, "_publish", new=fail_registry),
                 self.assertRaisesRegex(OSError, "injected registry write failure"),
             ):
                 self.registry.integrate(root, "opencode", dry_run=False, remove=False)
@@ -4330,6 +4413,216 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
                 integrate(root, remove=True)
 
             self.assertEqual({path: path.read_bytes() for path in before}, before)
+
+    def test_rollback_reports_stale_enrollment_and_explicit_refresh_reenrolls(self) -> None:
+        self._exercise_enrollment_rollback(hold_inode=False)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX replacement of an open registry")
+    def test_posix_removal_rollback_changes_inode_while_old_registry_is_open(self) -> None:
+        self._exercise_enrollment_rollback(hold_inode=True)
+
+    def _exercise_enrollment_rollback(self, *, hold_inode: bool) -> None:
+        from evospec.cli import main
+
+        with TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            root, home = parent / "project", private_fixture_home(parent)
+            root.mkdir()
+            with patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home)):
+                project = ("--project", str(root), "integrate")
+                self.assertEqual(main((*project, "opencode"), StringIO()), 0)
+                registry = integration_registry_path(root)
+                enrolled = load_integration_index()[root]
+                before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+                empty_registry = writer.integration_registry_content(set()).encode("utf-8")
+                original_sync = FileOperations.fsync_directory
+                original_registration = writer._registration_id
+                failed_sync = False
+
+                def sync(io: FileOperations, directory: Path) -> None:
+                    nonlocal failed_sync
+                    if directory == registry.parent and not failed_sync and registry.read_bytes() == empty_registry:
+                        failed_sync = True
+                        raise OSError("injected sync failure after unregistering")
+                    original_sync(io, directory)
+
+                def changed_identity(path: Path) -> tuple[int, int, int] | None:
+                    actual = original_registration(path)
+                    return (*actual[:2], enrolled[-1] + 1) if failed_sync and actual is not None else actual
+
+                @contextmanager
+                def fixture_identity():
+                    if hold_inode:
+                        with registry.open("rb") as old:
+                            yield
+                            self.assertEqual(old.read(), before[registry])
+                            self.assertNotEqual(registry.lstat().st_ino, enrolled[3])
+                    else:
+                        with patch.object(writer, "_registration_id", new=changed_identity):
+                            yield
+
+                with fixture_identity():
+                    output = StringIO()
+                    with patch.object(FileOperations, "fsync_directory", new=sync):
+                        self.assertEqual(main((*project, "opencode", "--remove"), output), 2)
+                    self.assertTrue(failed_sync)
+                    self.assertIn(
+                        "rollback incomplete: .evospec/integrations.json (bytes restored but registration identity changed",
+                        output.getvalue(),
+                    )
+                    self.assertIn("run `evospec integrate --refresh` from the project root", output.getvalue())
+                    self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
+                    self.assertEqual(load_integration_index()[root], enrolled)
+                    batch_output = StringIO()
+                    self.assertEqual(main(("integrate", "update"), batch_output), 2)
+                    self.assertIn("SKIPPED (OpenCode provider registry was replaced or changed)", batch_output.getvalue())
+                    self.assertEqual(main((*project, "--refresh"), StringIO()), 0)
+                    self.assertNotEqual(load_integration_index()[root], enrolled)
+                    check_indexed_project(root, load_integration_index()[root])
+
+    def test_plan_drift_before_first_effect_is_a_conflict(self) -> None:
+        from evospec.cli import main
+
+        for target in (PLUGIN, MANIFEST, ".evospec/integrations.json"):
+            with self.subTest(target=target), TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                self.registry.integrate(root, "opencode", dry_run=False, remove=False)
+                previous = _resource_bytes()
+                updated = {**previous, PLUGIN: previous[PLUGIN] + b"\n// refresh\n"}
+                original_apply = writer._apply
+                before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+                before[root / target] += b"\n"
+
+                def edit_then_apply(*args, **kwargs) -> IntegrationResult:
+                    (root / target).write_bytes(before[root / target])
+                    return original_apply(*args, **kwargs)
+
+                output = StringIO()
+                with (
+                    patch.object(writer, "_resource_bytes", return_value=updated),
+                    patch.object(writer, "_apply", new=edit_then_apply),
+                ):
+                    status = main(("--project", str(root), "integrate", "--refresh"), output)
+                self.assertEqual(status, 2)
+                self.assertEqual(output.getvalue(), f"ERROR conflicts: {target}\n")
+                self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
+
+    def test_create_is_exclusive_even_if_destination_appears_after_recheck(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            target = root / PLUGIN
+            target.parent.mkdir(parents=True)
+            effect = "rename" if os.name == "nt" else "link"
+            publish = getattr(os, effect)
+
+            def publish_after_external_create(source: Path, destination: Path) -> None:
+                if destination == target:
+                    target.write_bytes(b"other writer\n")
+                publish(source, destination)
+
+            with patch.object(os, effect, new=publish_after_external_create):
+                result = integrate(root)
+            self.assertEqual(result, IntegrationResult((), (PLUGIN,)))
+            self.assertEqual(target.read_bytes(), b"other writer\n")
+            self.assertEqual(tuple(target.parent.iterdir()), (target,))
+            self.assertFalse((root / MANIFEST).exists())
+
+    def test_rollback_preserves_later_edit_and_restores_effect_that_failed_sync(self) -> None:
+        from evospec.cli import main
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            self.registry.integrate(root, "opencode", dry_run=False, remove=False)
+            previous = _resource_bytes()
+            updated = {**previous, PLUGIN: previous[PLUGIN] + b"\n// refresh\n", SKILL: b"new skill\n"}
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            after_user_edit = b"later user edit\n"
+            original_sync = FileOperations.fsync_directory
+            failed_sync = False
+
+            def sync(io: FileOperations, directory: Path) -> None:
+                nonlocal failed_sync
+                if directory == (root / SKILL).parent and not failed_sync:
+                    failed_sync = True
+                    self.assertEqual((root / SKILL).read_bytes(), updated[SKILL])
+                    self.assertEqual((root / PLUGIN).read_bytes(), updated[PLUGIN])
+                    (root / PLUGIN).write_bytes(after_user_edit)
+                    raise OSError("injected directory sync failure")
+                original_sync(io, directory)
+
+            output = StringIO()
+            with (
+                patch.object(writer, "_resource_bytes", return_value=updated),
+                patch.object(FileOperations, "fsync_directory", new=sync),
+            ):
+                status = main(("--project", str(root), "integrate", "--refresh"), output)
+            self.assertTrue(failed_sync)
+            self.assertEqual(status, 2)
+            self.assertIn(f"{SKILL}: publication durability is uncertain", output.getvalue())
+            self.assertIn(f"rollback incomplete: {PLUGIN} (changed, unsafe, or unreadable target)", output.getvalue())
+            before[root / PLUGIN] = after_user_edit
+            self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
+
+    def test_writers_hold_the_shared_lock_once_per_root_including_indexed_refresh(self) -> None:
+        from evospec.cli import main
+
+        with TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            roots = (parent / "one", parent / "two")
+            for root in roots:
+                root.mkdir()
+            transaction = ContinuityPersistence.transaction
+            original_apply = writer._apply
+            load = writer.load_integration_providers
+            active: list[Path] = []
+            visits: list[Path] = []
+
+            @contextmanager
+            def observe_lock(persistence: ContinuityPersistence):
+                self.assertEqual(active, [], "no nested or cross-root writer lock")
+                with transaction(persistence):
+                    active.append(persistence.root)
+                    visits.append(persistence.root)
+                    try:
+                        yield
+                    finally:
+                        active.pop()
+
+            def apply(root: Path, *args, **kwargs) -> IntegrationResult:
+                self.assertEqual(active, [root])
+                return original_apply(root, *args, **kwargs)
+
+            def read_membership(root: Path) -> tuple[str, ...]:
+                self.assertEqual(active, [root])
+                return load(root)
+
+            with (
+                patch.object(ContinuityPersistence, "transaction", new=observe_lock),
+                patch.object(writer, "_apply", new=apply),
+                patch.object(writer, "load_integration_providers", new=read_membership),
+            ):
+                self.assertEqual(integrate(roots[0]).conflicts, ())
+                self.assertEqual(self.registry.refresh(roots[0], dry_run=False).conflicts, ())
+                self.assertEqual(self.registry.integrate(roots[1], "opencode", dry_run=False, remove=False).conflicts, ())
+                self.assertEqual(self.registry.refresh(roots[1], dry_run=False).conflicts, ())
+                identities = {}
+                for root in roots:
+                    info = integration_registry_path(root).lstat()
+                    identities[root] = (*project_directory_id(root), info.st_dev, info.st_ino, info.st_ctime_ns)
+                previous = _resource_bytes()
+                updated = {**previous, PLUGIN: previous[PLUGIN] + b"\n// indexed refresh\n"}
+                (roots[0] / PLUGIN).write_bytes(b"foreign edit\n")
+                output = StringIO()
+                with (
+                    patch("evospec.cli.load_integration_index", return_value=identities),
+                    patch.object(writer, "_resource_bytes", return_value=updated),
+                ):
+                    self.assertEqual(main(("integrate", "update"), output), 2)
+                self.assertIn(f"{roots[0]}: SKIPPED", output.getvalue())
+                self.assertIn(f"{roots[1]}: REFRESHED", output.getvalue())
+                self.assertEqual((roots[0] / PLUGIN).read_bytes(), b"foreign edit\n")
+                self.assertEqual((roots[1] / PLUGIN).read_bytes(), updated[PLUGIN])
+            self.assertEqual(visits, [roots[0], roots[0], roots[1], roots[1], *roots])
 
     def test_remove_is_noop_for_empty_or_unrelated_roots(self) -> None:
         with TemporaryDirectory() as temporary:

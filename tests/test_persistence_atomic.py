@@ -2,22 +2,29 @@ from __future__ import annotations
 
 import unittest
 import os
+import subprocess
+import sys
 import tempfile
 from copy import deepcopy
 from pathlib import Path
 from typing import cast
+from unittest.mock import patch
 
 from evospec.continuity import ContinuityError, _empty_state, execute as execute_continuity
 from evospec.domain import ContinuityStateData
 from evospec.persistence import (
     ContinuityPersistence,
     FileOperations,
+    IntegrationRegistryError,
     JsonValue,
     encode_json,
     load_integration_providers,
+    load_integration_index,
     save_integration_providers,
+    update_integration_index,
 )
 from tests._tempdir import TemporaryDirectory
+from tests.test_remote_installers import private_fixture_home
 
 class FailSecondReplace(FileOperations):
     def __init__(self) -> None:
@@ -77,6 +84,49 @@ class AtomicPersistenceTests(unittest.TestCase):
             self.assertEqual(load_integration_providers(root), ("opencode",))
             self.assertEqual(authority_path.read_bytes(), before)
             self.assertEqual(store.load(), current)
+
+    def test_project_index_failed_publication_keeps_prior_snapshot(self) -> None:
+        with TemporaryDirectory() as temporary:
+            home = private_fixture_home(Path(temporary))
+            with patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home)):
+                self.assertEqual(load_integration_index(), {})
+                self.assertEqual(list(home.iterdir()), [])
+                one, two = home / "one", home / "two"
+                update_integration_index(one, (1, 2), (1, 2, 1, 3, 4))
+                snapshot = self._tree_snapshot(home)
+                with patch.object(FileOperations, "replace", side_effect=OSError("injected failure")):
+                    with self.assertRaisesRegex(IntegrationRegistryError, "could not be updated"):
+                        update_integration_index(two, (1, 5), (1, 5, 1, 6, 7))
+                self.assertEqual(self._tree_snapshot(home), snapshot)
+                self.assertEqual(load_integration_index(), {one: (1, 2, 1, 3, 4)})
+
+    def test_project_index_serializes_process_writers(self) -> None:
+        with TemporaryDirectory() as temporary:
+            home = private_fixture_home(Path(temporary))
+            environment = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if key in os.environ}
+            environment.update(HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home))
+            code = """
+import sys, time
+from pathlib import Path
+from evospec.persistence import FileOperations, update_integration_index
+original = FileOperations.replace
+def delayed(self, source, target):
+    time.sleep(0.35)
+    original(self, source, target)
+FileOperations.replace = delayed
+path, inode = Path(sys.argv[1]), int(sys.argv[2])
+update_integration_index(path, (1, inode), (1, inode, 1, inode + 1, 4))
+"""
+            checkout = Path(__file__).resolve().parents[1]
+            one, two = home / "one", home / "two"
+            with (
+                subprocess.Popen((sys.executable, "-B", "-c", code, str(one), "2"), cwd=checkout, env=environment) as first,
+                subprocess.Popen((sys.executable, "-B", "-c", code, str(two), "5"), cwd=checkout, env=environment) as second,
+            ):
+                self.assertEqual(first.wait(timeout=30), 0)
+                self.assertEqual(second.wait(timeout=30), 0)
+            with patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home)):
+                self.assertEqual(load_integration_index(), {one: (1, 2, 1, 3, 4), two: (1, 5, 1, 6, 4)})
 
     def test_legacy_marker_blocks_composed_initialization_and_first_commit_without_mutation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="evospec-legacy-first-") as temporary:

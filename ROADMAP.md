@@ -15,10 +15,13 @@ This roadmap is intentionally human-readable. It answers three questions:
 
 ## Current focus
 
-### Next — qualify the portable release before experimental OlympusGate use (P0)
+### Next — qualify the v0.7.0 portable candidate before experimental OlympusGate use (P0)
 
-EvoSpec's source/package version is `0.6.0`, the selected first public
-release target, not a published release. AC7 Constitution and AC8 Project
+The [v0.6.0 native release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.6.0)
+is published. The source/package version is `0.7.0`, an unpublished
+candidate with remote installers ([#107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107)).
+See the [native distribution guide](docs/standalone-cli.md#native-distribution)
+for what's available now. AC7 Constitution and AC8 Project
 Adoption are integrated within their accepted scope. The canonical Adoption
 began in COMPOSED revision 1. The owner-reported final local review confirms
 revision 14, preserved Constitution, historical archive, eight originals, eight
@@ -48,7 +51,7 @@ update, not qualification of the final native-host or release candidate.
 | AC9 — Cutover and Zero Legacy Code | [#96](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96) technical acceptance scoped; publication and administrative closeout remain separate. Spec Kit retirement #101 and resource reconciliation #102 are merged. [Canonical sync](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7450384927), [native discovery/status](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7450660233) and [final local review](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454518714) are accepted within their operator-evidence scopes. Historical material and supported Composed compatibility remain. |
 | AC9 — Real self-dogfooding | [Feature CLOSED](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454332428) at COMPOSED revision 14: one completed Task/one attempt, three accepted review reports, separate acceptance and closure, [fresh-session recovery](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7451074093) without replay. The accepted command-catalog correction is included in this documentation update; local Core authority and managed records are excluded. |
 | AC5 — Native evaluation | [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) owns remaining real-use, UX and comparative evidence; scoped longitudinal results retained. No repeat benchmark or claim of measured savings. |
-| AC6 — Release readiness | [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) owns the v0.6.0 portable candidate (Windows/Linux x86_64 ZIPs and checksums), final qualification, and publication. G5 BLOCKED; G6 NOT_QUALIFIED; G7/G8 DEFERRED_PUBLICATION; RELEASE_GO=NO. |
+| AC6 — Historical release readiness | The earlier v0.6.0 qualification snapshot in [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) recorded G5 BLOCKED; G6 NOT_QUALIFIED; G7/G8 DEFERRED_PUBLICATION; RELEASE_GO=NO. It is not a gate for #107. |
 | Deferred evaluation | [#78](https://github.com/Edulynch/OpenCode-EvoSpec/issues/78) and [Draft PR #85](https://github.com/Edulynch/OpenCode-EvoSpec/pull/85) HOLD; residual efficiency work parked, termination unconfirmed, no candidate or measured improvement. |
 
 ### AC9 acceptance and closeout
@@ -63,11 +66,11 @@ update, not qualification of the final native-host or release candidate.
 
 ### Next milestones and evidence boundaries
 
-1. Qualify the first portable release in [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69)
+1. Qualify the unpublished v0.7.0 portable candidate in [#107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107)
    before experimental OlympusGate use. [PR #93](https://github.com/Edulynch/OpenCode-EvoSpec/pull/93)
    is merged by ancestry; its frozen historical G1–G4 evidence remains scoped
-   to the earlier baseline. Requalify affected gates on the final candidate.
-   G7/G8 remain deferred to separately approved publication.
+   to the earlier baseline. Validate the exact v0.7.0 candidate independently.
+   Publication requires separate approval.
 2. Experimental [OlympusGate](https://github.com/Edulynch/OpenCode-OlympusGate/issues/1)
    use requires separate approval of a safe pinned runtime. Actual use, rather
    than speculative infrastructure, should justify further changes.
@@ -85,7 +88,7 @@ update, not qualification of the final native-host or release candidate.
 
 The single execution queue and standing rules are in
 [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72).
-The active work owners are #96 (documentation closeout), #69 (release) and #68 (evaluation).
+The active work owners are #96 (documentation closeout), #107 (portable candidate) and #68 (evaluation).
 The earlier implementation references remain available as closed historical
 records. Current qualification and platform boundaries are maintained in
 [release readiness](docs/release-readiness.md). This roadmap authorizes no

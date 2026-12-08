@@ -1,4 +1,4 @@
-"""Standalone read, diagnostic, dashboard, and integration commands."""
+"""Standalone read, diagnostic, and integration commands."""
 
 from __future__ import annotations
 
@@ -8,30 +8,24 @@ import sys
 from collections.abc import Sequence
 from typing import TextIO
 
-from .dashboard import DEFAULT_PORT, serve
 from .domain import ContinuityError
 from .opencode_integration import (
     IntegrationRegistry,
     OpenCodeIntegrationInspection,
     OpenCodeIntegrationProvider,
+    check_indexed_project,
+    integrate,
+    project_directory_id,
+    record_integration_project,
 )
-from .persistence import IntegrationRegistryError, RecoveryError
+from .persistence import IntegrationRegistryError, RecoveryError, load_integration_index
+from .runtime_update import render_runtime_readiness, update_runtime
 from .version import runtime_version as _version
 from .workflow import WorkflowService
 
 
 class _ArgumentParser(argparse.ArgumentParser):
     version: str = ""
-
-
-def _tcp_port(value: str) -> int:
-    try:
-        port = int(value)
-    except ValueError as error:
-        raise argparse.ArgumentTypeError("port must be an integer from 1 through 65535") from error
-    if not 1 <= port <= 65535:
-        raise argparse.ArgumentTypeError("port must be an integer from 1 through 65535")
-    return port
 
 
 def _parser() -> _ArgumentParser:
@@ -41,7 +35,6 @@ def _parser() -> _ArgumentParser:
     parser.add_argument(
         "--project",
         dest="root",
-        default=".",
         metavar="PROJECT",
         help="Project directory (default: current directory)",
     )
@@ -49,11 +42,9 @@ def _parser() -> _ArgumentParser:
     commands.add_parser("version")
     commands.add_parser("status")
     commands.add_parser("doctor")
-    ui = commands.add_parser("ui")
-    ui.add_argument("--port", type=_tcp_port, default=DEFAULT_PORT, metavar="PORT")
-    ui.add_argument("--no-open", action="store_true", help="Do not open the dashboard in a browser")
+    commands.add_parser("update", aliases=("upgrade",))
     integration = commands.add_parser("integrate")
-    integration.add_argument("target", choices=("opencode",), nargs="?")
+    integration.add_argument("target", choices=("opencode", "list", "update"), nargs="?")
     integration.add_argument("--dry-run", action="store_true")
     integration.add_argument("--remove", action="store_true")
     integration.add_argument("--refresh", action="store_true")
@@ -78,41 +69,17 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
         print(parser.version, file=target)
         return 0
     if arguments.command == "integrate":
-        if arguments.refresh and arguments.target is not None:
-            _parser().error("--refresh cannot be combined with an integration provider")
-        if arguments.refresh and arguments.remove:
-            _parser().error("--refresh cannot be combined with --remove")
-        if not arguments.refresh and arguments.target is None:
-            _parser().error("an integration provider is required unless --refresh is used")
-        registry = IntegrationRegistry((OpenCodeIntegrationProvider(),))
-        try:
-            if arguments.refresh:
-                result = registry.refresh(Path(arguments.root), dry_run=arguments.dry_run)
-            else:
-                provider_name = arguments.target
-                if not isinstance(provider_name, str):
-                    _parser().error("an integration provider is required unless --refresh is used")
-                result = registry.integrate(
-                    Path(arguments.root), provider_name,
-                    dry_run=arguments.dry_run, remove=arguments.remove,
-                )
-        except IntegrationRegistryError as error:
-            print(f"ERROR {error}", file=target)
-            return 2
-        if result.conflicts:
-            print(f"ERROR conflicts: {', '.join(result.conflicts)}", file=target)
-            return 2
-        print(" | ".join(result.changed) if result.changed else "CURRENT", file=target)
-        return 0
-    if arguments.command == "ui":
-        try:
-            serve(Path(arguments.root), arguments.port, open_browser=not arguments.no_open)
-        except OSError as error:
-            print(f"ERROR {error}", file=target)
-            return 2
-        return 0
-
-    workflow = WorkflowService.open(Path(arguments.root))
+        return _run_integration(parser, arguments, target)
+    if arguments.command in ("update", "upgrade"):
+        if arguments.root is not None:
+            parser.error("runtime update does not accept --project")
+        return update_runtime(target)
+    root = Path(arguments.root or ".")
+    if arguments.command == "doctor":
+        ready = render_runtime_readiness(target)
+        if arguments.root is None and not any((root / name).exists() for name in (".git", ".evospec", ".opencode")):
+            return 0 if ready else 1
+    workflow = WorkflowService.open(root)
     if arguments.command == "status":
         try:
             status = _composed_status(workflow)
@@ -126,8 +93,71 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
         _render_status(status, target)
         return 0
     if arguments.command == "doctor":
-        return _render_doctor(Path(arguments.root), workflow, target)
+        return _render_doctor(root, workflow, target)
     raise AssertionError(f"unexpected command {arguments.command}")
+
+
+def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, output: TextIO) -> int:
+    listing = arguments.target == "list"
+    batch = arguments.target == "update"
+    if arguments.refresh and arguments.target is not None:
+        parser.error("--refresh cannot be combined with an integration target")
+    if arguments.refresh and arguments.remove:
+        parser.error("--refresh cannot be combined with --remove")
+    if (listing or batch) and arguments.root is not None:
+        parser.error("--project cannot be combined with integrate list or update")
+    if batch and arguments.remove:
+        parser.error("integrate update does not accept --remove")
+    if listing and (arguments.remove or arguments.dry_run):
+        parser.error("integrate list is read-only and does not accept --remove or --dry-run")
+    if not arguments.refresh and arguments.target is None:
+        parser.error("an integration target is required unless --refresh is used")
+    try:
+        if listing or batch:
+            return _indexed_integrations(output, listing=listing, dry_run=arguments.dry_run)
+        root = Path(arguments.root or ".").expanduser().resolve()
+        directory_id = project_directory_id(root)
+        registry = IntegrationRegistry((OpenCodeIntegrationProvider(),))
+        if arguments.refresh:
+            result = registry.refresh(root, dry_run=arguments.dry_run)
+        else:
+            result = registry.integrate(root, "opencode", dry_run=arguments.dry_run, remove=arguments.remove)
+        if result.conflicts:
+            print(f"ERROR conflicts: {', '.join(result.conflicts)}", file=output)
+            return 2
+        if not arguments.dry_run:
+            try:
+                record_integration_project(root, directory_id, remove=arguments.remove)
+            except (IntegrationRegistryError, OSError, RecoveryError) as error:
+                print(f"ERROR project operation completed; inventory not confirmed: {error}", file=output)
+                return 2
+    except (IntegrationRegistryError, OSError, RecoveryError, RuntimeError) as error:
+        print(f"ERROR {error}", file=output)
+        return 2
+    print(" | ".join(result.changed) if result.changed else "CURRENT", file=output)
+    return 0
+
+
+def _indexed_integrations(output: TextIO, *, listing: bool, dry_run: bool) -> int:
+    entries = load_integration_index()
+    if not entries:
+        print("No indexed integrations.", file=output)
+    skipped = False
+    for root, identity in sorted(entries.items()):
+        try:
+            if listing:
+                check_indexed_project(root, identity)
+                label = OpenCodeIntegrationProvider().inspect(root).label
+            else:
+                result = integrate(root, dry_run=dry_run, indexed=identity)
+                if result.conflicts:
+                    raise IntegrationRegistryError(f"unsafe or missing resources: {', '.join(result.conflicts)}")
+                label = ("WOULD REFRESH" if dry_run else "REFRESHED") if result.changed else "UP TO DATE"
+        except (IntegrationRegistryError, OSError, RecoveryError) as error:
+            label = f"{'UNABLE TO VERIFY' if listing else 'SKIPPED'} ({error})"
+            skipped = True
+        print(f"{root}: {label}", file=output)
+    return 2 if skipped and not listing else 0
 
 
 _READ_ONLY_SESSION_ID = "evospec:read-only-status"
@@ -277,8 +307,11 @@ def _render_remediation(
     *,
     authority_ready: bool = False,
 ) -> None:
-    if integration.state in ("STALE", "MISSING"):
+    if integration.label == "OUTDATED":
+        print("Your project's EvoSpec integration is outdated. Update it to use the installed EvoSpec version.", file=output)
         print("Remediation: evospec integrate --refresh", file=output)
+    elif integration.label == "NOT INTEGRATED":
+        print("Remediation: evospec integrate opencode", file=output)
     elif integration.state in ("CONFLICT", "UNREADABLE"):
         print("Remediation: manual review required", file=output)
     elif not authority_ready:
@@ -294,7 +327,7 @@ def _render_integration(inspection: OpenCodeIntegrationInspection, output: TextI
         )
         if any(observed == state for _, observed in inspection.resources)
     )
-    summary = f"OpenCode: {inspection.state} registration:{inspection.registration} manifest:{inspection.manifest} resources:{resource_states}"
+    summary = f"OpenCode: {inspection.label} registration:{inspection.registration} manifest:{inspection.manifest} resources:{resource_states}"
     print(summary, file=output)
     retired = sorted(
         (path, state) for path, state in inspection.resources
