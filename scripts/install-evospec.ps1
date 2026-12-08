@@ -79,10 +79,11 @@ function Assert-PathAcl([string]$Path, [switch]$Owned, [switch]$Ancestor) {
         $acl = Get-Acl -LiteralPath $Path
         $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
     }
-    catch { throw "Could not verify install directory ACL: $Path" }
-    if ($null -eq $descriptor.DiscretionaryAcl -or $descriptor.Owner.Value -notin $trustedOwners -or
-        ($Owned -and $descriptor.Owner.Value -ne $userSid.Value)) {
-        throw "Unsafe install directory ownership or ACL: $Path"
+    catch { throw 'Could not verify install directory ACL.' }
+    if ($null -eq $descriptor.DiscretionaryAcl) { throw 'Unsafe install directory ACL: null DACL.' }
+    if ($descriptor.Owner.Value -notin $trustedOwners -or
+        ($Owned -and $descriptor.Owner.Value -notin @($userSid.Value, $administratorsSid))) {
+        throw 'Unsafe install directory ownership: owner mismatch.'
     }
 
     # Only read/execute rights are harmless on the runtime path. A higher,
@@ -92,12 +93,12 @@ function Assert-PathAcl([string]$Path, [switch]$Owned, [switch]$Ancestor) {
     if ($Ancestor) { $allowed = $allowed -bor [int][Security.AccessControl.FileSystemRights]::CreateDirectories }
     foreach ($ace in $descriptor.DiscretionaryAcl) {
         if ($ace -isnot [Security.AccessControl.CommonAce] -or $ace.AceType -notin @('AccessAllowed', 'AccessDenied')) {
-            throw "Unsupported install directory ACL: $Path"
+            throw 'Unsupported install directory ACL.'
         }
         if (([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) -or
             $ace.AceType -eq 'AccessDenied') { continue }
         if ($ace.SecurityIdentifier.Value -notin $trustedOwners -and ($ace.AccessMask -band (-bnot $allowed))) {
-            throw ("Unsafe install directory ACL: $Path`n" +
+            throw ("Unsafe install directory ACL: write grant to an untrusted principal.`n" +
                 "For manual installation, get the Windows x86_64 ZIP and SHA256SUMS from the same official stable EvoSpec release. " +
                 "Verify the ZIP against SHA256SUMS, inspect it, and extract it into a new trusted local directory you own outside the project. " +
                 "Run evospec.exe by full path with --version. No elevation, ACL changes, or PATH edits are needed.`n" +
@@ -362,7 +363,8 @@ try {
     if (!$userSid) { throw 'Could not identify the installing Windows user.' }
     $volume = Assert-LocalVolume ([IO.Path]::GetPathRoot($profile))
     # Current user, LocalSystem, built-in Administrators and Windows Modules Installer.
-    $trustedOwners = @($userSid.Value, 'S-1-5-18', 'S-1-5-32-544',
+    $administratorsSid = 'S-1-5-32-544'
+    $trustedOwners = @($userSid.Value, 'S-1-5-18', $administratorsSid,
         'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
     Assert-InstallAncestors $profile
     $product = Join-Path $profile '.evospec-runtime'

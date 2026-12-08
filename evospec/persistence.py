@@ -880,8 +880,10 @@ def integration_registry_content(providers: set[str]) -> str:
     return encode_json(value).decode("utf-8")
 
 
-def assert_windows_private_acl(path: Path, *, descriptor: int | None = None) -> None:
-    """Require the token owner and a non-null DACL without foreign mutation grants."""
+def assert_windows_private_acl(
+    path: Path, *, descriptor: int | None = None, allow_admin_owner: bool = False,
+) -> None:
+    """Require TokenUser ownership unless a private caller also permits BUILTIN Administrators."""
     if os.name != "nt":
         return
     import ctypes as c
@@ -919,9 +921,10 @@ def assert_windows_private_acl(path: Path, *, descriptor: int | None = None) -> 
     if not security.GetTokenInformation(token, 1, info, size.value, c.byref(size)):
         raise OSError("cannot read the current Windows token")
     user = sid_string(c.cast(info, pointer)[0])
+    administrators = "S-1-5-32-544"
     trusted = {
         # OWNER RIGHTS applies only to the owner, which is checked below.
-        user, "S-1-3-4", "S-1-5-18", "S-1-5-32-544",
+        user, "S-1-3-4", "S-1-5-18", administrators,
         "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
     }
     owner, dacl, acl_buffer = c.c_void_p(), c.c_void_p(), c.c_void_p()
@@ -937,23 +940,26 @@ def assert_windows_private_acl(path: Path, *, descriptor: int | None = None) -> 
     query.restype = w.DWORD
     # SE_FILE_OBJECT; OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION.
     if query(target, 1, 5, c.byref(owner), None, c.byref(dacl), None, c.byref(acl_buffer)):
-        raise OSError(f"cannot verify Windows ownership and ACL: {path}")
+        raise OSError("cannot verify Windows ownership and ACL")
     try:
-        if sid_string(owner.value) != user or not dacl.value:
-            raise OSError(f"unsafe Windows owner or DACL: {path}")
+        owner_sid = sid_string(owner.value)
+        if owner_sid != user and not (allow_admin_owner and owner_sid == administrators):
+            raise OSError("Windows ACL owner mismatch")
+        if not dacl.value:
+            raise OSError("unsafe Windows ACL: null DACL")
         ace_count = int.from_bytes(c.string_at(dacl, 6)[4:6], "little")
         for index in range(ace_count):
             ace = c.c_void_p()
             if not security.GetAce(dacl, index, c.byref(ace)) or ace.value is None:
-                raise OSError(f"cannot verify Windows ACE: {path}")
+                raise OSError("cannot verify Windows ACE")
             header = c.string_at(ace, 8)
             if header[0] not in (0, 1) or int.from_bytes(header[2:4], "little") < 16:
-                raise OSError(f"unsupported Windows ACE: {path}")
+                raise OSError("unsupported Windows ACE")
             if header[0] == 1 or header[1] & 8:  # Denied or inherit-only.
                 continue
             allowed = 0xA01200A9  # Generic read/execute and file read/execute plus synchronize.
             if int.from_bytes(header[4:8], "little") & ~allowed and sid_string(ace.value + 8) not in trusted:
-                raise OSError(f"unsafe Windows write grant: {path}")
+                raise OSError("unsafe Windows ACL: write grant to an untrusted principal")
     finally:
         kernel.LocalFree(acl_buffer)
 
@@ -976,7 +982,7 @@ def _project_index_path() -> Path:
         if parent.is_relative_to(base):
             if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
                 raise IntegrationRegistryError("integration index directory is not privately writable")
-            assert_windows_private_acl(parent)
+            assert_windows_private_acl(parent, allow_admin_owner=parent == directory)
     return directory / "projects.json"
 
 
@@ -989,7 +995,7 @@ def _index_file_info(path: Path) -> os.stat_result:
         raise IntegrationRegistryError("unsafe integration index file")
     if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
         raise IntegrationRegistryError("integration index file is not privately writable")
-    assert_windows_private_acl(path)
+    assert_windows_private_acl(path, allow_admin_owner=True)
     return info
 
 
@@ -999,7 +1005,7 @@ def _assert_index_handle(path: Path, fd: int, before: os.stat_result) -> None:
         raise IntegrationRegistryError("integration index changed before use")
     if os.name == "posix" and (opened.st_uid != os.getuid() or opened.st_mode & 0o022):
         raise IntegrationRegistryError("integration index handle is not privately writable")
-    assert_windows_private_acl(path, descriptor=fd)
+    assert_windows_private_acl(path, descriptor=fd, allow_admin_owner=True)
 
 
 def _read_project_index(path: Path) -> dict[Path, ProjectIdentity]:

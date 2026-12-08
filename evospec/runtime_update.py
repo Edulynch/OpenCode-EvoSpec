@@ -22,7 +22,7 @@ _WINDOWS_VERSION = _WINDOWS_HEADER + b'"%%~dp0versions\\%s\\evospec\\evospec.exe
 _EXECUTABLES = ("evospec", "evospec-agent", "evospec-agent-protocol")
 
 
-def _unlinked(path: Path, *, directory: bool = False) -> os.stat_result:
+def _unlinked(path: Path, *, directory: bool = False, allow_admin_owner: bool = False) -> os.stat_result:
     info = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
     if not kind(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -31,12 +31,12 @@ def _unlinked(path: Path, *, directory: bool = False) -> os.stat_result:
         raise ValueError(f"linked runtime file: {path}")
     if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
         raise ValueError(f"runtime path is not privately writable: {path}")
-    assert_windows_private_acl(path)
+    assert_windows_private_acl(path, allow_admin_owner=allow_admin_owner)
     return info
 
 
 def _trusted_bytes(path: Path, limit: int) -> bytes:
-    before = _unlinked(path)
+    before = _unlinked(path, allow_admin_owner=True)
     if not 0 < before.st_size <= limit:
         raise ValueError(f"invalid runtime file length: {path}")
     with path.open("rb") as handle:
@@ -45,7 +45,7 @@ def _trusted_bytes(path: Path, limit: int) -> bytes:
             raise ValueError(f"runtime file changed before reading: {path}")
         if os.name == "posix" and (opened.st_uid != os.getuid() or opened.st_mode & 0o022):
             raise ValueError(f"runtime file handle is not privately writable: {path}")
-        assert_windows_private_acl(path, descriptor=handle.fileno())
+        assert_windows_private_acl(path, descriptor=handle.fileno(), allow_admin_owner=True)
         data = handle.read(limit + 1)
         after = os.fstat(handle.fileno())
         if len(data) != before.st_size or after.st_mtime_ns != before.st_mtime_ns or after.st_size != before.st_size:
@@ -55,7 +55,7 @@ def _trusted_bytes(path: Path, limit: int) -> bytes:
 
 def _native_layout(path: Path, windows: bool) -> None:
     """Check actual executable header and file-backed executable extent, not just its suffix."""
-    info = _unlinked(path)
+    info = _unlinked(path, allow_admin_owner=True)
     error = ValueError(f"invalid or truncated native entrypoint: {path}")
     if not windows and not os.access(path, os.X_OK):
         raise error
@@ -128,8 +128,9 @@ def _stable_runtime() -> tuple[Path, Path, str]:
     discovered = shutil.which("evospec")
     if discovered is None or Path(discovered) != command:
         raise ValueError("PATH does not resolve the managed EvoSpec command")
-    for directory in (home, *directories):
-        _unlinked(directory, directory=True)
+    _unlinked(home, directory=True)
+    for directory in directories:
+        _unlinked(directory, directory=True, allow_admin_owner=True)
     if windows:
         if _trusted_bytes(command, 256) != _WINDOWS_LAUNCHER:
             raise ValueError("unexpected stable command contents")
@@ -151,7 +152,7 @@ def _stable_runtime() -> tuple[Path, Path, str]:
     version_directory = product / "versions" / tag
     bundle = version_directory / "evospec"
     for directory in (version_directory, bundle, bundle / "_internal"):
-        _unlinked(directory, directory=True)
+        _unlinked(directory, directory=True, allow_admin_owner=True)
     marker = bundle / "_internal" / ".project-version"
     if _trusted_bytes(marker, 256) != tag.encode("ascii"):
         raise ValueError("active version marker disagrees with the command")

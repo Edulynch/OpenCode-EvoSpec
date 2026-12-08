@@ -94,6 +94,19 @@ function Get-Item {
 function Get-Acl {
     param($LiteralPath)
     if ($env:FIXTURE_ACL_ERROR -and $LiteralPath -eq $env:FIXTURE_ACL_ERROR) { throw 'Injected ACL read failure.' }
+    if ($env:FIXTURE_ACL_SDDL -and $LiteralPath -eq "$env:FIXTURE_PROFILE\\.evospec-runtime\\versions") {
+        # Model the descriptor, not an ownership or permission change on disk.
+        $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $sddl = $env:FIXTURE_ACL_SDDL.Replace('TOKEN_USER', $user.Value)
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm($sddl.Replace('NULL_DACL', 'D:P(A;;FA;;;BA)'))
+        if (!$sddl.EndsWith('NULL_DACL')) { return $acl }
+        $raw = [pscustomobject]@{ Bytes = $acl.GetSecurityDescriptorBinaryForm() }
+        # A zero DACL offset with SE_DACL_PRESENT set models a null DACL.
+        foreach ($offset in 16..19) { $raw.Bytes[$offset] = 0 }
+        $raw | Add-Member ScriptMethod GetSecurityDescriptorBinaryForm { return ,$this.Bytes }
+        return $raw
+    }
     if ($LiteralPath -eq $env:FIXTURE_ROOT -or $LiteralPath.StartsWith("$env:FIXTURE_ROOT\\", [StringComparison]::OrdinalIgnoreCase)) {
         return Microsoft.PowerShell.Security\\Get-Acl -LiteralPath $LiteralPath
     }
@@ -430,7 +443,7 @@ class RemoteInstallerTests(unittest.TestCase):
         return (str(path), "-NoProfile", "-NonInteractive")
 
     def _run(
-        self, tag: str, requested: str | None = None, *, acl_error: Path | None = None,
+        self, tag: str, requested: str | None = None, *, acl_error: Path | None = None, acl_sddl: str = "",
         reported_version: str | None = None, occupied_command: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
         route = "latest" if requested is None else f"tags/{requested}"
@@ -447,6 +460,8 @@ class RemoteInstallerTests(unittest.TestCase):
             environment["FIXTURE_INSTALLER"] = str(ROOT / "scripts/install-evospec.ps1")
             if acl_error is not None:
                 environment["FIXTURE_ACL_ERROR"] = str(acl_error)
+            if acl_sddl:
+                environment["FIXTURE_ACL_SDDL"] = acl_sddl
             if requested is not None:
                 environment["FIXTURE_REQUESTED_TAG"] = requested
             command = (*self._powershell(), "-File", str(self.driver))
@@ -696,8 +711,8 @@ class RemoteInstallerTests(unittest.TestCase):
         self._release(TEST_TAG)
         _ = self._archive(TEST_TAG)
         result = self._run(TEST_TAG, acl_error=path if inject else None)
-        expected = f"{reason}: {path}"
-        self._assert_refused(result, expected + "\n" if guidance else expected)
+        self._assert_refused(result, reason)
+        self.assertEqual(result.stderr.splitlines()[0], f"EvoSpec install: {reason}")
         if guidance:
             self.assertIn(guidance, result.stderr)
         self.assertNotIn("Installed EvoSpec", result.stdout)
@@ -710,13 +725,17 @@ class RemoteInstallerTests(unittest.TestCase):
 
     @unittest.skipUnless(platform.system() == "Windows", "isolated NTFS ACL fixture")
     def test_windows_rejects_inherited_write_on_versions(self) -> None:
-        self._assert_windows_location_refusal("inherited-write", self.versions, "Unsafe install directory ACL")
+        self._assert_windows_location_refusal(
+            "inherited-write", self.versions, "Unsafe install directory ACL: write grant to an untrusted principal.",
+        )
 
     @unittest.skipUnless(platform.system() == "Windows", "isolated NTFS ACL fixture")
     def test_windows_rejects_parent_replacement_rights_despite_protected_leaf(self) -> None:
         self.home /= "replacement test parent"
         self.versions = self.home / ".evospec-runtime/versions"
-        self._assert_windows_location_refusal("parent-delete-child", self.home, "Unsafe install directory ACL")
+        self._assert_windows_location_refusal(
+            "parent-delete-child", self.home, "Unsafe install directory ACL: write grant to an untrusted principal.",
+        )
 
     @unittest.skipUnless(platform.system() == "Windows", "isolated NTFS ACL fixture")
     def test_windows_rejects_non_current_principal_ancestor_with_manual_guidance(self) -> None:
@@ -724,13 +743,37 @@ class RemoteInstallerTests(unittest.TestCase):
         self.home = ancestor / "Local"
         self.versions = self.home / ".evospec-runtime/versions"
         self._assert_windows_location_refusal(
-            "non-current-principal-ancestor", ancestor, "Unsafe install directory ACL",
+            "non-current-principal-ancestor", ancestor, "Unsafe install directory ACL: write grant to an untrusted principal.",
             guidance="Verify the ZIP against SHA256SUMS, inspect it, and extract it into a new trusted local directory you own",
         )
 
     @unittest.skipUnless(platform.system() == "Windows", "isolated NTFS ACL fixture")
     def test_windows_rejects_indeterminate_acl(self) -> None:
-        self._assert_windows_location_refusal("safe", self.versions, "Could not verify install directory ACL", inject=True)
+        self._assert_windows_location_refusal("safe", self.versions, "Could not verify install directory ACL.", inject=True)
+
+    @unittest.skipUnless(platform.system() == "Windows", "modeled descriptors in isolated Windows installer")
+    def test_windows_private_owner_matrix(self) -> None:
+        before = self._windows_fixture_acl("safe")
+        self._release(TEST_TAG)
+        _ = self._archive(TEST_TAG, executable=self._fixture_executable())
+        safe = "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+        owner_mismatch = "Unsafe install directory ownership: owner mismatch."
+        for descriptor, reason in (
+            (f"O:SY{safe}", owner_mismatch),
+            (f"O:S-1-5-21-0-0-0-107{safe}", owner_mismatch),
+            ("O:BANULL_DACL", "Unsafe install directory ACL: null DACL."),
+            (f"O:BA{safe}(A;;FW;;;AU)", "Unsafe install directory ACL: write grant to an untrusted principal."),
+        ):
+            with self.subTest(reason=reason, descriptor=descriptor):
+                result = self._run(TEST_TAG, acl_sddl=descriptor)
+                self._assert_refused(result, reason)
+                self.assertEqual(result.stderr.splitlines()[0], f"EvoSpec install: {reason}")
+                self.assertFalse((self.versions / TEST_TAG).exists())
+        for owner in ("BA", "TOKEN_USER"):
+            with self.subTest(owner=owner):
+                result = self._run(TEST_TAG, acl_sddl=f"O:{owner}{safe}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._windows_fixture_acl("snapshot"), before)
 
     @unittest.skipUnless(platform.system() == "Linux", "POSIX host and symbolic-link fixtures")
     def test_posix_unsupported_platform_and_linked_install_root(self) -> None:
