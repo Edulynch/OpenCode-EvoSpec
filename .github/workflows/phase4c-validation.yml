@@ -57,7 +57,7 @@ jobs:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.smoke_only }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.os == 'windows-2022' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
