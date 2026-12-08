@@ -28,7 +28,10 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
 
     def test_triggers_manual_input_and_permissions(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("on:\n  pull_request:\n  push:\n  workflow_dispatch:", workflow)
+        self.assertIn(
+            'on:\n  pull_request:\n  push:\n    branches: [master]\n    tags: ["v*"]\n  workflow_dispatch:',
+            workflow,
+        )
         smoke = workflow.split("      smoke_only:\n")[1].split("\npermissions:")[0]
         for field in ("type: boolean", "required: true", "default: false"):
             self.assertIn(field, smoke)

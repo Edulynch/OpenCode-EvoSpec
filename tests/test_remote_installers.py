@@ -10,7 +10,7 @@ import unittest
 import warnings
 import zipfile
 from pathlib import Path
-from typing import Final, final
+from typing import ClassVar, Final, final
 
 from evospec.version import source_version
 from tests._tempdir import TemporaryDirectory
@@ -165,11 +165,12 @@ function New-FixtureDirectory($path, $extra = '') {
     if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected fixture path.' }
     [IO.Directory]::SetAccessControl($path, $private)
 }
-if ($env:FIXTURE_ACL_CASE -eq 'isolate-root') {
+if ($env:FIXTURE_ISOLATE_ROOT -eq '1') {
     $caseRoot = Join-Path $env:FIXTURE_ROOT 'case'
     New-FixtureDirectory $caseRoot
     New-FixtureDirectory (Join-Path $caseRoot 'home')
-    return
+    if ($env:FIXTURE_ACL_CASE -eq 'isolate-root') { return }
+    $env:FIXTURE_ROOT = $caseRoot
 }
 if ($env:FIXTURE_ACL_CASE -eq 'private-home') {
     New-FixtureDirectory (Join-Path $env:FIXTURE_ROOT 'private-profile')
@@ -301,6 +302,8 @@ def private_fixture_home(parent: Path) -> Path:
 
 @final
 class RemoteInstallerTests(unittest.TestCase):
+    _windows_executable: ClassVar[bytes | None] = None
+
     def __init__(self, methodName: str = "runTest") -> None:
         super().__init__(methodName)
         system = platform.system()
@@ -312,23 +315,29 @@ class RemoteInstallerTests(unittest.TestCase):
     def setUp(self) -> None:
         if self.platform not in ("windows-x86_64", "linux-x86_64") or platform.machine().lower() not in ("amd64", "x86_64"):
             self.skipTest("installer fixtures require Windows or Linux x86_64")
-        self.root = Path(self.enterContext(TemporaryDirectory[str](prefix="evospec remote installer "))).resolve()
+
+    def _prepare_fixture(self, acl_case: str = "isolate-root", home: str = "home") -> bytes:
+        workspace = Path(self.enterContext(TemporaryDirectory[str](prefix="evospec remote installer "))).resolve()
+        self.root = workspace / "case" if self.windows else workspace
+        self.home = self.root / home
+        acl_before = b""
         if self.windows:
-            setup = self.root / "fixture-acl.ps1"
+            setup = workspace / "fixture-acl.ps1"
             _ = setup.write_text(PS_FIXTURE_ACL, encoding="ascii")
             try:
                 result = subprocess.run(
-                    (*self._powershell(), "-File", str(setup)), cwd=self.root,
-                    env={"FIXTURE_ROOT": str(self.root), "FIXTURE_ACL_CASE": "isolate-root", "TEMP": str(self.root),
-                         "TMP": str(self.root), "SYSTEMROOT": os.environ["SYSTEMROOT"]},
-                    capture_output=True, text=True, errors="replace", timeout=60,
+                    (*self._powershell(), "-File", str(setup)), cwd=workspace,
+                    env={"FIXTURE_ROOT": str(workspace), "FIXTURE_ISOLATE_ROOT": "1", "FIXTURE_ACL_CASE": acl_case,
+                         "USERPROFILE": str(self.home), "TEMP": str(workspace), "TMP": str(workspace),
+                         "SYSTEMROOT": os.environ["SYSTEMROOT"]},
+                    capture_output=True, timeout=60,
                 )
             except subprocess.TimeoutExpired as error:
-                self.fail(f"Fixture setup: PowerShell ACL root creation timed out before installation: {error.stderr!r}")
-            self.assertEqual(result.returncode, 0, f"Fixture setup: PowerShell ACL root creation: {result.stderr}")
-            self.root /= "case"
-        self.home = self.root / "home"
-        self.home.mkdir(exist_ok=self.windows)
+                self.fail(f"Fixture setup: PowerShell ACL preparation timed out before installation: {error.stderr!r}")
+            self.assertEqual(result.returncode, 0, f"Fixture setup: PowerShell ACL preparation: {result.stderr.decode(errors='replace')}")
+            acl_before = result.stdout
+        base_home = self.root / "home"
+        base_home.mkdir(exist_ok=self.windows)
         self.versions = self.home / (".evospec-runtime/versions" if self.windows else ".local/share/evospec/versions")
         self.fixture = self.root / "acquisition"
         self.fixture.mkdir()
@@ -338,7 +347,7 @@ class RemoteInstallerTests(unittest.TestCase):
         self.consumer.mkdir()
         self.user_command = self.bin / f"evospec{self.suffix}"
         if self.windows:
-            (self.home / "prior commands").mkdir()
+            (base_home / "prior commands").mkdir()
             _ = (self.fixture / "user-path").write_text(r"%FIXTURE_PRIOR%;%SYSTEMROOT%\System32", encoding="ascii")
             self.driver = self.root / "driver.ps1"
             _ = self.driver.write_text(PS_DRIVER, encoding="ascii")
@@ -346,6 +355,7 @@ class RemoteInstallerTests(unittest.TestCase):
             fetch = self.bin / "curl"
             _ = fetch.write_text(SH_CURL, encoding="ascii", newline="\n")
             fetch.chmod(0o700)
+        return acl_before
 
     def _zip_name(self, tag: str) -> str:
         return f"evospec-{tag[1:]}-{self.platform}.zip"
@@ -485,11 +495,16 @@ class RemoteInstallerTests(unittest.TestCase):
     def _fixture_executable(self) -> bytes:
         if not self.windows:
             return SH_EXE
-        _ = subprocess.run(
-            (*self._powershell(), "-Command", PS_EXE), cwd=self.consumer, env=self._environment(),
-            capture_output=True, check=True, timeout=30,
-        )
-        return (self.fixture / "fixture.exe").read_bytes()
+        cls = type(self)
+        executable = cls._windows_executable
+        if executable is None:
+            _ = subprocess.run(
+                (*self._powershell(), "-Command", PS_EXE), cwd=self.consumer, env=self._environment(),
+                capture_output=True, check=True, timeout=30,
+            )
+            # Only the compiled bytes are shared; archives and installed copies remain case-local.
+            executable = cls._windows_executable = (self.fixture / "fixture.exe").read_bytes()
+        return executable
 
     def _assert_short_version(self, tag: str, *, native_doctor: bool = False) -> None:
         environment = self._environment()
@@ -535,6 +550,7 @@ class RemoteInstallerTests(unittest.TestCase):
         self.assertEqual(list(self.versions.glob(".stage-*")), [])
 
     def test_latest_and_explicit_version_preserve_prior_runtime_and_commands(self) -> None:
+        _ = self._prepare_fixture()
         first = f"v{source_version(ROOT)}"
         newer = "v0.10.0"
         executable = self._fixture_executable()
@@ -581,6 +597,7 @@ class RemoteInstallerTests(unittest.TestCase):
             self.assertEqual(legacy.read_bytes(), b"legacy runtime data")
 
     def test_bad_new_runtime_preserves_the_working_command(self) -> None:
+        _ = self._prepare_fixture()
         prior = "v1.2.3"
         self._release(prior)
         executable = self._fixture_executable()
@@ -599,6 +616,7 @@ class RemoteInstallerTests(unittest.TestCase):
 
     @unittest.skipUnless(platform.system() == "Windows", "Windows file sharing activation guard")
     def test_failed_private_activation_retries_exact_candidate_without_replacing_launcher(self) -> None:
+        _ = self._prepare_fixture()
         prior, newer = "v1.2.3", "v1.3.0"
         executable = self._fixture_executable()
         self._release(prior)
@@ -633,6 +651,7 @@ class RemoteInstallerTests(unittest.TestCase):
         self._assert_short_version(newer)
 
     def test_leaves_unrelated_short_command_in_place(self) -> None:
+        _ = self._prepare_fixture()
         _ = self.user_command.write_bytes(b"user command\n")
         self.user_command.chmod(0o700)
         self._release(TEST_TAG)
@@ -646,6 +665,7 @@ class RemoteInstallerTests(unittest.TestCase):
         self.assertFalse((self.versions / TEST_TAG).exists())
 
     def test_first_activation_preserves_public_command_created_during_validation(self) -> None:
+        _ = self._prepare_fixture()
         self._release(TEST_TAG)
         _ = self._archive(TEST_TAG, executable=self._fixture_executable())
         launcher = (
@@ -658,6 +678,7 @@ class RemoteInstallerTests(unittest.TestCase):
         self.assertFalse((self.versions / TEST_TAG).exists())
 
     def test_refuses_missing_ambiguous_or_untrusted_release_assets(self) -> None:
+        _ = self._prepare_fixture()
         for issue, reason in (
             ("missing asset", "release asset"), ("duplicate asset", "release asset"), ("unexpected URL", "release asset"),
             ("draft", "published stable"), ("prerelease", "published stable"),
@@ -669,6 +690,7 @@ class RemoteInstallerTests(unittest.TestCase):
         self._assert_refused(self._run(TEST_TAG, "v1.2.3-rc.1"), "stable version")
 
     def test_refuses_missing_ambiguous_malformed_or_mismatched_checksum(self) -> None:
+        _ = self._prepare_fixture()
         self._release(TEST_TAG)
         archive = self._archive(TEST_TAG)
         for issue in ("missing", "duplicate", "malformed", "missing other declaration", "mismatch"):
@@ -679,6 +701,7 @@ class RemoteInstallerTests(unittest.TestCase):
                 self.assertFalse((self.versions / TEST_TAG).exists())
 
     def test_refuses_unsafe_or_conflicting_archive_without_installing(self) -> None:
+        _ = self._prepare_fixture()
         self._release(TEST_TAG)
         for issue in (
             "../escape", "evospec/_internal/../escape", "extra", "symlink member", "missing launcher", "wrong marker",
@@ -692,10 +715,9 @@ class RemoteInstallerTests(unittest.TestCase):
                 self.assertEqual(list(self.versions.iterdir()), [])
 
     def test_preserves_unrelated_destination(self) -> None:
+        _ = self._prepare_fixture("safe")
         self._release(TEST_TAG)
-        if self.windows:
-            _ = self._windows_fixture_acl("safe")
-        else:
+        if not self.windows:
             self.versions.mkdir(parents=True)
         destination = self.versions / TEST_TAG
         _ = destination.write_bytes(b"unrelated\n")
@@ -703,9 +725,8 @@ class RemoteInstallerTests(unittest.TestCase):
         self.assertEqual(destination.read_bytes(), b"unrelated\n")
 
     def _assert_windows_location_refusal(
-        self, case: str, path: Path, reason: str, *, inject: bool = False, guidance: str = "",
+        self, before: bytes, path: Path, reason: str, *, inject: bool = False, guidance: str = "",
     ) -> None:
-        before = self._windows_fixture_acl(case)
         sentinel = self.versions / "unrelated.txt"
         _ = sentinel.write_bytes(b"unchanged\n")
         self._release(TEST_TAG)
@@ -725,35 +746,34 @@ class RemoteInstallerTests(unittest.TestCase):
 
     @unittest.skipUnless(platform.system() == "Windows", "isolated NTFS ACL fixture")
     def test_windows_rejects_inherited_write_on_versions(self) -> None:
+        before = self._prepare_fixture("inherited-write")
         self._assert_windows_location_refusal(
-            "inherited-write", self.versions, "Unsafe install directory ACL: write grant to an untrusted principal.",
+            before, self.versions, "Unsafe install directory ACL: write grant to an untrusted principal.",
         )
 
     @unittest.skipUnless(platform.system() == "Windows", "isolated NTFS ACL fixture")
     def test_windows_rejects_parent_replacement_rights_despite_protected_leaf(self) -> None:
-        self.home /= "replacement test parent"
-        self.versions = self.home / ".evospec-runtime/versions"
+        before = self._prepare_fixture("parent-delete-child", "home/replacement test parent")
         self._assert_windows_location_refusal(
-            "parent-delete-child", self.home, "Unsafe install directory ACL: write grant to an untrusted principal.",
+            before, self.home, "Unsafe install directory ACL: write grant to an untrusted principal.",
         )
 
     @unittest.skipUnless(platform.system() == "Windows", "isolated NTFS ACL fixture")
     def test_windows_rejects_non_current_principal_ancestor_with_manual_guidance(self) -> None:
-        ancestor = self.home / "AppData"
-        self.home = ancestor / "Local"
-        self.versions = self.home / ".evospec-runtime/versions"
+        before = self._prepare_fixture("non-current-principal-ancestor", "home/AppData/Local")
         self._assert_windows_location_refusal(
-            "non-current-principal-ancestor", ancestor, "Unsafe install directory ACL: write grant to an untrusted principal.",
+            before, self.home.parent, "Unsafe install directory ACL: write grant to an untrusted principal.",
             guidance="Verify the ZIP against SHA256SUMS, inspect it, and extract it into a new trusted local directory you own",
         )
 
     @unittest.skipUnless(platform.system() == "Windows", "isolated NTFS ACL fixture")
     def test_windows_rejects_indeterminate_acl(self) -> None:
-        self._assert_windows_location_refusal("safe", self.versions, "Could not verify install directory ACL.", inject=True)
+        before = self._prepare_fixture("safe")
+        self._assert_windows_location_refusal(before, self.versions, "Could not verify install directory ACL.", inject=True)
 
     @unittest.skipUnless(platform.system() == "Windows", "modeled descriptors in isolated Windows installer")
     def test_windows_private_owner_matrix(self) -> None:
-        before = self._windows_fixture_acl("safe")
+        before = self._prepare_fixture("safe")
         self._release(TEST_TAG)
         _ = self._archive(TEST_TAG, executable=self._fixture_executable())
         safe = "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
@@ -777,6 +797,7 @@ class RemoteInstallerTests(unittest.TestCase):
 
     @unittest.skipUnless(platform.system() == "Linux", "POSIX host and symbolic-link fixtures")
     def test_posix_unsupported_platform_and_linked_install_root(self) -> None:
+        _ = self._prepare_fixture()
         uname = self.bin / "uname"
         _ = uname.write_text('#!/bin/sh\n[ "$1" = -s ] && echo Linux || echo aarch64\n', encoding="ascii")
         uname.chmod(0o700)
@@ -792,6 +813,7 @@ class RemoteInstallerTests(unittest.TestCase):
         source = os.environ.get("EVOSPEC_TEST_NATIVE_ARCHIVE_DIR")
         if source is None:
             self.skipTest("requires this platform's locally built candidate archive")
+        _ = self._prepare_fixture()
         tag = f"v{source_version(ROOT)}"
         name = self._zip_name(tag)
         archive = self.fixture / name

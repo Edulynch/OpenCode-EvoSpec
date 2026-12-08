@@ -132,7 +132,7 @@ class CliTests(unittest.TestCase):
         super().__init__(methodName)
         self.index_home: Path
 
-    def setUp(self) -> None:
+    def _use_private_profile(self) -> None:
         self.index_home = private_fixture_home(Path(self.enterContext(TemporaryDirectory(prefix="evospec-index-home-"))))
         self.enterContext(patch.dict(
             os.environ, HOME=str(self.index_home), USERPROFILE=str(self.index_home), LOCALAPPDATA=str(self.index_home),
@@ -157,10 +157,11 @@ class CliTests(unittest.TestCase):
             self.assertEqual(_files(root), before)
 
     def _managed_runtime_fixture(self) -> tuple[Path, Path]:
-        home = self.index_home
         windows = sys.platform == "win32"
         if not windows and sys.platform != "linux":
             self.skipTest("native command fixture requires Windows or Linux")
+        self._use_private_profile()
+        home = self.index_home
         product = home / (".evospec-runtime" if windows else ".local/share/evospec")
         command = (product / "bin/evospec.cmd") if windows else (home / ".local/bin/evospec")
         bundle = product / "versions/v0.7.0/evospec"
@@ -299,6 +300,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(_files(root), before)
 
     def test_doctor_reports_recovery_and_integration_states_without_mutation(self) -> None:
+        self._use_private_profile()
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             output = io.StringIO()
@@ -338,6 +340,7 @@ class CliTests(unittest.TestCase):
             self.assertIn("OpenCode: UP TO DATE", output.getvalue())
 
     def test_doctor_default_stdout_preserves_unicode_under_legacy_pipe_encoding(self) -> None:
+        self._use_private_profile()
         with TemporaryDirectory() as temporary:
             root = Path(temporary) / "repository cafe\u0301 \u6f22\u5b57"
             root.mkdir()
@@ -380,6 +383,7 @@ class CliTests(unittest.TestCase):
             self.assertIn("Authority: COMPOSED revision 1", doctor_output)
 
     def test_doctor_rejects_corrupt_composed_authority_without_mutation(self) -> None:
+        self._use_private_profile()
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             state = root / ".evospec" / "continuity.json"
@@ -396,6 +400,7 @@ class CliTests(unittest.TestCase):
             self.assertIn("Readiness: BLOCKED", output.getvalue())
 
     def test_doctor_preserves_integration_diagnostics_when_composed_read_fails(self) -> None:
+        self._use_private_profile()
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             _specify_composed(WorkflowService.open(root))
@@ -414,6 +419,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(_files(root), before)
 
     def test_doctor_identifies_integrated_but_uninitialized_project(self) -> None:
+        self._use_private_profile()
         with TemporaryDirectory() as temporary:
             output = io.StringIO()
             self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
@@ -424,6 +430,7 @@ class CliTests(unittest.TestCase):
             self.assertIn("OpenCode: UP TO DATE", output.getvalue())
 
     def test_doctor_reports_stale_opencode_as_refresh_required_without_mutation(self) -> None:
+        self._use_private_profile()
         # Given: an initialized integration whose manifest-owned plugin is an older packaged version
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -453,6 +460,7 @@ class CliTests(unittest.TestCase):
             )
 
     def test_doctor_reports_conflicted_opencode_as_blocked_without_mutation(self) -> None:
+        self._use_private_profile()
         # Given: initialized authority with an OpenCode resource that becomes conflicting
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -479,6 +487,7 @@ class CliTests(unittest.TestCase):
             )
 
     def test_doctor_distinguishes_unowned_retired_conflict_from_owned_cleanup(self) -> None:
+        self._use_private_profile()
         retired = ".opencode/commands/evospec.init.md"
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -568,6 +577,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("usage:", error.getvalue())
 
     def test_integrate_opencode_registers_provider_and_refresh_uses_registration(self) -> None:
+        self._use_private_profile()
         # Given: a project with no integration registry
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -594,6 +604,7 @@ class CliTests(unittest.TestCase):
             self.assertTrue((root / ".opencode" / "plugins" / "evospec" / "index.ts").is_file())
 
     def test_integrate_remove_unregisters_provider(self) -> None:
+        self._use_private_profile()
         # Given: an explicitly registered OpenCode integration
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -613,6 +624,7 @@ class CliTests(unittest.TestCase):
             self.assertFalse((root / ".opencode" / "plugins" / "evospec" / "index.ts").exists())
 
     def test_refresh_refuses_legacy_v1_resources_and_ignores_arbitrary_config(self) -> None:
+        self._use_private_profile()
         # Given: an unmanifested V1 resource and a separate project with only user configuration
         with TemporaryDirectory() as temporary, TemporaryDirectory() as unrelated_temporary:
             root = Path(temporary)
@@ -639,6 +651,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(arbitrary_config.read_bytes(), config_before)
 
     def test_refresh_does_not_adopt_clean_root_through_parent_alias(self) -> None:
+        self._use_private_profile()
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             alias = root.parent / "missing-parent" / ".." / root.name
@@ -652,6 +665,7 @@ class CliTests(unittest.TestCase):
             self.assertFalse((root / ".opencode").exists())
 
     def test_local_refresh_enrolls_existing_integration_but_dry_run_does_not(self) -> None:
+        self._use_private_profile()
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             registry = IntegrationRegistry((OpenCodeIntegrationProvider(),))
@@ -665,6 +679,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(_files(root), before)
 
     def test_batch_refresh_preserves_unsafe_roots_and_continues(self) -> None:
+        self._use_private_profile()
         parent = Path(self.enterContext(TemporaryDirectory())).resolve()
         missing, reoccupied, conflict, incomplete, unregistered, valid = (
             parent / name for name in ("a-absent", "b-reoccupied", "c-edited", "d-incomplete", "e-unregistered", "z-current")
@@ -706,6 +721,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(_files(self.index_home), index_before)
 
     def test_batch_refuses_unsafe_locator_and_requires_independent_ownership(self) -> None:
+        self._use_private_profile()
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         save_integration_providers(root, {"opencode"})
         directory = project_directory_id(root)
@@ -755,6 +771,7 @@ class CliTests(unittest.TestCase):
         git = shutil.which("git")
         if git is None:
             self.skipTest("Git is required for the disposable worktree fixture")
+        self._use_private_profile()
         parent = Path(self.enterContext(TemporaryDirectory())).resolve()
         root, linked = parent / "project", parent / "linked"
         root.mkdir()
@@ -791,6 +808,7 @@ class CliTests(unittest.TestCase):
         self.assertFalse((linked / ".evospec/continuity.json").exists())
 
     def test_doctor_reports_unverifiable_manifest_offline_without_writes(self) -> None:
+        self._use_private_profile()
         with TemporaryDirectory() as temporary, patch("socket.getaddrinfo") as resolve:
             root = Path(temporary)
             self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
@@ -805,6 +823,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(_files(self.index_home), index_before)
 
     def test_integrate_rejects_provider_with_refresh(self) -> None:
+        self._use_private_profile()
         # Given: the public CLI facade
         output = io.StringIO()
 
@@ -813,6 +832,7 @@ class CliTests(unittest.TestCase):
             main(("integrate", "opencode", "--refresh"), output)
 
     def test_integrate_rejects_redundant_batch_and_project_selection(self) -> None:
+        self._use_private_profile()
         for command in (
             ("integrate", "--refresh", "--all"),
             ("--project", ".", "integrate", "update"),
@@ -825,6 +845,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(list(self.index_home.iterdir()), [])
 
     def test_integrate_rejects_refresh_with_remove_without_mutation(self) -> None:
+        self._use_private_profile()
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             legacy = root / "user-resource.md"
