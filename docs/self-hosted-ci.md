@@ -1,26 +1,33 @@
 # GitHub-hosted CI
 
-The Phase 4C workflow (`.github/workflows/phase4c-validation.yml`) uses GitHub-hosted runners only:
-`ubuntu-22.04` and `windows-2022`. It keeps `contents: read`, SHA-pinned actions, and the existing
-push, pull-request, and manual-dispatch triggers.
+[Phase 4C validation](../.github/workflows/phase4c-validation.yml) and
+[Phase 4C qualification](../.github/workflows/phase4c-qualification.yml) use only GitHub-hosted
+`ubuntu-22.04` and `windows-2022` runners, with `contents: read` and SHA-pinned actions.
 
 ## Workflow behavior
 
-- Validation runs Python 3.11 source tests, type checks, release-identity checks for tags, builds, and
-  installed-artifact smoke tests on both operating systems.
-- Native jobs build and smoke-test Linux x86_64 and Windows x86_64 bundles, exercise
-  each installer against its local native archive, then upload the validated archives.
-- Pushes, same-repository pull requests, and full manual dispatches assemble exactly five files:
+- **Ordinary validation:** Pull requests and pushes to `master`, including docs/specs-only changes,
+  run only the deterministic Python 3.11 unittest subset on both runners. This lane does not build
+  or upload artifacts.
+- **Targeted qualification:** Pull requests and pushes to `master` qualify when at least one changed
+  path is outside `docs/` and `specs/`. `v*` tag pushes also qualify and check release identity.
+  Qualification runs full unittest discovery, typecheck, wheel/sdist builds, and installed-artifact
+  smoke on both runners. Native jobs build and validate the Linux and Windows x86_64 archives,
+  exercise each exact archive through its installer fixture, smoke-test the extracted bundles, then
+  upload the validated archives as `native-<platform>` artifacts.
+- **Candidate assembly:** On qualifying pushes, same-repository pull requests, and full manual
+  dispatches, the workflow assembles a `release-candidate` artifact with exactly five files:
   `install-evospec.ps1`, `install-evospec.sh`, both versioned platform ZIPs, and `SHA256SUMS`.
   The manifest covers the four payloads. The job downloads the artifact by ID and checks
   all five files byte for byte, verifies the manifest, and revalidates both archives.
-  Fork pull requests skip assembly. The workflow does not publish a release or tag.
-- Manual dispatch defaults to the full workflow. Set `smoke_only` to `true` to run only the short
-  Linux and Windows runner checks. They verify OS, X64 architecture, and the `github-hosted`
-  environment, and print runner identity metadata without secrets.
+  Fork pull requests skip assembly. Neither workflow publishes a release or creates a tag.
+- **Manual dispatch:** In Phase 4C validation, `smoke_only: true` runs only the Linux and Windows
+  runner checks (OS, X64 architecture, and `github-hosted` environment), logging identity metadata
+  without secrets. `smoke_only: false` (the default) calls full qualification at the selected commit,
+  without path filtering.
 
-This describes the workflow, not a passing run for the portable candidate. See
-[release readiness](release-readiness.md) for recorded evidence and outstanding qualification.
+An ordinary CI measurement does not qualify a release. Run full qualification on the exact final
+candidate commit and see [release readiness](release-readiness.md) for the separate pre-publication gates.
 
 ## Historical self-hosted runners
 

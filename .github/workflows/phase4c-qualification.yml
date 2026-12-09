@@ -1,0 +1,239 @@
+name: Phase 4C qualification
+
+# Never require these path-filtered checks on every PR; validation owns that gate.
+on:
+  pull_request:
+    paths-ignore: ['docs/**', 'specs/**']
+  push:
+    branches: [master]
+    tags: ["v*"]
+    paths-ignore: ['docs/**', 'specs/**']
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  full-validation:
+    name: Full suite / ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'windows-2022' && 60 || 45 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+        python: ["3.11"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Restore triggering tag object
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          TRIGGERING_REF: ${{ github.ref }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +x
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          printf '::add-mask::%s\n' "$auth_header"
+          GIT_CONFIG_COUNT=1
+          GIT_CONFIG_KEY_0='http.https://github.com/.extraheader'
+          GIT_CONFIG_VALUE_0="$auth_header"
+          export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          unset GITHUB_TOKEN auth_header
+          git fetch --no-tags origin "+${TRIGGERING_REF}:${TRIGGERING_REF}"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: "1.3.11"
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.12.18"
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+      - name: Install Python
+        run: uv python install ${{ matrix.python }}
+      - name: Source tests
+        run: uv run --python ${{ matrix.python }} python -m unittest discover -v
+      - name: Typecheck
+        shell: bash
+        run: |
+          # Basedpyright resolves imports against the project .venv created by Source tests.
+          uv run --no-sync --python ${{ matrix.python }} python -c '
+          import subprocess
+          import tomllib
+          from pathlib import Path
+
+          requires = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["build-system"]["requires"]
+          subprocess.run(["uv", "pip", "install", "--python", ".venv", *requires], check=True)
+          '
+          uvx --from basedpyright basedpyright
+      - name: Validate release identity
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          TRIGGERING_REF: ${{ github.ref }}
+        run: |
+          version="$(uv run --python ${{ matrix.python }} python scripts/validate_release_identity.py --version)"
+          test "$TRIGGERING_REF" = "refs/tags/v${version}"
+          uv run --python ${{ matrix.python }} python scripts/validate_release_identity.py
+      - name: Build release artifacts
+        run: uv build --wheel --sdist --out-dir "${{ runner.temp }}/evospec-artifacts"
+      - name: Installed artifact smoke
+        run: uv run --python ${{ matrix.python }} tests/installed_runtime_smoke.py --artifacts "${{ runner.temp }}/evospec-artifacts"
+
+  native:
+    name: Native / ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            platform: windows-x86_64
+            architecture: x86_64
+          - runner: ubuntu-22.04
+            platform: linux-x86_64
+            architecture: x86_64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.12.18"
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+      - name: Install Python
+        run: uv python install 3.11
+      - name: Build native bundle
+        run: uv run --python 3.11 python scripts/build_native_bundle.py --platform ${{ matrix.platform }} --output dist/native
+      - name: Create versioned native archive
+        run: uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/native --platform ${{ matrix.platform }} --bundle dist/native/evospec
+      - name: Validate native archive before upload
+        run: uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/native --platform ${{ matrix.platform }} --validate-platform-asset
+      # Acquisition and user state are isolated; the extracted command and doctor are real.
+      - name: Exercise the exact native archive through the installer fixture
+        env:
+          EVOSPEC_TEST_NATIVE_ARCHIVE_DIR: dist/native
+        run: uv run --python 3.11 python -m unittest -v tests.test_remote_installers.RemoteInstallerTests.test_installs_and_runs_exact_native_archive
+      # Extract only the versioned ZIP built and validated in this job.
+      # Hosted Windows runs as administrator; this is not the pre-publication standard-user gate.
+      - name: Smoke extracted native bundle (Windows)
+        if: matrix.platform == 'windows-x86_64'
+        shell: pwsh
+        run: |
+          $version = uv run --python 3.11 python scripts/validate_release_identity.py --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = "dist/native/evospec-${version}-${{ matrix.platform }}.zip"
+          $smokeDir = Join-Path $env:RUNNER_TEMP "evospec-native-$([guid]::NewGuid())"
+          New-Item -ItemType Directory -Path $smokeDir | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath $smokeDir
+          uv run --python 3.11 python tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle (Join-Path $smokeDir 'evospec')
+      - name: Smoke extracted native bundle (Linux)
+        if: matrix.platform == 'linux-x86_64'
+        shell: bash
+        run: |
+          test "$(id -u)" -ne 0
+          version="$(uv run --python 3.11 python scripts/validate_release_identity.py --version)"
+          archive="dist/native/evospec-${version}-${{ matrix.platform }}.zip"
+          smoke_dir="$(mktemp -d "${RUNNER_TEMP:?}/evospec-native.XXXXXX")"
+          umask 022
+          env -u UNZIP -u UNZIPOPT unzip -q "$archive" -d "$smoke_dir"
+          uv run --python 3.11 python tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle "$smoke_dir/evospec"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-${{ matrix.platform }}
+          path: dist/native/*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release-candidate:
+    name: Release candidate
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+    needs: native
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.12.18"
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+      - name: Install Python
+        run: uv python install 3.11
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: native-*
+          path: dist/native-input
+          merge-multiple: true
+      - name: Assemble release candidate
+        shell: bash
+        run: |
+          version="$(uv run --python 3.11 python scripts/validate_release_identity.py --version)"
+          uv run --python 3.11 python scripts/assemble_release_assets.py --output dist/release-candidate --archive-dir dist/native-input
+          expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip install-evospec.ps1 install-evospec.sh"
+          actual_files="$(find dist/release-candidate -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+          test "$actual_files" = "$expected_files"
+          test "$(wc -l < dist/release-candidate/SHA256SUMS | tr -d ' ')" = 4
+          commit="$(git rev-parse HEAD)"
+          test "$commit" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
+          printf 'release-candidate commit=%s\n' "$commit"
+          read -r -a files <<< "$expected_files"
+          (cd dist/release-candidate && sha256sum -- "${files[@]}") | tee "$RUNNER_TEMP/release-candidate.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload-candidate
+        with:
+          name: release-candidate
+          path: dist/release-candidate
+          if-no-files-found: error
+          compression-level: 0
+      - name: Require uploaded release candidate artifact ID
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload-candidate.outputs.artifact-id }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'Expected one positive release-candidate artifact ID.' >&2
+            exit 1
+          fi
+          printf 'release-candidate artifact-id=%s\n' "$ARTIFACT_ID"
+      - name: Download uploaded release candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ steps.upload-candidate.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-candidate-download
+          merge-multiple: true
+      - name: Verify downloaded release candidate
+        shell: bash
+        run: |
+          version="$(uv run --python 3.11 python scripts/validate_release_identity.py --version)"
+          downloaded="$RUNNER_TEMP/release-candidate-download"
+          (
+            cd "$downloaded"
+            export LC_ALL=C
+            shopt -s dotglob nullglob
+            files=(*)
+            test "${#files[@]}" -eq 5
+            for file in "${files[@]}"; do
+              [[ -f "$file" && ! -L "$file" ]]
+            done
+            # The digest list checks both the exact names and the bytes of all five files.
+            sha256sum -- "${files[@]}" | diff -u "$RUNNER_TEMP/release-candidate.sha256" -
+            sha256sum -- "evospec-${version}-linux-x86_64.zip" "evospec-${version}-windows-x86_64.zip" install-evospec.ps1 install-evospec.sh | diff -u SHA256SUMS -
+          )
+          for platform in windows-x86_64 linux-x86_64; do
+            platform_dir="$(mktemp -d "$RUNNER_TEMP/evospec-${platform}.XXXXXX")"
+            cp -- "$downloaded/evospec-${version}-${platform}.zip" "$platform_dir/"
+            uv run --python 3.11 python scripts/assemble_release_assets.py --output "$platform_dir" --platform "$platform" --validate-platform-asset
+          done
+          while read -r digest file; do
+            bytes="$(wc -c < "$downloaded/$file")"
+            printf 'release-candidate downloaded file=%s bytes=%s sha256=%s\n' "$file" "$bytes" "$digest"
+          done < "$RUNNER_TEMP/release-candidate.sha256"
