@@ -1,0 +1,46 @@
+name: Windows installer refusal diagnostic (109)
+
+on:
+  push:
+    branches: ['diag/109-windows-refusal-5b84b51']
+    paths:
+      - '.github/workflows/109-windows-refusal-diagnostic.yml'
+      - 'tests/diagnostics/windows_refusal_trace.py'
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    if: ${{ github.run_attempt == 1 && !github.event.created && !github.event.deleted && github.event.before == '5b84b51aa5889ca54730dc80b5448c0506d66dc1' }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+          set-safe-directory: false
+      - name: Verify checkout and record runner versions
+        shell: pwsh
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Unexpected diagnostic checkout.' }
+          $parent = git rev-parse 'HEAD^'
+          if ($LASTEXITCODE -ne 0 -or $parent -cne '5b84b51aa5889ca54730dc80b5448c0506d66dc1') { throw 'Unexpected diagnostic parent.' }
+          Write-Output "diagnostic=$head parent=$parent os=$env:RUNNER_OS arch=$env:RUNNER_ARCH image=$env:ImageOS/$env:ImageVersion"
+          Write-Output "pwsh=$($PSVersionTable.PSVersion) windows-powershell-binary=$((Get-Item -LiteralPath "$env:SYSTEMROOT/System32/WindowsPowerShell/v1.0/powershell.exe").VersionInfo.FileVersionRaw)"
+          git --version
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: '0.12.18'
+          # Keep the runner-local uv cache path without restoring or publishing a shared Actions cache.
+          enable-cache: false
+      - name: Trace the unchanged installer test
+        shell: pwsh
+        run: |
+          uv --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv python install 3.11
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --python 3.11 python -m tests.diagnostics.windows_refusal_trace
