@@ -114,12 +114,19 @@ and the open roadmap in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issue
 - [ ] Confirm the supported scope and resolve or obtain explicit owner
   acceptance of remaining qualification limits.
 - [ ] Reconcile current documentation and changelog with the exact candidate.
-- [ ] Qualify the exact final candidate commit and artifacts in hosted CI:
+- [ ] Qualify the exact final candidate commit and artifacts in
+  [Phase 4C qualification](self-hosted-ci.md#workflow-behavior):
   tests/typecheck, Python package metadata/license/resources/entry points,
   installed wheel and sdist-rebuilt wheel, native bundles, archive safety,
   both local installer fixtures and the five-file exact-byte candidate round
   trip. Record SHA-256 for all five candidate files. Do not transfer PASS
-  across SHAs.
+  across SHAs or substitute an ordinary CI measurement.
+- [ ] Before publication, run a separate Windows standard-user smoke test
+  without elevation using the exact final candidate's `install-evospec.ps1`,
+  Windows x86_64 ZIP, and matching `SHA256SUMS`. Verify installation,
+  `evospec --version`, and `evospec doctor` as that standard user. Record the
+  candidate commit, SHA-256 digests, and smoke result. The GitHub-hosted Windows
+  administrator smoke does not satisfy this gate.
 - [ ] Verify unpacked final-candidate runtimes and offline version aliases on
    both platforms. Verify explicit manifest-scoped refresh after a runtime
    path change and distinguish isolated fixture, native host, and public
