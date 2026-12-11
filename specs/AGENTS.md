@@ -2,9 +2,10 @@
 
 ## Historical source development
 
-The existing numbered directories document the evolution of **EvoSpec itself**.
-Keep their original `spec.md`, `plan.md`, `tasks.md`, numbering and decisions
-intact. These records are not Core-accepted Composed agreements or evidence.
+The original bootstrap and MVP-workflow `spec.md`, `plan.md` and `tasks.md`,
+numbering, and decisions are preserved unchanged in the approved Git history.
+They describe EvoSpec's own development, not Core-accepted Composed agreements
+or evidence. See the [historical milestone references](../ROADMAP.md#historical-milestones).
 
 ## Current Composed development
 

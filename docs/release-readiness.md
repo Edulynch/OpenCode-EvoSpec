@@ -16,6 +16,39 @@ snapshot is not the acceptance gate for #107. CI artifacts are not public
 release downloads, and neither source tests nor bundle smoke qualify native
 OpenCode execution.
 
+## GitHub-hosted CI
+
+[Phase 4C validation](../.github/workflows/phase4c-validation.yml) and
+[Phase 4C qualification](../.github/workflows/phase4c-qualification.yml) use only GitHub-hosted
+`ubuntu-22.04` and `windows-2022` runners, with `contents: read` and SHA-pinned actions.
+
+- **Ordinary validation:** Pull requests and pushes to `master`, including docs/specs-only changes,
+  run only the deterministic Python 3.11 unittest subset on both runners. This lane does not build
+  or upload artifacts.
+- **Targeted qualification:** Pull requests and pushes to `master` qualify when at least one changed
+  path is outside `docs/` and `specs/`. `v*` tag pushes also qualify and check release identity.
+  Qualification runs full unittest discovery, typecheck, wheel/sdist builds, and installed-artifact
+  smoke on both runners. Native jobs build and validate the Linux and Windows x86_64 archives,
+  exercise each exact archive through its installer fixture, smoke-test the extracted bundles, then
+  upload the validated archives as `native-<platform>` artifacts.
+- **Candidate assembly:** On qualifying pushes, same-repository pull requests, and full manual
+  dispatches, the workflow assembles a `release-candidate` artifact with exactly five files:
+  `install-evospec.ps1`, `install-evospec.sh`, both versioned platform ZIPs, and `SHA256SUMS`.
+  The manifest covers the four payloads. The job downloads the artifact by ID and checks
+  all five files byte for byte, verifies the manifest, and revalidates both archives.
+  Fork pull requests skip assembly. Neither workflow publishes a release or creates a tag.
+- **Manual dispatch:** In Phase 4C validation, `smoke_only: true` runs only the Linux and Windows
+  runner checks (OS, X64 architecture, and `github-hosted` environment), logging identity metadata
+  without secrets. `smoke_only: false` (the default) calls full qualification at the selected commit,
+  without path filtering.
+
+An ordinary CI measurement does not qualify a release. Run full qualification on the exact final
+candidate commit and satisfy the separate [publication gates](#remaining-v070-candidate-gates).
+
+The workflow no longer selects or depends on self-hosted runners. This CI migration does not delete
+or deregister any existing runner. The tracked `ops/actions-runner` tooling is retained because
+runner lifecycle and maintenance remain separate from workflow execution.
+
 ## Recorded exact-source CI evidence
 
 The earlier #69 first-release snapshot recorded `G5=BLOCKED`,
@@ -56,7 +89,7 @@ These are artifact metadata observations, not independent downloads or
 rehashing of individual asset contents. The release-candidate artifact contains
 the native distribution set assembled by CI; wheel/sdist validation is a
 separate job step, not a claim that those Python artifacts are public or in
-that native archive set. See [CI behavior](self-hosted-ci.md).
+that native archive set. See [CI behavior](#github-hosted-ci).
 
 ## Expected v0.7.0 native release assets (not published)
 
@@ -79,7 +112,7 @@ See [native distribution](standalone-cli.md#native-distribution).
   reported longitudinal functional evidence are scoped. The compact
   confirmation qualification accepted a reported native positive and
   deterministic negatives; it did not qualify native negative adapter
-  dispatch or the permission UI. See [AC5 evidence](ac5-compact-confirmation.md)
+  dispatch or the permission UI. See [AC5 evidence](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/ac5-compact-confirmation.md)
   and [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68). Complete native OpenCode E2E remains
   `NOT_QUALIFIED`. The Native CI jobs build/test bundles; they do not run
   the full model-driven OpenCode workflow.
@@ -103,6 +136,8 @@ See [native distribution](standalone-cli.md#native-distribution).
   no candidate, and unresolved termination of the third timed workload.
   No token or user-latency improvement is claimed. [PR #85](https://github.com/Edulynch/OpenCode-EvoSpec/pull/85)
   and [#78](https://github.com/Edulynch/OpenCode-EvoSpec/issues/78) remain on hold.
+  [Mission C fixture evidence](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/mission-c-execution-efficiency.md)
+  is historical and is not a release gate or measured product improvement.
 
 ## Remaining v0.7.0 candidate gates
 
@@ -115,7 +150,7 @@ and the open roadmap in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issue
   acceptance of remaining qualification limits.
 - [ ] Reconcile current documentation and changelog with the exact candidate.
 - [ ] Qualify the exact final candidate commit and artifacts in
-  [Phase 4C qualification](self-hosted-ci.md#workflow-behavior):
+  [Phase 4C qualification](#github-hosted-ci):
   tests/typecheck, Python package metadata/license/resources/entry points,
   installed wheel and sdist-rebuilt wheel, native bundles, archive safety,
   both local installer fixtures and the five-file exact-byte candidate round

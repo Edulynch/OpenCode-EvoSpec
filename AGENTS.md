@@ -55,3 +55,9 @@ Do not duplicate operational rules or feature decisions across multiple files.
 Reference the authoritative owner and update adjacent documentation only when
 the underlying contract really changed. `AGENTS.md` files are instructions
 for agents, not a storage schema, permission gate, or workflow authority.
+
+Find product references in the [README](README.md#-documentation), release
+gates in [release readiness](docs/release-readiness.md), and packaged agent
+behavior in the [EvoSpec skill](evospec/resources/opencode/skills/evospec/SKILL.md).
+Keep [ROADMAP.md](ROADMAP.md) current after major integrated changes; the
+[#72 queue](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) owns priorities.

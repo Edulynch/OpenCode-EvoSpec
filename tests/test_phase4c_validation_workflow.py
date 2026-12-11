@@ -328,7 +328,8 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertEqual(lines, expected, "masking or shell-safe ref argument order changed")
 
     def test_ci_documentation_describes_hosted_workflow_and_historical_runners(self) -> None:
-        documentation = (ROOT / "docs" / "self-hosted-ci.md").read_text(encoding="utf-8")
+        readiness = (ROOT / "docs" / "release-readiness.md").read_text(encoding="utf-8")
+        documentation = readiness.split("## GitHub-hosted CI\n", 1)[1].split("\n## ", 1)[0]
         for required in (
             WORKFLOW.name, QUALIFICATION.name, "GitHub-hosted", "ubuntu-22.04", "windows-2022",
             "Fork pull requests skip assembly", "self-hosted", "does not delete",

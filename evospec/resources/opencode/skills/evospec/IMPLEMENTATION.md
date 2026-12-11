@@ -4,6 +4,8 @@
 
 Load this companion when working through the `evospec` skill. It documents the
 Composed-only OpenCode integration and is not a separate skill or command.
+Apply the skill's [Projection reuse and stops](SKILL.md#projection-reuse-and-stops)
+throughout; the procedures below add only operation-specific gates.
 
 ## Authority and command use
 
@@ -239,8 +241,9 @@ verification procedures for materially affected work.
 3. After that reply, call `clarify` directly again with the same revision and
    proposal inputs, changing only `decision_phase` to `"record"`. The adapter
    observes the reply; do not pass a message ID or claim agreement. On success
-   Core returns `recorded_decision_id` and the committed revision; recover fresh
-   status. Host permission is still required. If the proposal or
+   Core returns `recorded_decision_id` and the committed revision. This receipt
+   alone cannot authorize a follow-on operation; read status if one needs a
+   projection. Host permission is still required. If the proposal or
    confirmation is stale, missing or unavailable, stop; do not silently record
    unscoped history or replay permission.
 
@@ -273,12 +276,8 @@ separate explicit operation after current evidence and Core's checks pass.
 Before an implementation effect, persist the current Task's `begin`; work only
 inside the active scope and ordinary host permission. Report the observed
 result afterward; verify criteria separately with their current linked Task.
-For the immediately following composed step, use a complete successful returned Core
-projection only while the same session, root, Feature/mandate scope and
-revision remain current, with no interposed mutation or known document/input/
-authority drift. Otherwise refresh `status` or use supported recovery. Errors,
-incomplete projections, unknown outcomes, stale revisions, or changed
-session/root/scope fail closed; explicit status requests still perform a read.
+Use the skill's projection rule for the next operation; a report does not
+require an unconditional status read and does not prove acceptance or closure.
 There is no three-Task cap. If an agreed Increment has no Task, add a
 technically necessary Task under the same mandate. Preserve stable IDs and
 dependencies. A technical plan refinement may guide a Task only within an
@@ -292,7 +291,7 @@ compatibility `--all` spelling never widens or replaces a current PARTIAL mandat
 
 A clear request to handle an exact priority first and then continue the remaining
 agreed work is a two-stage scope: start `PARTIAL` with the exact current Task or
-Increment IDs, and do not begin the remainder yet. After fresh status reports
+Increment IDs, and do not begin the remainder yet. After the current Core projection reports
 that mandate `FINISHED`, with no unresolved execution or detour, continue the
 same Feature by explicitly starting `ALL` and setting `replace_mandate_id` to
 the exact current PARTIAL mandate ID. This is a scope transition, not a retry:
@@ -301,7 +300,7 @@ narrowed, and `--all` never widens it. Before switching, refresh only linked
 checks that Core reports stale or missing; carry prior attempts and check refs
 forward only when Core still projects them as attributable and current for the
 same Feature cycle, Task definitions, and repository inputs. If the exact
-transition is not legal from current Core status, stop at its blocker.
+transition is not legal from the current Core projection, stop at its blocker.
 
 For revalidation, use a complete, current Core projection as above. If only
 check inputs changed for a previously completed Task under the same current,
@@ -346,18 +345,21 @@ checks. Do not silently add a detour to accepted Feature scope. Related and
 external detours are single-depth; preserve unrelated changes. A durable pause
 is bookkeeping, not host cancellation.
 
-## Evolving a direct correction
+## Direct corrections and material changes
 
-Apply the [method's direct-correction and expansion policy](https://github.com/Edulynch/OpenCode-EvoSpec/blob/master/docs/methodology.md)
-before adopting a material change. For the Add-button example:
+Keep a bounded correction covered by the current Task in that Task's existing
+checkpoint, report and check path. Do not create a plan, detour, Increment or
+Feature to record it. Use `change` for a genuine change to accepted scope,
+criteria or behavior, subject to the [method's materiality rules](https://github.com/Edulynch/OpenCode-EvoSpec/blob/master/docs/methodology.md#proportional-routes-and-materiality).
 
-1. Read `status` in the executing session's initialized repository/worktree.
-   Use `change` at that revision to record the standalone correction, without
-   targeting an existing Feature. Keep the Add Task directly under the
-   resulting `CORRECTION` Feature and use its exact ID for subsequent calls.
-   Within current authority, checkpoint and report the Task with `implement`,
-   then `verify` its linked criterion. This example has no mandate; do not
-   bypass an existing one. Use the current `expected_revision` for each mutation.
+<details>
+<summary>Optional example: an existing Add-button correction later expands by agreement</summary>
+
+1. Start from the current Core projection of an existing open `CORRECTION`
+   Feature with a direct Add Task. Within current authority, checkpoint and
+   report that Task with `implement`, then `verify` its linked criterion.
+   This example has no mandate; do not bypass an existing one. Use exact IDs
+   and the current `expected_revision` for each mutation.
 2. Use [scoped clarification](#scoped-clarification) for the attributable
    decision at the current revision for that exact open Feature. If closed,
    stop at the existing [explicit reopening
@@ -370,8 +372,8 @@ before adopting a material change. For the Add-button example:
 3. Read `status` to inspect drift, then use `reconcile` at its exact revision
    with the exact Feature ID and current mandate ID when present. Stay in the
    same root and session; stop on stale or conflicting context, and resolve
-   any in-flight checkpoint before adoption. Refresh status to check the
-   resolved links and retained evidence. Stop the example there: eligibility
+   any in-flight checkpoint before adoption. Inspect the resolved links and
+   retained evidence under the skill's projection rule. Stop the example there: eligibility
    in this unmandated projection is not readiness under a mandate or
    permission to start work.
 
@@ -381,6 +383,8 @@ as `READY` and create/edit as ineligible because its dependency is no longer
 complete in that scope. If later work would require redoing Add, stop and
 report the blocker. Do not replay Add, reinterpret the receipt, or skip the
 dependency.
+
+</details>
 
 ## Markdown, publication and recovery
 
@@ -406,7 +410,8 @@ unique conflict list (1–4001 paths). Core rechecks the token and refuses
 preservation that would lose queued IDs, links or decisions. If Core rejects
 the content, preserve the journal, merge queued canonical information into
 ordinary Markdown, then refresh status and ask again only if the user's choice
-is still needed. After recovery, refresh status. Preserving bytes or
+is still needed. After recovery, apply the skill's projection rule before the
+next operation. Preserving bytes or
 reconciling definitions is not acceptance, verification, Task completion or
 closure.
 
@@ -456,27 +461,34 @@ documents, and their managed Feature-folder entries. The scanner is bounded
 and rejects unsafe or unstable inputs. This is trusted-local freshness
 evidence, not an OS sandbox or proof that test code has no hidden dependency.
 
-Use current status to report evidence as passing, failing, reported, stale or
-pending, plus any pending review decision, close blocker/readiness, Core reason
-and next eligible Task. Do not infer status from an opaque ID or digest.
-`accept` and `close` are separate explicit writes. For a clear user request to
-close, first use current status to confirm objective blockers and evidence.
-Record the reasoned acceptance only under that explicit intent. If its
-successful result is a complete current projection for the same session, root,
-Feature/mandate scope and revision, and contains that Feature's exact ID plus a
-`CURRENT` acceptance ID, close immediately with the returned revision and
-those exact IDs; do not insert a redundant status call or mutation. Core still
-checks compare-and-swap, evidence, repository inputs and acceptance adjacency,
-and close remains a distinct permissioned write. If either result is an error,
-incomplete/unknown, stale, or reveals changed authority, session, scope,
-documents or inputs, stop and refresh status or use supported recovery.
-`ACCEPTANCE_STALE` is not consent to renew: inspect fresh status and current
-evidence, then record a new explicit acceptance only if the user's close intent
-still applies. Do not automatically repeat verification; rerun only evidence
-Core now reports missing or stale. An explicit status request always reads
-status. Never close implicitly from completed work, passing checks, a mandate
-or host permission. Only a closed Feature can be reopened; reopening starts a
-new cycle and retains history, while old-cycle evidence is no longer current.
+Use the current Core projection to report evidence as passing, failing,
+reported, stale or pending, plus any pending review decision, close
+blocker/readiness, Core reason and next eligible Task. Do not infer status from
+an opaque ID or digest. Under explicit close intent, reconcile any unresolved
+`accept` or `close` effect through supported recovery before retrying. If Core
+confirms closure already happened, report it and stop.
+
+- If a complete matching Core projection shows `READY` with an exact `CURRENT`
+  acceptance, close against that existing receipt. Pass `feature_id`,
+  `acceptance_id`, and `mandate_id` when applicable at its projected
+  `expected_revision`. Do not record another `accept`, including when fresh
+  status recovers the receipt after a lost acceptance reply.
+- If Core shows `ACCEPTANCE_REQUIRED` or `ACCEPTANCE_STALE`, verify that no
+  eligible receipt exists, evidence is current, explicit close intent still
+  applies, and Core permits `accept`. Record a reasoned `accept` with exact
+  current Feature and applicable mandate IDs and revision. A qualifying
+  adjacent result showing `READY` and exact `CURRENT` acceptance can go
+  directly to `close` using its returned IDs and revision, without an
+  intervening read or mutation. Otherwise use the skill's status/recovery
+  rule. For other blockers or incomplete authority, do not accept or close.
+
+These are distinct permissioned writes. Core checks compare-and-swap,
+evidence, input freshness and acceptance adjacency. `ACCEPTANCE_STALE` is not
+consent to renew; refresh status and rerun only evidence Core reports missing
+or stale before reconsidering. Never infer closure from completed work,
+passing checks, a mandate or host permission. Only a closed Feature can be
+reopened; reopening starts a new cycle and retains history, while old-cycle
+evidence is no longer current.
 
 The OpenCode integration exposes only this Composed protocol. It has no legacy
 State dispatcher or fallback; missing, corrupt, mixed, or ambiguous continuity
