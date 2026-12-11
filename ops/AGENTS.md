@@ -7,3 +7,4 @@ This directory is for operational tooling (including runner support), not featur
 - Prefer reproducible, read-only diagnostics and isolated validation before changing operational behavior.
 - Do not silently reconfigure runners, machines, hosting, secrets, remote branches or release automation.
 - Distinguish CI automation status from Core verification, OpenCode native qualification and release approval.
+- See [hosted CI and runner lifecycle](../docs/release-readiness.md#github-hosted-ci). Moving CI jobs to hosted runners did not retire runner tooling.
