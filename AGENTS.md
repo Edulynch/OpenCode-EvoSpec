@@ -18,6 +18,23 @@ These rules govern agents developing, reviewing, and testing **this repository**
 - Preserve already accepted Feature/Slice/Task identities, revisions, provenance, checkpoints, and authority files during blocked tests. Never repeat user acceptance or fabricate a new Task solely to bypass model availability.
 - Report executed, skipped, blocked, and unverified gates separately. Do not infer permission to implement, merge, or release from test success.
 
+## Repository hygiene
+
+- Run `uvx --from basedpyright==1.39.10 basedpyright` with the project's build
+  backend available to the selected Python environment. The gate checks all
+  Python files and fails on warnings. Standard checking applies throughout;
+  Core requires typed parameters and selected typed modules use strict checks.
+  Keep untrusted payloads as `object` until validated. Keep deliberately invalid
+  payloads, private test seams and mocks in the tests that need them; do not
+  widen production contracts for test convenience. Discard results only when
+  the call's side effect is the intent.
+- Ordinary repository text is UTF-8 without a BOM, uses LF, and ends with a
+  newline unless empty. Git normalizes checkouts; the editor defaults prevent
+  new drift. Preserve the exact `.project-version` marker and any deliberately
+  nonconforming fixture bytes, and mark byte-sensitive files `-text`. The
+  hygiene test checks staged line endings and working text; an old Windows
+  checkout can retain CRLF until Git next writes those files.
+
 ## Definition of Done — repository maintenance only
 
 Every authorized framework implementation includes proportional review and

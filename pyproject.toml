@@ -30,4 +30,24 @@ namespaces = false
 start-directory = "tests"
 
 [tool.basedpyright]
-failOnWarnings = false
+# Standard checking covers every file; require annotated interfaces in Core
+# and use strict checking in typed leaf modules without dynamic test seams.
+typeCheckingMode = "standard"
+pythonVersion = "3.11"
+failOnWarnings = true
+strictListInference = true
+strictDictionaryInference = true
+strictSetInference = true
+strictGenericNarrowing = true
+enableTypeIgnoreComments = false
+reportIgnoreCommentWithoutRule = "error"
+reportUnnecessaryTypeIgnoreComment = "error"
+reportUnusedImport = "error"
+reportUnusedVariable = "error"
+reportUnnecessaryCast = "error"
+reportInvalidCast = "error"
+reportMissingTypeArgument = "error"
+strict = ["evospec/discovery.py", "evospec/input_fingerprint.py", "evospec/version.py"]
+executionEnvironments = [
+    { root = "evospec", extraPaths = ["."], reportMissingParameterType = "error", reportUnknownParameterType = "error" },
+]

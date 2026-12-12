@@ -26,6 +26,24 @@ def job_block(workflow: Path, name: str) -> str:
     return match.group(1)
 
 
+def selected_test_ids(selectors: list[str]) -> list[str]:
+    loader = unittest.TestLoader()
+    suite = loader.loadTestsFromNames(selectors)
+    if loader.errors:
+        raise AssertionError(loader.errors)
+
+    def flatten(group: unittest.TestSuite) -> list[str]:
+        ids: list[str] = []
+        for test in group:
+            if isinstance(test, unittest.TestSuite):
+                ids.extend(flatten(test))
+            else:
+                ids.append(test.id())
+        return ids
+
+    return flatten(suite)
+
+
 class Phase4CValidationWorkflowTests(unittest.TestCase):
     def test_triggers_manual_input_and_permissions(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
@@ -63,7 +81,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
             (QUALIFICATION, qualification, (
                 ("release-identity", "Exact release tag identity", "ubuntu-22.04"),
                 ("build-distribution", "Assemble distribution input", "ubuntu-22.04"),
-                ("full-validation", "Full suite / ${{ matrix.os }} / Python ${{ matrix.python }}", "${{ matrix.os }}"),
+                ("full-validation", "Full suite / ${{ matrix.os }} / ${{ matrix.shard }} / Python ${{ matrix.python }}", "${{ matrix.os }}"),
                 ("release-candidate", "Release candidate", "ubuntu-22.04"),
             )),
         ):
@@ -73,10 +91,20 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
                 block = job_block(path, job)
                 self.assertEqual(re.findall(r"(?m)^    name: (.+)$", block), [name])
                 self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", block), [runner] if runner else [])
-        for validate in (job_block(WORKFLOW, "validate"), job_block(QUALIFICATION, "full-validation")):
-            self.assertIn("fail-fast: false", validate)
-            self.assertIn("os: [ubuntu-22.04, windows-2022]", validate)
-            self.assertIn('python: ["3.11"]', validate)
+        ordinary = job_block(WORKFLOW, "validate")
+        self.assertIn("fail-fast: false", ordinary)
+        self.assertIn("os: [ubuntu-22.04, windows-2022]", ordinary)
+        self.assertIn('python: ["3.11"]', ordinary)
+        full = job_block(QUALIFICATION, "full-validation")
+        strategy = full.split("    strategy:\n", 1)[1].split("    steps:\n", 1)[0]
+        self.assertEqual(
+            strategy,
+            "      fail-fast: false\n      matrix:\n        include:\n"
+            '          - { os: ubuntu-22.04, python: "3.11", shard: linux, qualify: true }\n'
+            '          - { os: windows-2022, python: "3.11", shard: windows-a, qualify: false }\n'
+            '          - { os: windows-2022, python: "3.11", shard: windows-b, qualify: false }\n'
+            '          - { os: windows-2022, python: "3.11", shard: windows-c, qualify: true }\n',
+        )
 
     def test_ordinary_matrix_runs_only_the_explicit_source_subset(self) -> None:
         validate = job_block(WORKFLOW, "validate")
@@ -131,35 +159,49 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("if: ${{ github.event_name == 'workflow_dispatch' }}", build)
         candidate = job_block(QUALIFICATION, "release-candidate")
         self.assertIn("needs: [build-distribution, full-validation]", candidate)
-        self.assertNotIn("always()", candidate)
+        full = job_block(QUALIFICATION, "full-validation")
+        self.assertNotRegex(full + candidate, r"(?m)^    if:|^\s+continue-on-error:|\b(?:always|failure|cancelled)\(")
 
-    def test_full_linux_and_focused_windows_source_tests_are_separate(self) -> None:
+    def test_linux_discovery_and_windows_shards_preserve_source_coverage(self) -> None:
         validate = job_block(QUALIFICATION, "full-validation")
-        linux = validate.split("      - name: Linux source tests (full discovery)\n", 1)[1]
-        linux, windows = linux.split("      - name: Windows source tests (platform contracts)\n", 1)
-        windows = windows.split("      - name: Typecheck\n", 1)[0]
+        source = validate.split("      - name: Linux source tests (full discovery)\n", 1)[1]
+        source = source.split("      - name: Typecheck\n", 1)[0]
+        linux, *windows = re.split(r"(?m)^      - name: Windows source tests \(shard ([A-C])\)\n", source)
         self.assertEqual(
             linux,
             "        if: ${{ runner.os == 'Linux' }}\n"
             "        run: uv run --python ${{ matrix.python }} python -m unittest discover -v\n",
         )
-        condition, command = windows.split("        run: >-\n", 1)
-        self.assertEqual(condition, "        if: ${{ runner.os == 'Windows' }}\n")
+        self.assertEqual(windows[::2], ["A", "B", "C"])
+        shards: dict[str, list[str]] = {}
         prefix = "uv run --python ${{ matrix.python }} python -m unittest -v".split()
-        self.assertEqual(command.split()[:len(prefix)], prefix)
-        self.assertCountEqual(command.split()[len(prefix):], (
+        for shard, block in zip(windows[::2], windows[1::2], strict=True):
+            condition, command = block.split("        run: >-\n", 1)
+            self.assertEqual(condition, f"        if: ${{{{ matrix.shard == 'windows-{shard.lower()}' }}}}\n")
+            tokens = command.split()
+            self.assertEqual(tokens[:len(prefix)], prefix)
+            shards[shard] = tokens[len(prefix):]
+
+        a = [f"tests.test_cli.CliTests.{name}" for name in (
+            "test_explicit_refresh_replaces_manifest_owned_portable_binding_only",
+            "test_worktrees_enroll_separately_and_switching_branch_keeps_the_locator",
+        )]
+        b = [f"tests.test_cli.CliTests.{name}" for name in (
+            "test_integrate_opencode_registers_provider_and_refresh_uses_registration",
+            "test_doctor_default_stdout_preserves_unicode_under_legacy_pipe_encoding",
+            "test_batch_refuses_unsafe_locator_and_requires_independent_ownership",
+        )]
+        self.assertCountEqual(shards["A"], a)
+        self.assertCountEqual(shards["B"], b)
+        self.assertIn("tests.test_persistence_atomic", shards["C"])
+        # Preserve the pre-shard selection, including selectors that expand to multiple tests.
+        prior = [
+            *a, *b,
             "tests.test_input_fingerprint",
             "tests.test_platform_contracts",
             "tests.test_tempdir",
             "tests.test_persistence_atomic",
             "tests.test_cli.WindowsAclTests",
-            *(f"tests.test_cli.CliTests.{name}" for name in (
-                "test_explicit_refresh_replaces_manifest_owned_portable_binding_only",
-                "test_doctor_default_stdout_preserves_unicode_under_legacy_pipe_encoding",
-                "test_integrate_opencode_registers_provider_and_refresh_uses_registration",
-                "test_batch_refuses_unsafe_locator_and_requires_independent_ownership",
-                "test_worktrees_enroll_separately_and_switching_branch_keeps_the_locator",
-            )),
             *(f"tests.test_opencode_integration.OpenCodeIntegrationTests.{name}" for name in (
                 "test_context_hook_registers_only_composed_protocol_and_routes_continuity",
                 "test_refresh_and_remove_preserve_unregistered_dangling_manifest_symlink",
@@ -173,7 +215,10 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
                 "test_unlocked_status_discards_stale_projection_after_writer_appears",
                 "test_separate_processes_admit_only_one_same_revision_writer",
             )),
-        ))
+        ]
+        expanded = selected_test_ids([selector for shard in shards.values() for selector in shard])
+        self.assertEqual(len(expanded), len(set(expanded)), "shards must not overlap")
+        self.assertCountEqual(expanded, selected_test_ids(prior))
 
     def test_pinned_checks_qualify_the_same_wheel_and_sdist_on_both_platforms(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
@@ -183,12 +228,17 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("uv python install ${{ matrix.python }}", validate)
         download = validate.split("      - name: Download exact distribution input\n", 1)[1]
         download, smoke = download.split("      - name: Isolated uv tool lifecycle and installed artifact smoke\n", 1)
-        self.assertNotIn("if:", download)
+        gate = "        if: ${{ matrix.qualify }}\n"
+        self.assertEqual(validate.count(gate), 4)
+        bun = validate.split("      - uses: oven-sh/setup-bun@", 1)[1].split("      - uses:", 1)[0]
+        self.assertIn(gate, bun)
+        self.assertTrue(download.startswith(gate))
+        self.assertEqual(validate.count("uses: actions/download-artifact@"), 1)
         self.assertIn("artifact-ids: ${{ needs.build-distribution.outputs.artifact-id }}", download)
         self.assertIn("path: ${{ runner.temp }}/distribution-input", download)
         self.assertEqual(
             smoke,
-            "        env:\n"
+            gate + "        env:\n"
             "          EXPECTED_MANIFEST: ${{ needs.build-distribution.outputs.manifest-sha256 }}\n"
             "        run: >-\n"
             "          uv run --no-project --python ${{ matrix.python }} python -B tests/installed_runtime_smoke.py\n"
@@ -202,7 +252,10 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn('if-no-files-found: error', build)
         self.assertIn('[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]', build)
         typecheck = validate.split("      - name: Typecheck\n", 1)[1].split("      - name:", 1)[0]
-        install_backend, check = typecheck.split("uvx --from basedpyright basedpyright", 1)
+        self.assertTrue(typecheck.startswith(gate))
+        self.assertEqual(validate.count("uvx --from basedpyright==1.39.10 basedpyright"), 1)
+        self.assertEqual(validate.count("tests/installed_runtime_smoke.py"), 1)
+        install_backend, check = typecheck.split("uvx --from basedpyright==1.39.10 basedpyright", 1)
         self.assertIn("shell: bash", install_backend)
         self.assertIn("uv run --no-sync --python ${{ matrix.python }} python -c", install_backend)
         self.assertIn('["build-system"]["requires"]', install_backend)
@@ -385,7 +438,8 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertNotRegex(ordinary, r"typecheck|wheel/sdist|installed-artifact smoke")
         for required in (
             "runs only on full manual dispatch", "`v*` tag pushes run only the separate exact-tag identity job",
-            "Linux runs full unittest discovery", "Windows runs a focused source set",
+            "Linux runs full unittest discovery", "Windows runs the focused source set in three parallel shards",
+            "Only Linux and Windows C typecheck", "After Linux and all three Windows shards pass",
             "exact checkout commit, manifest digest", "isolated uv tool lifecycle",
             "`distribution-input`", "`release-candidate`",
             "`smoke_only: true` runs only", "`smoke_only: false` (the default) calls full qualification",

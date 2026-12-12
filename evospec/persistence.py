@@ -421,7 +421,7 @@ class ContinuityPersistence:
         self, state: ContinuityStateData,
     ) -> dict[str, object] | None:
         """Project bounded third-version diagnostics without changing the journal."""
-        token, current, digests, conflicts = self.__pending_resolution_snapshot(state)
+        token, current, _, conflicts = self.__pending_resolution_snapshot(state)
         if not conflicts:
             return None
 
