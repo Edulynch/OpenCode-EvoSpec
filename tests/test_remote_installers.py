@@ -336,6 +336,8 @@ class RemoteInstallerTests(unittest.TestCase):
                 self.fail(f"Fixture setup: PowerShell ACL preparation timed out before installation: {error.stderr!r}")
             self.assertEqual(result.returncode, 0, f"Fixture setup: PowerShell ACL preparation: {result.stderr.decode(errors='replace')}")
             acl_before = result.stdout
+            # PowerShell can write its module cache in the consumer cwd if profile Local is missing.
+            (self.home / "AppData/Local").mkdir(parents=True, exist_ok=True)
         base_home = self.root / "home"
         base_home.mkdir(exist_ok=self.windows)
         self.versions = self.home / (".evospec-runtime/versions" if self.windows else ".local/share/evospec/versions")
