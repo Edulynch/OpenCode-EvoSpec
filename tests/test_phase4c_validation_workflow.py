@@ -35,13 +35,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         qualification_triggers = qualification.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(
             qualification_triggers.strip("\n"),
-            "  pull_request:\n"
-            "    paths-ignore: ['docs/**', 'specs/**']\n"
-            "  push:\n"
-            "    branches: [master]\n"
-            '    tags: ["v*"]\n'
-            "    paths-ignore: ['docs/**', 'specs/**']\n"
-            "  workflow_call:",
+            '  push:\n    tags: ["v*"]\n  workflow_call:',
         )
         for text in (workflow, qualification):
             for removed in ("runner_target", "RUNNER_TARGET", "self-hosted", "pull_request_target"):
@@ -122,7 +116,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted')", windows_script)
         self.assertIn('Write-Output "name=$env:RUNNER_NAME os=$env:RUNNER_OS arch=$env:RUNNER_ARCH environment=$env:RUNNER_ENVIRONMENT"', windows_script)
 
-    def test_full_dispatch_runs_and_fork_release_guard_is_preserved(self) -> None:
+    def test_full_dispatch_calls_qualification_and_candidate_excludes_prs(self) -> None:
         dispatch = job_block(WORKFLOW, "full-qualification")
         self.assertEqual(
             dispatch.strip(),
@@ -133,10 +127,9 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         for name in ("full-validation", "native"):
             self.assertNotRegex(job_block(QUALIFICATION, name), r"(?m)^    (?:if|needs):")
         candidate = job_block(QUALIFICATION, "release-candidate")
-        self.assertIn(
-            "if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || "
-            "(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}",
-            candidate,
+        self.assertEqual(
+            re.findall(r"(?m)^    if: (.+)$", candidate),
+            ["${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}"],
         )
         self.assertIn("needs: native", candidate)
         self.assertIn("actions/download-artifact", candidate)
@@ -149,6 +142,10 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
             self.assertIn(step, validate)
         self.assertIn("uv python install ${{ matrix.python }}", validate)
         self.assertIn("uv run --python ${{ matrix.python }} python -m unittest discover -v\n", validate)
+        identity = validate.split("      - name: Validate release identity\n", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("if: startsWith(github.ref, 'refs/tags/')", identity)
+        self.assertIn('test "$TRIGGERING_REF" = "refs/tags/v${version}"', identity)
+        self.assertIn("uv run --python ${{ matrix.python }} python scripts/validate_release_identity.py\n", identity)
         self.assertIn('uv build --wheel --sdist --out-dir "${{ runner.temp }}/evospec-artifacts"', validate)
         self.assertIn('tests/installed_runtime_smoke.py --artifacts "${{ runner.temp }}/evospec-artifacts"', validate)
         self.assertLess(validate.index("Build release artifacts"), validate.index("Installed artifact smoke"))
@@ -337,7 +334,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         documentation = readiness.split("## GitHub-hosted CI\n", 1)[1].split("\n## ", 1)[0]
         for required in (
             WORKFLOW.name, QUALIFICATION.name, "GitHub-hosted", "ubuntu-22.04", "windows-2022",
-            "Fork pull requests skip assembly", "self-hosted", "does not delete",
+            "self-hosted", "does not delete",
         ):
             self.assertIn(required, documentation)
         for obsolete in ("C:\\actions-runners", "Administrator PowerShell", "Get-Service", "Start-Service", "registration token"):
@@ -347,7 +344,8 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("does not build or upload artifacts", ordinary)
         self.assertNotRegex(ordinary, r"typecheck|wheel/sdist|installed-artifact smoke")
         for required in (
-            "outside `docs/` and `specs/`", "`v*` tag pushes", "full unittest discovery",
+            "runs only on `v*` tag pushes or full manual dispatch", "Tag pushes also check release identity",
+            "full unittest discovery",
             "installed-artifact smoke", "exercise each exact archive through its installer fixture",
             "`native-<platform>`", "`release-candidate`",
             "`smoke_only: true` runs only", "`smoke_only: false` (the default) calls full qualification",
