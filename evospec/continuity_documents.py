@@ -279,7 +279,7 @@ def constitution_publication(identity: str, terms: ContinuityConstitution) -> by
     for key in CONSTITUTION_TEXT_FIELDS + CONSTITUTION_LIST_FIELDS:
         value = fields[key]
         rows.extend(("", f"## {key.replace('_', ' ').capitalize()}", ""))
-        rows.extend([plain(value)] if isinstance(value, str) else [f"- {plain(item)}" for item in cast(list[str], value)])
+        rows.extend([plain(value)] if isinstance(value, str) else [f"- {plain(item)}" for item in value])
     return ("\n".join(rows) + "\n").encode("utf-8")
 
 
@@ -349,14 +349,14 @@ def render_document(
         text = cast(str, value["plan"])
         return f"# Plan for `{feature_id}`\n\n{identity}\n\n## Plan\n\n{text}\n\n{notes}"
     if name == "tasks":
-        tasks = cast(list[ContinuityTaskDocument], cast(object, value["tasks"]))
+        tasks = cast(list[ContinuityTaskDocument], value["tasks"])
         rows = [f"# Tasks for `{feature_id}`", "", identity, "", "## Tasks", ""]
         rows.extend(_task_definition(task) for task in tasks)
         rows.extend(("", _generated_checklist(state, feature_id, feature, tasks), "", notes))
         return "\n".join(rows)
     if name == "decisions":
         rows = [f"# Decisions for `{feature_id}`", "", identity, "", "## Decisions", ""]
-        for decision in cast(list[ContinuityDecisionDocument], cast(object, value["decisions"])):
+        for decision in cast(list[ContinuityDecisionDocument], value["decisions"]):
             rows.extend((f"### `{decision['id']}` — {decision['question']}", "", decision["decision"], ""))
         rows.append(notes)
         return "\n".join(rows) + "\n"
@@ -438,8 +438,10 @@ def _validate_decision_list(decisions: list[object], relative: str) -> None:
         cast(dict[str, object], item).get("id")
         for item in decisions if type(item) is dict
     ]
-    if len(ids) != len(decisions) or len(ids) != len(set(ids)) or any(
-        not _valid_identity(item, "D") for item in ids
+    if (
+        len(ids) != len(decisions)
+        or any(not _valid_identity(item, "D") for item in ids)
+        or len(ids) != len(set(ids))
     ):
         raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has malformed or duplicate decision IDs")
     if any(
@@ -727,10 +729,10 @@ def pending_document_preservation_issue(
         if name == "spec":
             _validate_feature(actual)
             _validate_feature(queued)
-            actual_criteria = cast(list[dict[str, object]], cast(object, actual["criteria"]))
-            actual_increments = cast(list[dict[str, object]], cast(object, actual["increments"]))
-            queued_criteria = cast(list[dict[str, object]], cast(object, queued["criteria"]))
-            queued_increments = cast(list[dict[str, object]], cast(object, queued["increments"]))
+            actual_criteria = cast(list[dict[str, object]], actual["criteria"])
+            actual_increments = cast(list[dict[str, object]], actual["increments"])
+            queued_criteria = cast(list[dict[str, object]], queued["criteria"])
+            queued_increments = cast(list[dict[str, object]], queued["increments"])
             actual_ids = {
                 cast(str, item["id"])
                 for item in (*actual_criteria, *actual_increments)

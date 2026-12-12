@@ -303,7 +303,7 @@ def _scan_once(root: Path) -> tuple[tuple[_FileEntry, ...], tuple[str, ...], int
         nonlocal entry_count, total_bytes
         try:
             with os.scandir(directory) as iterator:
-                children = []
+                children: list[os.DirEntry[str]] = []
                 for child in iterator:
                     if not parts and child.name in (".git", ".evospec"):
                         continue

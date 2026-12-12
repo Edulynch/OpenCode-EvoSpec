@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
@@ -46,9 +46,7 @@ from .lifecycle import (
     continuity_close_blockers,
     continuity_current_checks,
     continuity_objective_coverage,
-    continuity_task_eligible,
     continuity_task_reports,
-    continuity_task_status,
 )
 from .persistence import ContinuityPersistence
 
@@ -261,7 +259,7 @@ def _acceptance_basis(
 
     accepted_tasks: list[ContinuityAcceptanceTask] = []
     task_statuses = objective_coverage["task_statuses"]
-    for task, task_view in zip(tasks, task_views, strict=True):
+    for task, _ in zip(tasks, task_views, strict=True):
         if task_statuses.get(task["id"]) != "COMPLETED":
             raise ContinuityError(
                 "ACCEPTANCE_BLOCKED", f"Task {task['id']} is not complete",
@@ -339,7 +337,7 @@ def _acceptance_basis(
             "reported_revision": reported_revision,
             "reported_by_session_id": reported_by_session_id,
             "attempt_mandate_id": (
-                cast(str, attempt_mandate_id)
+                attempt_mandate_id
                 if isinstance(attempt_mandate_id, str) else None
             ),
             "check_refs": check_refs,
@@ -821,7 +819,7 @@ def _project_status(
         selected_documents = (
             None if selected is None else parsed_documents.get(selected)
         )
-        result: dict[str, object] = {
+        conflict_result: dict[str, object] = {
             "mode": "COMPOSED", "revision": state["revision"],
             "status": (
                 "DOCUMENT_CONFLICT"
@@ -853,11 +851,11 @@ def _project_status(
                 None if selected_documents is None
                 else cast(list[ContinuityTaskDocument], selected_documents["tasks"])
             )
-            result["mandate"] = _implementation_projection(
+            conflict_result["mandate"] = _implementation_projection(
                 state, selected_mandate, selected_feature, selected_tasks,
                 input_snapshot,
             )
-        return result
+        return conflict_result
     decision_page = _decision_page(
         decision_history, decision_view or "current", decision_offset,
         size=1 if decision_view is not None else 2,
@@ -958,7 +956,6 @@ def _project_status(
             close_status = "READY"
         task_projection: list[dict[str, object]] = []
         for task in tasks:
-            continuity_task = _continuity_task_view(task)
             status = objective_coverage["task_statuses"][task["id"]]
             latest_event = next((
                 item for item in reversed(state.get("task_events", []))

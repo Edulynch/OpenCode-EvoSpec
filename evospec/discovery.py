@@ -358,7 +358,7 @@ class DiscoveryPolicy:
             directory = directories.pop(0)
             try:
                 with os.scandir(directory) as scanned:
-                    children = []
+                    children: list[Path] = []
                     for entry in scanned:
                         entries += 1
                         if entries > entry_limit:

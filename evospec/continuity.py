@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
-from typing import Final, NotRequired, TypeVar, TypedDict, cast
+from typing import Final, TypeVar, cast
 from uuid import uuid4
 
 import evospec.adoption as adoption
@@ -91,9 +91,6 @@ from .domain import (
     PROJECT_DECISIONS_PATH,
     ContinuityAttempt,
     ContinuityAcceptance,
-    ContinuityAcceptanceCriterion,
-    ContinuityAcceptanceIncrement,
-    ContinuityAcceptanceTask,
     ContinuityCheck,
     ContinuityClosure,
     ContinuityConstitution,
@@ -105,16 +102,13 @@ from .domain import (
     ContinuityExecution,
     ContinuityFeatureDocument,
     ContinuityFeatureIndex,
-    ContinuityIdentityMetadata,
     ContinuityIncrementDocument,
     ContinuityInputScope,
     ContinuityMandate,
-    ContinuityMandateReference,
     ContinuityMandateTaskReference,
     ContinuityReopen,
     ContinuityReviewDecision,
     ContinuityStateData,
-    ContinuityTaskEvent,
     ContinuityTaskDocument,
     continuity_check_descriptor_valid,
     constitution_terms,
@@ -125,15 +119,10 @@ from .input_fingerprint import (
     repository_input_snapshot,
 )
 from .lifecycle import (
-    ContinuityFeatureView,
-    ContinuityObjectiveCoverage,
-    ContinuityStateView,
-    ContinuityTaskView,
     _continuity_digest as _digest,
     continuity_close_blockers,
     continuity_current_checks,
     continuity_objective_coverage,
-    continuity_task_reports,
     continuity_task_eligible,
     continuity_task_status,
 )
@@ -970,7 +959,7 @@ def _scoped_clarify(
         "question": question, "decision": decision,
     }
     admission: ContinuityDecisionAdmission = {
-        "id": record["id"], "feature_id": feature_id, "supersedes": cast(str | None, supersedes),
+        "id": record["id"], "feature_id": feature_id, "supersedes": supersedes,
         "content_digest": _digest(record), "source": source,
         "message_id": message_id, "session_id": session_id, "revision": state["revision"] + 1,
     }
@@ -1049,7 +1038,7 @@ def _specify(
     _keys(data, {"title", "outcome", "criteria", "increments", "tasks", "plan"})
     state = _empty_state(root)
     record, task_records = _new_feature(data, "FEATURE", state)
-    folder, ordinal = _new_directory(root, record["title"])
+    folder, _ = _new_directory(root, record["title"])
     feature_id = record["id"]
     plan = _text(
         data.get("plan", ""), "plan", maximum=16_384,
@@ -1102,10 +1091,9 @@ def _mutate(
         candidate = _copy_state(state)
         record, task_records = _new_feature(data, "FEATURE", candidate)
         folder, _ordinal = _new_directory(root, record["title"])
-        feature_state: ContinuityFeatureIndex = {
+        candidate["features"][record["id"]] = {
             "directory": folder, "status": "OPEN", "cycle": 1,
         }
-        candidate["features"][record["id"]] = feature_state
         candidate["default_feature_id"] = record["id"]
         candidate["session_features"][session_id] = record["id"]
         for task in task_records:
@@ -1137,14 +1125,13 @@ def _mutate(
             }],
             "plan": "",
         }, "CORRECTION", state)
-        folder, ordinal = _new_directory(root, record["title"])
+        folder, _ = _new_directory(root, record["title"])
         candidate = _copy_state(state)
         if len(candidate["features"]) >= _MAX_FEATURES:
             raise ContinuityError("LIMIT_EXCEEDED", "project Feature limit is exceeded")
-        feature_state: ContinuityFeatureIndex = {
+        candidate["features"][record["id"]] = {
             "directory": folder, "status": "OPEN", "cycle": 1,
         }
-        candidate["features"][record["id"]] = feature_state
         candidate["default_feature_id"] = record["id"]
         candidate["session_features"][session_id] = record["id"]
         for task in task_records:
@@ -1172,7 +1159,6 @@ def _mutate(
     candidate = _copy_state(state)
     writes: dict[str, tuple[bytes, str | None]] = {}
     commit_guard: Callable[[], None] | None = None
-    feature_path = candidate["features"][feature_id]["directory"]
 
     if operation == "use":
         _keys(data, {"feature_id", "scope"})
@@ -1299,12 +1285,12 @@ def _mutate(
             depends_on = _id_list(data.get("depends_on", []), "depends_on", "T", {item["id"] for item in tasks})
             if len(tasks) >= _MAX_TASKS:
                 raise ContinuityError("LIMIT_EXCEEDED", "Feature Task limit is exceeded")
-            task: ContinuityTaskDocument = {
+            new_task: ContinuityTaskDocument = {
                 "id": _new_id("T", candidate), "title": title, "description": description,
                 "increment_id": increment_id, "criteria_ids": criteria_ids,
                 "depends_on": depends_on,
             }
-            if mandate is not None and not _mandate_allows_task(mandate, task):
+            if mandate is not None and not _mandate_allows_task(mandate, new_task):
                 raise ContinuityError(
                     "MANDATE_SCOPE",
                     "new Task must use only criteria and Increments bound to the active mandate",
@@ -1319,9 +1305,9 @@ def _mutate(
                     "MANDATE_SCOPE",
                     "new Task dependencies must remain inside the active mandate",
                 )
-            tasks.append(task)
-            _record_mandate_task(mandate, task)
-            candidate["task_states"][task["id"]] = {"attempts": 0}
+            tasks.append(new_task)
+            _record_mandate_task(mandate, new_task)
+            candidate["task_states"][new_task["id"]] = {"attempts": 0}
             writes.update(_render_task_write(root, candidate, feature_id, tasks, feature))
 
     elif operation == "implement":
@@ -2353,10 +2339,7 @@ def _refresh_document_metadata(
     writes: dict[str, tuple[bytes, str | None]],
 ) -> None:
     semantic_digests = dict(state.get("semantic_digests", {}))
-    identity_metadata = cast(
-        dict[str, ContinuityIdentityMetadata],
-        dict(state.get("identity_metadata", {})),
-    )
+    identity_metadata = dict(state.get("identity_metadata", {}))
     for relative, (content, _before) in writes.items():
         if relative in ("specs/README.md", PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH):
             continue
@@ -2828,7 +2811,7 @@ def _reconcile_documents(
         raise ContinuityError(
             "UPGRADE_REQUIRED", "typed identity metadata is missing; upgrade clean composed Markdown first",
         )
-    identity_metadata = cast(dict[str, ContinuityIdentityMetadata], metadata)
+    identity_metadata = metadata
     aliases: dict[str, str] = {}
     declarations: list[tuple[str, dict[str, object], str]] = []
     feature = cast(dict[str, object], parsed["spec"])
@@ -3096,7 +3079,7 @@ def _upgrade_markdown(
         plan = _read_plan(store.root, state, feature_id)["plan"]
         decisions = _read_decisions(store.root, state, feature_id)
         docs = _initial_documents(
-            cast(ContinuityFeatureDocument, feature),
+            feature,
             tasks,
             plan,
         )

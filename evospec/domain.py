@@ -656,7 +656,7 @@ def validate_continuity_state(
             return False
 
     state = _validate_continuity_envelope(value, repository_id, pending_state, invalid)
-    features = cast(dict[str, object], state["features"])
+    raw_features = cast(dict[object, object], state["features"])
     session_features = cast(dict[str, object], state["session_features"])
     task_states = cast(dict[str, object], state["task_states"])
     attempts = cast(list[object], state["attempts"])
@@ -674,17 +674,16 @@ def validate_continuity_state(
     identity_metadata = cast(
         dict[str, object], state.get("identity_metadata", {}),
     )
-    mandate = state.get("mandate")
     task_events = cast(list[object], state.get("task_events", []))
     review_decisions = cast(list[object], state.get("review_decisions", []))
     acceptances = cast(list[object], state.get("acceptances", []))
     ids = cast(list[object], state["ids"])
     revision = cast(int, state["revision"])
     pending = cast(dict[str, object] | None, state["pending"])
-    if len(features) > 1000:
+    if len(raw_features) > 1000:
         invalid("Feature index exceeds its supported bound")
     directories: set[str] = set()
-    for feature_id, entry in features.items():
+    for feature_id, entry in raw_features.items():
         if (
             not isinstance(feature_id, str) or _CONTINUITY_ID.fullmatch(feature_id) is None
             or feature_id[0] != "F" or type(entry) is not dict
@@ -696,7 +695,9 @@ def validate_continuity_state(
             or type(entry["cycle"]) is not int or entry["cycle"] < 1
         ):
             invalid("Feature index is invalid")
-        directories.add(cast(ContinuityFeatureIndex, cast(object, entry))["directory"])
+        directories.add(entry["directory"])
+    # Every key and record has now passed the Feature index checks above.
+    features = cast(dict[str, ContinuityFeatureIndex], state["features"])
     if state["default_feature_id"] is not None and (
         not isinstance(state["default_feature_id"], str)
         or state["default_feature_id"] not in features
@@ -773,7 +774,7 @@ def validate_continuity_state(
                     or attempt["feature_id"] not in features
                     or type(attempt.get("feature_cycle")) is not int
                     or not 1 <= cast(int, attempt["feature_cycle"])
-                    <= cast(ContinuityFeatureIndex, cast(object, features[attempt["feature_id"]]))["cycle"]
+                    <= features[attempt["feature_id"]]["cycle"]
                     or not isinstance(attempt.get("task_digest"), str)
                     or re.fullmatch(r"[0-9a-f]{64}", cast(str, attempt.get("task_digest"))) is None
                 )
@@ -786,7 +787,7 @@ def validate_continuity_state(
                 "started_revision" in attempt
                 and (
                     type(attempt["started_revision"]) is not int
-                    or not 1 <= cast(int, attempt["started_revision"]) <= revision
+                    or not 1 <= attempt["started_revision"] <= revision
                 )
             )
             or (
@@ -829,7 +830,7 @@ def validate_continuity_state(
         if attempt["attempt"] != counters[attempt["task_id"]]:
             invalid("Task attempt numbering is not contiguous")
     if any(
-        cast(ContinuityTaskState, cast(object, task_states[task_id]))["attempts"] != count
+        cast(ContinuityTaskState, task_states[task_id])["attempts"] != count
         for task_id, count in counters.items()
     ):
         invalid("Task attempt counters disagree with history")
@@ -958,7 +959,7 @@ def validate_continuity_state(
                     or check.get("feature_id") not in features
                     or type(check.get("feature_cycle")) is not int
                     or not 1 <= cast(int, check["feature_cycle"])
-                    <= cast(ContinuityFeatureIndex, cast(object, features[cast(str, check["feature_id"])]))["cycle"]
+                    <= features[cast(str, check["feature_id"])]["cycle"]
                     or not valid_text(check.get("purpose"), 2048)
                     or check.get("task_id") is None
                     or type(check.get("input_snapshot_before")) is not dict
@@ -1007,7 +1008,7 @@ def validate_continuity_state(
             )
         ):
             invalid("criterion check history is invalid")
-        recorded_revision = cast(int, check["recorded_revision"])
+        recorded_revision = check["recorded_revision"]
         if recorded_revision in check_recorded_revisions:
             invalid("criterion check revisions are not unique")
         check_recorded_revisions.add(recorded_revision)
@@ -1133,7 +1134,7 @@ def validate_continuity_state(
                     reference.get("id") if type(reference) is dict else None
                 )
                 metadata = (
-                    metadata_records.get(cast(str, reference_identity))
+                    metadata_records.get(reference_identity)
                     if isinstance(reference_identity, str) else None
                 )
                 if (
@@ -1150,7 +1151,7 @@ def validate_continuity_state(
                     or metadata["kind"] != prefix
                 ):
                     invalid("implementation mandate scope references are invalid")
-                reference_ids.add(cast(str, reference["id"]))
+                reference_ids.add(reference["id"])
         if mandate_record["mode"] == "PARTIAL":
             task_ids_value = mandate_record.get("task_ids")
             increment_ids_value = mandate_record.get("increment_ids")
@@ -1217,7 +1218,7 @@ def validate_continuity_state(
                 invalid("partial mandate Task bounds lack exact definition snapshots")
         elif partial_fields & set(record):
             invalid("full implementation mandate cannot carry partial bounds")
-        identity = cast(str, mandate_record["id"])
+        identity = mandate_record["id"]
         if identity in mandate_ids:
             invalid("implementation mandate history has duplicate IDs")
         mandate_ids.add(identity)
@@ -1386,8 +1387,8 @@ def validate_continuity_state(
         )
         if (
             chain is None or source is None
-            or cast(int, recorded_revision) <= cast(int, source["recorded_revision"])
-            or cast(int, latest_source_revision) < cast(int, recorded_revision)
+            or recorded_revision <= cast(int, source["recorded_revision"])
+            or cast(int, latest_source_revision) < recorded_revision
             or not source_mandate_contains_task(source, task_id, task_digest)
             or not chain_keeps_criterion(chain, criterion_id, criterion_digest)
         ):
@@ -1398,7 +1399,7 @@ def validate_continuity_state(
             and candidate.get("task_id") == task_id
             and candidate.get("criterion_id") == criterion_id
             and type(candidate.get("recorded_revision")) is int
-            and cast(int, candidate["recorded_revision"]) > cast(int, recorded_revision)
+            and cast(int, candidate["recorded_revision"]) > recorded_revision
             for candidate in checks
         )
 
@@ -1447,7 +1448,7 @@ def validate_continuity_state(
         if (
             chain is None or source is None
             or started_revision <= cast(int, source["recorded_revision"])
-            or cast(int, chain[-1]["source_revision"]) < cast(int, reported_revision)
+            or cast(int, chain[-1]["source_revision"]) < reported_revision
             or not source_mandate_contains_task(source, task_id, task_digest)
         ):
             return False
@@ -1504,7 +1505,7 @@ def validate_continuity_state(
             or record.get("feature_id") not in features
             or type(record.get("feature_cycle")) is not int
             or not 1 <= cast(int, record.get("feature_cycle"))
-            <= cast(ContinuityFeatureIndex, cast(object, features[cast(str, record.get("feature_id"))]))["cycle"]
+            <= features[cast(str, record.get("feature_id"))]["cycle"]
             or not isinstance(record.get("criterion_id"), str)
             or cast(str, record.get("criterion_id")) not in ids
             or cast(str, record.get("criterion_id"))[0] != "C"
@@ -1577,7 +1578,7 @@ def validate_continuity_state(
             or record.get("feature_id") not in features
             or type(record.get("cycle")) is not int
             or not 1 <= cast(int, record.get("cycle"))
-            <= cast(ContinuityFeatureIndex, cast(object, features[cast(str, record.get("feature_id"))]))["cycle"]
+            <= features[cast(str, record.get("feature_id"))]["cycle"]
             or type(record.get("basis_revision")) is not int
             or type(record.get("revision")) is not int
             or not 0 <= cast(int, record.get("basis_revision"))
@@ -1936,7 +1937,7 @@ def validate_continuity_state(
                 or not 0 <= event["attempt_count"] <= counters[event["task_id"]]
             ):
                 invalid("Task lifecycle event is invalid")
-            previous = last_events.get(cast(str, event["task_id"]))
+            previous = last_events.get(event["task_id"])
             current_kind = cast(str, event["event"])
             if previous is not None and event["attempt_count"] < previous[1]:
                 invalid("Task lifecycle attempt counts cannot move backward")
@@ -1954,11 +1955,9 @@ def validate_continuity_state(
                 and event["attempt_count"] <= previous[1]
             ):
                 invalid("Task lifecycle event transition is invalid")
-            event_revisions.add(cast(int, event["recorded_revision"]))
-            previous_revision = cast(int, event["recorded_revision"])
-            last_events[cast(str, event["task_id"])] = (
-                cast(str, event["event"]), cast(int, event["attempt_count"]),
-            )
+            event_revisions.add(event["recorded_revision"])
+            previous_revision = event["recorded_revision"]
+            last_events[event["task_id"]] = (current_kind, event["attempt_count"])
     detour_ids: set[str] = set()
     pending_detours = 0
     for detour in detours:
@@ -2023,9 +2022,7 @@ def validate_continuity_state(
             or not isinstance(item["feature_id"], str)
             or item["feature_id"] not in features
             or type(item["cycle"]) is not int or item["cycle"] < 1
-            or item["cycle"] > cast(
-                ContinuityFeatureIndex, cast(object, features[item["feature_id"]])
-            )["cycle"]
+            or item["cycle"] > features[item["feature_id"]]["cycle"]
             or type(item["revision"]) is not int or not 1 <= item["revision"] <= revision
             or type(item["criteria"]) is not list
             or any(
@@ -2039,7 +2036,7 @@ def validate_continuity_state(
                 for criterion in cast(list[object], item["criteria"])
             )
             or len({
-                cast(dict[str, object], cast(object, criterion))["id"]
+                cast(dict[str, object], criterion)["id"]
                 for criterion in cast(list[object], item["criteria"])
             }) != len(cast(list[object], item["criteria"]))
             or not isinstance(item["session_id"], str) or not item["session_id"]
@@ -2109,9 +2106,7 @@ def validate_continuity_state(
             or not isinstance(item["feature_id"], str)
             or item["feature_id"] not in features
             or type(item["cycle"]) is not int or item["cycle"] < 2
-            or item["cycle"] > cast(
-                ContinuityFeatureIndex, cast(object, features[item["feature_id"]])
-            )["cycle"]
+            or item["cycle"] > features[item["feature_id"]]["cycle"]
             or item["previous_closure_id"] != closure_cycles.get(
                 (item["feature_id"], item["cycle"] - 1),
             )
@@ -2139,11 +2134,11 @@ def validate_continuity_state(
             invalid("Feature cycle has duplicate reopen records")
         reopen_cycles.add(key)
     for feature_id, entry in features.items():
-        cycle = cast(ContinuityFeatureIndex, cast(object, entry))["cycle"]
+        cycle = entry["cycle"]
         if (
             any((feature_id, index) not in closure_cycles for index in range(1, cycle))
             or (
-                cast(ContinuityFeatureIndex, cast(object, entry))["status"] == "CLOSED"
+                entry["status"] == "CLOSED"
                 and (feature_id, cycle) not in closure_cycles
             )
             or any((feature_id, index) not in reopen_cycles for index in range(2, cycle + 1))

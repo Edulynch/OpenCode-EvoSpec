@@ -29,7 +29,6 @@ from evospec.input_fingerprint import (
     repository_input_snapshot,
 )
 from evospec.persistence import (
-    AtomicFailure,
     ContinuityPersistence,
     FileOperations,
 )
@@ -1013,7 +1012,7 @@ class ContinuityTests(unittest.TestCase):
             ledger = ContinuityPersistence(root).load()
             assert ledger is not None
             for key in ("features", "execution", "attempts", "checks", "task_states"):
-                self.assertEqual(ledger[key], prior[key], key)  # type: ignore[literal-required]
+                self.assertEqual(ledger[key], prior[key], key)
             self.assertEqual(ledger.get("decision_admissions", [])[:-1], prior.get("decision_admissions"))
             self.assertIn(first_document.split(b"<!-- evospec-notes:start -->")[0].rstrip(), decision_path.read_bytes())
             history = execute(root, "constitution", revision + 1, "s3", {"decision_phase": "history"})
@@ -1787,6 +1786,37 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code, "UPGRADE_REQUIRED")
                 self.assertEqual(_tree_snapshot(root), before)
 
+    def test_status_reports_unhashable_legacy_decision_id_as_document_conflict(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, data=spec_request())
+            recorded = self.call(root, "clarify", initial["revision"], data={
+                "question": "Which approach?", "decision": "Keep the existing contract.",
+            })
+            feature = _selected_feature(recorded)
+            _rewrite_as_legacy_fixture(root)
+            clean = _selected_feature(self.call(root, "status", None))
+            self.assertEqual(clean["decisions"], feature["decisions"])
+
+            relative = f"specs/{feature['directory']}/decisions.md"
+            path = root / relative
+            identity = feature["decisions"][0]["id"]
+            text = path.read_text(encoding="utf-8")
+            path.write_text(
+                text.replace(json.dumps(identity), json.dumps([identity]), 1),
+                encoding="utf-8",
+            )
+            before = _tree_snapshot(root)
+            projected = self.call(root, "status", None)
+            self.assertEqual(projected["status"], "DOCUMENT_CONFLICT")
+            self.assertEqual(projected["revision"], recorded["revision"])
+            self.assertEqual(_document_changes(projected)["identity_ref_conflicts"], [{
+                "feature_id": feature["id"],
+                "path": feature["directory"],
+                "detail": f"{relative} has malformed or duplicate decision IDs",
+            }])
+            self.assertEqual(_tree_snapshot(root), before)
+
     def test_pending_status_does_not_preview_another_features_decision(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -1958,7 +1988,7 @@ class ContinuityTests(unittest.TestCase):
         reported = self.report_success(
             root, started, task, mandate_id=old_mandate_id,
         )
-        checked = self.record_check(
+        self.record_check(
             root, reported["revision"], task, criterion,
             mandate_id=old_mandate_id, feature_id=feature["id"],
         )
@@ -3230,10 +3260,7 @@ class ContinuityTests(unittest.TestCase):
                 selected_original = selected_spec.read_text(encoding="utf-8")
                 unrelated_original = unrelated_spec.read_text(encoding="utf-8")
                 index_original = readme.read_text(encoding="utf-8")
-                selected_row = next(
-                    line for line in index_original.splitlines()
-                    if f"`{selected['id']}`" in line
-                )
+                self.assertIn(f"`{selected['id']}`", index_original)
                 unrelated_row = next(
                     line for line in index_original.splitlines()
                     if f"`{unrelated['id']}`" in line
@@ -5299,7 +5326,7 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(_mandate(reconciled_b_plan)["id"], mandate_b_id)
             self.assertEqual(_mandate(reconciled_b_plan)["status"], "FINISHED")
 
-            checked_a = self.record_check(
+            self.record_check(
                 root, reconciled_b_plan["revision"], task_a, criterion_a,
                 mandate_id=mandate_a_id, session=session_a,
                 feature_id=feature_a["id"],
@@ -5363,7 +5390,7 @@ class ContinuityTests(unittest.TestCase):
                 "mandate_id": original_mandate_id, "phase": "report",
                 "result": "SUCCEEDED", "report": "The first Task effect completed.",
             })
-            checked = self.record_check(
+            self.record_check(
                 root, reported["revision"], task, criterion,
                 mandate_id=original_mandate_id, feature_id=feature["id"],
             )
@@ -5792,7 +5819,7 @@ class ContinuityTests(unittest.TestCase):
                 "feature_id": feature["id"], "phase": "start", "mode": "ALL",
             })
             mandate_id = _mandate_id(started)
-            checkpointed = self.call(root, "implement", started["revision"], session_a, {
+            self.call(root, "implement", started["revision"], session_a, {
                 "feature_id": feature["id"], "task_id": first_task["id"],
                 "phase": "begin", "mandate_id": mandate_id,
                 "report": "Checkpoint before simulated host effects.",
@@ -6034,7 +6061,7 @@ class ContinuityTests(unittest.TestCase):
             created = self.call(root, "specify", 0, data=spec_request("Related mandate detour"))
             feature = _selected_feature(created)
             feature_id = feature["id"]
-            task1, return_task, later_task = feature["tasks"]
+            task1, return_task, _ = feature["tasks"]
             criterion = feature["criteria"][0]
             started = self.call(root, "implement", created["revision"], data={
                 "feature_id": feature_id, "phase": "start", "mode": "ALL",
@@ -6565,6 +6592,7 @@ class ContinuityTests(unittest.TestCase):
             original_close_blockers = continuity_status.continuity_close_blockers
             state_path = root / ".evospec" / "continuity.json"
             state_before_projection = state_path.read_bytes()
+            session = "ses_ac0_primary_123"
 
             def count_current_checks(*args, **kwargs):
                 nonlocal current_check_count
@@ -6579,17 +6607,18 @@ class ContinuityTests(unittest.TestCase):
                 "evospec.lifecycle.continuity_current_checks",
                 side_effect=count_current_checks,
             ):
-                projected = self.call(root, "status", None)
+                projected_raw = execute(root, "status", None, session)
                 optimized_calls = current_check_count
                 with patch(
                     "evospec.continuity_status.continuity_close_blockers",
                     side_effect=recompute_close_checks,
                 ):
-                    control = self.call(root, "status", None)
+                    control_raw = execute(root, "status", None, session)
                 control_calls = current_check_count - optimized_calls
 
-            self.assertEqual(projected, control)
+            self.assertEqual(projected_raw, control_raw)
             self.assertEqual(control_calls, optimized_calls + 1)
+            projected = _continuity_view(projected_raw)
             projected_feature = _selected_feature(projected)
             global_check_status = _criterion_check(
                 projected_feature["criteria"][0],
@@ -6617,11 +6646,11 @@ class ContinuityTests(unittest.TestCase):
                 f"Tasks are not complete: {second_task['id']}",
                 blockers,
             )
-            self.assertEqual(projected["revision"], control["revision"])
+            self.assertEqual(projected["revision"], control_raw["revision"])
             self.assertEqual(state_path.read_bytes(), state_before_projection)
             if os.environ.get("EVOSPEC_EXECUTION_EFFICIENCY_METRICS") == "1":
                 print("C4_MATCHED_CONTROL " + json.dumps({
-                    "projection_equal": projected == control,
+                    "projection_equal": projected_raw == control_raw,
                     "persistent_state_unchanged": (
                         state_path.read_bytes() == state_before_projection
                     ),
@@ -7878,7 +7907,7 @@ if __name__ == "__main__":
             reported = self.report_success(
                 root, started, task, mandate_id=old_mandate_id,
             )
-            checked = self.record_check(
+            self.record_check(
                 root, reported["revision"], task, criterion,
                 mandate_id=old_mandate_id, feature_id=feature["id"],
             )
@@ -8007,7 +8036,7 @@ if __name__ == "__main__":
             reported = self.report_success(
                 root, started, task, mandate_id=old_mandate_id,
             )
-            checked = self.record_check(
+            self.record_check(
                 root, reported["revision"], task, criterion,
                 mandate_id=old_mandate_id, feature_id=feature["id"],
             )
@@ -8802,7 +8831,7 @@ if __name__ == "__main__":
                 "tasks": [{"title": "Resolve the interrupted Task", "criteria": [0]}],
             })
             feature = _selected_feature(created)
-            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            task = feature["tasks"][0]
             unknown = self.call(root, "implement", created["revision"], data={
                 "feature_id": feature["id"], "task_id": task["id"],
                 "phase": "begin",

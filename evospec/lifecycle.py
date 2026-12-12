@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from hashlib import sha256
-from typing import NotRequired, TypedDict, cast
+from typing import NotRequired, TypedDict
 
 class _ContinuityCriterion(TypedDict):
     id: str
@@ -258,7 +258,7 @@ def continuity_current_checks(
         receipt_task_id = receipt.get("task_id")
         if (
             criterion_id in current
-            and current_receipt(receipt, cast(str, criterion_id), receipt_task_id)
+            and current_receipt(receipt, criterion_id, receipt_task_id)
         ):
             assert isinstance(criterion_id, str)
             evidence_status = receipt.get("evidence_status")
@@ -702,7 +702,7 @@ def _continuity_reusable_check(
         and item.get("task_id") == task["id"]
         and item.get("feature_id", feature_id) == feature_id
         and type(item.get("recorded_revision")) is int
-        and cast(int, item["recorded_revision"]) > recorded_revision
+        and item["recorded_revision"] > recorded_revision
         for item in state["checks"]
     )
 

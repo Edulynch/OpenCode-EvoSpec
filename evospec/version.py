@@ -6,18 +6,19 @@ from importlib import metadata
 from pathlib import Path
 import re
 import tomllib
+from typing import cast
 
 VERSION_FILE = ".project-version"
 _STABLE = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 
 
-def stable_version(value: str) -> str:
+def stable_version(value: object) -> str:
     if not isinstance(value, str) or not _STABLE.fullmatch(value):
         raise ValueError("expected a stable MAJOR.MINOR.PATCH version")
     return value
 
 
-def parse_tag(value: str) -> str:
+def parse_tag(value: object) -> str:
     if not isinstance(value, str) or not value.startswith("v"):
         raise ValueError("expected a stable vMAJOR.MINOR.PATCH tag")
     return stable_version(value[1:])
@@ -38,10 +39,11 @@ def source_version(root: Path) -> str:
     config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
 
     def table(parent: dict[str, object], name: str) -> dict[str, object]:
-        value = parent.get(name, {})
+        value: object = parent.get(name, {})
         if not isinstance(value, dict):
             raise ValueError(f"pyproject.toml requires a table for {name}")
-        return value
+        # TOML tables always have string keys; their values are still untrusted.
+        return cast(dict[str, object], value)
 
     fields = table(config, "project")
     dynamic = table(table(table(config, "tool"), "setuptools"), "dynamic")
