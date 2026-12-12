@@ -122,18 +122,24 @@ jobs:
           original_run = subprocess.run
           sequence = itertools.count(1)
           method = "test_latest_and_explicit_version_preserve_prior_runtime_and_commands"
-          folder_query = """
+          cmdlet_work = """
           $ErrorActionPreference = 'Stop'
-          foreach ($name in @('ApplicationData', 'LocalApplicationData')) {
-              $folder = [Environment]::GetFolderPath([Environment+SpecialFolder]$name, [Environment+SpecialFolderOption]::DoNotVerify)
-              [Console]::WriteLine($folder)
-          }
+          Get-Item -LiteralPath . -Force | Out-Null
+          Get-ChildItem -LiteralPath . -Force | Out-Null
+          Get-Command -Name Get-ChildItem | Out-Null
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
           """
 
           def log(**data):
               print(json.dumps(data, sort_keys=True))
 
-          def snapshot(root):
+          def snapshot(env):
+              root = Path(env["FIXTURE_ROOT"])
+              profile = Path(env["USERPROFILE"])
+              consumer = profile.parent / "consumer"
+              tracked = {consumer, profile / "AppData/Roaming", profile / "AppData/Local"}
+              if "LOCALAPPDATA" in env:
+                  tracked.add(Path(env["LOCALAPPDATA"]))
               entries = {}
 
               def visit(path):
@@ -152,13 +158,20 @@ jobs:
                       entries[name] = "unreadable"
 
               visit(root)
-              return entries
+              for path in tracked:
+                  name = path.relative_to(root).as_posix()
+                  entries.setdefault(name, "missing")
+              return {name: kind for name, kind in entries.items()
+                      if root / name in tracked or (root / name).is_relative_to(consumer)
+                      or ((root / name).is_relative_to(profile)
+                          and Path(name).name.startswith("StartupProfileData"))}
 
           def child(scope, kind, command, **options):
-              root = Path(options["env"]["FIXTURE_ROOT"])
+              env = options["env"]
+              root = Path(env["FIXTURE_ROOT"])
               assert root.is_absolute() and Path(options["cwd"]).is_relative_to(root)
               ident = next(sequence)
-              before = snapshot(root)
+              before = snapshot(env)
               log(scope=scope, child=ident, kind=kind, before=before)
               code = None
               try:
@@ -166,12 +179,12 @@ jobs:
                   code = result.returncode
                   return result
               finally:
-                  after = snapshot(root)
+                  after = snapshot(env)
                   changes = {name: [before.get(name), after.get(name)]
                              for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
                   log(scope=scope, child=ident, kind=kind, after=after, changes=changes, exit_code=code)
 
-          def observer(scope):
+          def observer(scope, children):
               def run(command, **options):
                   if "-File" in command:
                       kind = {"fixture-acl.ps1": "fixture-setup", "driver.ps1": "installer-driver"}.get(
@@ -184,91 +197,108 @@ jobs:
                       kind = "public-launcher-version"
                   else:
                       kind = "other-fixture-child"
+                  children.append(kind)
                   return child(scope, kind, command, **options)
               return run
 
           class Result(unittest.TestResult):
+              def __init__(self, scope):
+                  super().__init__()
+                  self.scope = scope
+
               def addFailure(self, test, error):
                   super().addFailure(test, error)
-                  report_error("assertion", error)
+                  report_error(self.scope, "assertion", error)
 
               def addError(self, test, error):
                   super().addError(test, error)
-                  report_error("error", error)
+                  report_error(self.scope, "error", error)
 
-          def report_error(category, error):
-              log(category=category, exception=error[0].__name__,
+          def report_error(scope, category, error):
+              log(scope=scope, category=category, exception=error[0].__name__,
                   frames=[[Path(f.filename).name, f.lineno, f.name] for f in traceback.extract_tb(error[2])])
 
-          def control(mode, variant="baseline"):
-              scope = f"{mode}/{variant}"
+          def prime():
+              case = remote.RemoteInstallerTests()
+              children = []
+              try:
+                  assert remote.RemoteInstallerTests._windows_executable is None
+                  with patch.object(subprocess, "run", observer("prime", children)):
+                      case._prepare_fixture()
+                      compiled = case._fixture_executable()
+              finally:
+                  assert case.doCleanups()
+              count = children.count("compile-fixture-executable")
+              log(scope="prime", compiler_calls=count)
+              assert count == 1 and compiled
+              assert remote.RemoteInstallerTests._windows_executable is compiled
+              return compiled
+
+          def precreate_local(case, scope, mode):
+              env = case._environment()
+              log(scope=scope, boundary="before-precreation", paths=snapshot(env))
+              # The fixture's legacy override is distinct from Windows' profile Local.
+              targets = []
+              if mode in ("env-local", "both"):
+                  targets.append(Path(env["LOCALAPPDATA"]))
+              if mode in ("profile-local", "both"):
+                  targets.append(case.home / "AppData/Local")
+              for target in targets:
+                  assert target.is_relative_to(case.root) and target.resolve() == target
+                  target.mkdir(parents=True, exist_ok=True)
+              log(scope=scope, boundary="after-precreation", paths=snapshot(env))
+
+          def warm(scope, cached, precreate):
+              case = remote.RemoteInstallerTests(method)
+              children = []
+              prepare = case._prepare_fixture
+
+              def prepare_with_local(*args, **kwargs):
+                  result = prepare(*args, **kwargs)
+                  precreate_local(case, scope, "both")
+                  return result
+
+              with patch.object(subprocess, "run", observer(scope, children)):
+                  if precreate:
+                      with patch.object(case, "_prepare_fixture", prepare_with_local):
+                          result = case.run(Result(scope))
+                  else:
+                      result = case.run(Result(scope))
+              passed = result.testsRun == 1 and result.wasSuccessful() and not result.skipped
+              count = children.count("compile-fixture-executable")
+              same_cache = remote.RemoteInstallerTests._windows_executable is cached
+              log(scope=scope, test=method, assertion_passed=passed, compiler_calls=count, same_cache=same_cache)
+              return passed and count == 0 and same_cache
+
+          def cmdlet_control(mode):
+              scope = f"cmdlets/{mode}"
               case = remote.RemoteInstallerTests()
               try:
-                  with patch.object(subprocess, "run", observer(scope)):
-                      # Keep the PowerShell -File startup path for the no-op comparison.
-                      with patch.object(remote, "PS_DRIVER", "exit 0\n" if mode == "noop-file" else remote.PS_DRIVER):
-                          case._prepare_fixture()
-                      tag = f"v{remote.source_version(remote.ROOT)}"
-                      if mode == "driver":
-                          case._release(tag)
-                          case._archive(tag, executable=case._fixture_executable())
-                      if mode == "native":
-                          exe = case.fixture / "direct.exe"
-                          exe.write_bytes(case._fixture_executable())
-                          marker = case.fixture / "_internal" / ".project-version"
-                          marker.parent.mkdir()
-                          marker.write_text(tag, encoding="ascii")
-
-                  def launch(command, **options):
-                      env = options["env"]
-                      if variant == "redirect-appdata":
-                          redirect = case.home / "probe-roaming"
-                          redirect.mkdir()
-                          env["APPDATA"] = str(redirect)
-                      elif variant == "existing-localappdata":
-                          Path(env["LOCALAPPDATA"]).mkdir()
-                      elif variant == "omit-localappdata":
-                          env.pop("LOCALAPPDATA")
-                      elif variant.startswith("omit-system/"):
-                          env.pop(variant.split("/", 1)[1], None)
-                      if mode == "known-folders":
-                          command = (*case._powershell(), "-Command", folder_query)
-                      elif mode == "cmd":
-                          command = (str(Path(env["SYSTEMROOT"]) / "System32/cmd.exe"), "/d", "/c", "exit 0")
-                      elif mode == "native":
-                          command = (str(exe), "--version")
-                      return child(scope, mode, command, **options)
-
-                  # Reuse the real _run to supply the identical minimal environment and cwd.
-                  with patch.object(subprocess, "run", launch):
-                      result = case._run(tag)
-                  if mode == "known-folders" and result.returncode == 0:
-                      folders = result.stdout.splitlines()
-                      assert len(folders) == 2
-                      for name, value in zip(("roaming", "local"), folders, strict=True):
-                          root, path = case.root, Path(value)
-                          location = ("unset" if not value else path.relative_to(root).as_posix()
-                                      if path.is_relative_to(root) else "outside-fixture")
-                          log(scope=scope, folder=name, location=location)
-                  return result.returncode == 0 or variant != "baseline"
+                  with patch.object(subprocess, "run", observer(scope, [])):
+                      case._prepare_fixture()
+                  if mode != "as-created":
+                      precreate_local(case, scope, mode)
+                  result = child(scope, "installer-free-cmdlets", (*case._powershell(), "-Command", cmdlet_work),
+                                 cwd=case.consumer, env=case._environment(), capture_output=True, timeout=30)
+                  return result.returncode == 0
               finally:
-                  case.doCleanups()
+                  assert case.doCleanups()
 
-          with patch.object(subprocess, "run", observer("original")):
-              result = remote.RemoteInstallerTests(method).run(Result())
-          passed = result.testsRun == 1 and result.wasSuccessful() and not result.skipped
-          log(test=method, passed=passed)
-
-          controls_ok = True
-          variants = ("baseline", "redirect-appdata", "existing-localappdata", "omit-localappdata",
-                      "omit-system/SYSTEMDRIVE", "omit-system/WINDIR", "omit-system/COMSPEC")
-          for mode, variant in [*((mode, variant) for mode in ("noop-file", "driver") for variant in variants),
-                                ("known-folders", "baseline"), ("known-folders", "redirect-appdata"),
-                                ("cmd", "baseline"), ("native", "baseline")]:
+          def observed(scope, action, *args):
               try:
-                  controls_ok = control(mode, variant) and controls_ok
+                  return action(*args)
               except Exception as error:
-                  report_error(f"{mode}/{variant}", (type(error), error, error.__traceback__))
-                  controls_ok = False
-          raise SystemExit(0 if passed and controls_ok else 1)
+                  report_error(scope, "probe-error", (type(error), error, error.__traceback__))
+                  return False
+
+          cached = observed("prime", prime)
+          primary = comparison = False
+          if cached:
+              primary = observed("warm", warm, "warm", cached, False)
+              comparison = observed("warm-with-local", warm, "warm-with-local", cached, True)
+          else:
+              log(scope="warm", skipped="compiler prime did not establish a warm cache")
+          controls = [observed(f"cmdlets/{mode}", cmdlet_control, mode)
+                      for mode in ("as-created", "env-local", "profile-local")]
+          raise SystemExit(0 if primary and comparison and all(controls) else 1)
           PY
