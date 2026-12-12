@@ -29,8 +29,8 @@ OpenCode execution.
   path is outside `docs/` and `specs/`. `v*` tag pushes also qualify and check release identity.
   Qualification runs full unittest discovery, typecheck, wheel/sdist builds, and installed-artifact
   smoke on both runners. Native jobs build and validate the Linux and Windows x86_64 archives,
-  exercise each exact archive through its installer fixture, smoke-test the extracted bundles, then
-  upload the validated archives as `native-<platform>` artifacts.
+  exercise each exact archive through its installer fixture, then upload the validated archives as
+  `native-<platform>` artifacts.
 - **Candidate assembly:** On qualifying pushes, same-repository pull requests, and full manual
   dispatches, the workflow assembles a `release-candidate` artifact with exactly five files:
   `install-evospec.ps1`, `install-evospec.sh`, both versioned platform ZIPs, and `SHA256SUMS`.
@@ -161,7 +161,7 @@ and the open roadmap in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issue
   Windows x86_64 ZIP, and matching `SHA256SUMS`. Verify installation,
   `evospec --version`, and `evospec doctor` as that standard user. Record the
   candidate commit, SHA-256 digests, and smoke result. The GitHub-hosted Windows
-  administrator smoke does not satisfy this gate.
+  installer fixture runs as administrator and does not satisfy this gate.
 - [ ] Verify unpacked final-candidate runtimes and offline version aliases on
    both platforms. Verify explicit manifest-scoped refresh after a runtime
    path change and distinguish isolated fixture, native host, and public

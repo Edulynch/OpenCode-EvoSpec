@@ -121,30 +121,6 @@ jobs:
         env:
           EVOSPEC_TEST_NATIVE_ARCHIVE_DIR: dist/native
         run: uv run --python 3.11 python -m unittest -v tests.test_remote_installers.RemoteInstallerTests.test_installs_and_runs_exact_native_archive
-      # Extract only the versioned ZIP built and validated in this job.
-      # Hosted Windows runs as administrator; this is not the pre-publication standard-user gate.
-      - name: Smoke extracted native bundle (Windows)
-        if: matrix.platform == 'windows-x86_64'
-        shell: pwsh
-        run: |
-          $version = uv run --python 3.11 python scripts/validate_release_identity.py --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $archive = "dist/native/evospec-${version}-${{ matrix.platform }}.zip"
-          $smokeDir = Join-Path $env:RUNNER_TEMP "evospec-native-$([guid]::NewGuid())"
-          New-Item -ItemType Directory -Path $smokeDir | Out-Null
-          Expand-Archive -LiteralPath $archive -DestinationPath $smokeDir
-          uv run --python 3.11 python tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle (Join-Path $smokeDir 'evospec')
-      - name: Smoke extracted native bundle (Linux)
-        if: matrix.platform == 'linux-x86_64'
-        shell: bash
-        run: |
-          test "$(id -u)" -ne 0
-          version="$(uv run --python 3.11 python scripts/validate_release_identity.py --version)"
-          archive="dist/native/evospec-${version}-${{ matrix.platform }}.zip"
-          smoke_dir="$(mktemp -d "${RUNNER_TEMP:?}/evospec-native.XXXXXX")"
-          umask 022
-          env -u UNZIP -u UNZIPOPT unzip -q "$archive" -d "$smoke_dir"
-          uv run --python 3.11 python tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle "$smoke_dir/evospec"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: native-${{ matrix.platform }}

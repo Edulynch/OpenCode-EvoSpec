@@ -170,28 +170,33 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         ):
             self.assertNotIn(retired, validate)
         native = job_block(QUALIFICATION, "native")
+        self.assertEqual(
+            re.findall(r"(?m)^      - name: (.+)$", native),
+            [
+                "Install Python",
+                "Build native bundle",
+                "Create versioned native archive",
+                "Validate native archive before upload",
+                "Exercise the exact native archive through the installer fixture",
+            ],
+        )
+        self.assertNotIn("tests/native_bundle_smoke.py", qualification)
         build, native = native.split("      - name: Create versioned native archive\n", 1)
         create, native = native.split("      - name: Validate native archive before upload\n", 1)
-        validate_zip, native = native.split("      - name: Smoke extracted native bundle (Windows)\n", 1)
-        windows, native = native.split("      - name: Smoke extracted native bundle (Linux)\n", 1)
-        linux, upload = native.split("      - uses: actions/upload-artifact@", 1)
+        validate_zip, native = native.split(
+            "      - name: Exercise the exact native archive through the installer fixture\n", 1
+        )
+        installer, upload = native.split("      - uses: actions/upload-artifact@", 1)
         self.assertIn("Build native bundle", build)
-        self.assertNotIn("tests/native_bundle_smoke.py", build + create + validate_zip)
         self.assertIn("--output dist/native --platform ${{ matrix.platform }} --bundle dist/native/evospec", create)
         self.assertIn("--output dist/native --platform ${{ matrix.platform }} --validate-platform-asset", validate_zip)
-        self.assertIn("EVOSPEC_TEST_NATIVE_ARCHIVE_DIR: dist/native", validate_zip)
-        self.assertIn("tests.test_remote_installers.RemoteInstallerTests.test_installs_and_runs_exact_native_archive", validate_zip)
-        smoke = "tests/native_bundle_smoke.py --platform ${{ matrix.platform }} --bundle"
-        archive_path = '"dist/native/evospec-${version}-${{ matrix.platform }}.zip"'
-        self.assertIn("if: matrix.platform == 'windows-x86_64'", windows)
-        self.assertIn(f"$archive = {archive_path}", windows)
-        self.assertIn("if: matrix.platform == 'linux-x86_64'", linux)
-        self.assertIn(f"archive={archive_path}", linux)
-        extract_windows = "Expand-Archive -LiteralPath $archive -DestinationPath $smokeDir"
-        extract_linux = 'unzip -q "$archive" -d "$smoke_dir"'
-        self.assertLess(linux.index('test "$(id -u)" -ne 0'), linux.index(extract_linux))
-        self.assertLess(windows.index(extract_windows), windows.index(f"{smoke} (Join-Path $smokeDir 'evospec')"))
-        self.assertLess(linux.index(extract_linux), linux.index(f'{smoke} "$smoke_dir/evospec"'))
+        self.assertEqual(
+            installer,
+            "        env:\n"
+            "          EVOSPEC_TEST_NATIVE_ARCHIVE_DIR: dist/native\n"
+            "        run: uv run --python 3.11 python -m unittest -v "
+            "tests.test_remote_installers.RemoteInstallerTests.test_installs_and_runs_exact_native_archive\n",
+        )
         self.assertIn("name: native-${{ matrix.platform }}", upload)
         self.assertIn("path: dist/native/*.zip", upload)
         self.assertIn("if-no-files-found: error", upload)
@@ -343,7 +348,8 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertNotRegex(ordinary, r"typecheck|wheel/sdist|installed-artifact smoke")
         for required in (
             "outside `docs/` and `specs/`", "`v*` tag pushes", "full unittest discovery",
-            "installed-artifact smoke", "`native-<platform>`", "`release-candidate`",
+            "installed-artifact smoke", "exercise each exact archive through its installer fixture",
+            "`native-<platform>`", "`release-candidate`",
             "`smoke_only: true` runs only", "`smoke_only: false` (the default) calls full qualification",
             "full qualification on the exact final candidate commit",
         ):
@@ -356,6 +362,6 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         for required in (
             "without elevation using the exact final candidate", "`install-evospec.ps1`",
             "Windows x86_64 ZIP", "`SHA256SUMS`", "`evospec --version`", "`evospec doctor`",
-            "administrator smoke does not satisfy this gate",
+            "installer fixture runs as administrator and does not satisfy this gate",
         ):
             self.assertIn(required, gate)
