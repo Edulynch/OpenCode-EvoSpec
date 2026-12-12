@@ -40,9 +40,10 @@ from evospec.persistence import (
 from tests._tempdir import TemporaryDirectory, private_fixture_home
 
 
-def _consumer_venv(environment: Path) -> None:
+def _consumer_venv(environment: Path, *, copy_executable: bool = False) -> None:
     _ = subprocess.run(
-        (sys.executable, "-I", "-B", "-m", "venv", "--without-pip", str(environment)),
+        (sys.executable, "-I", "-B", "-m", "venv", "--without-pip",
+         *(("--copies",) if copy_executable else ()), str(environment)),
         cwd=environment.parent, check=True, timeout=45,
     )
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -1141,11 +1142,15 @@ for (const [label, result, revision] of [
             root = workspace / "project"
             root.mkdir()
             verification_environment = workspace / "consumer-venv"
+            alternate_environment = workspace / "alternate-consumer-venv"
             _consumer_venv(verification_environment)
+            _consumer_venv(alternate_environment, copy_executable=True)
             (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
             runner = root / "continuity-runner.ts"
             runner.write_text(
-                '''import plugin from "./plugin.ts"
+                '''import { realpathSync } from "node:fs"
+import { resolve } from "node:path"
+import plugin from "./plugin.ts"
 
 const definitions = []
 const permissionRequests = []
@@ -1161,6 +1166,7 @@ let testExitStatus = 0
 let scenarioOperations = []
 let scenarioCursor = 0
 let protocolCallCount = 0
+let onPermission
 const featureID = "F-00000000000000000000000000000001"
 const criterionID = "C-00000000000000000000000000000002"
 const taskID = "T-00000000000000000000000000000003"
@@ -1207,7 +1213,10 @@ const runtime = {
     hook: async () => {},
   },
   permission: {
-    assert: async (request) => permissionRequests.push(request),
+    assert: async (request) => {
+      permissionRequests.push(request)
+      onPermission?.()
+    },
   },
 }
 await plugin.setup(runtime)
@@ -1349,8 +1358,10 @@ assert(permissionRequests.length === 1
 "criterion execution passes through the host permission API")
 const permissionResource = JSON.parse(permissionRequests[0].resources[0])
 assert(permissionResource.repository_root === process.cwd()
-  && permissionResource.task_id === taskID,
-"permission is bound to the executing repository and linked Task")
+  && permissionResource.task_id === taskID
+  && JSON.stringify(permissionResource.command) === JSON.stringify(testCommands[0])
+  && permissionResource.resolved_executable === realpathSync(testCommands[0][0]),
+"the permission resource binds the executing repository, linked Task, resolved interpreter and ordered argv")
 assert(testCommands.length === 1, "only the allow-listed criterion command executes")
 
 inputFingerprint = "b".repeat(64)
@@ -1477,12 +1488,68 @@ const failedReceipt = protocolRequests.filter((request) => request.operation ===
 assert(failedReceipt.data.exit_code === 1
   && permissionRequests.at(-1).action === "evospec_continuity_verify",
 "the nonzero result is forwarded only after the adapter's mocked host permission call")
+
+const blockedCheck = async (operations, callback, expected) => {
+  await Promise.all(pendingReads)
+  const before = { commands: testCommands.length, requests: protocolRequests.length,
+    permissions: permissionRequests.length, revision: coreRevision }
+  beginScenario(operations)
+  onPermission = callback
+  let rejected = false
+  try {
+    await tool.execute({
+      operation: "verify", expected_revision: coreRevision,
+      data: { feature_id: featureID, criterion_id: criterionID, task_id: taskID },
+    }, context)
+  } catch (error) {
+    rejected = String(error).includes(expected)
+  } finally {
+    onPermission = undefined
+  }
+  await Promise.all(pendingReads)
+  assert(rejected && permissionRequests.length === before.permissions + 1
+    && testCommands.length === before.commands && coreRevision === before.revision
+    && JSON.stringify(protocolRequests.slice(before.requests).map((request) => request.operation))
+      === JSON.stringify(operations),
+  "denial or a changed interpreter stops the command and the Core write")
+  return JSON.parse(permissionRequests.at(-1).resources[0])
+}
+const deny = () => { throw new Error("SIMULATED_HOST_DENIED") }
+const blockedTarget = "tests.test_alternate"
+const originalTarget = criterion.check_target
+criterion.check_target = blockedTarget
+const alternateArgv = await blockedCheck(["status"], deny, "SIMULATED_HOST_DENIED")
+criterion.check_target = originalTarget
+assert(alternateArgv.resolved_executable === permissionResource.resolved_executable
+  && JSON.stringify(alternateArgv.command.slice(0, -1)) === JSON.stringify(permissionResource.command.slice(0, -1))
+  && alternateArgv.command.at(-1) === blockedTarget,
+"the host resource preserves a different approved module as a distinct ordered argument")
+const alternateVenv = process.env.EVOSPEC_FIXTURE_ALT_VENV
+const alternatePython = resolve(realpathSync(alternateVenv),
+  process.platform === "win32" ? "Scripts/python.exe" : "bin/python")
+process.env.VIRTUAL_ENV = alternateVenv
+const alternateInterpreter = await blockedCheck(["status"], deny, "SIMULATED_HOST_DENIED")
+process.env.VIRTUAL_ENV = activation
+assert(alternateInterpreter.command[0] === alternatePython
+  && alternateInterpreter.resolved_executable === realpathSync(alternatePython)
+  && alternateInterpreter.resolved_executable !== permissionResource.resolved_executable
+  && JSON.stringify(alternateInterpreter.command.slice(1)) === JSON.stringify(permissionResource.command.slice(1)),
+"two interpreter selections produce distinct resources for the same criterion and test arguments")
+const changedAfterApproval = await blockedCheck(["status", "status", "input_snapshot"], () => {
+  process.env.VIRTUAL_ENV = alternateVenv
+}, "interpreter changed after permission")
+process.env.VIRTUAL_ENV = activation
+assert(JSON.stringify(changedAfterApproval) === JSON.stringify(permissionResource),
+  "the original resource is approved, not the interpreter substituted after permission")
 ''',
                 encoding="utf-8",
             )
             completed = subprocess.run(
                 ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False,
-                env=os.environ | {"VIRTUAL_ENV": str(verification_environment)},
+                env=os.environ | {
+                    "VIRTUAL_ENV": str(verification_environment),
+                    "EVOSPEC_FIXTURE_ALT_VENV": str(alternate_environment),
+                },
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
 

@@ -90,7 +90,9 @@ function criterionCommand(kind, target) {
     throw new Error("The activated Python virtual environment has no usable interpreter")
   }
   if (kind === "node-test" && /^tests\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.test\.mjs$/.test(target)) {
-    return ["node", "--test", target]
+    const node = Bun.which("node")
+    if (!node || !isAbsolute(node)) throw new Error("No verifiable Node interpreter was found on PATH")
+    return [node, "--test", target]
   }
   throw new Error("criterion check is not an approved deterministic test target")
 }
@@ -551,7 +553,7 @@ function sameRequester(context, requester) {
 }
 
 async function authorizeContinuityWrite(
-  runtime, context, root, operation, data, action, implementationStartScope = null,
+  runtime, context, root, operation, data, action, permissionScope = null,
 ) {
   if (typeof runtime?.permission?.assert !== "function") {
     throw new Error("OpenCode V2 permission API is unavailable")
@@ -578,7 +580,7 @@ async function authorizeContinuityWrite(
       criterion_id: data.criterion_id ?? null,
       mandate_id: data.mandate_id ?? data.replace_mandate_id ?? null,
       task_event: data.task_event ?? null,
-      ...(implementationStartScope === null ? {} : implementationStartScope),
+      ...(permissionScope ?? {}),
       ...(data.acceptance_id !== undefined ? { acceptance_id: data.acceptance_id } : {}),
       ...(data.evidence_ref !== undefined ? { evidence_ref: data.evidence_ref } : {}),
       ...(data.decision !== undefined ? { decision: data.decision } : {}),
@@ -764,7 +766,7 @@ async function executeContinuity(runtime, args, context) {
   const command = executable
     ? criterionCommand(criterion.check_kind, criterion.check_target)
     : null
-  const pythonTarget = criterion.check_kind === "python-unittest" ? realpathSync(command[0]) : null
+  const resolvedExecutable = command === null ? null : realpathSync(command[0])
   if (command === null && !["artifact-present", "review"].includes(criterion.check_kind)) {
     throw new Error("Continuity criterion has no supported adapter evidence route")
   }
@@ -782,8 +784,9 @@ async function executeContinuity(runtime, args, context) {
   const requester = await authorizeContinuityWrite(
     runtime, context, root, operation,
     { ...data, feature_id: selectedFeature.id, criterion_id: criterion.id,
-      check_kind: criterion.check_kind, check_target: criterion.check_target, command },
+      check_kind: criterion.check_kind, check_target: criterion.check_target },
     "evospec_continuity_verify",
+    command === null ? null : { command, resolved_executable: resolvedExecutable },
   )
   const fresh = continuityValue(await rawExecuteRequest(
     runtime,
@@ -824,7 +827,7 @@ async function executeContinuity(runtime, args, context) {
     runtime, fresh.revision, requester.sessionID, context, root,
   )
   if (!isDeepStrictEqual(command, criterionCommand(criterion.check_kind, criterion.check_target)) ||
-      (pythonTarget !== null && realpathSync(command[0]) !== pythonTarget)) {
+      realpathSync(command[0]) !== resolvedExecutable) {
     throw new Error("The criterion interpreter changed after permission was granted")
   }
   const result = await spawnCommand(command, root, context)

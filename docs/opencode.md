@@ -117,14 +117,18 @@ DETECTED** or **UNABLE TO VERIFY** result calls for manual review.
 
 ### Python criterion checks
 
-For a `python-unittest` criterion, activate the project's trusted virtual
-environment **before starting OpenCode** so the host inherits its absolute
-`VIRTUAL_ENV`. Install the project's test dependencies in that environment.
-The adapter requests permission for that interpreter and the exact approved
-test module, then runs it in the project root. It does not fall back to the
-EvoSpec runtime, a PATH search, or an arbitrary command. If the environment
-is missing or no longer matches, activate the intended environment and
-start OpenCode again before requesting verification.
+For a `python-unittest` criterion, create the project's trusted virtual
+environment **outside the project root** and install test dependencies
+there. Verification fingerprints ignored and untracked files and rejects
+symlinked inputs; adding `.venv` to `.gitignore` does not exclude it.
+Activate the environment **before starting OpenCode** so the host inherits
+its absolute `VIRTUAL_ENV`.
+
+The permission request identifies the resolved interpreter and the exact
+ordered arguments. The check runs in the project root and does not fall
+back to the EvoSpec runtime, a PATH search, or an arbitrary Python command.
+If the environment is missing or changes after approval, the check does not
+run. Start OpenCode with the intended environment and request verification again.
 
 ### Adopt an existing project
 
