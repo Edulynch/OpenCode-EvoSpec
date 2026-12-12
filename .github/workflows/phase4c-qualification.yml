@@ -1,13 +1,9 @@
 name: Phase 4C qualification
 
-# Never require these path-filtered checks on every PR; validation owns that gate.
+# Validation owns the automatic PR and master push gate.
 on:
-  pull_request:
-    paths-ignore: ['docs/**', 'specs/**']
   push:
-    branches: [master]
     tags: ["v*"]
-    paths-ignore: ['docs/**', 'specs/**']
   workflow_call:
 
 permissions:
@@ -130,7 +126,7 @@ jobs:
 
   release-candidate:
     name: Release candidate
-    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
     needs: native
     runs-on: ubuntu-22.04
     steps:
