@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -17,7 +18,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parents[1]))
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).parents[1]))
 
 from tests._tempdir import TemporaryDirectory, private_fixture_home
 from evospec.version import VERSION_FILE, source_version
@@ -41,12 +43,31 @@ def _artifact_directory() -> Path:
     return parser.parse_args().artifacts.absolute()
 
 
+def _validate_qualification_inputs(checkout: Path, artifacts: Path) -> str:
+    expected_commit = os.environ.get("GITHUB_SHA")
+    expected_manifest = os.environ.get("EXPECTED_MANIFEST")
+    if not expected_commit or not expected_manifest:
+        raise SystemExit("Installed smoke requires GITHUB_SHA and EXPECTED_MANIFEST.")
+    commit = subprocess.check_output(("git", "rev-parse", "--verify", "HEAD"), cwd=checkout, text=True).strip()
+    if commit != expected_commit:
+        raise SystemExit(f"Checkout commit mismatch: expected {expected_commit!r}, got {commit!r}.")
+
+    version = source_version(checkout)
+    validate_release_assets(version, artifacts, checkout)
+    # Hash the manifest bytes, not Git Bash's rendering of a Windows filename.
+    with (artifacts / "SHA256SUMS").open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != expected_manifest:
+        raise SystemExit(f"SHA256SUMS digest mismatch: expected {expected_manifest!r}, got {digest!r}.")
+    print(f"Installed smoke inputs: commit={commit} manifest-sha256={digest}", flush=True)
+    return version
+
+
 def main() -> None:
     """Audit built wheel and sdist artifacts, then exercise their installed runtime surfaces."""
     checkout = Path(__file__).resolve().parents[1]
-    expected_version = source_version(checkout)
     artifacts = _artifact_directory()
-    validate_release_assets(expected_version, artifacts, checkout)
+    expected_version = _validate_qualification_inputs(checkout, artifacts)
     wheel, = tuple(artifacts.glob("*.whl"))
     sdist, = tuple(artifacts.glob("*.tar.gz"))
     environment = {

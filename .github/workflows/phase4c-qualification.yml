@@ -112,12 +112,36 @@ jobs:
           cache-dependency-glob: "**/pyproject.toml"
       - name: Install Python
         run: uv python install ${{ matrix.python }}
-      - name: Source tests
+      - name: Linux source tests (full discovery)
+        if: ${{ runner.os == 'Linux' }}
         run: uv run --python ${{ matrix.python }} python -m unittest discover -v
+      - name: Windows source tests (platform contracts)
+        if: ${{ runner.os == 'Windows' }}
+        run: >-
+          uv run --python ${{ matrix.python }} python -m unittest -v
+          tests.test_cli.WindowsAclTests
+          tests.test_cli.CliTests.test_explicit_refresh_replaces_manifest_owned_portable_binding_only
+          tests.test_cli.CliTests.test_doctor_default_stdout_preserves_unicode_under_legacy_pipe_encoding
+          tests.test_cli.CliTests.test_integrate_opencode_registers_provider_and_refresh_uses_registration
+          tests.test_cli.CliTests.test_batch_refuses_unsafe_locator_and_requires_independent_ownership
+          tests.test_cli.CliTests.test_worktrees_enroll_separately_and_switching_branch_keeps_the_locator
+          tests.test_input_fingerprint
+          tests.test_platform_contracts
+          tests.test_tempdir
+          tests.test_opencode_integration.OpenCodeIntegrationTests.test_context_hook_registers_only_composed_protocol_and_routes_continuity
+          tests.test_opencode_integration.OpenCodeIntegrationTests.test_refresh_and_remove_preserve_unregistered_dangling_manifest_symlink
+          tests.test_opencode_integration.OpenCodeIntegrationTests.test_unmanifested_v2_target_collision_and_unsafe_hardlink_are_preserved
+          tests.test_opencode_integration.OpenCodeIntegrationTests.test_remove_deletes_only_manifest_owned_resources_and_preserves_foreign_material
+          tests.test_opencode_integration.OpenCodeIntegrationTests.test_create_is_exclusive_even_if_destination_appears_after_recheck
+          tests.test_opencode_integration.OpenCodeIntegrationTests.test_writers_hold_the_shared_lock_once_per_root_including_indexed_refresh
+          tests.test_persistence_atomic
+          tests.test_continuity.ContinuityTests.test_existing_unusable_lock_fails_closed
+          tests.test_continuity.ContinuityTests.test_unlocked_status_discards_stale_projection_after_writer_appears
+          tests.test_continuity.ContinuityTests.test_separate_processes_admit_only_one_same_revision_writer
       - name: Typecheck
         shell: bash
         run: |
-          # Basedpyright resolves imports against the project .venv created by Source tests.
+          # Basedpyright resolves imports against the project .venv created by the source tests.
           uv run --no-sync --python ${{ matrix.python }} python -c '
           import subprocess
           import tomllib
@@ -134,15 +158,11 @@ jobs:
           path: ${{ runner.temp }}/distribution-input
           merge-multiple: true
       - name: Isolated uv tool lifecycle and installed artifact smoke
-        shell: bash
         env:
           EXPECTED_MANIFEST: ${{ needs.build-distribution.outputs.manifest-sha256 }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
-          checksum="$(sha256sum "$RUNNER_TEMP/distribution-input/SHA256SUMS")"
-          test "${checksum%% *}" = "$EXPECTED_MANIFEST"
-          uv run --no-project --python ${{ matrix.python }} python -B tests/installed_runtime_smoke.py \
-            --artifacts "$RUNNER_TEMP/distribution-input"
+        run: >-
+          uv run --no-project --python ${{ matrix.python }} python -B tests/installed_runtime_smoke.py
+          --artifacts "${{ runner.temp }}/distribution-input"
 
   release-candidate:
     name: Release candidate

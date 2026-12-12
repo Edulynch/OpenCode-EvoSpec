@@ -32,9 +32,12 @@ no native campaign for this distribution change
   roughly 20 seconds; it does not build or upload artifacts.
 - **Targeted qualification:** Distribution qualification runs only on full manual dispatch.
   A build job audits the wheel and sdist and checksums both in the `distribution-input` artifact.
-  Both runners download the same artifact by ID, check the manifest digest, run full unittest discovery,
-  typecheck, rebuild a wheel from the sdist, and exercise the isolated uv tool lifecycle
-  and installed runtime outside the checkout. `v*` tag pushes run only the separate exact-tag identity job.
+  Linux runs full unittest discovery, including the portable permutations. Windows runs a
+  focused source set for ACLs, file identity, platform paths, Unicode pipes, CLI and integration
+  ownership, and persistence and continuity locks. Both runners typecheck, download the same
+  artifact by ID, and verify the exact checkout commit, manifest digest, and package contents.
+  Both rebuild a wheel from that sdist and exercise the isolated uv tool lifecycle and installed
+  runtime outside the checkout. `v*` tag pushes run only the separate exact-tag identity job.
 - **Candidate assembly:** After both platforms pass, the workflow uploads the same three
   files as `release-candidate`. It downloads that
   artifact by ID, checks exact file names and all three digests, verifies `SHA256SUMS`,

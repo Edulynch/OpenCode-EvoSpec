@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import re
 import shutil
@@ -8,6 +9,10 @@ import subprocess
 import unittest
 from pathlib import Path
 from typing import Final
+from unittest.mock import patch
+
+from tests import installed_runtime_smoke
+from tests._tempdir import TemporaryDirectory
 
 ROOT: Final = Path(__file__).parents[1]
 WORKFLOW: Final = ROOT / ".github" / "workflows" / "phase4c-validation.yml"
@@ -128,19 +133,67 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("needs: [build-distribution, full-validation]", candidate)
         self.assertNotIn("always()", candidate)
 
+    def test_full_linux_and_focused_windows_source_tests_are_separate(self) -> None:
+        validate = job_block(QUALIFICATION, "full-validation")
+        linux = validate.split("      - name: Linux source tests (full discovery)\n", 1)[1]
+        linux, windows = linux.split("      - name: Windows source tests (platform contracts)\n", 1)
+        windows = windows.split("      - name: Typecheck\n", 1)[0]
+        self.assertEqual(
+            linux,
+            "        if: ${{ runner.os == 'Linux' }}\n"
+            "        run: uv run --python ${{ matrix.python }} python -m unittest discover -v\n",
+        )
+        condition, command = windows.split("        run: >-\n", 1)
+        self.assertEqual(condition, "        if: ${{ runner.os == 'Windows' }}\n")
+        prefix = "uv run --python ${{ matrix.python }} python -m unittest -v".split()
+        self.assertEqual(command.split()[:len(prefix)], prefix)
+        self.assertCountEqual(command.split()[len(prefix):], (
+            "tests.test_input_fingerprint",
+            "tests.test_platform_contracts",
+            "tests.test_tempdir",
+            "tests.test_persistence_atomic",
+            "tests.test_cli.WindowsAclTests",
+            *(f"tests.test_cli.CliTests.{name}" for name in (
+                "test_explicit_refresh_replaces_manifest_owned_portable_binding_only",
+                "test_doctor_default_stdout_preserves_unicode_under_legacy_pipe_encoding",
+                "test_integrate_opencode_registers_provider_and_refresh_uses_registration",
+                "test_batch_refuses_unsafe_locator_and_requires_independent_ownership",
+                "test_worktrees_enroll_separately_and_switching_branch_keeps_the_locator",
+            )),
+            *(f"tests.test_opencode_integration.OpenCodeIntegrationTests.{name}" for name in (
+                "test_context_hook_registers_only_composed_protocol_and_routes_continuity",
+                "test_refresh_and_remove_preserve_unregistered_dangling_manifest_symlink",
+                "test_unmanifested_v2_target_collision_and_unsafe_hardlink_are_preserved",
+                "test_remove_deletes_only_manifest_owned_resources_and_preserves_foreign_material",
+                "test_create_is_exclusive_even_if_destination_appears_after_recheck",
+                "test_writers_hold_the_shared_lock_once_per_root_including_indexed_refresh",
+            )),
+            *(f"tests.test_continuity.ContinuityTests.{name}" for name in (
+                "test_existing_unusable_lock_fails_closed",
+                "test_unlocked_status_discards_stale_projection_after_writer_appears",
+                "test_separate_processes_admit_only_one_same_revision_writer",
+            )),
+        ))
+
     def test_pinned_checks_qualify_the_same_wheel_and_sdist_on_both_platforms(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
         qualification = QUALIFICATION.read_text(encoding="utf-8")
         validate = job_block(QUALIFICATION, "full-validation")
-        for step in ("Source tests", "Typecheck", "Download exact distribution input", "Isolated uv tool lifecycle and installed artifact smoke"):
-            self.assertIn(step, validate)
         self.assertIn("needs: build-distribution", validate)
         self.assertIn("uv python install ${{ matrix.python }}", validate)
-        self.assertIn("uv run --python ${{ matrix.python }} python -m unittest discover -v\n", validate)
-        self.assertIn("artifact-ids: ${{ needs.build-distribution.outputs.artifact-id }}", validate)
-        self.assertIn("EXPECTED_MANIFEST: ${{ needs.build-distribution.outputs.manifest-sha256 }}", validate)
-        self.assertLess(validate.index('test "${checksum%% *}" = "$EXPECTED_MANIFEST"'), validate.index("tests/installed_runtime_smoke.py"))
-        self.assertIn('--artifacts "$RUNNER_TEMP/distribution-input"', validate)
+        download = validate.split("      - name: Download exact distribution input\n", 1)[1]
+        download, smoke = download.split("      - name: Isolated uv tool lifecycle and installed artifact smoke\n", 1)
+        self.assertNotIn("if:", download)
+        self.assertIn("artifact-ids: ${{ needs.build-distribution.outputs.artifact-id }}", download)
+        self.assertIn("path: ${{ runner.temp }}/distribution-input", download)
+        self.assertEqual(
+            smoke,
+            "        env:\n"
+            "          EXPECTED_MANIFEST: ${{ needs.build-distribution.outputs.manifest-sha256 }}\n"
+            "        run: >-\n"
+            "          uv run --no-project --python ${{ matrix.python }} python -B tests/installed_runtime_smoke.py\n"
+            '          --artifacts "${{ runner.temp }}/distribution-input"\n\n',
+        )
         self.assertNotIn("uv build", validate)
         build = job_block(QUALIFICATION, "build-distribution")
         self.assertIn('uv build --python 3.11 --wheel --sdist --no-create-gitignore', build)
@@ -178,6 +231,42 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertTrue(actions)
         for action in actions:
             self.assertRegex(action, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
+
+    def test_installed_smoke_requires_exact_checkout_and_manifest_bytes(self) -> None:
+        commit = "a" * 40
+        manifest_bytes = b"fixture manifest\r\n"
+        digest = hashlib.sha256(manifest_bytes).hexdigest()
+        with TemporaryDirectory(prefix="evospec-distribution input-") as temporary:
+            artifacts = Path(temporary)
+            manifest = artifacts / "SHA256SUMS"
+            _ = manifest.write_bytes(manifest_bytes)
+            for expected_commit, expected_manifest, error in (
+                ("", digest, "requires GITHUB_SHA"),
+                (commit, "", "requires GITHUB_SHA and EXPECTED_MANIFEST"),
+                ("b" * 40, digest, "Checkout commit mismatch"),
+                (commit, hashlib.sha256(manifest_bytes.replace(b"\r\n", b"\n")).hexdigest(), "SHA256SUMS digest mismatch"),
+                (commit, digest, None),
+            ):
+                with (
+                    self.subTest(error=error),
+                    patch.dict(os.environ, GITHUB_SHA=expected_commit, EXPECTED_MANIFEST=expected_manifest),
+                    patch.object(installed_runtime_smoke.subprocess, "check_output", return_value=commit + "\n") as git,
+                    patch.object(installed_runtime_smoke, "validate_release_assets") as audit,
+                ):
+                    version = installed_runtime_smoke.source_version(ROOT)
+                    if error is None:
+                        self.assertEqual(installed_runtime_smoke._validate_qualification_inputs(ROOT, artifacts), version)
+                    else:
+                        with self.assertRaisesRegex(SystemExit, error):
+                            installed_runtime_smoke._validate_qualification_inputs(ROOT, artifacts)
+                    if expected_commit and expected_manifest:
+                        git.assert_called_once_with(("git", "rev-parse", "--verify", "HEAD"), cwd=ROOT, text=True)
+                    else:
+                        git.assert_not_called()
+                    if expected_commit == commit and expected_manifest:
+                        audit.assert_called_once_with(version, artifacts, ROOT)
+                    else:
+                        audit.assert_not_called()
 
     def test_release_candidate_round_trip_checks_all_three_uploaded_files(self) -> None:
         candidate = job_block(QUALIFICATION, "release-candidate")
@@ -296,7 +385,8 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertNotRegex(ordinary, r"typecheck|wheel/sdist|installed-artifact smoke")
         for required in (
             "runs only on full manual dispatch", "`v*` tag pushes run only the separate exact-tag identity job",
-            "full unittest discovery", "isolated uv tool lifecycle",
+            "Linux runs full unittest discovery", "Windows runs a focused source set",
+            "exact checkout commit, manifest digest", "isolated uv tool lifecycle",
             "`distribution-input`", "`release-candidate`",
             "`smoke_only: true` runs only", "`smoke_only: false` (the default) calls full qualification",
             "full qualification on the exact final candidate commit",
