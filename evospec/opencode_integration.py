@@ -42,6 +42,30 @@ COMMANDS = (
     "evospec.adopt.md",
 )
 AGENT_COMMAND_PLACEHOLDER = "__EVOSPEC_AGENT_COMMAND__"
+# Start without site or environment hooks, then admit only this runtime's package.
+_CORE_BOOTSTRAP = """\
+import sys
+from importlib.util import find_spec
+from pathlib import Path
+
+def require_origin(name, expected):
+    spec = find_spec(name)
+    if spec is None or spec.origin is None or Path(spec.origin).resolve(strict=True) != expected:
+        raise ValueError(f"unverified module: {name}")
+
+try:
+    package = Path(sys.argv[1])
+    for path in (package / "__init__.py", package / "agent_protocol.py"):
+        if not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file():
+            raise ValueError(f"unverified Core file: {path.name}")
+    sys.path.append(str(package.parent))
+    require_origin("evospec", package / "__init__.py")
+    require_origin("evospec.agent_protocol", package / "agent_protocol.py")
+except (ImportError, OSError, ValueError) as error:
+    sys.exit(f"EvoSpec Core binding unavailable; reinstall or refresh integration: {error}")
+from evospec.agent_protocol import main
+raise SystemExit(main(sys.argv[2:]))
+"""
 _RETIRED_RESOURCES = frozenset({
     ".opencode/plugins/evospec/continuation.mjs",
     ".opencode/skills/evospec/LEGACY.md",
@@ -345,7 +369,17 @@ def _resource_bytes() -> dict[str, bytes]:
 
 
 def _agent_command() -> tuple[str, ...]:
-    return (sys.executable, "-m", "evospec.agent_protocol")
+    executable = Path(sys.executable)
+    try:
+        if not executable.is_absolute() or not executable.is_file():
+            raise OSError("the running Python is not an absolute executable file")
+        executable = executable.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise OSError("EvoSpec Core requires a resolvable Python executable; use a trusted non-alias Python") from error
+    return (
+        str(executable), "-I", "-S", "-B", "-c", _CORE_BOOTSTRAP,
+        str(Path(__file__).resolve(strict=True).parent),
+    )
 
 
 def _redirected(info: object) -> bool:

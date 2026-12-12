@@ -73,7 +73,11 @@ evospec integrate opencode
 ```
 
 Runtime installation never edits project registration. The plugin uses the
-runtime bound at integration time, not whichever `evospec` is on PATH.
+interpreter and package bound at integration time, not whichever `evospec`
+is on PATH. Core starts outside the consumer root with Python isolation and
+site initialization disabled. A trusted source checkout can also provide this
+binding for development; keep it available and invoke EvoSpec with a Python
+whose executable resolves to a regular file, not an opaque launcher alias.
 When switching runtimes, explicitly [refresh the binding](#refresh-enrolled-projects).
 To disconnect the project, run `evospec integrate opencode --remove`; it
 removes only manifest-owned integration, not the runtime or workflow authority.
@@ -103,10 +107,24 @@ It reports and skips missing, redirected, replaced, incomplete, or conflicting
 integrations and continues with the rest. Review skips individually; batch
 refresh does not repair missing files or adopt a replacement directory.
 
-`evospec doctor` reports the runtime version offline. Run it in the project
-or pass `--project` to also inspect integration and workflow authority.
+`evospec doctor` reports the runtime version offline. It checks the nearest
+directory with `.git` or `.evospec`, also recognizing `.opencode` in the
+current directory only. Use `--project` to check an exact directory.
+Automatic discovery stops before the home directory or filesystem root.
+When no project is selected, its result is runtime-only.
 Refresh an **OUTDATED** integration explicitly; a **CONFLICT
 DETECTED** or **UNABLE TO VERIFY** result calls for manual review.
+
+### Python criterion checks
+
+For a `python-unittest` criterion, activate the project's trusted virtual
+environment **before starting OpenCode** so the host inherits its absolute
+`VIRTUAL_ENV`. Install the project's test dependencies in that environment.
+The adapter requests permission for that interpreter and the exact approved
+test module, then runs it in the project root. It does not fall back to the
+EvoSpec runtime, a PATH search, or an arbitrary command. If the environment
+is missing or no longer matches, activate the intended environment and
+start OpenCode again before requesting verification.
 
 ### Adopt an existing project
 

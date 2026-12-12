@@ -271,6 +271,51 @@ def _verify_invalid_protocol_version(
         backup.replace(metadata)
 
 
+def _verify_rendered_core_binding(
+    plugin: str, python: Path, installed_module: Path, root: Path, status: Mapping[str, object], context: RuntimeContext,
+) -> None:
+    line, = [entry for entry in plugin.splitlines() if entry.startswith("const AGENT_COMMAND = ")]
+    command = json.loads(line.removeprefix("const AGENT_COMMAND = "))
+    if (
+        not isinstance(command, list) or len(command) != 7
+        or Path(command[0]) != python.resolve(strict=True)
+        or command[1:5] != ["-I", "-S", "-B", "-c"]
+        or Path(command[-1]) != installed_module.parent
+    ):
+        raise AssertionError("rendered Core binding did not name the isolated installed interpreter and package")
+
+    empty = context.workspace / "empty-python-environment"
+    empty.mkdir()
+    environment = dict(context.environment) | {
+        "PYTHONPATH": str(empty), "PYTHONHOME": str(empty), "PYTHONUSERBASE": str(empty),
+    }
+    inspection = subprocess.check_output(
+        (*command[:5], "import sys; print(sys.flags.isolated, sys.flags.no_site, sys.flags.ignore_environment); print(*sys.path, sep='\\n')"),
+        cwd=context.workspace, env=environment, text=True, timeout=30,
+    ).splitlines()
+    if inspection[0] != "1 1 1" or any(
+        not path or Path(path).resolve().is_relative_to(context.workspace.resolve()) for path in inspection[1:]
+    ):
+        raise AssertionError("Core's interpreter options admitted the working directory or Python environment")
+    before = _snapshot_files(root)
+    request = json.dumps(_continuity_request("status"))
+    actual = subprocess.run(
+        (*command, "--root", str(root)), cwd=Path(command[0]).parent, env=environment,
+        input=request, text=True, capture_output=True, check=True, timeout=30,
+    )
+    observed = json.loads(actual.stdout)["continuity"]
+    if observed["revision"] != status["revision"] or observed["selected_feature"]["id"] != status["selected_feature_id"]:
+        raise AssertionError("rendered Core command did not read the expected Composed state")
+    missing = subprocess.run(
+        (*command[:-1], str(empty), "--root", str(root)), cwd=Path(command[0]).parent, env=environment,
+        input=request, text=True, capture_output=True, check=False, timeout=30,
+    )
+    if not missing.returncode or missing.stdout or "Core binding unavailable" not in missing.stderr:
+        raise AssertionError("a missing bound package did not fail before dispatch")
+    if _snapshot_files(root) != before:
+        raise AssertionError("Core binding checks changed project bytes")
+
+
 def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = None) -> None:
     """Use real uv tool commands and launchers outside the checkout without user state."""
     runtime_root = context.workspace / f"{wheel.parent.name}-{wheel.stem}"
@@ -318,9 +363,14 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
         if discovered is None or Path(discovered).resolve() != entry.resolve(strict=True):
             raise AssertionError(f"{name} was not discovered in the isolated uv tool bin")
     outside_before = _snapshot_files(workspace)
-    doctor = subprocess.check_output((str(cli), "doctor"), cwd=workspace, env=environment, text=True)
-    if f"Runtime: evospec {context.expected_version}\n" not in doctor or "Project: not selected" not in doctor:
-        raise AssertionError("installed uv runtime did not diagnose its version outside a project")
+    doctor = subprocess.run(
+        (str(cli), "doctor"), cwd=workspace, env=environment, text=True, capture_output=True, check=False,
+    )
+    if (
+        doctor.returncode != 0 or f"Runtime: evospec {context.expected_version}\n" not in doctor.stdout
+        or "Project: not selected" not in doctor.stdout
+    ):
+        raise AssertionError(f"installed runtime-only doctor failed: exit={doctor.returncode}, output={doctor.stdout!r}")
     if _snapshot_files(workspace) != outside_before or list(workspace.iterdir()):
         raise AssertionError("runtime doctor wrote to its working directory")
 
@@ -407,6 +457,7 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
     status = _exercise_composed_protocol(scripts, executable_suffix, workspace, context.environment, root)
     if status.get("mode") != "COMPOSED":
         raise AssertionError("installed protocol did not preserve Composed authority")
+    _verify_rendered_core_binding(plugin_text, python, installed_module, root, status, context)
 
     empty_legacy_root = workspace / "legacy-cli-root"
     empty_legacy_root.mkdir()

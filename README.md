@@ -118,6 +118,11 @@ evospec status
 evospec doctor
 ```
 
+Doctor finds the nearest project from a nested directory. To check a specific
+project, use `evospec --project <root> doctor`; outside a project the result is
+runtime-only. For Python criteria, [activate the project's test environment](docs/opencode.md#python-criterion-checks)
+before starting OpenCode.
+
 See [OpenCode integration](docs/opencode.md) and the [Standalone CLI guide](docs/standalone-cli.md).
 
 ## Update

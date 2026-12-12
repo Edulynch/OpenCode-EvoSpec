@@ -11,8 +11,11 @@
 The CLI is not a second Composed lifecycle writer. The retained commands are:
 
 - `evospec status` — read the Composed status projection.
-- `evospec doctor` - read-only runtime diagnostic outside a project, or
-  runtime, integration and Composed health inside a project (or with `--project`).
+- `evospec doctor` - read-only diagnostics. It checks the nearest directory
+  with `.git` or `.evospec`, and recognizes `.opencode` in the current directory
+  only. Auto-discovery stops before the home directory or filesystem root.
+  `evospec --project <root> doctor` checks that exact root. If neither selects
+  a project, doctor explicitly reports a runtime-only result.
 - `evospec integrate opencode`, `evospec integrate --refresh`, and
   `evospec integrate opencode --remove` — manage manifest-owned OpenCode
   resources while preserving unowned or modified files.

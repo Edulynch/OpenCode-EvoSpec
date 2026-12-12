@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from evospec.cli import _parser, main
 from evospec.opencode_integration import (
-    MANIFEST, PLUGIN, IntegrationRegistry, OpenCodeIntegrationProvider, _resource_bytes, project_directory_id,
+    MANIFEST, PLUGIN, IntegrationRegistry, OpenCodeIntegrationProvider, _agent_command, _resource_bytes, project_directory_id,
 )
 from evospec.persistence import (
     RecoveryError, assert_windows_private_acl, load_integration_index, save_integration_providers,
@@ -154,20 +154,71 @@ class CliTests(unittest.TestCase):
             self.assertEqual(_files(root), before)
 
     def test_global_doctor_reports_runtime_without_project_or_network(self) -> None:
-        consumer = Path(self.enterContext(TemporaryDirectory())).resolve()
+        home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        (home / ".opencode").mkdir()
+        consumer = home / "outside-project"
+        consumer.mkdir()
+        isolated_profile = home / "isolated-profile"
+        isolated_profile.mkdir()
         prior = Path.cwd()
-        with patch("socket.getaddrinfo") as resolve, patch("evospec.cli.WorkflowService.open") as project:
+        with (
+            patch.object(Path, "home", return_value=isolated_profile),
+            patch("socket.getaddrinfo") as resolve,
+            patch("evospec.cli.WorkflowService.open") as project,
+        ):
             try:
                 os.chdir(consumer)
                 output = io.StringIO()
                 self.assertEqual(main(("doctor",), output), 0)
                 self.assertIn(f"Runtime: evospec {source_version(Path(__file__).resolve().parents[1])}\n", output.getvalue())
                 self.assertIn("Project: not selected", output.getvalue())
+                self.assertIn("runtime only", output.getvalue())
             finally:
                 os.chdir(prior)
             project.assert_not_called()
             resolve.assert_not_called()
         self.assertEqual(list(consumer.iterdir()), [])
+
+    def test_nested_doctor_uses_nearest_project_and_respects_explicit_root(self) -> None:
+        with TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            (parent / ".opencode").mkdir()
+            project = parent / "worktree"
+            child = project / "src" / "component"
+            child.mkdir(parents=True)
+            # Worktrees use a file, not necessarily a .git directory.
+            _ = (project / ".git").write_text("worktree marker\n", encoding="utf-8")
+            _ = _specify_composed(WorkflowService.open(project))
+            before = _files(parent)
+            previous = Path.cwd()
+            try:
+                os.chdir(child)
+                discovered = io.StringIO()
+                self.assertEqual(main(("doctor",), discovered), 1)
+                self.assertIn(f"Project: USABLE {project}", discovered.getvalue())
+                self.assertIn("Authority: COMPOSED", discovered.getvalue())
+                explicit = io.StringIO()
+                self.assertEqual(main(("--project", str(parent), "doctor"), explicit), 1)
+                self.assertIn(f"Project: USABLE {parent}\n", explicit.getvalue())
+                self.assertIn("Authority: UNINITIALIZED", explicit.getvalue())
+            finally:
+                os.chdir(previous)
+            self.assertEqual(_files(parent), before)
+
+    def test_doctor_blocks_unverifiable_binding_and_preserves_authority_diagnostics(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _ = _specify_composed(WorkflowService.open(root))
+            before = _files(root)
+            with patch.object(sys, "executable", str(root / "missing-python")):
+                with self.assertRaisesRegex(OSError, "resolvable Python executable"):
+                    _agent_command()
+                output = io.StringIO()
+                self.assertEqual(main(("--project", temporary, "doctor"), output), 2)
+            self.assertIn("OpenCode binding: UNAVAILABLE", output.getvalue())
+            self.assertIn("Authority: COMPOSED", output.getvalue())
+            self.assertIn("Readiness: BLOCKED", output.getvalue())
+            self.assertEqual(_files(root), before)
 
     def test_update_aliases_only_print_guidance(self) -> None:
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -236,7 +287,7 @@ class CliTests(unittest.TestCase):
             after = _files(root)
             self.assertEqual(after.keys(), before.keys())
             self.assertEqual({path for path in after if before[path] != after[path]}, {Path(PLUGIN), Path(MANIFEST)})
-            self.assertIn(json.dumps([sys.executable, "-m", "evospec.agent_protocol"]).encode(), after[Path(PLUGIN)])
+            self.assertIn(json.dumps(_agent_command()).encode(), after[Path(PLUGIN)])
 
     def test_doctor_reports_recovery_and_integration_states_without_mutation(self) -> None:
         self._use_private_profile()

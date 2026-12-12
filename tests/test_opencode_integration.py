@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 import unittest
 from contextlib import contextmanager
@@ -37,6 +38,21 @@ from evospec.persistence import (
     load_integration_index,
 )
 from tests._tempdir import TemporaryDirectory, private_fixture_home
+
+
+def _consumer_venv(environment: Path) -> None:
+    _ = subprocess.run(
+        (sys.executable, "-I", "-B", "-m", "venv", "--without-pip", str(environment)),
+        cwd=environment.parent, check=True, timeout=45,
+    )
+    python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = Path(subprocess.check_output(
+        (str(python), "-I", "-B", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"),
+        cwd=environment.parent, text=True, timeout=30,
+    ).strip())
+    if not site.resolve(strict=True).is_relative_to(environment.resolve(strict=True)):
+        raise AssertionError("expected a confined consumer site-packages")
+    _ = (site / "consumer_fixture_dependency.py").write_text('PROFILE_NAME = "Ari"\n', encoding="utf-8")
 
 
 class OpenCodeIntegrationTests(unittest.TestCase):
@@ -217,7 +233,10 @@ assert(event.system[1].text.includes("evospec_continuity` status")
   && !event.system[1].text.includes("evospec_context"),
   "context guidance routes only through Composed continuity")
 Object.defineProperty(Bun, "spawn", { value(command, options) {
-  assert(options.cwd === process.cwd(), "the protocol executes in the session root")
+  assert(options.cwd !== process.cwd()
+    && command.slice(1, 5).join(" ") === "-I -S -B -c"
+    && command.at(-1) === process.cwd(),
+  "the isolated protocol targets the session root without using it as cwd")
   pending.push(options.stdin.text().then((text) => requests.push(JSON.parse(text))))
   return { stdout: new Blob([JSON.stringify({ continuity: { mode: "COMPOSED", revision: 4 } })]).stream(),
     stderr: new Blob([""]).stream(), exited: Promise.resolve(0) }
@@ -1013,7 +1032,7 @@ const runtime = {
   permission: { assert: async (request) => permissions.push(request) },
 }
 Object.defineProperty(Bun, "spawn", { value(command, options) {
-  assert(options.cwd === process.cwd()
+  assert(options.cwd !== process.cwd()
     && command.includes("--root")
     && command[command.indexOf("--root") + 1] === process.cwd(),
   "each preflight and write executes against this session's exact root")
@@ -1118,7 +1137,11 @@ for (const [label, result, revision] of [
             prefix="evospec-continuity-host-gate-",
             dir=os.environ.get("EVOSPEC_AC0_TEST_TMPDIR") or None,
         ) as temporary:
-            root = Path(temporary)
+            workspace = Path(temporary)
+            root = workspace / "project"
+            root.mkdir()
+            verification_environment = workspace / "consumer-venv"
+            _consumer_venv(verification_environment)
             (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
             runner = root / "continuity-runner.ts"
             runner.write_text(
@@ -1213,8 +1236,9 @@ assert(tool.input.properties.data.properties.input_snapshot_before === undefined
   && tool.input.properties.data.properties.input_snapshot_after === undefined,
 "input snapshots are not caller-supplied tool arguments")
 Object.defineProperty(Bun, "spawn", { value(command, options) {
-  assert(options.cwd === process.cwd(), "both Core and check commands stay in the executing root")
   if (options.stdin !== undefined) {
+    assert(options.cwd !== process.cwd() && command.at(-1) === process.cwd(),
+      "Core takes the session root explicitly without starting there")
     const slot = protocolCallCount++
     const operation = scenarioOperations[scenarioCursor++]
     assert(operation, "the plugin made only expected Core requests")
@@ -1233,6 +1257,7 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
       exited: Promise.resolve(0),
     }
   }
+  assert(options.cwd === process.cwd(), "the approved consumer check runs in the session root")
   testCommands.push(command)
   if (mutateInputsDuringTest) inputFingerprint = "c".repeat(64)
   if (driftRevisionDuringTest) coreRevision += 1
@@ -1285,6 +1310,22 @@ try {
 await Promise.all(pendingReads)
 assert(unlinkedTaskRejected && permissionRequests.length === 0 && testCommands.length === 0,
 "an unlinked Task cannot request permission or execute a check")
+const activation = process.env.VIRTUAL_ENV
+delete process.env.VIRTUAL_ENV
+beginScenario(["status"])
+let noInterpreterRejected = false
+try {
+  await tool.execute({
+    operation: "verify", expected_revision: 10,
+    data: { feature_id: featureID, criterion_id: criterionID, task_id: taskID },
+  }, context)
+} catch (error) {
+  noInterpreterRejected = String(error).includes("Activate the project's Python virtual environment")
+} finally {
+  process.env.VIRTUAL_ENV = activation
+}
+assert(noInterpreterRejected && permissionRequests.length === 0 && testCommands.length === 0,
+  "missing activation never falls back to Core or a PATH-resolved Python")
 beginScenario(["status", "status", "input_snapshot", "status", "input_snapshot", "verify"])
 const passed = JSON.parse((await tool.execute({
   operation: "verify",
@@ -1402,7 +1443,7 @@ assert(permissionRequests.slice(0, 3).every((request) =>
 "each verification attempt passes through host permission")
 await Promise.all(pendingReads)
 assert(protocolRequests.map((request) => request.operation).join(",") ===
-  "status,status,status,status,input_snapshot,status,input_snapshot,verify,status,status,input_snapshot,status,input_snapshot,status,status,input_snapshot,status,reconcile,upgrade_markdown,resume",
+  "status,status,status,status,status,input_snapshot,status,input_snapshot,verify,status,status,input_snapshot,status,input_snapshot,status,status,input_snapshot,status,reconcile,upgrade_markdown,resume",
 "Core snapshots bracket each check after permission, stale cases do not submit receipts, and explicit document writes are routed")
 assert(protocolRequests.filter((request) => request.operation === "input_snapshot")
   .map((request) => request.expected_revision).join(",") === "10,10,11,11,11",
@@ -1441,6 +1482,7 @@ assert(failedReceipt.data.exit_code === 1
             )
             completed = subprocess.run(
                 ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False,
+                env=os.environ | {"VIRTUAL_ENV": str(verification_environment)},
             )
             self.assertEqual(completed.returncode, 0, completed.stderr)
 
@@ -1468,7 +1510,12 @@ assert(failedReceipt.data.exit_code === 1
             prefix="evospec-ac1-composed-all-",
             dir=os.environ.get("EVOSPEC_AC0_TEST_TMPDIR") or None,
         ) as temporary:
-            root = Path(temporary)
+            workspace = Path(temporary)
+            root = workspace
+            if python_criterion:
+                root = workspace / "project"
+                root.mkdir()
+                _consumer_venv(workspace / "consumer-venv")
             tests = root / "tests"
             tests.mkdir()
             if python_criterion:
@@ -1481,12 +1528,13 @@ assert(failedReceipt.data.exit_code === 1
                 test_source = f'''import unittest
 from pathlib import Path
 
+from consumer_fixture_dependency import PROFILE_NAME
 from profile_component import render_profile
 
 
 class ProfileComponentTests(unittest.TestCase):
     def test_name_label(self):
-        self.assertEqual(render_profile("Ari"), "{expected}")
+        self.assertEqual(render_profile(PROFILE_NAME), "{expected}")
 '''
                 if python_criterion == "drift":
                     test_source += '''        with Path("profile_component.py").open("a", encoding="utf-8") as source:
@@ -1602,7 +1650,8 @@ test("the Add button remains blue in the page source", () => {
             (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
             runner = root / "ac1-runner.ts"
             runner.write_text(
-                '''import { existsSync } from "node:fs"
+                '''import { existsSync, realpathSync } from "node:fs"
+import { resolve } from "node:path"
 import plugin from "./plugin.ts"
 
 const definitions = []
@@ -1667,12 +1716,9 @@ const runtime = {
 }
 Object.defineProperty(Bun, "spawn", {
   value(command, options) {
-    const isCoreProtocol = Array.isArray(command)
-      && command[1] === "-m" && command[2] === "evospec.agent_protocol"
+    const isCoreProtocol = options?.stdin !== undefined
     if (pythonCriterion && isCoreProtocol) {
       corePython = command[0]
-      // Keep Core imports from writing cache files in the framework checkout.
-      options = { ...options, env: { ...process.env, ...options.env, PYTHONDONTWRITEBYTECODE: "1" } }
     }
     if (pythonCriterion && command.at(-1) === "tests.test_profile_component") {
       // Start with ordinary Python cache settings, even when the outer suite suppresses caches.
@@ -1702,9 +1748,10 @@ Object.defineProperty(Bun, "spawn", {
     coreProcessCount += 1
     const measuredCommand = [
       command[0], "-m", "tests.measure_execution_efficiency",
-      "--core-worker", ...command.slice(3),
+      "--core-worker", ...command.slice(command.indexOf("--root")),
     ]
-    const child = nativeSpawn(measuredCommand, options)
+    const child = nativeSpawn(measuredCommand, { ...options, cwd: process.cwd(),
+      env: { ...options.env, PYTHONPATH: process.env.PYTHONPATH, PYTHONDONTWRITEBYTECODE: "1" } })
     const [consumer, observer] = child.stdout.tee()
     pendingCoreOutputCounts.push(
       new Response(observer).arrayBuffer().then((bytes) => {
@@ -1786,8 +1833,11 @@ if (pythonCriterion) {
     if (pythonCriterion !== "drift" || !String(error).includes("STALE_INPUT:")) throw error
   }
   const exitCode = pythonCriterion === "fail" ? 1 : 0
+  const consumer = resolve(realpathSync(process.env.VIRTUAL_ENV),
+    process.platform === "win32" ? "Scripts/python.exe" : "bin/python")
   assert(pythonChecks.length === 1
-    && JSON.stringify(pythonChecks[0].command) === JSON.stringify([corePython, "-B", "-m", "unittest", "-q", target])
+    && corePython !== consumer
+    && JSON.stringify(pythonChecks[0].command) === JSON.stringify([consumer, "-E", "-s", "-B", "-m", "unittest", "-q", target])
     && await pythonChecks[0].exited === exitCode,
   "the real Python criterion runs once with the expected interpreter, argv and exit code")
   assert(!hasCache(), "the criterion does not leave bytecode caches in the consumer inputs")
@@ -2968,6 +3018,7 @@ if (efficiencyMetrics) {
                 environment["EVOSPEC_EXECUTION_EFFICIENCY_PROFILE"] = str(profile_path)
             if python_criterion:
                 environment["EVOSPEC_EXECUTION_EFFICIENCY_METRICS"] = "0"
+                environment["VIRTUAL_ENV"] = str(workspace / "consumer-venv")
             completed = subprocess.run(
                 ("bun", "run", str(runner), *((python_criterion,) if python_criterion else ())),
                 cwd=root, capture_output=True, text=True, check=False,

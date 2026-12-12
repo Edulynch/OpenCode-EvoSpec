@@ -80,12 +80,18 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
         print("Refresh each project separately with `evospec integrate --refresh`.", file=target)
         return 0
     root = Path(arguments.root or ".")
-    if arguments.command == "doctor" and arguments.root is None and not any(
-        (root / name).exists() or (root / name).is_symlink() for name in (".git", ".evospec", ".opencode")
-    ):
-        print(f"Runtime: evospec {parser.version}", file=target)
-        print("Project: not selected (use --project to inspect a project)", file=target)
-        return 0
+    if arguments.command == "doctor" and arguments.root is None:
+        try:
+            project = _nearest_project()
+        except (OSError, RuntimeError) as error:
+            print(f"Runtime: evospec {parser.version}", file=target)
+            print(f"Project: UNUSABLE ({error}; select a root with --project)", file=target)
+            return 2
+        if project is None:
+            print(f"Runtime: evospec {parser.version}", file=target)
+            print("Project: not selected (runtime only; use --project for project diagnostics)", file=target)
+            return 0
+        root = project
     workflow = WorkflowService.open(root)
     if arguments.command == "status":
         try:
@@ -102,6 +108,23 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
     if arguments.command == "doctor":
         return _render_doctor(root, workflow, parser.version, target)
     raise AssertionError(f"unexpected command {arguments.command}")
+
+
+def _nearest_project() -> Path | None:
+    current = Path.cwd().resolve(strict=True)
+    home = Path.home().resolve()
+    for directory in (current, *current.parents):
+        if directory == home or directory == directory.parent:
+            break
+        # An ancestor's OpenCode configuration may belong to the host, not a project.
+        markers = (".git", ".evospec", ".opencode") if directory == current else (".git", ".evospec")
+        for marker in markers:
+            try:
+                _ = (directory / marker).lstat()
+            except FileNotFoundError:
+                continue
+            return directory
+    return None
 
 
 def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, output: TextIO) -> int:
@@ -229,8 +252,12 @@ def _render_doctor(root: Path, workflow: WorkflowService, version: str, output: 
     if not target.is_dir():
         print("Project: UNUSABLE", file=output)
         return 2
-    integration = OpenCodeIntegrationProvider().inspect(target)
     print(f"Project: USABLE {target}", file=output)
+    try:
+        integration = OpenCodeIntegrationProvider().inspect(target)
+    except OSError as error:
+        print(f"OpenCode binding: UNAVAILABLE ({error})", file=output)
+        integration = OpenCodeIntegrationInspection("UNREADABLE", "UNREADABLE", ())
     try:
         status = _composed_status(workflow)
     except (ContinuityError, RecoveryError) as error:

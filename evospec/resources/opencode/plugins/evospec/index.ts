@@ -1,7 +1,8 @@
 // EvoSpec-managed: opencode-v2
 
 import { createHash } from "node:crypto"
-import { isAbsolute, resolve } from "node:path"
+import { realpathSync, statSync } from "node:fs"
+import { dirname, isAbsolute, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
 const AGENT_COMMAND = __EVOSPEC_AGENT_COMMAND__
@@ -72,8 +73,21 @@ function criterionCommand(kind, target) {
   // Only a human-accepted, bounded test module or test file may become argv.
   // No shell or free-form command text ever enters this verifier.
   if (kind === "python-unittest" && /^tests(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/.test(target)) {
-    // Ordinary import caches are not criterion input edits.
-    return [AGENT_COMMAND[0], "-B", "-m", "unittest", "-q", target]
+    const environment = globalThis.process.env.VIRTUAL_ENV
+    if (!environment || !isAbsolute(environment)) {
+      throw new Error("Activate the project's Python virtual environment before starting OpenCode")
+    }
+    try {
+      const directory = realpathSync(environment)
+      const python = resolve(directory, globalThis.process.platform === "win32" ? "Scripts/python.exe" : "bin/python")
+      if (statSync(resolve(directory, "pyvenv.cfg")).isFile() && statSync(python).isFile()) {
+        // Keep the venv launcher path, even when the executable is a symlink to base Python.
+        return [python, "-E", "-s", "-B", "-m", "unittest", "-q", target]
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error
+    }
+    throw new Error("The activated Python virtual environment has no usable interpreter")
   }
   if (kind === "node-test" && /^tests\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.test\.mjs$/.test(target)) {
     return ["node", "--test", target]
@@ -97,11 +111,25 @@ async function spawnCommand(command, root, context, input, env, maximumCharacter
 
 async function rawExecuteRequest(runtime, request, context, rootOverride, opencodeObserved = false) {
   const root = rootOverride ?? await sessionRoot(runtime, context)
+  if (typeof root !== "string" || !isAbsolute(root)) {
+    throw new Error("EvoSpec Core requires an absolute session root")
+  }
+  const executable = AGENT_COMMAND[0]
+  try {
+    if (!isAbsolute(executable) || realpathSync(executable) !== executable || !statSync(executable).isFile()) {
+      throw new Error("bound executable is not a canonical file")
+    }
+  } catch (error) {
+    throw new Error("EvoSpec Core interpreter binding is not verifiable; reinstall or refresh integration", { cause: error })
+  }
   const payload = typeof request === "string" ? request : JSON.stringify(request)
+  const env = Object.fromEntries(Object.entries(globalThis.process.env).filter(
+    ([key]) => !/^(PYTHON|LD_|DYLD_|__PYVENV_LAUNCHER__$)/i.test(key),
+  ))
   const result = await spawnCommand(
     [...AGENT_COMMAND, "--root", root, ...(opencodeObserved ? ["--opencode-observed-decision"] : [])],
-    root, context, payload,
-    undefined, MAX_PROTOCOL_RESPONSE_CHARACTERS,
+    dirname(executable), context, payload,
+    env, MAX_PROTOCOL_RESPONSE_CHARACTERS,
   )
   const text = outcome(result)
   if (text.endsWith("\n[diagnostics truncated]")) {
@@ -736,6 +764,7 @@ async function executeContinuity(runtime, args, context) {
   const command = executable
     ? criterionCommand(criterion.check_kind, criterion.check_target)
     : null
+  const pythonTarget = criterion.check_kind === "python-unittest" ? realpathSync(command[0]) : null
   if (command === null && !["artifact-present", "review"].includes(criterion.check_kind)) {
     throw new Error("Continuity criterion has no supported adapter evidence route")
   }
@@ -794,6 +823,10 @@ async function executeContinuity(runtime, args, context) {
   const inputSnapshotBefore = await continuityInputSnapshot(
     runtime, fresh.revision, requester.sessionID, context, root,
   )
+  if (!isDeepStrictEqual(command, criterionCommand(criterion.check_kind, criterion.check_target)) ||
+      (pythonTarget !== null && realpathSync(command[0]) !== pythonTarget)) {
+    throw new Error("The criterion interpreter changed after permission was granted")
+  }
   const result = await spawnCommand(command, root, context)
   if (!Number.isInteger(result.exitStatus) || result.exitStatus < 0 || result.exitStatus > 255) {
     throw new Error("Continuity check did not return a supported process exit code")
