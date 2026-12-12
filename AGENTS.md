@@ -14,7 +14,7 @@ These rules govern agents developing, reviewing, and testing **this repository**
 ## Validation integrity
 
 - Before acting, inspect the repository path, branch, HEAD, and worktree status. Preserve existing changes and use isolated fixtures for native qualification.
-- Before claiming OpenCode V2 native compatibility, verify the latest published stable host version and record the exact version and commit tested. Automated bundle/adapter tests are separate evidence.
+- Before claiming OpenCode V2 native compatibility, verify the latest published stable host version and record the exact version and commit tested. Automated distribution/adapter tests are separate evidence.
 - Preserve already accepted Feature/Slice/Task identities, revisions, provenance, checkpoints, and authority files during blocked tests. Never repeat user acceptance or fabricate a new Task solely to bypass model availability.
 - Report executed, skipped, blocked, and unverified gates separately. Do not infer permission to implement, merge, or release from test success.
 
@@ -43,7 +43,7 @@ none overrides Core authority or grants permission to write.
 | Composed Feature navigation index | Core-maintained delimited index in `specs/README.md`; it points to Feature documents but is not workflow authority | Manual or independent claims about current Feature authority |
 | Source repository design history and proposals (outside Core-managed project Feature documents) | `specs/` and `docs/`, with their respective scopes | Runtime authority records |
 | Executable regression checks and isolated fixtures | `tests/` | Production state or user-owned repositories |
-| Release construction and installation logic | `packaging/` and `scripts/` | Project-local runtime state |
+| Release build metadata, assembly and identity validation | `pyproject.toml`, `setup.py`, and `scripts/` | Project-local runtime state |
 | CI automation and operations | `.github/` and `ops/` | Product specifications |
 
 Before writing, identify whether a change is to the EvoSpec **framework** or

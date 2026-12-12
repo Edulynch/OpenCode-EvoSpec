@@ -6,15 +6,20 @@ The [v0.6.0 GitHub Release](https://github.com/Edulynch/OpenCode-EvoSpec/release
 is published. The source/package version is `0.7.0`, derived from
 [`.project-version`](../.project-version), and is an unpublished candidate
 for [#107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107). See the
-[CLI guide](standalone-cli.md#native-distribution) for public archive and
-candidate installer instructions. No PyPI distribution is claimed.
+[CLI guide](standalone-cli.md#uv-distribution) for the v0.7.0 wheel and the
+published v0.6.0 portable archive instructions. Distribution is through
+GitHub Releases only, not PyPI.
 
 **v0.7.0 publication is not authorized by this work.** Exact-candidate
 qualification and a separate owner publication decision are pending. The
 historical [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) gate
 snapshot is not the acceptance gate for #107. CI artifacts are not public
-release downloads, and neither source tests nor bundle smoke qualify native
-OpenCode execution.
+release downloads, and neither source tests nor installed-runtime smoke
+qualify native OpenCode execution. The unpublished native ZIP/installer plan
+and its installer qualification gates are **superseded, not passed**. There is
+no native campaign for this distribution change
+([#113](https://github.com/Edulynch/OpenCode-EvoSpec/issues/113),
+[#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72)).
 
 ## GitHub-hosted CI
 
@@ -23,20 +28,17 @@ OpenCode execution.
 `ubuntu-22.04` and `windows-2022` runners, with `contents: read` and SHA-pinned actions.
 
 - **Ordinary validation:** Pull requests and pushes to `master`, including docs/specs-only changes,
-  run only the deterministic Python 3.11 unittest subset on both runners. This lane does not build
-  or upload artifacts.
-- **Targeted qualification:** The workflow runs only on `v*` tag pushes or full manual dispatch.
-  Tag pushes also check release identity.
-  Qualification runs full unittest discovery, typecheck, wheel/sdist builds, and installed-artifact
-  smoke on both runners. Native jobs build and validate the Linux and Windows x86_64 archives,
-  exercise each exact archive through its installer fixture, then upload the validated archives as
-  `native-<platform>` artifacts.
-- **Candidate assembly:** In either qualification mode, after the native jobs pass, the workflow
-  assembles a `release-candidate` artifact with exactly five files:
-  `install-evospec.ps1`, `install-evospec.sh`, both versioned platform ZIPs, and `SHA256SUMS`.
-  The manifest covers the four payloads. The job downloads the artifact by ID and checks
-  all five files byte for byte, verifies the manifest, and revalidates both archives.
-  Neither workflow publishes a release or creates a tag.
+  run only the deterministic Python 3.11 unittest subset on both runners. This fast lane targets
+  roughly 20 seconds; it does not build or upload artifacts.
+- **Targeted qualification:** Distribution qualification runs only on full manual dispatch.
+  A build job audits the wheel and sdist and checksums both in the `distribution-input` artifact.
+  Both runners download the same artifact by ID, check the manifest digest, run full unittest discovery,
+  typecheck, rebuild a wheel from the sdist, and exercise the isolated uv tool lifecycle
+  and installed runtime outside the checkout. `v*` tag pushes run only the separate exact-tag identity job.
+- **Candidate assembly:** After both platforms pass, the workflow uploads the same three
+  files as `release-candidate`. It downloads that
+  artifact by ID, checks exact file names and all three digests, verifies `SHA256SUMS`,
+  and reaudits the wheel and sdist. Neither workflow publishes a release or creates a tag.
 - **Manual dispatch:** In Phase 4C validation, `smoke_only: true` runs only the Linux and Windows
   runner checks (OS, X64 architecture, and `github-hosted` environment), logging identity metadata
   without secrets. `smoke_only: false` (the default) calls full qualification at the selected commit,
@@ -86,25 +88,19 @@ The run listed three unexpired Actions artifacts at audit time, including
 `release-candidate` (ID `15753205209`, GitHub-reported artifact digest
 `sha256:863dc4d3eea638ab534c9d7b6c632a34923471680b5f10abb2885e977b57d106`).
 These are artifact metadata observations, not independent downloads or
-rehashing of individual asset contents. The release-candidate artifact contains
-the native distribution set assembled by CI; wheel/sdist validation is a
-separate job step, not a claim that those Python artifacts are public or in
-that native archive set. See [CI behavior](#github-hosted-ci).
+rehashing of individual asset contents. That historical release-candidate
+artifact contained the native distribution set assembled by CI, not the
+separately validated Python artifacts. See [current CI behavior](#github-hosted-ci).
 
-## Expected v0.7.0 native release assets (not published)
+## Expected v0.7.0 release assets (not published)
 
-- `install-evospec.ps1`
-- `install-evospec.sh`
-- `evospec-0.7.0-windows-x86_64.zip`
-- `evospec-0.7.0-linux-x86_64.zip`
+- `evospec-0.7.0-py3-none-any.whl`
+- `evospec-0.7.0.tar.gz`
 - `SHA256SUMS`
 
-The Python wheel and sdist are built and validated separately; neither is
-part of this five-file native set. `SHA256SUMS` covers the four payloads, not
-itself. The installers are separate from the CLI; they do not integrate
-projects, update existing bundles, or uninstall anything. Release-provided
-checksums do not independently authenticate a publisher.
-See [native distribution](standalone-cli.md#native-distribution).
+`SHA256SUMS` covers the two payloads, not itself. GitHub's generated source archives
+are not uploaded EvoSpec release assets. Release-provided checksums do not
+independently authenticate a publisher. See [uv distribution](standalone-cli.md#uv-distribution).
 
 ## Product and platform qualification boundaries
 
@@ -114,8 +110,8 @@ See [native distribution](standalone-cli.md#native-distribution).
   deterministic negatives; it did not qualify native negative adapter
   dispatch or the permission UI. See [AC5 evidence](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/ac5-compact-confirmation.md)
   and [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68). Complete native OpenCode E2E remains
-  `NOT_QUALIFIED`. The Native CI jobs build/test bundles; they do not run
-  the full model-driven OpenCode workflow.
+  `NATIVE_E2E=NOT_QUALIFIED`. Distribution CI does not run the model-driven OpenCode workflow
+  or observe a native permission prompt.
 - **Historical qualification:** Windows OpenCode v2.3.2 R3-B and second-Slice
   R5-C passed the separately approved proportional native checks
   ([T2 #36](https://github.com/Edulynch/OpenCode-EvoSpec/issues/36), [T3 #37](https://github.com/Edulynch/OpenCode-EvoSpec/issues/37)); normal read-only
@@ -128,9 +124,9 @@ See [native distribution](standalone-cli.md#native-distribution).
   document upgrade contract, and do not downgrade after adding scoped
   decisions. EvoSpec is a trusted-local methodology, not a sandbox or
   cryptographic human-authentication boundary.
-- **Distribution:** The reference installer results are historical. Verify
-  the exact portable archives on Windows/Linux x86_64 and keep the runtime
-  separate from the consumer root. macOS distribution is deferred.
+- **Distribution:** The reference installer results are historical. Qualify
+  the exact Python assets on hosted Windows/Linux x86_64 and keep the runtime
+  separate from the consumer root. Other platforms are not qualified here.
 - **Efficiency:** the exploratory pilot is not a controlled benchmark.
   Additional efficiency work is parked with two completed fixture baselines,
   no candidate, and unresolved termination of the third timed workload.
@@ -151,35 +147,28 @@ and the open roadmap in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issue
 - [ ] Reconcile current documentation and changelog with the exact candidate.
 - [ ] Qualify the exact final candidate commit and artifacts in
   [Phase 4C qualification](#github-hosted-ci):
-  tests/typecheck, Python package metadata/license/resources/entry points,
-  installed wheel and sdist-rebuilt wheel, native bundles, archive safety,
-  both local installer fixtures and the five-file exact-byte candidate round
-  trip. Record SHA-256 for all five candidate files. Do not transfer PASS
-  across SHAs or substitute an ordinary CI measurement.
-- [ ] Before publication, run a separate Windows standard-user smoke test
-  without elevation using the exact final candidate's `install-evospec.ps1`,
-  Windows x86_64 ZIP, and matching `SHA256SUMS`. Verify installation,
-  `evospec --version`, and `evospec doctor` as that standard user. Record the
-  candidate commit, SHA-256 digests, and smoke result. The GitHub-hosted Windows
-  installer fixture runs as administrator and does not satisfy this gate.
-- [ ] Verify unpacked final-candidate runtimes and offline version aliases on
-   both platforms. Verify explicit manifest-scoped refresh after a runtime
-   path change and distinguish isolated fixture, native host, and public
-   asset evidence. Automated runtime lifecycle is out of scope.
+  tests/typecheck, archive safety, Python package identity, license, metadata,
+  resources and entry points; installed wheel and sdist-rebuilt wheel; and
+  the three-file exact-byte candidate round trip. The isolated lifecycle
+  must exercise install, version and doctor, project integration, explicit
+  wheel source change and uninstall while preserving consumer resources and
+  authority. Record the commit, artifact ID and SHA-256 for all three files.
+  Do not transfer PASS across SHAs or substitute an ordinary CI measurement.
 - [ ] Record the exact tested OpenCode version and scope when claiming native
   compatibility. Any unqualified native/benchmark criteria remain explicitly
-  unresolved unless the owner accepts a narrower release boundary.
-- [ ] Obtain explicit owner release authorization. Final tagging and public
-  verification are deferred; CI does not publish.
+  unresolved and not part of the uv distribution qualification.
+- [ ] Obtain explicit owner release authorization. Only then create the
+  annotated release tag, run the separate exact-tag verification, and publish
+  the exact qualified assets. CI does not create tags or publish.
 
 ## Post-publication verification (deferred)
 
 - Verify that the public release uses the approved annotated `v0.7.0` tag
   pointing to the exact approved candidate commit and that its
   `.project-version` contains exactly `v0.7.0` (no newline or BOM).
-- Confirm the published native asset list contains exactly the five named
+- Confirm the uploaded release asset list contains exactly the three named
   files and download each. Independently compute SHA-256 for the downloads:
-  compare the four payload digests with `SHA256SUMS` and all five files with
+  compare the two payload digests with `SHA256SUMS` and all three files with
   the recorded exact-candidate digests.
 
 ## Release Policy

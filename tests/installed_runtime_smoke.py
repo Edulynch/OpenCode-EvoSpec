@@ -9,21 +9,19 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
-import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
-from email.parser import Parser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
-from tests._tempdir import TemporaryDirectory
-from tests.test_remote_installers import private_fixture_home
+from tests._tempdir import TemporaryDirectory, private_fixture_home
 from evospec.version import VERSION_FILE, source_version
-from scripts.assemble_release_assets import _validate_member_paths
+from scripts.assemble_release_assets import audit_sdist, audit_wheel, validate_release_assets
 
 _SCRIPTS = ("evospec", "evospec-agent", "evospec-agent-protocol")
 
@@ -40,7 +38,7 @@ class RuntimeContext:
 def _artifact_directory() -> Path:
     parser = argparse.ArgumentParser()
     parser.add_argument("--artifacts", required=True, type=Path)
-    return parser.parse_args().artifacts.resolve()
+    return parser.parse_args().artifacts.absolute()
 
 
 def main() -> None:
@@ -48,122 +46,53 @@ def main() -> None:
     checkout = Path(__file__).resolve().parents[1]
     expected_version = source_version(checkout)
     artifacts = _artifact_directory()
+    validate_release_assets(expected_version, artifacts, checkout)
     wheel, = tuple(artifacts.glob("*.whl"))
     sdist, = tuple(artifacts.glob("*.tar.gz"))
-    environment = os.environ.copy()
-    environment.pop("PYTHONPATH", None)
+    environment = {
+        name: value for name, value in os.environ.items()
+        if not name.startswith("UV_") and name not in {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"}
+    }
     with TemporaryDirectory(prefix="evospec-smoke-") as temporary:
         workspace = Path(temporary)
-        with tarfile.open(sdist) as archive:
-            extracted = _extract_sdist(archive, checkout, expected_version, workspace / "sdist-source")
-        rebuilt_directory = workspace / "rebuilt-wheel"
-        _ = subprocess.run(
-            ("uv", "build", "--wheel", "--out-dir", str(rebuilt_directory)),
-            cwd=extracted,
-            check=True,
-        )
-        rebuilt_wheel, = tuple(rebuilt_directory.glob("*.whl"))
-        _audit_wheel(wheel, checkout, expected_version)
-        _audit_wheel(rebuilt_wheel, checkout, expected_version)
         fixture_home = str(private_fixture_home(workspace))
         context = RuntimeContext(
-            workspace, environment | {"HOME": fixture_home, "LOCALAPPDATA": fixture_home, "USERPROFILE": fixture_home},
+            workspace,
+            environment | {
+                "HOME": fixture_home, "LOCALAPPDATA": fixture_home, "APPDATA": fixture_home,
+                "USERPROFILE": fixture_home, "XDG_DATA_HOME": fixture_home,
+                "XDG_CONFIG_HOME": fixture_home, "UV_CACHE_DIR": str(workspace / "uv-cache"),
+                "UV_PYTHON_INSTALL_DIR": str(workspace / "uv-python"),
+            },
             expected_version,
         )
-        _exercise_wheel(wheel, context)
+        with tarfile.open(sdist) as archive:
+            extracted = _extract_sdist(archive, checkout, expected_version, workspace / "sdist-source")
+        rebuilt_wheel = _build_wheel(extracted, workspace / "rebuilt-wheel", context.environment)
+        audit_wheel(rebuilt_wheel, checkout, expected_version)
+        # An earlier synthetic wheel proves uv switches sources, not v0.6.0 binary compatibility.
+        _ = (extracted / VERSION_FILE).write_bytes(b"v0.0.0")
+        older_wheel = _build_wheel(extracted, workspace / "older-wheel", context.environment)
+        audit_wheel(older_wheel, checkout, "0.0.0")
+        _exercise_wheel(wheel, context, older=older_wheel)
         _exercise_wheel(rebuilt_wheel, context)
 
 
-def _package_files(checkout: Path) -> set[str]:
-    """List distributable package code and resources from the authoritative checkout."""
-    return {
-        path.relative_to(checkout).as_posix()
-        for path in (checkout / "evospec").rglob("*")
-        if path.is_file() and "__pycache__" not in path.parts
-    }
+def _build_wheel(source: Path, output: Path, environment: Mapping[str, str]) -> Path:
+    _ = subprocess.run(
+        ("uv", "--no-config", "build", "--wheel", "--python", sys.executable, "--no-python-downloads",
+         "--no-create-gitignore", "--out-dir", str(output)),
+        cwd=source, env=environment, check=True,
+    )
+    wheel, = tuple(output.iterdir())
+    return wheel
 
 
 def _extract_sdist(archive: tarfile.TarFile, checkout: Path, expected_version: str, source: Path) -> Path:
     """Validate the entire sdist before extracting those same members."""
-    expected_name = "evospec"
-    root = f"{expected_name}-{expected_version}"
-    members = archive.getmembers()
-    _validate_member_paths((member.name, member.isdir()) for member in members)
-    root_seen = False
-    contents: dict[str, tarfile.TarInfo] = {}
-    for member in members:
-        if (
-            member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE)
-            or member.issparse()
-            or member.linkname
-        ):
-            raise ValueError(f"sdist has an unsupported member type: {member.name!r}")
-        if member.name == root and member.isdir():
-            root_seen = True
-        elif not member.name.startswith(root + "/"):
-            raise ValueError(f"sdist member is outside the expected root {root}: {member.name!r}")
-        elif member.isfile():
-            contents[member.name[len(root) + 1:]] = member
-    if not root_seen:
-        raise ValueError(f"sdist is missing the expected directory root: {root}")
-    missing = _package_files(checkout) | {"LICENSE", "pyproject.toml", "PKG-INFO", VERSION_FILE, "setup.py"}
-    missing -= contents.keys()
-    if missing:
-        raise AssertionError(f"sdist omitted: {sorted(missing)}")
-    metadata_file = archive.extractfile(contents["PKG-INFO"])
-    if metadata_file is None:
-        raise AssertionError("sdist PKG-INFO could not be read")
-    with metadata_file:
-        metadata = Parser().parsestr(metadata_file.read().decode("utf-8"))
-    version_file = archive.extractfile(contents[VERSION_FILE])
-    if version_file is None:
-        raise AssertionError("sdist version authority could not be read")
-    with version_file:
-        if version_file.read() != f"v{expected_version}".encode("ascii"):
-            raise AssertionError("sdist version authority does not match the source")
-    if metadata["Name"] != expected_name or metadata["Version"] != expected_version:
-        raise AssertionError("sdist metadata does not match project metadata")
-    if metadata["License-Expression"] != "MIT" or metadata["License-File"] != "LICENSE":
-        raise AssertionError("sdist metadata does not declare the MIT license")
+    members = audit_sdist(archive, checkout, expected_version)
     archive.extractall(source, members=members, filter="data")
-    return source / root
-
-
-def _audit_wheel(wheel: Path, checkout: Path, expected_version: str) -> None:
-    """Ensure a wheel exposes the declared metadata, entry points, and resources."""
-    with zipfile.ZipFile(wheel) as archive:
-        contents = set(archive.namelist())
-        metadata_file, = tuple(name for name in contents if name.endswith(".dist-info/METADATA"))
-        entry_points_file, = tuple(name for name in contents if name.endswith(".dist-info/entry_points.txt"))
-        metadata_text = archive.read(metadata_file).decode("utf-8")
-        entry_points_text = archive.read(entry_points_file).decode("utf-8")
-    missing = _package_files(checkout) - contents
-    if missing:
-        raise AssertionError(f"wheel omitted: {sorted(missing)}")
-    if any(name.startswith("tests/") for name in contents):
-        raise AssertionError("wheel unexpectedly includes test-only modules")
-    retired_resources = {
-        "evospec/resources/opencode/plugins/evospec/continuation.mjs",
-        "evospec/resources/opencode/skills/evospec/LEGACY.md",
-        *(
-            f"evospec/resources/opencode/commands/evospec.{name}.md"
-            for name in ("init", "start", "continue", "review", "converge", "context", "doctor")
-        ),
-    }
-    present_retired = retired_resources & contents
-    if present_retired:
-        raise AssertionError(f"wheel retained retired OpenCode resources: {sorted(present_retired)}")
-    metadata_lines = set(metadata_text.splitlines())
-    if "Name: evospec" not in metadata_lines or f"Version: {expected_version}" not in metadata_lines:
-        raise AssertionError("wheel metadata does not match project metadata")
-    if "License-Expression: MIT" not in metadata_lines or "License-File: LICENSE" not in metadata_lines:
-        raise AssertionError("wheel metadata does not declare the MIT license")
-    license_file = f"{metadata_file.removesuffix('METADATA')}licenses/LICENSE"
-    if license_file not in contents:
-        raise AssertionError("wheel omitted its license payload")
-    for script in _SCRIPTS:
-        if f"{script} = " not in entry_points_text:
-            raise AssertionError(f"wheel omitted console entry point {script}")
+    return source / f"evospec-{expected_version}"
 
 
 def _snapshot_files(root: Path) -> dict[str, bytes]:
@@ -342,17 +271,108 @@ def _verify_invalid_protocol_version(
         backup.replace(metadata)
 
 
-def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
-    """Install one wheel in isolation and exercise its Composed runtime surfaces."""
+def _verify_rendered_core_binding(
+    plugin: str, python: Path, installed_module: Path, root: Path, status: Mapping[str, object], context: RuntimeContext,
+) -> None:
+    line, = [entry for entry in plugin.splitlines() if entry.startswith("const AGENT_COMMAND = ")]
+    command = json.loads(line.removeprefix("const AGENT_COMMAND = "))
+    if (
+        not isinstance(command, list) or len(command) != 7
+        or Path(command[0]) != python.resolve(strict=True)
+        or command[1:5] != ["-I", "-S", "-B", "-c"]
+        or Path(command[-1]) != installed_module.parent
+    ):
+        raise AssertionError("rendered Core binding did not name the isolated installed interpreter and package")
+
+    empty = context.workspace / "empty-python-environment"
+    empty.mkdir()
+    environment = dict(context.environment) | {
+        "PYTHONPATH": str(empty), "PYTHONHOME": str(empty), "PYTHONUSERBASE": str(empty),
+    }
+    inspection = subprocess.check_output(
+        (*command[:5], "import sys; print(sys.flags.isolated, sys.flags.no_site, sys.flags.ignore_environment); print(*sys.path, sep='\\n')"),
+        cwd=context.workspace, env=environment, text=True, timeout=30,
+    ).splitlines()
+    if inspection[0] != "1 1 1" or any(
+        not path or Path(path).resolve().is_relative_to(context.workspace.resolve()) for path in inspection[1:]
+    ):
+        raise AssertionError("Core's interpreter options admitted the working directory or Python environment")
+    before = _snapshot_files(root)
+    request = json.dumps(_continuity_request("status"))
+    actual = subprocess.run(
+        (*command, "--root", str(root)), cwd=Path(command[0]).parent, env=environment,
+        input=request, text=True, capture_output=True, check=True, timeout=30,
+    )
+    observed = json.loads(actual.stdout)["continuity"]
+    if observed["revision"] != status["revision"] or observed["selected_feature"]["id"] != status["selected_feature_id"]:
+        raise AssertionError("rendered Core command did not read the expected Composed state")
+    missing = subprocess.run(
+        (*command[:-1], str(empty), "--root", str(root)), cwd=Path(command[0]).parent, env=environment,
+        input=request, text=True, capture_output=True, check=False, timeout=30,
+    )
+    if not missing.returncode or missing.stdout or "Core binding unavailable" not in missing.stderr:
+        raise AssertionError("a missing bound package did not fail before dispatch")
+    if _snapshot_files(root) != before:
+        raise AssertionError("Core binding checks changed project bytes")
+
+
+def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = None) -> None:
+    """Use real uv tool commands and launchers outside the checkout without user state."""
     runtime_root = context.workspace / f"{wheel.parent.name}-{wheel.stem}"
-    environment_directory = runtime_root / "venv"
-    _ = subprocess.run(("uv", "venv", "--python", sys.executable, str(environment_directory)), check=True)
-    scripts = environment_directory / ("Scripts" if os.name == "nt" else "bin")
-    executable_suffix = ".exe" if os.name == "nt" else ""
-    python = scripts / f"python{executable_suffix}"
-    _ = subprocess.run(("uv", "pip", "install", "--python", str(python), str(wheel)), check=True)
     workspace = runtime_root / "work"
-    workspace.mkdir()
+    workspace.mkdir(parents=True)
+    tool_dir = runtime_root / "tools"
+    scripts = runtime_root / "bin"
+    environment = dict(context.environment) | {
+        "UV_TOOL_DIR": str(tool_dir), "UV_TOOL_BIN_DIR": str(scripts),
+        "PATH": str(scripts) + os.pathsep + context.environment.get("PATH", ""),
+    }
+    context = RuntimeContext(workspace, environment, context.expected_version)
+    executable_suffix = ".exe" if os.name == "nt" else ""
+    cli = scripts / f"evospec{executable_suffix}"
+    environment_directory = tool_dir / "evospec"
+    python = environment_directory / ("Scripts" if os.name == "nt" else "bin") / f"python{executable_suffix}"
+    uv = ("uv", "--no-config", "--offline", "tool")
+    install = (*uv, "install", "--no-index", "--python", sys.executable, "--no-python-downloads")
+    existing = runtime_root / "existing-project"
+    existing_before = None
+    if older is not None:
+        _ = subprocess.run((*install, older.as_uri()), cwd=workspace, env=environment, check=True)
+        existing.mkdir()
+        _ = subprocess.run(
+            (str(cli), "--project", str(existing), "integrate", "opencode"),
+            cwd=workspace, env=environment, check=True,
+        )
+        _ = _exercise_composed_protocol(scripts, executable_suffix, workspace, environment, existing)
+        _ = (existing / ".opencode" / "user-resource.txt").write_bytes(b"unowned")
+        existing_before = _snapshot_files(existing)
+        pinned = subprocess.run(
+            (*uv, "upgrade", "evospec", "--no-index", "--no-python-downloads"),
+            cwd=workspace, env=environment, capture_output=True, text=True, check=True,
+        )
+        print(pinned.stdout + pinned.stderr, end="")
+        observed = subprocess.check_output((str(cli), "--version"), cwd=workspace, env=environment, text=True)
+        if observed != "0.0.0\n":
+            raise AssertionError("plain uv upgrade changed the fixed wheel version")
+    _ = subprocess.run((*install, wheel.as_uri()), cwd=workspace, env=environment, check=True)
+    if existing_before is not None and _snapshot_files(existing) != existing_before:
+        raise AssertionError("switching the uv wheel source changed existing project files")
+    for name in _SCRIPTS:
+        entry = scripts / f"{name}{executable_suffix}"
+        discovered = shutil.which(name, path=environment["PATH"])
+        if discovered is None or Path(discovered).resolve() != entry.resolve(strict=True):
+            raise AssertionError(f"{name} was not discovered in the isolated uv tool bin")
+    outside_before = _snapshot_files(workspace)
+    doctor = subprocess.run(
+        (str(cli), "doctor"), cwd=workspace, env=environment, text=True, capture_output=True, check=False,
+    )
+    if (
+        doctor.returncode != 0 or f"Runtime: evospec {context.expected_version}\n" not in doctor.stdout
+        or "Project: not selected" not in doctor.stdout
+    ):
+        raise AssertionError(f"installed runtime-only doctor failed: exit={doctor.returncode}, output={doctor.stdout!r}")
+    if _snapshot_files(workspace) != outside_before or list(workspace.iterdir()):
+        raise AssertionError("runtime doctor wrote to its working directory")
 
     module = subprocess.run(
         (str(python), "-c", "import evospec; print(evospec.__file__)"),
@@ -437,8 +457,8 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
     status = _exercise_composed_protocol(scripts, executable_suffix, workspace, context.environment, root)
     if status.get("mode") != "COMPOSED":
         raise AssertionError("installed protocol did not preserve Composed authority")
+    _verify_rendered_core_binding(plugin_text, python, installed_module, root, status, context)
 
-    cli = scripts / f"evospec{executable_suffix}"
     empty_legacy_root = workspace / "legacy-cli-root"
     empty_legacy_root.mkdir()
     before_legacy_cli = _snapshot_files(empty_legacy_root)
@@ -555,6 +575,23 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext) -> None:
         raise AssertionError(
             f"installed Composed doctor smoke failed under cp1252: returncode={doctor.returncode}, stdout={doctor.stdout!r}, stderr={doctor.stderr!r}, expected_project={ascii(expected_project)}"
         )
+
+    unrelated = root / ".opencode" / "unrelated.txt"
+    _ = unrelated.write_bytes(b"unowned OpenCode resource")
+    project_before = _snapshot_files(root)
+    _ = subprocess.run(
+        (str(cli), "--project", str(root), "integrate", "--refresh"),
+        cwd=workspace, env=environment, check=True,
+    )
+    if _snapshot_files(root) != project_before:
+        raise AssertionError("explicit refresh of the current integration changed resource or authority bytes")
+    _ = subprocess.run((*uv, "uninstall", "evospec"), cwd=workspace, env=environment, check=True)
+    if environment_directory.exists() or any((scripts / f"{name}{executable_suffix}").exists() for name in _SCRIPTS):
+        raise AssertionError("uv uninstall did not remove the isolated runtime and its launchers")
+    if _snapshot_files(root) != project_before:
+        raise AssertionError("uv uninstall changed project resources or workflow authority")
+    if existing_before is not None and _snapshot_files(existing) != existing_before:
+        raise AssertionError("uv runtime lifecycle changed existing project files")
 
 
 if __name__ == "__main__":

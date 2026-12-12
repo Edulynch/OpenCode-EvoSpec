@@ -2,21 +2,23 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Create deterministic, checksummed native release archives.
-
-Run with: uv run scripts/assemble_release_assets.py --output dist/release --archive-dir dist/native-input
-"""
+"""Assemble or verify the exact GitHub release wheel, sdist and SHA256SUMS."""
 
 from __future__ import annotations
 
 import argparse
+import base64
+import csv
 import hashlib
 import shutil
 import stat
 import sys
+import tarfile
+import tomllib
 import zipfile
 from collections.abc import Iterable
-from os import stat_result
+from configparser import ConfigParser
+from email.parser import Parser
 from pathlib import Path
 from typing import Final
 
@@ -24,120 +26,73 @@ ROOT = Path(__file__).resolve().parents[1]
 if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
-from evospec.version import VERSION_FILE, read_version, source_version, stable_version
+from evospec.version import VERSION_FILE, source_version, stable_version
 
-RELEASE_PLATFORMS: Final = ("windows-x86_64", "linux-x86_64")
-INSTALLERS: Final = ("install-evospec.ps1", "install-evospec.sh")
-LICENSE_MEMBER: Final = "evospec/_internal/LICENSE"
-VERSION_MEMBER: Final = f"evospec/_internal/{VERSION_FILE}"
-ZIP_TIMESTAMP: Final = (1980, 1, 1, 0, 0, 0)
-EXECUTABLE_STEMS: Final = frozenset(
-    {"evospec", "evospec-agent", "evospec-agent-protocol"}
-)
+_SUMS: Final = "SHA256SUMS"
+_SCRIPTS: Final = {
+    "evospec": "evospec.cli:main",
+    "evospec-agent": "evospec.agent_protocol:main",
+    "evospec-agent-protocol": "evospec.agent_protocol:main",
+}
 
 
-def assemble_release_assets(
-    version: str, archive_dir: Path, output: Path
-) -> tuple[Path, ...]:
-    """Carry forward the exact validated ZIP and installer bytes and checksum them."""
-    stable_version(version)
-    platforms = sorted(RELEASE_PLATFORMS)
-    sources = [_artifact_path(version, platform, archive_dir) for platform in platforms]
-    if {entry.name for entry in archive_dir.iterdir()} != {source.name for source in sources}:
-        raise ValueError("release input must contain exactly the two versioned platform archives")
-    for source in sources:
-        _require_regular_archive(source)
-    output.mkdir(parents=True)
-    artifacts: list[Path] = []
+def _payload_names(version: str) -> tuple[str, str]:
+    _ = stable_version(version)
+    return f"evospec-{version}-py3-none-any.whl", f"evospec-{version}.tar.gz"
+
+
+def _check_entries(directory: Path, names: tuple[str, ...]) -> None:
+    def entry_mode(path: Path) -> tuple[int, int]:
+        info = path.lstat()
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"release path is redirected: {path}")
+        return info.st_mode, info.st_nlink
+
+    if not stat.S_ISDIR(entry_mode(directory)[0]) or {p.name for p in directory.iterdir()} != set(names):
+        raise ValueError(f"release directory must contain exactly {', '.join(names)}")
+    for name in names:
+        mode, links = entry_mode(directory / name)
+        if not stat.S_ISREG(mode) or links != 1:
+            raise ValueError(f"release asset is not a regular unlinked file: {name}")
+
+
+def _checksum_manifest(directory: Path, names: tuple[str, ...]) -> bytes:
     records: list[str] = []
-    for platform, source in zip(platforms, sources, strict=True):
-        artifact = output / source.name
-        _ = shutil.copyfile(source, artifact)
-        _validate_archive(version, platform, artifact)
-        artifacts.append(artifact)
-    for name in INSTALLERS:
-        artifact = output / name
-        _ = shutil.copyfile(ROOT / "scripts" / name, artifact)
-        artifacts.append(artifact)
-    for artifact in artifacts:
-        with artifact.open("rb") as stream:
-            records.append(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {artifact.name}\n")
-    (output / "SHA256SUMS").write_text("".join(records), encoding="utf-8", newline="\n")
-    return tuple(artifacts)
+    for name in names:
+        with (directory / name).open("rb") as stream:
+            records.append(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {name}\n")
+    return "".join(records).encode("ascii")
 
 
-def assemble_platform_asset(version: str, platform: str, bundle: Path, output: Path) -> Path:
-    """Create and validate exactly one platform-specific native release archive."""
-    stable_version(version)
-    _validate_platform(platform)
-    _validate_payload(version, platform, bundle)
-    _ = output.mkdir(parents=True, exist_ok=True)
-    artifact = _artifact_path(version, platform, output)
-    if artifact.exists() or artifact.is_symlink():
-        raise FileExistsError(f"refusing to overwrite release archive: {artifact}")
-    _write_archive(bundle, artifact)
-    validate_platform_asset(version, platform, output)
-    return artifact
+def assemble_release_assets(version: str, artifacts: Path, output: Path, checkout: Path = ROOT) -> None:
+    """Checksum and copy only the two audited files, into a new directory."""
+    names = _payload_names(version)
+    _check_entries(artifacts, names)
+    manifest = _checksum_manifest(artifacts, names)
+    _audit_payloads(version, artifacts, checkout)
+    output.mkdir(parents=True)
+    for name in names:
+        _ = shutil.copyfile(artifacts / name, output / name)
+    if _checksum_manifest(output, names) != manifest:
+        raise ValueError("copied release payloads disagree with the audited inputs")
+    _ = (output / _SUMS).write_bytes(manifest)
 
 
-def validate_platform_asset(version: str, platform: str, output: Path) -> None:
-    """Require one safe platform archive with its exact license and executable layout."""
-    stable_version(version)
-    _validate_platform(platform)
-    artifact = _artifact_path(version, platform, output)
-    archives = sorted(path.name for path in output.glob("*.zip"))
-    if archives != [artifact.name]:
-        raise ValueError(
-            f"expected exactly one native archive named {artifact.name}, found {archives}"
-        )
-    _validate_archive(version, platform, artifact)
+def validate_release_assets(version: str, artifacts: Path, checkout: Path = ROOT) -> None:
+    names = _payload_names(version)
+    _check_entries(artifacts, (*names, _SUMS))
+    if (artifacts / _SUMS).read_bytes() != _checksum_manifest(artifacts, names):
+        raise ValueError("SHA256SUMS does not exactly match the release payloads")
+    _audit_payloads(version, artifacts, checkout)
 
 
-def _validate_archive(version: str, platform: str, artifact: Path) -> None:
-    _require_regular_archive(artifact)
-    launchers = {f"evospec/{name}" for name in _expected_public_executables(platform)}
-    with artifact.open("rb") as stream, zipfile.ZipFile(stream) as archive:
-        members = archive.infolist()
-        _validate_zip_members(members, launchers)
-        # Compare local headers with the library's encoding of the accepted metadata.
-        offset = 0
-        for member in sorted(members, key=lambda item: item.header_offset):
-            header = member.FileHeader()
-            stream.seek(offset)
-            if member.header_offset != offset or stream.read(len(header)) != header:
-                raise ValueError(f"native archive member header disagrees: {member.filename}")
-            offset += len(header) + member.compress_size
-        if offset != archive.start_dir:
-            raise ValueError("native archive has unaccounted local entries")
-        names = {member.filename: member for member in members}
-        if LICENSE_MEMBER not in names:
-            raise ValueError(f"native archive must contain exactly one {LICENSE_MEMBER}")
-        notice = names[LICENSE_MEMBER]
-        expected_notice = _license_bytes()
-        if notice.file_size != len(expected_notice) or archive.read(notice) != expected_notice:
-            raise ValueError(f"native archive {LICENSE_MEMBER} must be a regular file matching the repository LICENSE")
-        marker = names.get(VERSION_MEMBER)
-        if marker is None or marker.file_size != len(version) + 1 or archive.read(marker) != f"v{version}".encode("ascii"):
-            raise ValueError("native archive version disagrees with release identity")
-        bad_member = archive.testzip()
-        if bad_member is not None:
-            raise ValueError(f"native archive member failed integrity check: {bad_member}")
-
-
-def _validate_zip_members(members: list[zipfile.ZipInfo], launchers: set[str]) -> None:
-    _validate_member_paths((member.filename, False) for member in members)
-    for member in members:
-        name = member.filename
-        if (
-            member.orig_filename != name or member.extra or member.flag_bits or member.volume
-            or member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-            or member.external_attr not in (0o100644 << 16, 0o100755 << 16)
-            or (name not in launchers and not name.startswith("evospec/_internal/"))
-        ):
-            raise ValueError(f"native archive has unsafe member metadata: {name}")
-    public = {m.filename for m in members if m.filename in launchers and _is_public_executable(m)}
-    if public != launchers:
-        raise ValueError(f"unexpected native archive public layout: {sorted(public)}")
+def _audit_payloads(version: str, artifacts: Path, checkout: Path) -> None:
+    if source_version(checkout) != version:
+        raise ValueError("asset version disagrees with source authority")
+    wheel, sdist = _payload_names(version)
+    audit_wheel(artifacts / wheel, checkout, version)
+    with tarfile.open(artifacts / sdist, mode="r:gz") as archive:
+        _ = audit_sdist(archive, checkout, version)
 
 
 def _validate_member_paths(entries: Iterable[tuple[str, bool]]) -> None:
@@ -173,125 +128,157 @@ def _safe_component(part: str) -> bool:
     )
 
 
-def _validate_payload(version: str, platform: str, bundle: Path) -> None:
-    _validate_bundle(bundle)
-    _validate_public_layout(bundle, platform)
-    if read_version(bundle / "_internal") != version:
-        raise ValueError("native bundle version disagrees with release identity")
+def _package_files(checkout: Path) -> set[str]:
+    return {
+        path.relative_to(checkout).as_posix()
+        for path in (checkout / "evospec").rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    }
 
 
-def _validate_bundle(bundle: Path) -> None:
-    """Reject bundle layouts that cannot become a safe archive."""
-    if not bundle.is_dir() or _linked(bundle.lstat()):
-        raise ValueError(f"bundle is not a regular directory: {bundle}")
-    for path in bundle.rglob("*"):
-        relative = path.relative_to(bundle)
-        info = path.lstat()
-        if _linked(info) or not relative.parts or any(not _safe_component(part) for part in relative.parts):
-            raise ValueError(f"bundle contains unsafe path: {path}")
-        if not stat.S_ISDIR(info.st_mode) and not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
-            raise ValueError(f"bundle contains unsupported entry: {path}")
+def _check_source_bytes(data: bytes, checkout: Path, name: str) -> None:
+    # Hosted Windows and Linux checkouts can represent the same source text differently.
+    if data.replace(b"\r\n", b"\n") != (checkout / name).read_bytes().replace(b"\r\n", b"\n"):
+        raise ValueError(f"release content differs from source: {name}")
 
 
-def _linked(info: stat_result) -> bool:
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+def _check_metadata(data: bytes, checkout: Path, version: str) -> None:
+    project: dict[str, object] = tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    metadata = Parser().parsestr(data.decode("utf-8"))
+    expected = {
+        "Name": "evospec", "Version": version, "License-Expression": "MIT", "License-File": "LICENSE",
+        "Requires-Python": project["requires-python"],
+    }
+    if any(metadata.get_all(key) != [value] for key, value in expected.items()) or metadata.get_all("Requires-Dist"):
+        raise ValueError("release metadata disagrees with package identity, license or dependency policy")
 
 
-def _require_regular_archive(path: Path) -> None:
-    info = path.lstat()
-    if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise ValueError(f"native archive is not a regular unlinked file: {path}")
+def _check_scripts(data: bytes) -> None:
+    scripts = ConfigParser(interpolation=None)
+    scripts.read_string(data.decode("utf-8"))
+    if scripts.defaults() or scripts.sections() != ["console_scripts"] or dict(scripts["console_scripts"]) != _SCRIPTS:
+        raise ValueError("release console scripts disagree with the three supported entry points")
 
 
-def _validate_public_layout(bundle: Path, platform: str) -> None:
-    """Require the bundle's root executables to match the target's public names."""
-    public = frozenset(
-        path.name
-        for path in bundle.iterdir()
-        if path.is_file()
-        and (
-            path.suffix == ".exe"
-            if platform == "windows-x86_64"
-            else bool(path.stat().st_mode & 0o111)
-        )
-    )
-    if public != _expected_public_executables(platform):
-        raise ValueError(f"unexpected public executable layout: {sorted(public)}")
+def audit_wheel(wheel: Path, checkout: Path, version: str) -> None:
+    package = _package_files(checkout)
+    info = f"evospec-{version}.dist-info/"
+    required = package | {info + name for name in (
+        "METADATA", "WHEEL", "RECORD", "entry_points.txt", "top_level.txt", "licenses/LICENSE",
+    )}
+    with wheel.open("rb") as stream, zipfile.ZipFile(stream) as archive:
+        members = archive.infolist()
+        _validate_member_paths((member.filename, False) for member in members)
+        if {member.filename for member in members} != required:
+            raise ValueError("wheel has missing or unexpected content")
+        for member in members:
+            if (
+                member.orig_filename != member.filename or member.extra or member.flag_bits or member.volume
+                or member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                or stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG)
+                or member.external_attr & 0x10
+            ):
+                raise ValueError(f"wheel has unsafe member metadata: {member.filename}")
+        offset = 0
+        for member in sorted(members, key=lambda item: item.header_offset):
+            header = member.FileHeader()
+            _ = stream.seek(offset)
+            if member.header_offset != offset or stream.read(len(header)) != header:
+                raise ValueError(f"wheel local member header disagrees: {member.filename}")
+            offset += len(header) + member.compress_size
+        if offset != archive.start_dir or archive.comment:
+            raise ValueError("wheel has unaccounted local entries or archive metadata")
+        record = info + "RECORD"
+        rows = list(csv.reader(archive.read(record).decode("utf-8").splitlines()))
+        if any(len(row) != 3 for row in rows) or len(rows) != len(required) or {row[0] for row in rows} != required:
+            raise ValueError("wheel RECORD does not enumerate exactly the payload")
+        for name, digest, length in rows:
+            data = archive.read(name)  # Also validates the local member name and CRC.
+            expected_digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+            if (digest, length) != (("", "") if name == record else ("sha256=" + expected_digest, str(len(data)))):
+                raise ValueError(f"invalid wheel RECORD digest or size for {name}")
+            if name in package:
+                _check_source_bytes(data, checkout, name)
+        tags = Parser().parsestr(archive.read(info + "WHEEL").decode("utf-8"))
+        if tags.get_all("Tag") != ["py3-none-any"] or tags.get_all("Root-Is-Purelib") != ["true"]:
+            raise ValueError("wheel must be a pure Python universal wheel")
+        _check_metadata(archive.read(info + "METADATA"), checkout, version)
+        _check_scripts(archive.read(info + "entry_points.txt"))
+        _check_source_bytes(archive.read(info + "licenses/LICENSE"), checkout, "LICENSE")
+        if archive.read(info + "top_level.txt").splitlines() != [b"evospec"]:
+            raise ValueError("wheel top-level package disagrees with EvoSpec")
 
 
-def _is_public_executable(member: zipfile.ZipInfo) -> bool:
-    """Return whether a root ZIP member is a target public executable."""
-    return member.filename.endswith(".exe") or bool(member.external_attr >> 16 & 0o111)
-
-
-def _expected_public_executables(platform: str) -> frozenset[str]:
-    """Return the exact public executable names for one supported platform."""
-    _validate_platform(platform)
-    suffix = ".exe" if platform == "windows-x86_64" else ""
-    return frozenset(f"{stem}{suffix}" for stem in EXECUTABLE_STEMS)
-
-
-def _write_archive(bundle: Path, artifact: Path) -> None:
-    """Write a byte-stable ZIP containing one top-level evospec directory."""
-    notice = _license_bytes()
-    sources: dict[str, Path | None] = {LICENSE_MEMBER: None}
-    for source in bundle.rglob("*"):
-        member = f"evospec/{source.relative_to(bundle).as_posix()}"
-        if member.casefold() == LICENSE_MEMBER.casefold():
-            if member != LICENSE_MEMBER or not source.is_file() or source.read_bytes() != notice:
-                raise ValueError(f"bundle {member} must be a regular {LICENSE_MEMBER} matching the repository LICENSE")
-        elif source.is_file():
-            sources[member] = source
-    temporary = artifact.with_suffix(".zip.tmp")
-    with zipfile.ZipFile(temporary, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9, allowZip64=False) as archive:
-        for member, source in sorted(sources.items()):
-            info = zipfile.ZipInfo(member, date_time=ZIP_TIMESTAMP)
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = (0o100755 if source is not None and source.stat().st_mode & 0o111 else 0o100644) << 16
-            archive.writestr(
-                info, notice if source is None else source.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9
-            )
-    _ = shutil.move(temporary, artifact)
-
-
-def _license_bytes() -> bytes:
-    """Read the complete repository notice in its canonical LF form."""
-    return (Path(__file__).parents[1] / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
-
-
-def _artifact_path(version: str, platform: str, output: Path) -> Path:
-    """Return the public archive path for one platform and version."""
-    return output / f"evospec-{version}-{platform}.zip"
-
-
-def _validate_platform(platform: str) -> None:
-    """Reject unsupported public platform names."""
-    if platform not in RELEASE_PLATFORMS:
-        raise ValueError(f"unsupported release platform: {platform}")
+def audit_sdist(archive: tarfile.TarFile, checkout: Path, version: str) -> list[tarfile.TarInfo]:
+    """Preflight every member and audit the build inputs before any extraction."""
+    root = f"evospec-{version}"
+    members = archive.getmembers()
+    _validate_member_paths((member.name, member.isdir()) for member in members)
+    files: dict[str, tarfile.TarInfo] = {}
+    directories: set[str] = set()
+    for member in members:
+        if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE) or member.issparse() or member.linkname:
+            raise ValueError(f"sdist has an unsupported member type: {member.name!r}")
+        if member.isdir():
+            directories.add(member.name)
+        elif member.name.startswith(root + "/"):
+            files[member.name[len(root) + 1:]] = member
+        else:
+            raise ValueError(f"sdist member is outside the expected root {root}: {member.name!r}")
+    source = _package_files(checkout) | {VERSION_FILE, "LICENSE", "MANIFEST.in", "README.md", "pyproject.toml", "setup.py"}
+    tests = {f"tests/{path.name}" for path in (checkout / "tests").glob("test*.py")}
+    generated = {"PKG-INFO", "setup.cfg"} | {f"evospec.egg-info/{name}" for name in (
+        "PKG-INFO", "SOURCES.txt", "dependency_links.txt", "entry_points.txt", "top_level.txt",
+    )}
+    expected_dirs = {root} | {f"{root}/{parent.as_posix()}" for name in files for parent in Path(name).parents if parent != Path(".")}
+    if (
+        not (source | generated) <= files.keys()
+        or files.keys() - source - generated - tests
+        or root not in directories
+        or directories - expected_dirs
+    ):
+        raise ValueError("sdist has missing or unexpected content")
+    for name, member in files.items():
+        stream = archive.extractfile(member)
+        if stream is None:
+            raise ValueError(f"cannot read sdist entry: {name}")
+        with stream:
+            data = stream.read()
+        if name in source or name in tests:
+            _check_source_bytes(data, checkout, name)
+        elif name.endswith("PKG-INFO"):
+            _check_metadata(data, checkout, version)
+        elif name.endswith("entry_points.txt"):
+            _check_scripts(data)
+        elif name == "setup.cfg":
+            config = ConfigParser(interpolation=None)
+            config.read_string(data.decode("utf-8"))
+            if config.defaults() or config.sections() != ["egg_info"] or dict(config["egg_info"]) != {"tag_build": "", "tag_date": "0"}:
+                raise ValueError("sdist has unexpected generated build configuration")
+        elif name.endswith("/SOURCES.txt"):
+            entries = data.decode("utf-8").splitlines()
+            if len(entries) != len(set(entries)) or set(entries) - files.keys():
+                raise ValueError("sdist build manifest refers to duplicate or unverified files")
+        elif name.endswith("/dependency_links.txt") and data.strip():
+            raise ValueError("sdist declares unexpected dependency links")
+        elif name.endswith("/top_level.txt") and data.splitlines() != [b"evospec"]:
+            raise ValueError("sdist top-level package disagrees with EvoSpec")
+    return members
 
 
 def main() -> int:
-    """Build or validate a platform ZIP, or collect both for release."""
+    """Assemble a candidate from build outputs, or verify a delivered candidate."""
     parser = argparse.ArgumentParser()
-    _ = parser.add_argument("--output", required=True, type=Path)
-    inputs = parser.add_mutually_exclusive_group()
-    _ = inputs.add_argument("--bundle", type=Path)
-    _ = inputs.add_argument("--archive-dir", type=Path)
-    _ = inputs.add_argument("--validate-platform-asset", action="store_true")
-    _ = parser.add_argument("--platform", choices=RELEASE_PLATFORMS)
+    _ = parser.add_argument("--artifacts", required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    _ = mode.add_argument("--output", type=Path)
+    _ = mode.add_argument("--verify", action="store_true")
     arguments = parser.parse_args()
     version = source_version(ROOT)
-    if arguments.validate_platform_asset:
-        if arguments.platform is None:
-            parser.error("--validate-platform-asset requires --platform")
-        validate_platform_asset(version, arguments.platform, arguments.output)
-        return 0
-    if arguments.bundle is not None and arguments.platform is not None:
-        _ = assemble_platform_asset(version, arguments.platform, arguments.bundle, arguments.output)
-    elif arguments.archive_dir is not None and arguments.platform is None:
-        _ = assemble_release_assets(version, arguments.archive_dir, arguments.output)
+    if arguments.verify:
+        validate_release_assets(version, arguments.artifacts)
     else:
-        parser.error("use --platform with --bundle, or supply --archive-dir alone")
+        assemble_release_assets(version, arguments.artifacts, arguments.output)
     return 0
 
 

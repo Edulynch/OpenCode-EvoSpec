@@ -4,7 +4,7 @@
 > AC5 follow-ups are integrated. See [project status](../ROADMAP.md#current-focus)
 > and [release readiness](release-readiness.md) for the current evidence and
 > remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
-> workflow. For release availability, see [native distribution](standalone-cli.md#native-distribution).
+> workflow. For release availability, see [uv distribution](standalone-cli.md#uv-distribution).
 
 ## Current Composed integration
 
@@ -62,19 +62,23 @@ CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
 See [release readiness](release-readiness.md) for exact-snapshot evidence.
 
-Install a published v0.6.0 portable archive or use a
-[source install](standalone-cli.md#supported-cli-surface). The v0.7.0 remote
-installers are unpublished. See [native distribution](standalone-cli.md#native-distribution)
-for installation and command discovery. Then connect the target project with
-the intended runtime:
+Use a [published v0.6.0 portable archive](standalone-cli.md#manual-archive-installation)
+or [install from source](standalone-cli.md#install-from-source). The v0.7.0
+[uv wheel](standalone-cli.md#uv-distribution) is not yet published. Then
+connect the target project with the intended runtime:
 
 ```text
 cd <target-project>
 evospec integrate opencode
 ```
 
-Runtime installation never edits project registration. When moving or
-replacing a bundle, follow the [explicit refresh and binding guidance](standalone-cli.md#native-distribution).
+Runtime installation never edits project registration. The plugin uses the
+interpreter and package bound at integration time, not whichever `evospec`
+is on PATH. Core starts outside the consumer root with Python isolation and
+site initialization disabled. A trusted source checkout can also provide this
+binding for development; keep it available and invoke EvoSpec with a Python
+whose executable resolves to a regular file, not an opaque launcher alias.
+When switching runtimes, explicitly [refresh the binding](#refresh-enrolled-projects).
 To disconnect the project, run `evospec integrate opencode --remove`; it
 removes only manifest-owned integration, not the runtime or workflow authority.
 Reload in an idle or fresh host session rather than disrupting shared work.
@@ -103,10 +107,28 @@ It reports and skips missing, redirected, replaced, incomplete, or conflicting
 integrations and continues with the rest. Review skips individually; batch
 refresh does not repair missing files or adopt a replacement directory.
 
-`evospec doctor` checks the stable native command and its three entrypoints
-offline, separately from the project's integration and workflow authority.
+`evospec doctor` reports the runtime version offline. It checks the nearest
+directory with `.git` or `.evospec`, also recognizing `.opencode` in the
+current directory only. Use `--project` to check an exact directory.
+Automatic discovery stops before the home directory or filesystem root.
+When no project is selected, its result is runtime-only.
 Refresh an **OUTDATED** integration explicitly; a **CONFLICT
 DETECTED** or **UNABLE TO VERIFY** result calls for manual review.
+
+### Python criterion checks
+
+For a `python-unittest` criterion, create the project's trusted virtual
+environment **outside the project root** and install test dependencies
+there. Verification fingerprints ignored and untracked files and rejects
+symlinked inputs; adding `.venv` to `.gitignore` does not exclude it.
+Activate the environment **before starting OpenCode** so the host inherits
+its absolute `VIRTUAL_ENV`.
+
+The permission request identifies the resolved interpreter and the exact
+ordered arguments. The check runs in the project root and does not fall
+back to the EvoSpec runtime, a PATH search, or an arbitrary Python command.
+If the environment is missing or changes after approval, the check does not
+run. Start OpenCode with the intended environment and request verification again.
 
 ### Adopt an existing project
 
@@ -250,7 +272,8 @@ evospec integrate opencode --remove
 
 Removal deletes only resources named by a valid `.evospec/opencode-resources.json` manifest whose installed bytes still match the recorded hashes. It removes the V2 manifest and unregisters OpenCode using the same guarded writes and rollback as integration. Modified, unsafe, or unmanifested resources are preserved and reported as conflicts. Removal does not uninstall EvoSpec itself.
 
-Remove a portable bundle manually as described in the [CLI guide](standalone-cli.md#native-distribution). `integrate opencode --remove` removes only project integration.
+See the [CLI guide](standalone-cli.md#update-or-uninstall) for removing the
+runtime separately, including the [v0.6.0 transition](standalone-cli.md#switch-from-v060).
 
 ## Doctor and recovery
 

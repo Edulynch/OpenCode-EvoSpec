@@ -1,11 +1,10 @@
-"""Strict source, distribution, and frozen runtime identity."""
+"""Strict source and Python distribution identity."""
 
 from __future__ import annotations
 
 from importlib import metadata
 from pathlib import Path
 import re
-import sys
 import tomllib
 
 VERSION_FILE = ".project-version"
@@ -59,8 +58,6 @@ def source_version(root: Path) -> str:
 def runtime_version() -> str:
     module = Path(__file__).resolve()
     root = module.parents[1]
-    if getattr(sys, "frozen", False):
-        return read_version(root)
     installed = None
     owner = None
     for distribution in metadata.distributions(name="evospec"):
@@ -80,7 +77,8 @@ def runtime_version() -> str:
         if installed is not None and (location is None or location != owner):
             raise ValueError("ambiguous EvoSpec distribution metadata")
         fields = distribution.metadata
-        observed = stable_version(fields["Version"] if "Version" in fields else "")
+        versions = fields.get_all("Version") or ()
+        observed = stable_version(versions[0] if len(versions) == 1 else "")
         if installed is not None and observed != installed:
             raise ValueError("EvoSpec distribution metadata changed during discovery")
         installed, owner = observed, location

@@ -56,8 +56,9 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
                 ("full-qualification", "Full qualification", None),
             )),
             (QUALIFICATION, qualification, (
+                ("release-identity", "Exact release tag identity", "ubuntu-22.04"),
+                ("build-distribution", "Assemble distribution input", "ubuntu-22.04"),
                 ("full-validation", "Full suite / ${{ matrix.os }} / Python ${{ matrix.python }}", "${{ matrix.os }}"),
-                ("native", "Native / ${{ matrix.platform }}", "${{ matrix.runner }}"),
                 ("release-candidate", "Release candidate", "ubuntu-22.04"),
             )),
         ):
@@ -71,9 +72,6 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
             self.assertIn("fail-fast: false", validate)
             self.assertIn("os: [ubuntu-22.04, windows-2022]", validate)
             self.assertIn('python: ["3.11"]', validate)
-        native = job_block(QUALIFICATION, "native")
-        self.assertEqual(re.findall(r"- runner: ([\w.-]+)", native), ["windows-2022", "ubuntu-22.04"])
-        self.assertEqual(re.findall(r"platform: ([\w-]+)", native), ["windows-x86_64", "linux-x86_64"])
 
     def test_ordinary_matrix_runs_only_the_explicit_source_subset(self) -> None:
         validate = job_block(WORKFLOW, "validate")
@@ -89,7 +87,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
             (
                 "uv run --no-project --python ${{ matrix.python }} python -B -m unittest -v "
                 "tests.test_domain tests.test_acceptance tests.test_authority_surface "
-                "tests.test_agent_protocol tests.test_phase4c_validation_workflow"
+                "tests.test_agent_protocol tests.test_release_assets tests.test_phase4c_validation_workflow"
             ).split(),
         )
 
@@ -124,31 +122,32 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
             "    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.smoke_only }}\n"
             "    uses: ./.github/workflows/phase4c-qualification.yml",
         )
-        for name in ("full-validation", "native"):
-            self.assertNotRegex(job_block(QUALIFICATION, name), r"(?m)^    (?:if|needs):")
+        build = job_block(QUALIFICATION, "build-distribution")
+        self.assertIn("if: ${{ github.event_name == 'workflow_dispatch' }}", build)
         candidate = job_block(QUALIFICATION, "release-candidate")
-        self.assertEqual(
-            re.findall(r"(?m)^    if: (.+)$", candidate),
-            ["${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}"],
-        )
-        self.assertIn("needs: native", candidate)
-        self.assertIn("actions/download-artifact", candidate)
+        self.assertIn("needs: [build-distribution, full-validation]", candidate)
+        self.assertNotIn("always()", candidate)
 
-    def test_pinned_checks_native_assets_and_release_candidate_remain_intact(self) -> None:
+    def test_pinned_checks_qualify_the_same_wheel_and_sdist_on_both_platforms(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
         qualification = QUALIFICATION.read_text(encoding="utf-8")
         validate = job_block(QUALIFICATION, "full-validation")
-        for step in ("Source tests", "Typecheck", "Validate release identity", "Build release artifacts", "Installed artifact smoke"):
+        for step in ("Source tests", "Typecheck", "Download exact distribution input", "Isolated uv tool lifecycle and installed artifact smoke"):
             self.assertIn(step, validate)
+        self.assertIn("needs: build-distribution", validate)
         self.assertIn("uv python install ${{ matrix.python }}", validate)
         self.assertIn("uv run --python ${{ matrix.python }} python -m unittest discover -v\n", validate)
-        identity = validate.split("      - name: Validate release identity\n", 1)[1].split("      - name:", 1)[0]
-        self.assertIn("if: startsWith(github.ref, 'refs/tags/')", identity)
-        self.assertIn('test "$TRIGGERING_REF" = "refs/tags/v${version}"', identity)
-        self.assertIn("uv run --python ${{ matrix.python }} python scripts/validate_release_identity.py\n", identity)
-        self.assertIn('uv build --wheel --sdist --out-dir "${{ runner.temp }}/evospec-artifacts"', validate)
-        self.assertIn('tests/installed_runtime_smoke.py --artifacts "${{ runner.temp }}/evospec-artifacts"', validate)
-        self.assertLess(validate.index("Build release artifacts"), validate.index("Installed artifact smoke"))
+        self.assertIn("artifact-ids: ${{ needs.build-distribution.outputs.artifact-id }}", validate)
+        self.assertIn("EXPECTED_MANIFEST: ${{ needs.build-distribution.outputs.manifest-sha256 }}", validate)
+        self.assertLess(validate.index('test "${checksum%% *}" = "$EXPECTED_MANIFEST"'), validate.index("tests/installed_runtime_smoke.py"))
+        self.assertIn('--artifacts "$RUNNER_TEMP/distribution-input"', validate)
+        self.assertNotIn("uv build", validate)
+        build = job_block(QUALIFICATION, "build-distribution")
+        self.assertIn('uv build --python 3.11 --wheel --sdist --no-create-gitignore', build)
+        self.assertIn('scripts/assemble_release_assets.py', build)
+        self.assertIn('name: distribution-input', build)
+        self.assertIn('if-no-files-found: error', build)
+        self.assertIn('[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]', build)
         typecheck = validate.split("      - name: Typecheck\n", 1)[1].split("      - name:", 1)[0]
         install_backend, check = typecheck.split("uvx --from basedpyright basedpyright", 1)
         self.assertIn("shell: bash", install_backend)
@@ -166,54 +165,12 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
             "tests.test_r3b_runtime_digest",
         ):
             self.assertNotIn(retired, validate)
-        native = job_block(QUALIFICATION, "native")
-        self.assertEqual(
-            re.findall(r"(?m)^      - name: (.+)$", native),
-            [
-                "Install Python",
-                "Build native bundle",
-                "Create versioned native archive",
-                "Validate native archive before upload",
-                "Exercise the exact native archive through the installer fixture",
-            ],
-        )
-        self.assertNotIn("tests/native_bundle_smoke.py", qualification)
-        build, native = native.split("      - name: Create versioned native archive\n", 1)
-        create, native = native.split("      - name: Validate native archive before upload\n", 1)
-        validate_zip, native = native.split(
-            "      - name: Exercise the exact native archive through the installer fixture\n", 1
-        )
-        installer, upload = native.split("      - uses: actions/upload-artifact@", 1)
-        self.assertIn("Build native bundle", build)
-        self.assertIn("--output dist/native --platform ${{ matrix.platform }} --bundle dist/native/evospec", create)
-        self.assertIn("--output dist/native --platform ${{ matrix.platform }} --validate-platform-asset", validate_zip)
-        self.assertEqual(
-            installer,
-            "        env:\n"
-            "          EVOSPEC_TEST_NATIVE_ARCHIVE_DIR: dist/native\n"
-            "        run: uv run --python 3.11 python -m unittest -v "
-            "tests.test_remote_installers.RemoteInstallerTests.test_installs_and_runs_exact_native_archive\n",
-        )
-        self.assertIn("name: native-${{ matrix.platform }}", upload)
-        self.assertIn("path: dist/native/*.zip", upload)
-        self.assertIn("if-no-files-found: error", upload)
-        candidate = job_block(QUALIFICATION, "release-candidate")
-        self.assertIn("pattern: native-*", candidate)
-        self.assertIn('expected_files="SHA256SUMS evospec-${version}-linux-x86_64.zip evospec-${version}-windows-x86_64.zip install-evospec.ps1 install-evospec.sh"', candidate)
-        self.assertIn('test "$actual_files" = "$expected_files"', candidate)
-        self.assertIn('test "$(wc -l < dist/release-candidate/SHA256SUMS | tr -d \' \')" = 4', candidate)
-        self.assertIn(
-            "scripts/assemble_release_assets.py --output dist/release-candidate "
-            "--archive-dir dist/native-input",
-            candidate,
-        )
-        self.assertNotRegex(candidate, r"\bunzip\b|\bextractall\b|--bundle\b")
-        for text, count in ((workflow, 1), (qualification, 3)):
+        for text, count in ((workflow, 1), (qualification, 4)):
             self.assertEqual(text.count("uses: actions/checkout@"), count)
             self.assertEqual(text.count("persist-credentials: false"), count)
         for forbidden in (
-            "action-gh-release", "gh release", "git tag", "candidate-installer",
-            "native_installer_e2e", "test_install_", "install.ps1", "install.sh",
+            "action-gh-release", "gh release", "uv publish", "git tag", "build_native_bundle",
+            "test_remote_installers", "install-evospec.ps1", "install-evospec.sh",
         ):
             self.assertNotIn(forbidden, workflow + qualification)
         uses = re.findall(r"(?m)^(?:    |      - |        )uses:[ \t]+(\S+)", workflow + qualification)
@@ -222,7 +179,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         for action in actions:
             self.assertRegex(action, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
 
-    def test_release_candidate_round_trip_checks_uploaded_files_and_platform_archives(self) -> None:
+    def test_release_candidate_round_trip_checks_all_three_uploaded_files(self) -> None:
         candidate = job_block(QUALIFICATION, "release-candidate")
         before_upload, uploaded = candidate.split("      - uses: actions/upload-artifact@", 1)
         upload, after_upload = uploaded.split("      - name: Require uploaded release candidate artifact ID\n", 1)
@@ -231,7 +188,10 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         verify, log = after_download.split("while read -r digest file; do", 1)
         self.assertIn('commit="$(git rev-parse HEAD)"', before_upload)
         self.assertIn('test "$commit" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"', before_upload)
-        self.assertIn('sha256sum -- "${files[@]}") | tee "$RUNNER_TEMP/release-candidate.sha256"', before_upload)
+        self.assertIn('artifact-ids: ${{ needs.build-distribution.outputs.artifact-id }}', before_upload)
+        self.assertIn('test "${checksum%% *}" = "$EXPECTED_MANIFEST"', before_upload)
+        self.assertIn('--artifacts "$qualified" --verify', before_upload)
+        self.assertIn('sha256sum -- *) | tee "$RUNNER_TEMP/release-candidate.sha256"', before_upload)
         self.assertIn("id: upload-candidate", upload)
         self.assertIn("name: release-candidate", upload)
         self.assertIn("ARTIFACT_ID: ${{ steps.upload-candidate.outputs.artifact-id }}", guard)
@@ -243,20 +203,8 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("path: ${{ runner.temp }}/release-candidate-download", download)
         self.assertIn("          merge-multiple: true\n", download)
         self.assertIn('downloaded="$RUNNER_TEMP/release-candidate-download"', verify)
-        self.assertIn('cd "$downloaded"', verify)
-        self.assertIn("shopt -s dotglob nullglob", verify)
-        self.assertIn("files=(*)", verify)
-        self.assertIn('test "${#files[@]}" -eq 5', verify)
-        self.assertIn('[[ -f "$file" && ! -L "$file" ]]', verify)
-        self.assertIn('sha256sum -- "${files[@]}" | diff -u "$RUNNER_TEMP/release-candidate.sha256" -', verify)
-        self.assertIn(
-            'sha256sum -- "evospec-${version}-linux-x86_64.zip" "evospec-${version}-windows-x86_64.zip"'
-            " install-evospec.ps1 install-evospec.sh | diff -u SHA256SUMS -",
-            verify,
-        )
-        self.assertIn("for platform in windows-x86_64 linux-x86_64;", verify)
-        self.assertIn('cp -- "$downloaded/evospec-${version}-${platform}.zip" "$platform_dir/"', verify)
-        self.assertIn('--output "$platform_dir" --platform "$platform" --validate-platform-asset', verify)
+        self.assertIn('--artifacts "$downloaded" --verify', verify)
+        self.assertIn('(cd "$downloaded" && sha256sum --check "$RUNNER_TEMP/release-candidate.sha256")', verify)
         self.assertIn('bytes="$(wc -c < "$downloaded/$file")"', log)
         self.assertIn(
             "printf 'release-candidate downloaded file=%s bytes=%s sha256=%s\\n' "
@@ -266,9 +214,12 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn('done < "$RUNNER_TEMP/release-candidate.sha256"', log)
 
     def test_tag_restore_uses_step_scoped_secret_and_safe_environment_ref(self) -> None:
-        validate = job_block(QUALIFICATION, "full-validation")
+        validate = job_block(QUALIFICATION, "release-identity")
         step = validate.split("      - name: Restore triggering tag object\n", 1)[1].split("\n      - uses:", 1)[0]
-        self.assertIn("if: startsWith(github.ref, 'refs/tags/')", step)
+        self.assertIn("github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')", validate)
+        self.assertIn('test "$TRIGGERING_REF" = "refs/tags/v${version}"', validate)
+        self.assertIn("python -B scripts/validate_release_identity.py\n", validate)
+        self.assertNotIn("Installed artifact smoke", validate)
         self.assertIn("shell: bash", step)
         self.assertIn("TRIGGERING_REF: ${{ github.ref }}", step)
         self.assertIn("GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}", step)
@@ -283,7 +234,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn('git fetch --no-tags origin "+${TRIGGERING_REF}:${TRIGGERING_REF}"', run)
 
     def test_tag_restore_masks_synthetic_header_before_git_and_treats_shell_ref_as_data(self) -> None:
-        validate = job_block(QUALIFICATION, "full-validation")
+        validate = job_block(QUALIFICATION, "release-identity")
         step = validate.split("      - name: Restore triggering tag object\n", 1)[1].split("\n      - uses:", 1)[0]
         run = step.split("        run: |\n", 1)[1]
         bash = shutil.which("bash")
@@ -344,22 +295,18 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn("does not build or upload artifacts", ordinary)
         self.assertNotRegex(ordinary, r"typecheck|wheel/sdist|installed-artifact smoke")
         for required in (
-            "runs only on `v*` tag pushes or full manual dispatch", "Tag pushes also check release identity",
-            "full unittest discovery",
-            "installed-artifact smoke", "exercise each exact archive through its installer fixture",
-            "`native-<platform>`", "`release-candidate`",
+            "runs only on full manual dispatch", "`v*` tag pushes run only the separate exact-tag identity job",
+            "full unittest discovery", "isolated uv tool lifecycle",
+            "`distribution-input`", "`release-candidate`",
             "`smoke_only: true` runs only", "`smoke_only: false` (the default) calls full qualification",
             "full qualification on the exact final candidate commit",
         ):
             self.assertIn(required, qualification)
 
-    def test_release_readiness_requires_separate_windows_standard_user_smoke(self) -> None:
+    def test_release_readiness_does_not_transfer_native_candidate_evidence(self) -> None:
         readiness = (ROOT / "docs" / "release-readiness.md").read_text(encoding="utf-8")
-        _, gate = readiness.split("- [ ] Before publication, run a separate Windows standard-user smoke test", 1)
-        gate = " ".join(gate.split("\n- [ ]", 1)[0].split())
         for required in (
-            "without elevation using the exact final candidate", "`install-evospec.ps1`",
-            "Windows x86_64 ZIP", "`SHA256SUMS`", "`evospec --version`", "`evospec doctor`",
-            "installer fixture runs as administrator and does not satisfy this gate",
+            "superseded, not passed", "no native campaign", "NATIVE_E2E=NOT_QUALIFIED",
+            "evospec-0.7.0-py3-none-any.whl", "evospec-0.7.0.tar.gz", "`SHA256SUMS`",
         ):
-            self.assertIn(required, gate)
+            self.assertIn(required, readiness)

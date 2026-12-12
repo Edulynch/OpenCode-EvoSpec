@@ -4,7 +4,7 @@ This changelog records EvoSpec source changes. Previous-repository tags, release
 
 ## 0.7.0 — Candidate (unpublished)
 
-- **Distribution:** Two remote installers and two Windows/Linux x86_64 ZIPs, covered by `SHA256SUMS`. See [native distribution](docs/standalone-cli.md#native-distribution) for availability and installation guidance.
+- **Distribution:** v0.7.0 uses a universal Python wheel, an sdist, and `SHA256SUMS` through GitHub Releases only. `uv tool` installs and removes all three entry points; EvoSpec only prints update guidance. The unpublished native installer candidate is superseded, not qualified. The published v0.6.0 portable archives remain available. Project refresh and removal remain explicit. See [uv distribution](docs/standalone-cli.md#uv-distribution).
 
 ## 0.6.0 — First public release
 

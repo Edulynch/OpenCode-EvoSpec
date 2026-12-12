@@ -23,8 +23,7 @@ from evospec.persistence import (
     save_integration_providers,
     update_integration_index,
 )
-from tests._tempdir import TemporaryDirectory
-from tests.test_remote_installers import private_fixture_home
+from tests._tempdir import TemporaryDirectory, private_fixture_home
 
 class FailSecondReplace(FileOperations):
     def __init__(self) -> None:
