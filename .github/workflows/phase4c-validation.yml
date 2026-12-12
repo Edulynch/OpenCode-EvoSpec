@@ -84,3 +84,191 @@ jobs:
     name: Full qualification
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.smoke_only }}
     uses: ./.github/workflows/phase4c-qualification.yml
+
+  # Temporary #113 evidence job. Remove before integration.
+  consumer-preservation-probe:
+    name: Consumer preservation probe (Windows / Python 3.11)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.smoke_only && github.ref == 'refs/heads/fix/113-consumer-preservation' }}
+    permissions:
+      contents: read
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Verify exact branch
+        shell: bash
+        run: test "$GITHUB_REF" = refs/heads/fix/113-consumer-preservation
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.12.18"
+          enable-cache: false
+      - name: Trace focused test and isolated controls
+        shell: bash
+        run: |
+          uv run --no-project --python 3.11 python -B -u - <<'PY'
+          import itertools
+          import json
+          import stat
+          import subprocess
+          import traceback
+          import unittest
+          from pathlib import Path
+          from unittest.mock import patch
+
+          from tests import test_remote_installers as remote
+
+          original_run = subprocess.run
+          sequence = itertools.count(1)
+          method = "test_latest_and_explicit_version_preserve_prior_runtime_and_commands"
+          folder_query = """
+          $ErrorActionPreference = 'Stop'
+          foreach ($name in @('ApplicationData', 'LocalApplicationData')) {
+              $folder = [Environment]::GetFolderPath([Environment+SpecialFolder]$name, [Environment+SpecialFolderOption]::DoNotVerify)
+              [Console]::WriteLine($folder)
+          }
+          """
+
+          def log(**data):
+              print(json.dumps(data, sort_keys=True))
+
+          def snapshot(root):
+              entries = {}
+
+              def visit(path):
+                  name = path.relative_to(root).as_posix()
+                  try:
+                      info = path.lstat()
+                      if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                          entries[name] = "reparse"
+                      elif stat.S_ISDIR(info.st_mode):
+                          entries[name] = "directory"
+                          for child in path.iterdir():
+                              visit(child)
+                      else:
+                          entries[name] = "file" if stat.S_ISREG(info.st_mode) else "other"
+                  except OSError:
+                      entries[name] = "unreadable"
+
+              visit(root)
+              return entries
+
+          def child(scope, kind, command, **options):
+              root = Path(options["env"]["FIXTURE_ROOT"])
+              assert root.is_absolute() and Path(options["cwd"]).is_relative_to(root)
+              ident = next(sequence)
+              before = snapshot(root)
+              log(scope=scope, child=ident, kind=kind, before=before)
+              code = None
+              try:
+                  result = original_run(command, **options)
+                  code = result.returncode
+                  return result
+              finally:
+                  after = snapshot(root)
+                  changes = {name: [before.get(name), after.get(name)]
+                             for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+                  log(scope=scope, child=ident, kind=kind, after=after, changes=changes, exit_code=code)
+
+          def observer(scope):
+              def run(command, **options):
+                  if "-File" in command:
+                      kind = {"fixture-acl.ps1": "fixture-setup", "driver.ps1": "installer-driver"}.get(
+                          Path(command[-1]).name, "powershell-file")
+                  elif command[-1] == remote.PS_EXE:
+                      kind = "compile-fixture-executable"
+                  elif command[-1] == remote.PS_FIXTURE_ACL:
+                      kind = "fixture-acl-check"
+                  elif "evospec --version" in command[-1]:
+                      kind = "public-launcher-version"
+                  else:
+                      kind = "other-fixture-child"
+                  return child(scope, kind, command, **options)
+              return run
+
+          class Result(unittest.TestResult):
+              def addFailure(self, test, error):
+                  super().addFailure(test, error)
+                  report_error("assertion", error)
+
+              def addError(self, test, error):
+                  super().addError(test, error)
+                  report_error("error", error)
+
+          def report_error(category, error):
+              log(category=category, exception=error[0].__name__,
+                  frames=[[Path(f.filename).name, f.lineno, f.name] for f in traceback.extract_tb(error[2])])
+
+          def control(mode, variant="baseline"):
+              scope = f"{mode}/{variant}"
+              case = remote.RemoteInstallerTests()
+              try:
+                  with patch.object(subprocess, "run", observer(scope)):
+                      # Keep the PowerShell -File startup path for the no-op comparison.
+                      with patch.object(remote, "PS_DRIVER", "exit 0\n" if mode == "noop-file" else remote.PS_DRIVER):
+                          case._prepare_fixture()
+                      tag = f"v{remote.source_version(remote.ROOT)}"
+                      if mode == "driver":
+                          case._release(tag)
+                          case._archive(tag, executable=case._fixture_executable())
+                      if mode == "native":
+                          exe = case.fixture / "direct.exe"
+                          exe.write_bytes(case._fixture_executable())
+                          marker = case.fixture / "_internal" / ".project-version"
+                          marker.parent.mkdir()
+                          marker.write_text(tag, encoding="ascii")
+
+                  def launch(command, **options):
+                      env = options["env"]
+                      if variant == "redirect-appdata":
+                          redirect = case.home / "probe-roaming"
+                          redirect.mkdir()
+                          env["APPDATA"] = str(redirect)
+                      elif variant == "existing-localappdata":
+                          Path(env["LOCALAPPDATA"]).mkdir()
+                      elif variant == "omit-localappdata":
+                          env.pop("LOCALAPPDATA")
+                      elif variant.startswith("omit-system/"):
+                          env.pop(variant.split("/", 1)[1], None)
+                      if mode == "known-folders":
+                          command = (*case._powershell(), "-Command", folder_query)
+                      elif mode == "cmd":
+                          command = (str(Path(env["SYSTEMROOT"]) / "System32/cmd.exe"), "/d", "/c", "exit 0")
+                      elif mode == "native":
+                          command = (str(exe), "--version")
+                      return child(scope, mode, command, **options)
+
+                  # Reuse the real _run to supply the identical minimal environment and cwd.
+                  with patch.object(subprocess, "run", launch):
+                      result = case._run(tag)
+                  if mode == "known-folders" and result.returncode == 0:
+                      folders = result.stdout.splitlines()
+                      assert len(folders) == 2
+                      for name, value in zip(("roaming", "local"), folders, strict=True):
+                          root, path = case.root, Path(value)
+                          location = ("unset" if not value else path.relative_to(root).as_posix()
+                                      if path.is_relative_to(root) else "outside-fixture")
+                          log(scope=scope, folder=name, location=location)
+                  return result.returncode == 0 or variant != "baseline"
+              finally:
+                  case.doCleanups()
+
+          with patch.object(subprocess, "run", observer("original")):
+              result = remote.RemoteInstallerTests(method).run(Result())
+          passed = result.testsRun == 1 and result.wasSuccessful() and not result.skipped
+          log(test=method, passed=passed)
+
+          controls_ok = True
+          variants = ("baseline", "redirect-appdata", "existing-localappdata", "omit-localappdata",
+                      "omit-system/SYSTEMDRIVE", "omit-system/WINDIR", "omit-system/COMSPEC")
+          for mode, variant in [*((mode, variant) for mode in ("noop-file", "driver") for variant in variants),
+                                ("known-folders", "baseline"), ("known-folders", "redirect-appdata"),
+                                ("cmd", "baseline"), ("native", "baseline")]:
+              try:
+                  controls_ok = control(mode, variant) and controls_ok
+              except Exception as error:
+                  report_error(f"{mode}/{variant}", (type(error), error, error.__traceback__))
+                  controls_ok = False
+          raise SystemExit(0 if passed and controls_ok else 1)
+          PY
