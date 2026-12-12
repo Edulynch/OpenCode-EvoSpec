@@ -19,7 +19,6 @@ from .opencode_integration import (
     record_integration_project,
 )
 from .persistence import IntegrationRegistryError, RecoveryError, load_integration_index
-from .runtime_update import render_runtime_readiness, update_runtime
 from .version import runtime_version as _version
 from .workflow import WorkflowService
 
@@ -42,7 +41,7 @@ def _parser() -> _ArgumentParser:
     commands.add_parser("version")
     commands.add_parser("status")
     commands.add_parser("doctor")
-    commands.add_parser("update", aliases=("upgrade",))
+    _ = commands.add_parser("update", aliases=("upgrade",), help="Show runtime upgrade instructions without installing anything")
     integration = commands.add_parser("integrate")
     integration.add_argument("target", choices=("opencode", "list", "update"), nargs="?")
     integration.add_argument("--dry-run", action="store_true")
@@ -73,12 +72,20 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
     if arguments.command in ("update", "upgrade"):
         if arguments.root is not None:
             parser.error("runtime update does not accept --project")
-        return update_runtime(target)
+        print("EvoSpec does not update itself. Choose a newer, verified wheel from", file=target)
+        print("https://github.com/Edulynch/OpenCode-EvoSpec/releases", file=target)
+        print("For a uv tool installation, run `uv tool install --no-index <newer-wheel-URL>`.", file=target)
+        print("To install the exact bytes you verified, use the downloaded wheel path instead.", file=target)
+        print("Confirm the new runtime with `evospec --version`.", file=target)
+        print("Refresh each project separately with `evospec integrate --refresh`.", file=target)
+        return 0
     root = Path(arguments.root or ".")
-    if arguments.command == "doctor":
-        ready = render_runtime_readiness(target)
-        if arguments.root is None and not any((root / name).exists() for name in (".git", ".evospec", ".opencode")):
-            return 0 if ready else 1
+    if arguments.command == "doctor" and arguments.root is None and not any(
+        (root / name).exists() or (root / name).is_symlink() for name in (".git", ".evospec", ".opencode")
+    ):
+        print(f"Runtime: evospec {parser.version}", file=target)
+        print("Project: not selected (use --project to inspect a project)", file=target)
+        return 0
     workflow = WorkflowService.open(root)
     if arguments.command == "status":
         try:
@@ -93,7 +100,7 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
         _render_status(status, target)
         return 0
     if arguments.command == "doctor":
-        return _render_doctor(root, workflow, target)
+        return _render_doctor(root, workflow, parser.version, target)
     raise AssertionError(f"unexpected command {arguments.command}")
 
 
@@ -212,19 +219,17 @@ def _render_status(status: dict[str, object] | None, output: TextIO) -> None:
             print(f"Tasks: {len(tasks)}", file=output)
 
 
-def _render_doctor(root: Path, workflow: WorkflowService, output: TextIO) -> int:
+def _render_doctor(root: Path, workflow: WorkflowService, version: str, output: TextIO) -> int:
+    print(f"Runtime: evospec {version}", file=output)
     try:
         target = root.resolve()
     except OSError:
-        print(f"Runtime: evospec {_version()}", file=output)
         print("Project: UNUSABLE", file=output)
         return 2
     if not target.is_dir():
-        print(f"Runtime: evospec {_version()}", file=output)
         print("Project: UNUSABLE", file=output)
         return 2
     integration = OpenCodeIntegrationProvider().inspect(target)
-    print(f"Runtime: evospec {_version()}", file=output)
     print(f"Project: USABLE {target}", file=output)
     try:
         status = _composed_status(workflow)

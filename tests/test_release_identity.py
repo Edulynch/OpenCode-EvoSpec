@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import io
+import json
 import subprocess
+import sys
 import unittest
 from importlib import metadata
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Final
 from unittest.mock import patch
 
 from tests._tempdir import TemporaryDirectory
-from evospec import version
+from evospec import agent_protocol, version
 from evospec.version import read_version, source_version
 from scripts.validate_release_identity import GitResult, validate_release_identity
 
@@ -16,6 +20,38 @@ ROOT: Final = Path(__file__).resolve().parents[1]
 
 
 class ReleaseIdentityTests(unittest.TestCase):
+    def test_source_protocol_rejects_bad_identity_before_dispatch(self) -> None:
+        root = Path(self.enterContext(TemporaryDirectory()))
+        project = '[project]\nname = "evospec"\ndynamic = ["version"]\n'
+        for config, marker in (
+            (project, None),
+            (project, b"v0.6.0\n"),
+            *((config, b"v0.6.0") for config in (
+                "project = []",
+                "tool = false\n" + project,
+                project + "[tool]\nsetuptools = 7\n",
+                project + "[tool.setuptools]\ndynamic = []\n",
+                project + '[tool.setuptools.dynamic]\nversion = {attr = "other.version"}\n',
+                project.replace('["version"]', '"version"'),
+                project.replace('["version"]', "[true]"),
+                project.replace('"evospec"', "42"),
+            )),
+        ):
+            (root / "pyproject.toml").write_text(config, encoding="utf-8")
+            if marker is not None:
+                (root / ".project-version").write_bytes(marker)
+            target = io.BytesIO()
+            with (
+                self.subTest(config=config, marker=marker),
+                patch.object(version, "__file__", str(root / "evospec/version.py")),
+                patch.object(sys, "stdout", SimpleNamespace(buffer=target)),
+                patch.object(agent_protocol, "execute") as dispatch,
+            ):
+                self.assertEqual(agent_protocol.main(("--root", str(root))), 2)
+                self.assertEqual(json.loads(target.getvalue())["error"]["code"], "INVALID_RUNTIME_IDENTITY")
+                dispatch.assert_not_called()
+                self.assertFalse((root / ".evospec").exists())
+
     def test_identity_accepts_exact_stable_authority_at_annotated_head(self) -> None:
         with TemporaryDirectory() as temporary:
             repository = self._repository(Path(temporary), "0.1.0")
@@ -66,7 +102,7 @@ class ReleaseIdentityTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "ambiguous EvoSpec distribution metadata"):
                     version.runtime_version()
                 discover.return_value = (original, alias)
-                for field in ("Version: invalid\n", ""):
+                for field in ("Version: invalid\n", "", "Version: 1.2.3\nVersion: 9.8.7\n"):
                     (first / "METADATA").write_text(f"Name: evospec\n{field}", encoding="utf-8")
                     with self.subTest(field=field), self.assertRaisesRegex(ValueError, "stable MAJOR.MINOR.PATCH"):
                         version.runtime_version()

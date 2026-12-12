@@ -2,10 +2,10 @@
 
 ## Scope and releases
 
-Security fixes in this source snapshot apply only to the source distributed from this repository.
-Source installation remains the supported path. The version in [`.project-version`](.project-version)
-does not imply a published release; the portable candidate is unpublished. Future distribution
-requires the authorization and validation gates in [release readiness](docs/release-readiness.md).
+Security fixes in this source snapshot do not change previously published artifacts.
+The version in [`.project-version`](.project-version) does not imply a published release;
+the v0.7.0 uv candidate is unpublished. Its GitHub Release requires the authorization
+and validation gates in [release readiness](docs/release-readiness.md).
 
 ## Reporting a concern
 
@@ -15,11 +15,12 @@ If GitHub Security > Report a vulnerability is available for this repository, us
 
 ## Runtime and artifact boundaries
 
-The dashboard is intended for local loopback use and exposes read-only context. It is not designed for network exposure and does not authenticate local processes.
-
-For a future authorized portable release, verify the selected ZIP against its matching record in
-`SHA256SUMS` before extraction. A manifest from the same release checks integrity; it does not
-independently authenticate the publisher. No signing or notarization is claimed. Runtime placement,
-replacement, and removal are [manual](docs/standalone-cli.md#native-distribution).
+Use only the official versioned GitHub Release. Verify the selected wheel or sdist
+against its unique `SHA256SUMS` entry before installing or building it. For the
+[published v0.6.0 ZIPs](docs/standalone-cli.md#manual-archive-installation),
+verify the ZIP before extracting. A manifest from the same release checks integrity;
+it does not independently authenticate the publisher. No signing or notarization is claimed.
+Do not force an executable collision or remove a path whose ownership is uncertain.
+[Project integration](docs/opencode.md) is separate from runtime installation or removal.
 
 This document does not assert a readiness approval, change repository visibility, or publish a release.

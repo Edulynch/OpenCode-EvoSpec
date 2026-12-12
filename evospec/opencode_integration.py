@@ -345,9 +345,6 @@ def _resource_bytes() -> dict[str, bytes]:
 
 
 def _agent_command() -> tuple[str, ...]:
-    if getattr(sys, "frozen", False):
-        suffix = ".exe" if sys.platform == "win32" else ""
-        return (str(Path(sys.executable).with_name(f"evospec-agent{suffix}")),)
     return (sys.executable, "-m", "evospec.agent_protocol")
 
 

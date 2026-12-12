@@ -29,19 +29,19 @@ Your intent  →  Shared direction  →  Confident building  →  A result you r
 ## Quick Start
 
 The [published v0.6.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.6.0)
-has portable archives for Windows and Linux x86_64. The v0.7.0 candidate adds
-remote installers and is not published.
+has portable archives for Windows and Linux x86_64. The v0.7.0 `uv` distribution
+candidate is not published.
 
 1. **Install the runtime.**
 
-   [Verify and unpack the v0.6.0 archive, or see the v0.7.0 installer and
-   command discovery instructions](docs/standalone-cli.md#native-distribution).
-   Native bundles do not need Git or Python. A
-   [source install](docs/standalone-cli.md#supported-cli-surface) is also available.
+   [Verify and unpack the published v0.6.0 archive](docs/standalone-cli.md#manual-archive-installation),
+   or [install from a trusted source checkout](docs/standalone-cli.md#install-from-source).
+   Once v0.7.0 is published, use
+   [the verified GitHub Release wheel with uv](docs/standalone-cli.md#uv-distribution).
 
 2. **Connect your project once.**
 
-   After installer setup, confirm `evospec --version` in the shell you intend
+   After runtime setup, confirm `evospec --version` in the shell you intend
    to use. If the short command is unavailable or resolves to another runtime,
    use the intended executable by full path.
 
@@ -93,7 +93,7 @@ Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
 
 ## Project Status
 
-**Published native release:** `v0.6.0`. **Unpublished source/package candidate:**
+**Published portable release:** `v0.6.0`. **Unpublished uv candidate:**
 `v0.7.0`, derived from [`.project-version`](.project-version). No PyPI
 distribution is claimed.
 
@@ -122,21 +122,14 @@ See [OpenCode integration](docs/opencode.md) and the [Standalone CLI guide](docs
 
 ## Update
 
-Update the source checkout and reinstall the package:
+EvoSpec does not update itself. For a uv-installed release, choose and verify
+the [newer versioned GitHub Release wheel](docs/standalone-cli.md#update-or-uninstall),
+then give that explicit source to `uv tool install`. A plain `uv tool upgrade evospec`
+does not switch a pinned wheel URL. If you use the v0.6.0 ZIP, follow the
+[portable transition instructions](docs/standalone-cli.md#switch-from-v060).
 
-```sh
-cd OpenCode-EvoSpec
-git pull
-python -m pip install .
-```
-
-The standalone CLI does not update the runtime. The published v0.6.0 ZIPs
-use [manual archive installation](docs/standalone-cli.md#manual-archive-installation).
-Remote installers are documented for the unpublished v0.7.0 candidate in the
-[native distribution guide](docs/standalone-cli.md#native-distribution).
-Install a new available version alongside the old one, then explicitly refresh
-each project you want to move. Confirm `evospec --version` selects the intended
-runtime before refreshing, or run that runtime by its full path.
+Confirm `evospec --version` selects the intended runtime (or use its full path)
+before explicitly refreshing each project you want to move.
 
 ```text
 cd <your-project>
@@ -155,7 +148,8 @@ cd <your-project>
 evospec integrate opencode --remove
 ```
 
-This does not remove the runtime. See [manual runtime removal](docs/standalone-cli.md#native-distribution).
+This does not remove the runtime or workflow authority. See
+[runtime removal](docs/standalone-cli.md#update-or-uninstall).
 
 ## 🧩 Already using another SDD tool?
 Bring EvoSpec into an existing specification-driven workflow without erasing its history.

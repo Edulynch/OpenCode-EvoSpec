@@ -36,8 +36,7 @@ from evospec.persistence import (
     integration_registry_path,
     load_integration_index,
 )
-from tests._tempdir import TemporaryDirectory
-from tests.test_remote_installers import private_fixture_home
+from tests._tempdir import TemporaryDirectory, private_fixture_home
 
 
 class OpenCodeIntegrationTests(unittest.TestCase):
