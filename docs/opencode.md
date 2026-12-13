@@ -62,10 +62,10 @@ CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
 See [release readiness](release-readiness.md) for exact-snapshot evidence.
 
-Use a [published v0.6.0 portable archive](standalone-cli.md#manual-archive-installation)
-or [install from source](standalone-cli.md#install-from-source). The v0.7.0
-[uv wheel](standalone-cli.md#uv-distribution) is not yet published. Then
-connect the target project with the intended runtime:
+Install the published [v0.7.0 uv wheel](standalone-cli.md#uv-distribution).
+For development, [install from source](standalone-cli.md#install-from-source).
+Existing v0.6.0 portable users can follow the [transition guide](standalone-cli.md#switch-from-v060).
+Connect the target project with the intended runtime:
 
 ```text
 cd <target-project>

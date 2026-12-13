@@ -2,9 +2,9 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
-## 0.7.0 — Candidate (unpublished)
+## 0.7.0 — 2026-12-12
 
-- **Distribution:** v0.7.0 uses a universal Python wheel, an sdist, and `SHA256SUMS` through GitHub Releases only. `uv tool` installs and removes all three entry points; EvoSpec only prints update guidance. The unpublished native installer candidate is superseded, not qualified. The published v0.6.0 portable archives remain available. Project refresh and removal remain explicit. See [uv distribution](docs/standalone-cli.md#uv-distribution).
+- **Distribution:** [v0.7.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0) uses a universal Python wheel, an sdist, and `SHA256SUMS` through GitHub Releases only. `uv tool` installs and removes all three entry points; EvoSpec only prints update guidance. The unpublished native installer candidate is superseded, not qualified. The published v0.6.0 portable archives remain available. Project refresh and removal remain explicit. See [uv distribution](docs/standalone-cli.md#uv-distribution).
 
 ## 0.6.0 — First public release
 
