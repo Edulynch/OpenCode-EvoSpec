@@ -1,18 +1,46 @@
-name: Phase 4C qualification
+name: CI
 
-# Validation owns the automatic PR and master push gate.
 on:
+  pull_request:
   push:
+    branches: [master]
     tags: ["v*"]
-  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  validate:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+        python: ["3.11"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.12.18"
+      - name: Deterministic source checks
+        run: >-
+          uv run --no-project --python ${{ matrix.python }} python -B -m unittest -v
+          tests.test_domain
+          tests.test_acceptance
+          tests.test_authority_surface
+          tests.test_agent_protocol
+          tests.test_release_assets
+          tests.test_ci_workflow
+
   release-identity:
     name: Exact release tag identity
-    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -90,23 +118,23 @@ jobs:
 
   full-validation:
     name: Full suite / ${{ matrix.os }} / ${{ matrix.shard }} / Python ${{ matrix.python }}
-    needs: build-distribution
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-2022' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-22.04, python: "3.11", shard: linux, qualify: true }
-          - { os: windows-2022, python: "3.11", shard: windows-a, qualify: false }
-          - { os: windows-2022, python: "3.11", shard: windows-b, qualify: false }
-          - { os: windows-2022, python: "3.11", shard: windows-c, qualify: true }
+          - { os: ubuntu-22.04, python: "3.11", shard: linux }
+          - { os: windows-2022, python: "3.11", shard: windows-a }
+          - { os: windows-2022, python: "3.11", shard: windows-b }
+          - { os: windows-2022, python: "3.11", shard: windows-c }
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        if: ${{ matrix.qualify }}
+        if: ${{ matrix.shard == 'linux' || matrix.shard == 'windows-c' }}
         with:
           bun-version: "1.3.11"
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
@@ -150,11 +178,32 @@ jobs:
           tests.test_continuity.ContinuityTests.test_existing_unusable_lock_fails_closed
           tests.test_continuity.ContinuityTests.test_unlocked_status_discards_stale_projection_after_writer_appears
           tests.test_continuity.ContinuityTests.test_separate_processes_admit_only_one_same_revision_writer
+
+  installed-smoke:
+    name: Typecheck and installed smoke / ${{ matrix.os }}
+    if: ${{ github.event_name == 'workflow_dispatch' && success() }}
+    needs: build-distribution
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+        python: ["3.11"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: "0.12.18"
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
       - name: Typecheck
-        if: ${{ matrix.qualify }}
         shell: bash
         run: |
-          # Basedpyright resolves imports against the project .venv created by the source tests.
+          # Supply the build backend to basedpyright without building the project again.
+          uv venv --python ${{ matrix.python }}
           uv run --no-sync --python ${{ matrix.python }} python -c '
           import subprocess
           import tomllib
@@ -165,14 +214,12 @@ jobs:
           '
           uvx --from basedpyright==1.39.10 basedpyright
       - name: Download exact distribution input
-        if: ${{ matrix.qualify }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ needs.build-distribution.outputs.artifact-id }}
           path: ${{ runner.temp }}/distribution-input
           merge-multiple: true
       - name: Isolated uv tool lifecycle and installed artifact smoke
-        if: ${{ matrix.qualify }}
         env:
           EXPECTED_MANIFEST: ${{ needs.build-distribution.outputs.manifest-sha256 }}
         run: >-
@@ -181,7 +228,8 @@ jobs:
 
   release-candidate:
     name: Release candidate
-    needs: [build-distribution, full-validation]
+    if: ${{ github.event_name == 'workflow_dispatch' && success() }}
+    needs: [build-distribution, full-validation, installed-smoke]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
