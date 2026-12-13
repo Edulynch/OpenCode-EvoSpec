@@ -82,9 +82,10 @@ running as the same OS user. Model-free adapter tests are not evidence of host
 execution or a real permission dialog.
 
 Completion uses the native command boundary, not an observed chat message.
-The adapter binds the Feature once, then requests separate permissions for
-Core acceptance and closure. It never re-resolves a title or shared selection
-after binding and does not synthesize message provenance. See the
+The argument-free command binds the session-selected Feature and cycle once,
+then requests separate permissions for Core acceptance and closure. A title,
+shared default or historical display is not completion authority. It does
+not synthesize message provenance. See the
 [protocol contract](agent-protocol.md#composed-continuity-wire-contract).
 
 `WorkflowService` is the single application facade. It resolves the repository

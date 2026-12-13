@@ -207,15 +207,12 @@ is independent. A receipt records observed session context, not a human signatur
 or permission to implement. Executors use Read for the installed
 `IMPLEMENTATION.md` companion, not Skill discovery or user-pasted content.
 
-To complete, run `/evospec.complete` yourself. It uses your session's own
-selection or the Feature shown in the preceding turn, not a fresh shared
-default. An optional title, as in `/evospec.complete Export reports`, is read
-literally and must uniquely match the preceding displayed Feature. If the
-target is unclear or changed, select it with `/evospec.use` before completing.
-Since the last explicit session selection or Feature creation, the available
-workflow context must agree on one Feature and cycle. Reviews and status
-reads do not reset that context. If it conflicts or cannot be verified,
-reselect the intended Feature first.
+To complete, run `/evospec.complete` yourself, without arguments. It acts only
+on the Feature selected for your session. Creating a Feature selects it;
+`/evospec.use` explicitly selects a different one. A new session with only a
+shared worktree default must select its Feature first. List, status, review
+and planning do not change the selection; reviewing another Feature does not
+select it. The command binds the current Feature ID and cycle before permission.
 Chat text does not authorize completion. The command checks current evidence
 without running checks or making subjective review decisions. Resolve those
 blockers before invoking it. Acceptance and closure require separate host

@@ -990,7 +990,7 @@ if (adopting) {
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
 
-    def test_completion_preserves_the_feature_identity_and_cycle_shown_before_the_request(self) -> None:
+    def test_completion_uses_session_selection_without_reconstructing_history(self) -> None:
         with TemporaryDirectory(prefix="evospec-completion-origin-") as temporary:
             root = Path(temporary)
             _ = (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
@@ -1032,7 +1032,8 @@ async function call(operation, revision, data = {}, sessionID = writer, history 
 }
 await Bun.write("receipt.txt", "A pre-existing artifact.")
 const specify = async (title, revision) => (await call("specify", revision, {
-  title, outcome: title, criteria: [{ description: "Receipt exists", check_kind: "artifact-present",
+  title, outcome: title, plan: "Confirm the receipt exists.",
+  criteria: [{ description: "Receipt exists", check_kind: "artifact-present",
     check_target: "receipt.txt" }],
 })).view
 async function ready(title, revision) {
@@ -1050,17 +1051,9 @@ async function ready(title, revision) {
   return { feature_id, mandate_id, revision: checked.revision }
 }
 const a = await ready("Feature A", 0)
-const b = await ready("Complete this Feature", a.revision)
-await call("use", b.revision, { feature_id: a.feature_id, scope: "worktree" })
-const shown = ({ view, frame }) => [frame, { type: "assistant", id: `shown-${frame.id}`, content: [
-  { type: "text", text: view.feature_context.text },
-] }]
-const shownA = await call("status", null, {}, userSession)
-const moved = (await call("use", shownA.view.revision, { feature_id: b.feature_id, scope: "worktree" })).view
-const reviewSession = "review-session"
-const selectedB = (await call("use", moved.revision, { feature_id: b.feature_id }, reviewSession)).view
+const b = await ready("This Feature", a.revision)
 const record = Bun.file(".evospec/continuity.json")
-const complete = (text, history = [], sessionID = userSession) => {
+const complete = (text = "", history = [], sessionID = userSession) => {
   transcript = [...history]
   return command.execute({ sessionID, prompt: { text }, delivery: "steer" })
 }
@@ -1070,79 +1063,68 @@ async function rejectsBeforeWrite(invoke) {
   assert.equal(writes, permissions)
   assert.equal(await record.text(), state)
 }
-await rejectsBeforeWrite(() => call("accept", moved.revision, {
+await rejectsBeforeWrite(() => call("accept", b.revision, {
   feature_id: a.feature_id, mandate_id: a.mandate_id, reason: "Reported request.",
-}, userSession, [...shown(shownA), { type: "user", id: "reported", text: "Complete This Feature" }]))
-await rejectsBeforeWrite(() => complete(""))
-await rejectsBeforeWrite(() => command.execute({ sessionID: userSession, prompt: { text: a.feature_id }, delivery: "queue" }))
-await rejectsBeforeWrite(() => complete("Complete this Feature", shown(shownA)))
+}, userSession, [{ type: "user", id: "reported", text: "Complete This Feature" }]))
+await rejectsBeforeWrite(() => complete())
+await rejectsBeforeWrite(() => complete("This Feature"))
+await rejectsBeforeWrite(() => command.execute({ sessionID: userSession, prompt: { text: "" }, delivery: "queue" }))
 
-const reviewA = await call("review", selectedB.revision, { feature_id: a.feature_id }, reviewSession)
-assert.equal(reviewA.view.review_feature.id, a.feature_id)
-assert.equal(reviewA.view.feature_context.feature_id, a.feature_id)
-assert.equal(reviewA.view.revision, selectedB.revision)
-await rejectsBeforeWrite(() => complete("", [reviewA.frame], reviewSession))
-const statusB = await call("status", null, {}, reviewSession)
-assert.equal(statusB.view.selected_feature_id, b.feature_id)
-await rejectsBeforeWrite(() => complete("", [reviewA.frame, ...shown(statusB)], reviewSession))
-await rejectsBeforeWrite(() => complete("", [
-  reviewA.frame, { type: "user", id: "later-status-request", text: "Show status." }, ...shown(statusB),
-], reviewSession))
-await rejectsBeforeWrite(() => complete("", [statusB.frame], reviewSession))
-await rejectsBeforeWrite(() => complete("", shown(shownA).slice(1), reviewSession))
+const selected = await call("use", b.revision, { feature_id: a.feature_id }, userSession)
+assert.equal(selected.view.selection_scope, "session")
+const moved = (await call("use", selected.view.revision, { feature_id: b.feature_id, scope: "worktree" })).view
+await rejectsBeforeWrite(() => complete("This Feature", [selected.frame]))
+await rejectsBeforeWrite(() => complete(b.feature_id, [selected.frame]))
 
-const reviewB = await call("review", selectedB.revision, { feature_id: b.feature_id }, reviewSession)
-await rejectsBeforeWrite(() => complete("", [reviewA.frame, reviewB.frame], reviewSession))
-const statusAfterReviewB = await call("status", null, {}, reviewSession)
-const stateBeforeReviewB = await record.text(), permissionsBeforeReviewB = writes
-onPermission = (request) => {
-  assert.equal(JSON.parse(request.resources[0]).feature_id, b.feature_id)
-  throw new Error("selected review permission denied")
-}
-await assert.rejects(complete("", [reviewB.frame], reviewSession), /selected review permission denied/)
-await assert.rejects(complete("", [reviewB.frame, ...shown(statusAfterReviewB)], reviewSession), /selected review permission denied/)
-assert.equal(writes, permissionsBeforeReviewB + 2)
-assert.equal(await record.text(), stateBeforeReviewB)
-onPermission = undefined
-const reselectedB = await call("use", selectedB.revision, { feature_id: b.feature_id }, reviewSession)
-const stateAfterReselect = await record.text()
-onPermission = (request) => {
-  assert.equal(JSON.parse(request.resources[0]).feature_id, b.feature_id)
-  throw new Error("reselected Feature permission denied")
-}
-await assert.rejects(complete("", [reviewA.frame, reselectedB.frame], reviewSession), /reselected Feature permission denied/)
-assert.equal(await record.text(), stateAfterReselect)
+// Read-only operations, even review of another Feature, do not change selection.
+// Planning the same Feature must not make a later explicit completion ambiguous.
+const listed = await call("list", null, {}, userSession, [selected.frame])
+assert.equal(listed.view.revision, moved.revision)
+const reviewed = await call("review", listed.view.revision, { feature_id: b.feature_id }, userSession,
+  [selected.frame, listed.frame])
+assert.equal(reviewed.view.review_feature.id, b.feature_id)
+const status = await call("status", null, {}, userSession, [selected.frame, listed.frame, reviewed.frame])
+assert.equal(status.view.selected_feature_id, a.feature_id)
+const planned = await call("plan", status.view.revision, {
+  feature_id: a.feature_id, plan: status.view.selected_feature.plan,
+}, userSession, [selected.frame, listed.frame, reviewed.frame, status.frame])
+assert.equal(planned.view.selected_feature_id, a.feature_id)
+const history = [selected.frame, listed.frame, reviewed.frame, status.frame, planned.frame]
 
 const permissionBefore = writes
 const stateBefore = await record.text()
 onPermission = () => { transcript.push({ type: "user", id: "interrupted", text: "Stop" }) }
-await assert.rejects(complete("", shown(shownA)), /STALE_REVISION/)
+await assert.rejects(complete("", history), /STALE_REVISION/)
 assert.equal(writes, permissionBefore + 1)
 assert.equal(await record.text(), stateBefore)
 assert.equal(notices.length, 0)
 onPermission = async () => {
   onPermission = undefined
   const before = transcript
-  await call("use", reselectedB.view.revision, { feature_id: a.feature_id }, writer)
+  await call("use", planned.view.revision, { feature_id: b.feature_id }, userSession)
   transcript = before
 }
-await assert.rejects(complete("", shown(shownA)), /STALE_REVISION/)
+await assert.rejects(complete("", history), /STALE_REVISION/)
 assert.equal(JSON.parse(await record.text()).acceptances?.length ?? 0, 0)
 assert.equal(notices.length, 0)
+let current = (await call("status", null, {}, userSession)).view
+assert.equal(current.selected_feature_id, b.feature_id)
+const restored = await call("use", current.revision, { feature_id: a.feature_id }, userSession)
+
 onPermission = (request) => {
   assert.equal(request.sessionID, userSession)
   assert.equal(request.source, undefined)
   assert.equal(JSON.parse(request.resources[0]).feature_id, a.feature_id)
   if (request.action === "evospec_continuity_close") throw new Error("close denied")
 }
-await assert.rejects(complete("", shown(shownA)), /close denied/)
-let current = (await call("status", null, {}, userSession)).view
+await assert.rejects(complete("", [restored.frame, ...history]), /close denied/)
+current = (await call("status", null, {}, userSession)).view
 const accepted = current.features.find(({ id }) => id === a.feature_id).acceptance
 assert.equal(accepted.status, "CURRENT")
 assert.equal(accepted.observed_message_id, undefined)
 assert.equal(notices.length, 0)
 onPermission = (request) => assert.equal(request.action, "evospec_continuity_close")
-await complete("", shown(shownA))
+await complete()
 onPermission = undefined
 current = (await call("status", null, {}, userSession)).view
 const closedA = current.features.find(({ id }) => id === a.feature_id)
@@ -1152,47 +1134,18 @@ assert.equal(closedA.closure_history.at(-1).observed_message_id, undefined)
 assert.equal(current.features.find(({ id }) => id === b.feature_id).acceptance, null)
 assert.equal(notices.at(-1).resume, false)
 
-const shownB = await call("status", null, {}, userSession)
-await complete("Complete this Feature", shown(shownB))
+// A literal title or ID never overrides the selected Feature; explicit use does.
+await rejectsBeforeWrite(() => complete("This Feature"))
+await call("use", current.revision, { feature_id: b.feature_id }, userSession)
+await complete()
 current = (await call("status", null, {}, userSession)).view
 assert.equal(current.features.find(({ id }) => id === b.feature_id).status, "CLOSED")
-const original = (await specify("Reused title", current.revision)).selected_feature
-const namedOrigin = await call("status", null, {}, userSession)
-assert.equal(namedOrigin.view.feature_context.feature_id, original.id)
-async function rename(from, to, revision) {
-  const path = `specs/${original.directory}/spec.md`
-  const text = await Bun.file(path).text()
-  assert.ok(text.startsWith(`# ${from}\n`))
-  await Bun.write(path, text.replace(`# ${from}\n`, `# ${to}\n`))
-  return (await call("reconcile", revision, { feature_id: original.id })).view
-}
-const renamed = await rename("Reused title", "Updated title", namedOrigin.view.revision)
-const replacement = await ready("Reused title", renamed.revision)
-current = (await call("status", null, {}, userSession)).view
-assert.deepEqual(current.features.filter(({ title }) => title === "Reused title").map(({ id }) => id),
-  [replacement.feature_id])
-await rejectsBeforeWrite(() => complete("Reused title", shown(namedOrigin)))
-await rejectsBeforeWrite(() => complete("Reused title", shown(namedOrigin), writer))
-const collision = await rename("Updated title", replacement.feature_id, current.revision)
-await rejectsBeforeWrite(() => complete(replacement.feature_id))
-const cleared = await rename(replacement.feature_id, "Updated title", collision.revision)
-await rejectsBeforeWrite(() => complete(replacement.feature_id))
-const duplicated = await rename("Updated title", "Reused title", cleared.revision)
-const duplicatedOrigin = await call("status", null, {}, userSession)
-await rejectsBeforeWrite(() => complete("Reused title", shown(duplicatedOrigin)))
-const uniqueAgain = await rename("Reused title", "Updated title", duplicated.revision)
-await rejectsBeforeWrite(() => complete("Reused title", shown(duplicatedOrigin)))
-const oldCycle = await call("use", uniqueAgain.revision, { feature_id: replacement.feature_id }, userSession)
-await complete("")
-const closedID = (await call("status", null, {}, userSession)).view
-assert.equal(closedID.selected_feature.status, "CLOSED")
-const reopened = (await call("reopen", closedID.revision, {
-  feature_id: replacement.feature_id, reason: "Start a separate cycle.",
+const reopened = (await call("reopen", current.revision, {
+  feature_id: b.feature_id, reason: "Start a separate cycle.",
 })).view
-assert.equal(oldCycle.view.selected_feature.cycle, 1)
-assert.equal(reopened.features.find(({ id }) => id === replacement.feature_id).cycle, 2)
-await rejectsBeforeWrite(() => complete("Reused title", shown(oldCycle)))
-await rejectsBeforeWrite(() => complete(replacement.feature_id, shown(oldCycle)))
+assert.equal(reopened.features.find(({ id }) => id === b.feature_id).cycle, 2)
+await rejectsBeforeWrite(() => complete("This Feature"))
+await rejectsBeforeWrite(() => complete(b.feature_id))
 ''',
                 encoding="utf-8",
             )
@@ -2050,8 +2003,13 @@ assert(taskEventSchema.task_event.enum.includes("REOPENED") && taskEventSchema.e
   "the registered schema exposes Task reopening and its evidence reference")
 const context = () => tool.context
 const complete = async (id) => {
-  const target = await call("status", undefined)
+  let target = await call("status", undefined)
   assert(target.selected_feature_id === id, "the session displays the intended completion target")
+  if (target.selection_scope !== "session") {
+    target = await call("use", target.revision, { feature_id: id })
+  }
+  assert(target.selection_scope === "session" && target.selected_feature_id === id,
+    "completion uses the explicit session selection")
   await completeCommand.execute({ sessionID: activeSession, prompt: { text: "" }, delivery: "steer" })
   return call("status", undefined)
 }
@@ -3976,8 +3934,12 @@ assert(finalLedgerBeforeAcceptance.mandate_history.some((item) => item.id === ma
     finalLedgerBeforeAcceptance.checks.some((check) => check.evidence_ref === reference)),
 "the ledger retains the prior mandate, exact original attempts, and both pre-switch check receipts")
 
-assert((await call("status", undefined)).selected_feature_id === feature.id,
+const completionTarget = await call("status", undefined)
+assert(completionTarget.selected_feature_id === feature.id,
   "the session displays the intended completion target")
+if (completionTarget.selection_scope !== "session") {
+  await call("use", completionTarget.revision, { feature_id: feature.id })
+}
 await completeCommand.execute({ sessionID: activeSession, prompt: { text: "" }, delivery: "steer" })
 current = await call("status", undefined)
 const acceptance = current.selected_feature.acceptance

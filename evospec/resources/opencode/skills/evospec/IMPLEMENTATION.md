@@ -460,11 +460,11 @@ Use the current Core projection to report evidence as passing, failing,
 reported, stale or pending, plus any pending review decision, close
 blocker/readiness, Core reason and next eligible Task. Do not infer status from
 an opaque ID or digest. Only the user's native `/evospec.complete` command
-conveys completion intent. If the target is unclear, use `/evospec.use` to
-select the Feature before invoking completion. An optional title is literal,
-must uniquely match the Feature shown to the user in the preceding turn, and
-cannot select a new Feature if the title moves. The command uses the session's
-own selection or the preceding displayed Feature, never a fresh shared default.
+conveys completion intent. Run it without arguments. It acts only on the
+session-selected Feature, not a shared default or a previously displayed or
+reviewed Feature. If no session selection exists, use `/evospec.use` first.
+Creating a Feature selects it; list, status, review and plan do not select
+another Feature.
 It does not rerun checks, implement, or decide subjective evidence. Resolve
 real blockers before invoking it. Reconcile any unknown outcome through
 supported recovery before retrying; if Core confirms closure, report it and stop.

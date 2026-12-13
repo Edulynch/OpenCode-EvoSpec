@@ -182,8 +182,9 @@ host permission. Core retains the optional message identity and guards replay.
 Existing receipts with or without that field remain readable.
 
 **OpenCode completion.** The native `/evospec.complete` handler alone sends `accept` and `close` on
-behalf of OpenCode; the model-facing tool exposes neither. The handler pins the
-Feature ID, cycle, worktree and session before requesting permission and
+behalf of OpenCode; the model-facing tool exposes neither. The argument-free
+handler pins the session-selected Feature ID, cycle, worktree and session
+before requesting permission and
 revalidates current authority for each write. It calls the ordinary Core
 protocol with the exact target and revision. OpenCode does not give the
 command a user message ID or tool call source; the handler invents neither.

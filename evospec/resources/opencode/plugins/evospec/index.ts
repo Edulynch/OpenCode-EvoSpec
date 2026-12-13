@@ -679,51 +679,6 @@ function originatingFeature(messages, userIndex, root, sessionID) {
          uniquelyNamesFeature(snapshot.features, title, origin.feature_id) } : null
 }
 
-function completionOrigin(messages, root, sessionID) {
-  const counts = new Map()
-  for (const message of messages) {
-    const id = message?.id
-    counts.set(id, (counts.get(id) ?? 0) + 1)
-  }
-  let bound, text, selected = false, uniqueTitle = true, revision = 0
-  let first = 0, displayAfter = messages.length
-  // A successful session selection starts a new context; no read or display can replace it.
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]
-    if (["location-switched", "compaction"].includes(message?.type) || unreadableDecisionContext(message)) return null
-    const calls = continuityCalls(message)
-    if (calls.length && (!decisionIdentity(message.id) || counts.get(message.id) !== 1)) return null
-    for (const call of calls) {
-      const binding = featureContextBinding(call, root, sessionID)
-      if (!binding) return null
-      const { snapshot, origin } = binding
-      if (bound && (bound.feature_id !== origin.feature_id || bound.definition !== origin.definition)) return null
-      bound = origin
-      revision = Math.max(revision, origin.revision)
-      const { operation, data } = call.state.input
-      if (operation !== "review") {
-        const title = snapshot.selected_feature?.title
-        if (typeof title !== "string" || origin.text !== `Current Feature: ${title}`) return null
-        text = origin.text
-        displayAfter = index
-        uniqueTitle &&= uniquelyNamesFeature(snapshot.features, title, origin.feature_id)
-      }
-      selected ||= snapshot.selection_scope === "session" && (operation === "specify" ||
-        (operation === "use" && data?.feature_id === origin.feature_id && (data.scope ?? "session") === "session"))
-    }
-    if (selected) {
-      first = index
-      break
-    }
-  }
-  const labels = featureLabels(messages.slice(first))
-  if (labels.some(({ id, line, position }) => position + first <= displayAfter ||
-      line !== text || !decisionIdentity(id) || counts.get(id) !== 1)) return null
-  const lastUser = messages.findLastIndex((message) => message?.type === "user")
-  const visible = labels.some(({ position }) => position + first > lastUser)
-  return bound && { ...bound, revision, text, selected, uniqueTitle, visible }
-}
-
 function observedReviewChoice(messages, index, snapshot, feature, data, text) {
   const cards = reviewPresentations(feature)
   const card = cards.find((item) => item.criterion_id === data.criterion_id && item.evidence_ref === data.evidence_ref)
@@ -813,9 +768,9 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
   if (delivery === "queue") {
     throw decisionAgreementRequired("run /evospec.complete when ready; completion is not queued")
   }
-  if (!decisionIdentity(sessionID) || typeof prompt?.text !== "string" ||
+  if (!decisionIdentity(sessionID) || typeof prompt?.text !== "string" || prompt.text.trim() ||
       [prompt.files, prompt.agents, prompt.skills].some((items) => items?.length)) {
-    throw decisionAgreementRequired("supply only the Feature title, or select the Feature first")
+    throw decisionAgreementRequired("run /evospec.complete without arguments; select with /evospec.use first if needed")
   }
   const context = { sessionID }
   const session = await runtime.session.get(context)
@@ -834,23 +789,11 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
   }
   const messages = structuredClone(await runtime.session.context(context))
   const snapshot = await read()
-  const selector = prompt.text.trim()
-  const origin = completionOrigin(messages, root, sessionID)
-  const shown = snapshot.features.find(({ id }) => id === origin?.feature_id)
-  const sameFeature = shown && origin.revision <= snapshot.revision && featureDefinition(shown) === origin.definition
-  const boundDisplay = sameFeature && origin.visible && origin.uniqueTitle &&
-    uniquelyNamesFeature(snapshot.features, shown.title, shown.id)
-  const selectedID = snapshot.selection_scope === "session" ? snapshot.selected_feature_id : null
-  let feature
-  if (boundDisplay && (!selectedID || selectedID === shown.id) && (!selector || selector === shown.title)) {
-    feature = shown
-  } else if (!selector && selectedID &&
-      (origin === undefined || (sameFeature && shown.id === selectedID && !origin.visible &&
-        (origin.selected || !origin.text)))) {
-    feature = snapshot.features.find(({ id }) => id === selectedID)
-  }
-  if (!feature) {
-    throw decisionAgreementRequired("the target is missing, ambiguous, or changed; select the Feature with /evospec.use")
+  const feature = snapshot.selection_scope === "session"
+    ? snapshot.features.find(({ id }) => id === snapshot.selected_feature_id)
+    : undefined
+  if (!feature || !decisionIdentity(feature.id)) {
+    throw decisionAgreementRequired("select the Feature for this session with /evospec.use before completing")
   }
   const reportClosed = async () => {
     try {
@@ -876,7 +819,8 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
       const current = await runtime.session.get(context)
       if (current.agent !== session.agent || resolve(current.location.directory) !== resolve(root) ||
           !isDeepStrictEqual(currentMessages, messages) ||
-          fresh.revision !== basis ||
+          fresh.revision !== basis || fresh.selection_scope !== "session" ||
+          fresh.selected_feature_id !== feature.id ||
           !isDeepStrictEqual(fresh.features.find(({ id }) => id === feature.id), expectedFeature)) {
         throw new Error("STALE_REVISION: the session or Feature changed; inspect status before completing")
       }

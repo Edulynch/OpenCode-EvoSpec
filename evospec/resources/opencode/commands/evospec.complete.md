@@ -1,1 +1,1 @@
-Complete the selected Feature when its evidence is current. If the target is unclear, select it with /evospec.use first.
+Complete the session-selected Feature when its evidence is current. No arguments; select with /evospec.use first if needed.

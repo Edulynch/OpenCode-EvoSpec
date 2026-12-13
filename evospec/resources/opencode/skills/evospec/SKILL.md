@@ -25,9 +25,8 @@ Start results with a short status: ✅ done, 🔍 finding, ⏳ pending, or ⚠�
 Lead with the outcome or next useful action. Show protocol details, IDs, JSON
 and checkpoints only when needed to diagnose or disambiguate.
 When a result supplies `feature_context.text`, include that exact human-readable
-line in the response when discussing that Feature. This lets a later “complete
-this Feature” refer to what was shown before the request, even if another
-session selects something else. Do not use a new status read to choose the target.
+line in the response when discussing that Feature for scoped decisions.
+Completion does not depend on this display: it uses the session selection.
 
 A clear explicit request for a new Feature may use `specify` only when current Core context permits it: use `expected_revision=0` after the exact fresh-root result, or the exact current revision for an already-composed worktree. The operation still requires ordinary host write permission. Do not infer user intent, initialize implicitly, or impose a one-line request limit.
 
@@ -48,8 +47,10 @@ work. A `use` request with a target changes selection. Resolve exact targets
 against the current Core projection; ask one concise question if several match.
 Never choose the newest item, select during status, or auto-resume.
 Only the user's native `/evospec.complete` command can accept and close a
-Feature. Chat prose can prompt read-only assessment, not completion; direct
-the user to the command rather than running it on their behalf.
+Feature. It takes no arguments and uses only the session-selected Feature.
+Select with `/evospec.use` first if needed. Chat prose can prompt read-only
+assessment, not completion; direct the user to the command rather than
+running it on their behalf.
 
 For ordinary `/evospec.implement`, work through all currently agreed eligible work in the selected Feature unless the user explicitly narrows the request to a current Task or Increment. `/evospec.implement --all` is a compatibility spelling only; do not suggest other selector flags. A natural-language target narrows scope and must resolve to an exact current Core item. `continúa` and explicit resume continue only within the current persisted bounds; they never expand scope or imply cancellation, permission, acceptance, or closure.
 
