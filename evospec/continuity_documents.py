@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from hashlib import sha256
 from html import escape
 from pathlib import Path
@@ -27,6 +27,8 @@ from .domain import (
     ContinuityStateData,
     ContinuityTaskDocument,
     continuity_check_descriptor_valid,
+    UNBOUND_CHECK,
+    constitution_principles,
     constitution_terms,
 )
 from .lifecycle import (
@@ -249,16 +251,24 @@ def admitted_project_decisions(
     return records
 
 
-def constitution_decision(terms: ContinuityConstitution, rationale: str) -> str:
-    return json.dumps({"terms": terms, "rationale": rationale}, ensure_ascii=False, indent=2, sort_keys=True)
+def constitution_decision(terms: ContinuityConstitution, rationale: str | None) -> str:
+    value: dict[str, object] = {"terms": terms}
+    if rationale is not None:
+        value["rationale"] = rationale
+    return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
 
 
-def read_constitution_decision(record: ContinuityDecisionDocument) -> tuple[ContinuityConstitution, str]:
+def read_constitution_decision(record: ContinuityDecisionDocument) -> tuple[ContinuityConstitution, str | None]:
     try:
         value = json.loads(record["decision"])
-        if record["question"] != CONSTITUTION_QUESTION or type(value) is not dict or set(value) != {"terms", "rationale"}:
+        if record["question"] != CONSTITUTION_QUESTION or type(value) is not dict:
             raise ValueError("invalid Constitution decision")
-        terms, rationale = constitution_terms(value["terms"], value["rationale"])
+        if set(value) == {"terms", "rationale"}:
+            terms, rationale = constitution_terms(value["terms"], value["rationale"])
+        elif set(value) == {"terms"}:
+            terms, rationale = constitution_principles(value["terms"]), None
+        else:
+            raise ValueError("invalid Constitution decision fields")
         if constitution_decision(terms, rationale) == record["decision"]:
             return terms, rationale
     except (ValueError, ContinuityError, RecursionError):
@@ -275,9 +285,10 @@ def constitution_publication(identity: str, terms: ContinuityConstitution) -> by
         "<!-- EvoSpec-managed projection. Amend through Core; do not edit. -->",
         f"Approved Decision: `{identity}`. See [Project decisions](decisions.md) for history.",
     ]
-    fields: Mapping[str, object] = terms
     for key in CONSTITUTION_TEXT_FIELDS + CONSTITUTION_LIST_FIELDS:
-        value = fields[key]
+        value = terms.get(key)
+        if value is None:
+            continue
         rows.extend(("", f"## {key.replace('_', ' ').capitalize()}", ""))
         rows.extend([plain(value)] if isinstance(value, str) else [f"- {plain(item)}" for item in value])
     return ("\n".join(rows) + "\n").encode("utf-8")
@@ -286,7 +297,7 @@ def constitution_publication(identity: str, terms: ContinuityConstitution) -> by
 class ConstitutionVersion(TypedDict):
     id: str
     terms: ContinuityConstitution
-    rationale: str
+    rationale: NotRequired[str]
     supersedes: str | None
     source: str
     session_id: str
@@ -303,12 +314,17 @@ def admitted_constitutions(
         if entry.get("kind") != "CONSTITUTION":
             continue
         terms, rationale = read_constitution_decision(decisions[entry["id"]])
-        history.append({
-            "id": entry["id"], "terms": terms, "rationale": rationale,
+        if (rationale is None) != (entry["source"] == "OPENCODE_NATIVE_COMMAND"):
+            raise ContinuityError("DOCUMENT_DIVERGED", "Constitution terms do not match their admission route")
+        version: ConstitutionVersion = {
+            "id": entry["id"], "terms": terms,
             "supersedes": entry["supersedes"], "source": entry["source"],
             "session_id": entry["session_id"], "message_id": entry["message_id"],
             "revision": entry["revision"],
-        })
+        }
+        if rationale is not None:
+            version["rationale"] = rationale
+        history.append(version)
     if not history:
         raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution publication is missing its admission history")
     head = history[-1]
@@ -328,9 +344,9 @@ def render_document(
     notes = f"{_NOTES_START}\n{_NOTES_END}\n"
     if name == "spec":
         criteria = "\n".join(
-            f"- `{item['id']}` — {item['description']}\n"
-            f"  - Check: `{item['check_kind']}`\n"
-            f"  - Target: `{item['check_target']}`"
+            f"- `{item['id']}` — {item['description']}"
+            + ("" if item["check_kind"] == UNBOUND_CHECK else
+               f"\n  - Check: `{item['check_kind']}`\n  - Target: `{item['check_target']}`")
             for item in cast(list[ContinuityCriterionDocument], value["criteria"])
         )
         increments = "\n".join(
@@ -958,8 +974,10 @@ def _parse_criteria(lines: list[str], relative: str) -> list[dict[str, str]]:
                 target = stripped.removeprefix("- Target:").strip().strip("`")
             elif stripped and not stripped.startswith("- Check:") and not stripped.startswith("- Target:"):
                 description.append(stripped)
-        if kind is None or target is None:
-            raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} criterion needs Check and Target fields")
+        if kind is None and target is None:
+            kind, target = UNBOUND_CHECK, ""
+        elif kind is None or target is None:
+            raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} criterion needs both Check and Target fields")
         result.append({
             "id": identity,
             "description": "\n".join(description).strip(),
@@ -1115,7 +1133,10 @@ def _validate_feature(value: dict[str, object]) -> None:
             or not isinstance(item["description"], str) or not item["description"].strip()
             or not isinstance(item["check_kind"], str)
             or not isinstance(item["check_target"], str)
-            or not continuity_check_descriptor_valid(item["check_kind"], item["check_target"])
+            or not (
+                (item["check_kind"], item["check_target"]) == (UNBOUND_CHECK, "")
+                or continuity_check_descriptor_valid(item["check_kind"], item["check_target"])
+            )
         ):
             raise ContinuityError("DOCUMENT_DIVERGED", "Feature criterion is malformed")
         all_ids.add(cast(str, item["id"]))

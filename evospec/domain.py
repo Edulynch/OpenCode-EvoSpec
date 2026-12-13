@@ -92,6 +92,9 @@ class ContinuityCriterionDocument(TypedDict):
     check_target: str
 
 
+UNBOUND_CHECK = "unbound"
+
+
 CONTINUITY_CHECK_METHODS = frozenset((
     "python-unittest", "node-test", "artifact-present",
     "build", "integration", "functional", "review",
@@ -172,7 +175,7 @@ class ContinuityDecisionAdmission(TypedDict):
     feature_id: str | None
     supersedes: str | None
     content_digest: str
-    source: Literal["OPENCODE_SESSION_CONTEXT", "CALLER_SUPPLIED"]
+    source: Literal["OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "CALLER_SUPPLIED"]
     message_id: str
     session_id: str
     revision: int
@@ -182,42 +185,52 @@ class ContinuityDecisionAdmission(TypedDict):
 
 
 class ContinuityConstitution(TypedDict):
-    identity: str
-    purpose: str
+    identity: NotRequired[str]
+    purpose: NotRequired[str]
     principles: list[str]
-    invariants: list[str]
-    boundaries: list[str]
-    success_conditions: list[str]
+    invariants: NotRequired[list[str]]
+    boundaries: NotRequired[list[str]]
+    success_conditions: NotRequired[list[str]]
 
 
 CONSTITUTION_TEXT_FIELDS = ("identity", "purpose")
 CONSTITUTION_LIST_FIELDS = ("principles", "invariants", "boundaries", "success_conditions")
 
 
-def constitution_terms(value: object, rationale: object) -> tuple[ContinuityConstitution, str]:
-    """Validate the same bounded terms at admission and when reading approved history."""
-    def line(text: object, limit: int) -> bool:
-        if (
-            not isinstance(text, str) or not text or text != text.strip()
-            or text.splitlines() != [text] or "<!-- evospec-" in text
-            or any(ord(char) < 32 or ord(char) == 127 for char in text)
-        ):
-            return False
-        try:
-            return len(text.encode("utf-8")) <= limit
-        except UnicodeEncodeError:
-            return False
+def _constitution_line(text: object, limit: int) -> bool:
+    if (
+        not isinstance(text, str) or not text or text != text.strip()
+        or text.splitlines() != [text] or "<!-- evospec-" in text
+        or any(ord(char) < 32 or ord(char) == 127 for char in text)
+    ):
+        return False
+    try:
+        return len(text.encode("utf-8")) <= limit
+    except UnicodeEncodeError:
+        return False
 
+
+def _constitution_list(value: object) -> bool:
+    return (
+        type(value) is list and 1 <= len(value) <= 5
+        and all(_constitution_line(item, 240) for item in value)
+        and len(set(value)) == len(value)
+    )
+
+
+def constitution_principles(value: object) -> ContinuityConstitution:
+    if type(value) is not dict or set(value) != {"principles"} or not _constitution_list(value["principles"]):
+        raise ContinuityError("INVALID_REQUEST", "supply one to five distinct principles, one per line (240 bytes each)")
+    return {"principles": cast(list[str], value["principles"])}
+
+
+def constitution_terms(value: object, rationale: object) -> tuple[ContinuityConstitution, str]:
+    """Validate full historical and adoption terms without changing their representation."""
     if (
         type(value) is not dict or set(value) != set(CONSTITUTION_TEXT_FIELDS + CONSTITUTION_LIST_FIELDS)
-        or not all(line(value[key], 240) for key in CONSTITUTION_TEXT_FIELDS)
-        or not all(
-            type(value[key]) is list and 1 <= len(value[key]) <= 5
-            and all(line(item, 240) for item in value[key])
-            and len(set(value[key])) == len(value[key])
-            for key in CONSTITUTION_LIST_FIELDS
-        )
-        or not line(rationale, 512)
+        or not all(_constitution_line(value[key], 240) for key in CONSTITUTION_TEXT_FIELDS)
+        or not all(_constitution_list(value[key]) for key in CONSTITUTION_LIST_FIELDS)
+        or not _constitution_line(rationale, 512)
         or len(json.dumps([value, rationale], ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 2048
     ):
         raise ContinuityError("INVALID_REQUEST", "Constitution needs exact, concise single-line terms and rationale (2 KiB total)")
@@ -536,7 +549,7 @@ def _validate_decision_admissions(
             or (owner is not None and (not isinstance(owner, str) or owner not in features))
             or not isinstance(entry["content_digest"], str)
             or re.fullmatch(r"[0-9a-f]{64}", entry["content_digest"]) is None
-            or entry["source"] not in ("OPENCODE_SESSION_CONTEXT", "CALLER_SUPPLIED")
+            or entry["source"] not in ("OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "CALLER_SUPPLIED")
             or not valid_text(entry["message_id"], 256)
             or not valid_text(entry["session_id"], 1024)
             or len(entry["session_id"]) > 256
@@ -554,10 +567,15 @@ def _validate_decision_admissions(
             ):
                 invalid("decision supersession must reference a prior active decision in the same scope")
             replaced_decisions.add(target)
+        if entry["source"] == "OPENCODE_NATIVE_COMMAND" and (
+            entry.get("kind") != "CONSTITUTION"
+            or re.fullmatch(r"native-constitution:[0-9a-f]{64}", entry["message_id"]) is None
+        ):
+            invalid("native Constitution admission has invalid provenance")
         if "kind" in entry:
             if (
                 entry["kind"] != "CONSTITUTION" or owner is not None
-                or entry["source"] != "OPENCODE_SESSION_CONTEXT" or target != constitution_head
+                or entry["source"] == "CALLER_SUPPLIED" or target != constitution_head
             ):
                 invalid("Constitution admissions must form one observed project decision chain")
             constitution_ids.add(identity)
@@ -568,6 +586,7 @@ def _validate_decision_admissions(
             archive, issuance = entry.get("adoption_digest"), entry.get("adoption_issuance")
             if (
                 adoption_digest is not None or entry.get("kind") != "CONSTITUTION"
+                or entry["source"] != "OPENCODE_SESSION_CONTEXT"
                 or entry["revision"] != 1 or target is not None
                 or not isinstance(archive, str) or re.fullmatch(r"[0-9a-f]{64}", archive) is None
                 or not isinstance(issuance, str) or re.fullmatch(r"[0-9a-f]{64}", issuance) is None

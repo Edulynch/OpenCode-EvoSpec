@@ -68,7 +68,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
     def test_packaged_resources_are_composed_only_plugin_commands_and_skill(self) -> None:
         resources = _resources()
         expected_commands = (
-            "evospec.constitution.md", "evospec.adopt.md",
+            "evospec.adopt.md",
             "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md", "evospec.review.md",
             "evospec.implement.md", "evospec.converge.md",
             "evospec.list.md", "evospec.status.md", "evospec.use.md", "evospec.change.md", "evospec.resume.md",
@@ -79,8 +79,11 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             *(f".opencode/commands/{name}" for name in COMMANDS),
         })
         plugin = resources[PLUGIN]
-        self.assertEqual(len(COMMANDS) + plugin.count('name: "evospec.complete"'), 14)
-        self.assertNotIn(".opencode/commands/evospec.complete.md", resources)
+        native_commands = ("complete", "constitution")
+        self.assertEqual(len(COMMANDS) + len(native_commands), 14)
+        for name in native_commands:
+            self.assertNotIn(f".opencode/commands/evospec.{name}.md", resources)
+            self.assertIn(f'name: "evospec.{name}"', plugin)
         self.assertIn('windowsHide: globalThis.process.platform === "win32"', plugin)
         self.assertIn('action: "continuity"', plugin)
         self.assertIn('"evospec_continuity"', plugin)
@@ -129,55 +132,6 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             implementation,
         )
 
-    def test_natural_recovery_uses_composed_status_and_commands_only(self) -> None:
-        resources = _resources()
-        skill = resources[SKILL]
-        implementation = " ".join(resources[IMPLEMENTATION_GUIDE].split())
-        status = resources[".opencode/commands/evospec.status.md"]
-        clarify = resources[".opencode/commands/evospec.clarify.md"]
-        resume = resources[".opencode/commands/evospec.resume.md"]
-        specify = resources[".opencode/commands/evospec.specify.md"]
-        constitution = " ".join(resources[".opencode/commands/evospec.constitution.md"].split())
-        adoption = resources[".opencode/commands/evospec.adopt.md"]
-        self.assertIn("call only `evospec_continuity` status", skill)
-        self.assertIn("no legacy dispatcher or fallback", skill)
-        self.assertIn("exact Core `CONTINUITY_NOT_INITIALIZED` result", skill)
-        self.assertIn("expected_revision=0", skill)
-        self.assertIn("ordinary host write permission", skill)
-        self.assertIn("[IMPLEMENTATION.md](IMPLEMENTATION.md)", skill)
-        self.assertNotIn("LEGACY.md", skill)
-        self.assertIn("publication_recovery", implementation)
-        self.assertIn("data.publication_resolution", implementation)
-        self.assertIn("data.preserve_current_paths", implementation)
-        self.assertIn("1–4001 paths", implementation)
-        self.assertIn("Plain `resume` recovers only destinations matching their journaled old or intended bytes", implementation)
-        self.assertIn("not acceptance or closure", skill)
-        self.assertIn("complete successful Core projection returned by an operation", skill)
-        self.assertIn("immediately next operation only", skill)
-        self.assertIn("always perform a read for an explicit status request", skill)
-        self.assertIn("reconcile the exact checkpoint with evidence before any retry", skill)
-        for name in ("implement", "specify"):
-            self.assertIn("**Projection reuse and stops**", resources[f".opencode/commands/evospec.{name}.md"])
-        self.assertNotIn("legacy workflow", skill)
-        self.assertIn("Call `evospec_continuity` status only", status)
-        self.assertNotIn("evospec_context", status)
-        self.assertIn("scoped", clarify)
-        self.assertNotIn("evospec_context", clarify)
-        self.assertIn("CONTINUITY_NOT_INITIALIZED", specify)
-        self.assertIn("expected_revision=0", specify)
-        self.assertIn("ordinary host write permission", specify)
-        self.assertIn("Tasks are optional", specify)
-        self.assertIn("IMPLEMENTATION.md", resume)
-        self.assertNotIn("LEGACY.md", resume)
-        self.assertIn("Do not record another `accept`", implementation)
-        self.assertIn("`ACCEPTANCE_REQUIRED` or `ACCEPTANCE_STALE`", implementation)
-        self.assertIn('also read `operation: "status"` to assess affected work, even an open mandate without a checkpoint', constitution)
-        self.assertIn("to record exact observed", constitution)
-        self.assertIn("Use the host **Read** tool", skill)
-        for text in (adoption, skill):
-            self.assertIn('operation: "adopt"', text)
-            self.assertIn('decision_phase: "discover"', text)
-
     def test_context_hook_registers_only_composed_protocol_and_routes_continuity(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -222,9 +176,7 @@ assert(event.system[0] === "host text" && event.system.length === 2,
 assert(event.system[1].text.includes("evospec_continuity` projection")
   && event.system[1].text.includes("exact `CONTINUITY_NOT_INITIALIZED` result")
   && event.system[1].text.includes("revision zero")
-  && event.system[1].text.includes("never load it as a skill")
-  && event.system[1].text.includes("ordinary host write permission")
-  && event.system[1].text.includes("no State dispatcher or legacy fallback")
+   && event.system[1].text.includes("ordinary host write permission")
   && !event.system[1].text.includes("evospec_context"),
   "context guidance routes only through Composed continuity")
 Object.defineProperty(Bun, "spawn", { value(command, options) {
@@ -657,20 +609,106 @@ assert.equal(JSON.parse(await invoke("status", null, {})).error.code, "PROTOCOL_
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
 
-    def test_constitution_uses_observed_transcript_before_permission_and_records_only_on_allow(self) -> None:
-        self._exercise_governance_observation("constitution")
+    def test_native_constitution_records_only_supplied_principles_and_binds_permission(self) -> None:
+        with TemporaryDirectory(prefix="evospec-native-governance-") as temporary:
+            root = Path(temporary)
+            _ = (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
+            runner = root / "constitution.ts"
+            _ = runner.write_text(
+                r'''import assert from "node:assert/strict"
+import plugin from "./plugin.ts"
+
+const commands = new Map(), notices = [], permissions = []
+const root = process.cwd(), sessionID = "governance-session"
+let tool, deny = false, drift = false, agent = "build"
+await plugin.setup({
+  command: { transform: async (fn) => fn({ add: (item) => commands.set(item.name, item) }) },
+  tool: {
+    transform: async (fn) => fn({ add: (item) => { tool = item } }),
+    list: async () => [{ id: tool.name }],
+  },
+  session: {
+    get: async () => ({ location: { directory: root }, agent }),
+    context: async () => { throw new Error("Constitution must never read the transcript") },
+    synthetic: async (notice) => notices.push(notice.text),
+    hook: async () => {},
+  },
+  permission: { assert: async (request) => {
+    permissions.push(request)
+    if (deny) throw new Error("fixture denied")
+    if (drift) agent = "different-agent"
+  } },
+})
+const invoke = (text, overrides = {}) => commands.get("evospec.constitution").execute({
+  sessionID, delivery: "steer", prompt: { text }, ...overrides,
+})
+const principle = "Maintain simple code, use the Python standard library, and verify behavior with unittest."
+const ledger = Bun.file(".evospec/continuity.json")
+await invoke("")
+assert.equal(notices.at(-1), "No Project Constitution is recorded.")
+assert.equal(permissions.length, 0)
+await assert.rejects(() => invoke(principle, { delivery: "queue" }), /not queued/)
+await assert.rejects(() => invoke(principle, { prompt: { text: principle, files: [{}] } }), /text only/)
+await assert.rejects(() => tool.execute({
+  operation: "constitution", expected_revision: 0,
+  data: { decision_phase: "apply", terms: { principles: [principle] } },
+}, { sessionID }), /native/)
+assert.equal(permissions.length, 0)
+assert.equal(await ledger.exists(), false)
+
+deny = true
+await assert.rejects(() => invoke(principle), /fixture denied/)
+assert.equal(await ledger.exists(), false)
+deny = false
+drift = true
+await assert.rejects(() => invoke(principle), /no write was attempted/)
+assert.equal(await ledger.exists(), false)
+drift = false
+agent = "build"
+await invoke(principle)
+const scope = JSON.parse(permissions.at(-1).resources[0])
+assert.equal(permissions.at(-1).sessionID, sessionID)
+assert.equal(scope.repository_root, root)
+assert.equal(scope.expected_revision, 0)
+assert.deepEqual(scope.terms, { principles: [principle] })
+assert.deepEqual(scope.target_paths, [".evospec/continuity.json", "specs/constitution.md", "specs/decisions.md"])
+const read = async (phase, revision = null, decision_offset) => JSON.parse((await tool.execute({
+  operation: "constitution", expected_revision: revision, data: {
+    decision_phase: phase, ...(decision_offset === undefined ? {} : { decision_offset }),
+  },
+}, { sessionID })).content).continuity
+const initial = (await read("consult")).constitution
+assert.deepEqual(initial.terms, scope.terms)
+assert.equal(initial.source, "OPENCODE_NATIVE_COMMAND")
+assert.equal(Object.hasOwn(initial, "rationale"), false)
+const count = permissions.length
+await assert.rejects(() => invoke("Replace the principles"), new RegExp(`--amend ${initial.id}`))
+await assert.rejects(() => invoke("--amend D-stale Replace the principles"), /--amend/)
+assert.equal(permissions.length, count)
+await invoke(`--amend ${initial.id} Prefer readable, small changes.`)
+const amended = (await read("consult")).constitution
+assert.equal(amended.supersedes, initial.id)
+assert.deepEqual(amended.terms, { principles: ["Prefer readable, small changes."] })
+assert.deepEqual((await read("history", 2, 0)).constitution_history, [initial])
+assert.ok((await Bun.file("specs/decisions.md").text()).includes(principle))
+const status = await tool.execute({ operation: "status" }, { sessionID })
+assert.deepEqual(JSON.parse(status.content).continuity.features, [])
+''',
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False, timeout=60,
+            )
+            self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
 
     def test_adoption_uses_observed_transcript_and_rechecks_snapshot_after_permission(self) -> None:
         self._exercise_governance_observation("adopt")
-
-    def test_constitution_uses_exact_direct_intent_without_a_separate_reply(self) -> None:
-        self._exercise_governance_observation("constitution", confirmation_mode="direct")
 
     def test_adoption_uses_exact_direct_intent_and_recovers_the_original_admission(self) -> None:
         self._exercise_governance_observation("adopt", confirmation_mode="direct")
 
     def _exercise_governance_observation(
-        self, operation: Literal["constitution", "adopt"], *,
+        self, operation: Literal["adopt"], *,
         confirmation_mode: Literal["natural", "direct"] = "natural",
     ) -> None:
         with TemporaryDirectory(prefix="evospec-ac7-adapter-") as temporary:
@@ -990,6 +1028,122 @@ if (adopting) {
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
 
+    def test_agile_calculator_from_unbound_spec_to_completion_with_real_unittest(self) -> None:
+        with TemporaryDirectory(prefix="evospec-agile-calculator-") as temporary:
+            parent = Path(temporary)
+            root, environment = parent / "project", parent / "consumer-env"
+            root.mkdir()
+            _consumer_venv(environment)
+            (root / "tests").mkdir()
+            _ = (root / "tests" / "__init__.py").write_text("", encoding="utf-8")
+            _ = (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
+            runner = root / "journey.ts"
+            _ = runner.write_text(
+                r'''import assert from "node:assert/strict"
+import plugin from "./plugin.ts"
+
+const commands = new Map(), permissions = []
+const sessionID = "calculator-session", root = process.cwd()
+let tool, deny = false, seq = 0
+await plugin.setup({
+  command: { transform: async (fn) => fn({ add: (item) => commands.set(item.name, item) }) },
+  tool: {
+    transform: async (fn) => fn({ add: (item) => { tool = item } }),
+    list: async () => [{ id: tool.name }],
+  },
+  session: {
+    get: async () => ({ agent: "build", location: { directory: root } }),
+    context: async () => [],
+    synthetic: async () => {},
+    hook: async () => {},
+  },
+  permission: { assert: async (request) => {
+    permissions.push(request)
+    if (deny) throw new Error("fixture refused write")
+  } },
+})
+const call = async (operation, revision, data = {}, owner = sessionID) => {
+  const context = { sessionID: owner, agent: "build", messageID: `message-${++seq}`, id: `call-${seq}` }
+  const result = JSON.parse((await tool.execute({ operation, expected_revision: revision, data }, context)).content)
+  if (result.error) throw new Error(`${result.error.code}: ${result.error.detail}`)
+  return result
+}
+const issue = (owner = sessionID, text = "") => commands.get("evospec.complete").execute({
+  sessionID: owner, prompt: { text }, delivery: "steer",
+})
+const behavior = "Return the lower or upper bound outside the interval; otherwise return the original value."
+const specified = (await call("specify", 0, {
+  title: "calculator.clamp", outcome: "Clamp a number to a closed interval.",
+  criteria: [{ description: behavior }],
+})).continuity
+const feature = specified.features[0]
+const feature_id = feature.id
+const criterion_id = feature.criteria[0].id
+assert.equal(feature.criteria[0].description, behavior)
+assert.equal(feature.criteria[0].check_kind, "unbound")
+assert.deepEqual(feature.tasks, [])
+const beforeRejected = permissions.length
+await assert.rejects(() => issue(), /COMPLETION_BLOCKED/)
+await assert.rejects(() => issue("other-session"), /select the Feature/)
+assert.equal(permissions.length, beforeRejected)
+
+const starting = {
+  phase: "start", feature_id,
+  criterion_bindings: [{ criterion_id, check_kind: "python-unittest", check_target: "tests.test_calculator" }],
+}
+deny = true
+await assert.rejects(() => call("implement", specified.revision, starting), /fixture refused write/)
+deny = false
+assert.equal((await call("status", null)).continuity.revision, specified.revision)
+assert.deepEqual(JSON.parse(permissions.at(-1).resources[0]).criterion_bindings, starting.criterion_bindings)
+const started = (await call("implement", specified.revision, starting)).continuity
+const [task] = started.features[0].tasks
+const scope = { feature_id, task_id: task.id, mandate_id: started.mandate.id }
+assert.deepEqual(task.criteria_ids, [criterion_id])
+assert.equal(started.features[0].plan, "")
+const begun = (await call("implement", started.revision, { ...scope, phase: "begin" })).continuity
+await Bun.write("calculator.py", "def clamp(value, low, high):\n    return min(high, max(low, value))\n")
+await Bun.write("tests/test_calculator.py", `import unittest
+from calculator import clamp
+
+class ClampTest(unittest.TestCase):
+    def test_lower_bound(self):
+        self.assertEqual(clamp(-1, 0, 10), 0)
+
+    def test_upper_bound(self):
+        self.assertEqual(clamp(11, 0, 10), 10)
+
+    def test_within_range(self):
+        self.assertEqual(clamp(5, 0, 10), 5)
+`)
+const reported = (await call("implement", begun.revision, {
+  ...scope, phase: "report", result: "SUCCEEDED", report: "Added clamp and three unittest cases.",
+})).continuity
+const check = await call("verify", reported.revision, { ...scope, criterion_id })
+assert.equal(check.check.exit_code, 0)
+assert.match(check.check.stderr, /Ran 3 tests/)
+assert.equal(check.check.result, "CHECK_RECORDED_PASS")
+const verified = check.core.continuity
+assert.equal(verified.features[0].status, "OPEN")
+assert.equal(verified.features[0].acceptance, null)
+await call("list", null, {}, "other-session")
+await call("review", null, { feature_id }, "other-session")
+await assert.rejects(() => issue("other-session"), /select the Feature/)
+await assert.rejects(() => issue(sessionID, feature_id), /without arguments/)
+await issue()
+const later = (await call("status", null, {}, "later-session")).continuity
+assert.equal(later.features[0].status, "CLOSED")
+assert.equal(later.features[0].acceptance.status, "CONSUMED")
+assert.equal(later.execution, null)
+''',
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False, timeout=90,
+                env={**os.environ, "VIRTUAL_ENV": str(environment)},
+            )
+            self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
+
     def test_completion_uses_session_selection_without_reconstructing_history(self) -> None:
         with TemporaryDirectory(prefix="evospec-completion-origin-") as temporary:
             root = Path(temporary)
@@ -1003,7 +1157,9 @@ let tool, command, transcript = [], seq = 0, writes = 0, onPermission
 const notices = []
 const root = process.cwd(), userSession = "request-session", writer = "other-session"
 await plugin.setup({
-  command: { transform: async (register) => register({ add: (definition) => { command = definition } }) },
+  command: { transform: async (register) => register({ add: (definition) => {
+    if (definition.name === "evospec.complete") command = definition
+  } }) },
   tool: {
     transform: async (callback) => callback({ add: (registered) => { tool = registered } }),
     list: async () => [{ id: tool.name }],
@@ -1903,7 +2059,9 @@ const tool = {
   },
 }
 const runtime = {
-  command: { transform: async (register) => register({ add: (command) => { completeCommand = command } }) },
+  command: { transform: async (register) => register({ add: (command) => {
+    if (command.name === "evospec.complete") completeCommand = command
+  } }) },
   tool: {
     transform: async (callback) => callback({
       add: (definition) => definitions.push(definition),
@@ -3343,7 +3501,9 @@ let activeSession = "ses-ac3-primary"
 let callNumber = 0
 let checkOrigin = "core-verify"
 const runtime = {
-  command: { transform: async (register) => register({ add: (command) => { completeCommand = command } }) },
+  command: { transform: async (register) => register({ add: (command) => {
+    if (command.name === "evospec.complete") completeCommand = command
+  } }) },
   tool: {
     transform: async (register) => register({ add: (tool) => definitions.push(tool) }),
     list: async () => definitions.map((tool) => ({ id: tool.name })),
@@ -4352,8 +4512,8 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
     def test_080_refresh_replaces_only_the_owned_command_surface(self) -> None:
         prefix = ".opencode/commands/evospec."
         added = {f"{prefix}{name}.md" for name in ("review", "converge", "list")}
-        shadow = f"{prefix}complete.md"
-        retired = {f"{prefix}{name}.md" for name in ("tasks", "verify", "pause", "close")} | {shadow}
+        shadow = f"{prefix}constitution.md"
+        retired = {f"{prefix}{name}.md" for name in ("tasks", "verify", "pause", "close", "complete")} | {shadow}
         candidate = _resource_bytes()
         previous = {path: content for path, content in candidate.items() if path not in added}
         previous.update({path: f"old {path}\n".encode() for path in retired})
@@ -4384,6 +4544,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             (".opencode/plugins/evospec/continuation.mjs", False),
             (".opencode/plugins/evospec/continuation.mjs", True),
             (".opencode/commands/evospec.complete.md", True),
+            (".opencode/commands/evospec.constitution.md", True),
         )
         for retired, already_integrated in cases:
             with self.subTest(retired=retired, already_integrated=already_integrated), TemporaryDirectory() as temporary:

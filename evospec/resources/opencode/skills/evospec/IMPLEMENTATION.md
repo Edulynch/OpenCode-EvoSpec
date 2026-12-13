@@ -27,7 +27,7 @@ The fourteen Composed commands map to the same Core operations:
 
 | Command | Operation | Use |
 | --- | --- | --- |
-| `/evospec.constitution` | `constitution` | Consult or explicitly propose and record project governance. |
+| `/evospec.constitution` | native `constitution` | Consult, create with supplied principles, or amend explicitly. |
 | `/evospec.adopt` | `adopt` | Inventory existing sources, propose adoption, or retrieve adopted history. |
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
 | `/evospec.clarify` | `clarify` | Propose and record a project or Feature decision at the current revision. |
@@ -124,31 +124,24 @@ work normally and never manufacture a historical answer.
 
 ## Project Constitution
 
-For natural-language requests or `/evospec.constitution`, use `constitution`
-through the same `evospec_continuity` tool. Use `decision_phase: "consult"` for
+For natural-language read requests, use `constitution` through the
+`evospec_continuity` tool. Use `decision_phase: "consult"` for
 current approved terms or absence (`constitution: null`); use `"history"` only
 on request. Each history page returns one version. Follow
 `constitution_next_offset` with the same revision until it is null. Status
 shows only the current `constitution_id` if present. Never treat a file, prior
 version, imported claim, or an unapproved proposal as current governance.
 
-On explicit creation or amendment intent, consult current governance and
-`status` for affected work. Propose at the exact current revision (zero if no
-Composed state). Supply `terms` with `identity`, `purpose`, `principles`,
-`invariants`, `boundaries`, and `success_conditions`; the last four are
-nonempty short lists. Include `rationale`. Omit `supersedes` on creation;
-amendments must name the exact approved head. When the user supplied the exact
-terms and rationale, try `record` directly rather than asking again. If the
-adapter cannot attribute those terms or material choices remain, use the
-[scoped clarification](#scoped-clarification) proposal and decision procedure
-with `constitution`. Do not supply issuance, binding or message ID. The
-adapter observes the same-session context before ordinary write permission;
-this is not proof of human identity. An approved first record can initialize
-revision 1 without a Feature. A Feature can also initialize without a
-Constitution. Never create a placeholder Feature or use generic clarification
-to publish governance. `specs/constitution.md` is an exact managed projection;
-`specs/decisions.md` preserves admitted versions and their rationale. Neither
-path adopts foreign bytes or an agreed or recorded artifact claim.
+The native command with no arguments consults. With no current Constitution,
+the user's supplied text becomes the principles (one per nonblank line).
+For an amendment the user runs `/evospec.constitution --amend <current-ID>`
+followed by the complete replacement principles. Do not add fields or reasons,
+run the command on the user's behalf, or treat a transcript reply as authority.
+The command rechecks the exact revision and target after host permission.
+An approved first record can initialize revision 1 without a Feature.
+`specs/constitution.md` shows the current version, and `specs/decisions.md`
+retains all admitted versions, including old structured terms and rationale.
+Do not edit either file to amend governance.
 
 Consult the head before relevant scope research, specification, clarification,
 planning, changes, or implementation. Assess the exact intended effect
@@ -191,7 +184,7 @@ option. Reserve these words for normative statements.
 | Term | Meaning |
 | --- | --- |
 | Project | Repository-scoped context in which EvoSpec coordinates work. |
-| Constitution | Current approved project-wide identity, purpose, principles, invariants, boundaries, and success conditions. |
+| Constitution | Current admitted project-wide principles; historical records may include additional fields. |
 | Feature | Agreed outcome and its observable acceptance criteria. |
 | Increment | A coherent portion of a Feature outcome. |
 | Task | A bounded unit of work linked to current Feature scope. |
@@ -264,6 +257,15 @@ addition, detour and recovery calls. Never bypass an active mandate with an
 unbound call. The default close intent is false: `--all` never closes a
 Feature, and full implementation never closes it implicitly. Closure remains a
 separate explicit operation after current evidence and Core's checks pass.
+
+When a criterion has `check_kind: "unbound"`, inspect the repository conventions
+after establishing Core context. Add `criterion_bindings` at `plan` or
+`implement` with `phase: "start"`; each entry contains only `criterion_id`,
+`check_kind`, and `check_target`. Binding cannot replace a check or change the
+criterion's intent. For a small Feature without Tasks, full implementation
+prepares the linked Task automatically. Do not stop for a manual plan or Task
+step. For unsuitable or unsupported evidence, report the gap instead of picking
+a weaker check. A binding is not evidence.
 
 Before an implementation effect, persist the current Task's `begin`; work only
 inside the active scope and ordinary host permission. Report the observed

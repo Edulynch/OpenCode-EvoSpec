@@ -30,7 +30,7 @@ Completion does not depend on this display: it uses the session selection.
 
 A clear explicit request for a new Feature may use `specify` only when current Core context permits it: use `expected_revision=0` after the exact fresh-root result, or the exact current revision for an already-composed worktree. The operation still requires ordinary host write permission. Do not infer user intent, initialize implicitly, or impose a one-line request limit.
 
-Route requests to show, create, or amend the Project Constitution to `evospec_continuity` with `operation: "constitution"`. Consultation is read-only; request history only explicitly. For relevant research, specification, clarification, planning, changes, and implementation, consult the current terms and surface material conflicts before effects. Follow the companion for approval and affected-work revalidation. A Constitution is optional and never grants authority to act.
+Consult the Project Constitution through the read-only `constitution` tool operation. Only the user's native `/evospec.constitution` can create or amend it. Do not manufacture terms or turn chat into a write request. Consult current terms and surface material conflicts before relevant effects. A Constitution is optional and never grants authority to act.
 
 Route an explicit request to adopt the existing project, including `/evospec.adopt`,
 to `evospec_continuity` with `operation: "adopt"` and `decision_phase: "discover"`.
@@ -58,12 +58,13 @@ For ordinary `/evospec.implement`, work through all currently agreed eligible wo
 
 Core governs authority, legal operations, checkpoints and evidence; the executor chooses how to perform authorized work. A complete successful Core projection returned by an operation may guide the immediately next operation only when the executing session, root, applicable Feature or mandate scope, and returned revision still match, with no intervening mutation or known input, document, or authority drift. Use the exact Core IDs and revision; Core's compare-and-swap still applies. A compact receipt is not a complete projection. Do not read again merely because an operation returned; always perform a read for an explicit status request.
 
-If the projection cannot be reused, obtain fresh `status` before proceeding or use the supported recovery route. Absent, malformed, incomplete, corrupt, mixed, ambiguous, stale, or unknown authority never permits an effect. Stop the affected work on a denial, cancellation, error or unknown outcome. For an interrupted attempt, preserve and reconcile the exact checkpoint with evidence before any retry; do not start another Task around it. Do not treat recovery as permission to replay. Ask only for an unresolved material choice or required approval, never a repeat of clear intent or accepted agreement. Host permission is independent and does not prove human approval. Never fabricate consent, evidence or completion; never repair documents, edit `.evospec`, commit, publish or close implicitly.
+If the projection cannot be reused, obtain fresh `status` or use the supported recovery route. Absent, malformed, incomplete, corrupt, mixed, ambiguous, stale, or unknown authority never permits an effect. Correct an actionable input error only if the rejection is confirmed to have happened before effects, with the same intent and current authority. Never retry a denial, cancellation, or unknown outcome. Preserve and reconcile the exact checkpoint with evidence before any retry. Ask only for an unresolved material choice or required approval. Host permission is independent. Never fabricate consent, evidence or completion; never repair documents, edit `.evospec`, commit, publish or close implicitly.
 
 ## Proportional intake and evidence
 
-A clear Feature can start with one observable criterion and no authored plan
-or Tasks. Prepare only what implementation needs and record real prerequisites.
+A clear Feature can start with one observable criterion and no check binding,
+plan, or Tasks. Bind verification at plan or implementation using the project's
+actual conventions and preserve the criterion's meaning. Unbound is not PASS.
 Keep a covered correction in its current Task. Explicit convergence can add
 a bounded correction and verify it, not expand scope or complete the Feature.
 Route a genuine change to accepted scope through `change`. Route an intentional

@@ -84,6 +84,7 @@ from .continuity_documents import (
 )
 from .domain import (
     CONTINUITY_CHECK_METHODS,
+    UNBOUND_CHECK,
     CONTINUITY_INPUT_POLICY_DIGEST,
     CONTINUITY_INPUT_POLICY_ID,
     PROJECT_ADOPTION_PATH,
@@ -111,6 +112,7 @@ from .domain import (
     ContinuityStateData,
     ContinuityTaskDocument,
     continuity_check_descriptor_valid,
+    constitution_principles,
     constitution_terms,
 )
 from .input_fingerprint import (
@@ -344,6 +346,9 @@ def execute(
             data = {key: value for key, value in data.items() if key != "observed_message_id"}
         elif "observed_message_id" in data:
             raise ContinuityError("INVALID_REQUEST", "only the OpenCode observation route supplies user attribution")
+    native_constitution = operation == "constitution" and data.get("decision_phase") == "apply"
+    if native_constitution and not opencode_observed:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "use the native /evospec.constitution command")
     if (
         operation in ("constitution", "adopt") and data.get("decision_phase") == "record"
         or operation == "adopt" and data.get("decision_phase") == "recover_admission"
@@ -356,13 +361,13 @@ def execute(
 
     # Keep the legacy guard before any lock path is created; load() checks again.
     store.assert_legacy_absent()
-    if operation == "constitution" and data.get("decision_phase") == "record":
+    if native_constitution or operation == "constitution" and data.get("decision_phase") == "record":
         store.check_constitution_paths()
     if operation == "adopt" and data.get("decision_phase") == "record":
         store.check_adoption_paths()
     if (
         operation in ("status", "list", "review", "input_snapshot")
-        or operation in ("adopt", "constitution") and data.get("decision_phase") != "record"
+        or operation in ("adopt", "constitution") and data.get("decision_phase") not in ("record", "apply")
         or operation == "clarify" and data.get("decision_phase") == "propose"
         or operation == "tasks" and set(data) <= {"feature_id"}
         or operation == "use" and not data
@@ -554,10 +559,13 @@ def _constitution(
             "constitution_total": len(history),
             "constitution_next_offset": offset + 1 if offset + 1 < len(history) else None,
         }
-    if phase not in ("propose", "record"):
-        raise ContinuityError("INVALID_REQUEST", "Constitution requires decision_phase consult, history, propose, or record")
+    if phase not in ("propose", "record", "preview", "apply"):
+        raise ContinuityError("INVALID_REQUEST", "consult or read history, or use the native Constitution command")
+    native = phase in ("preview", "apply")
     fields = {"decision_phase", "terms", "rationale", "supersedes", "decision_issuance"}
-    _keys(data, fields if phase == "propose" else fields | {"decision_observation"})
+    _keys(data, {"decision_phase", "terms", "supersedes"} if native else (
+        fields if phase == "propose" else fields | {"decision_observation"}
+    ))
     _expect_revision(expected_revision, state["revision"])
     store.check_documents(state)
     if _has_legacy_documents(store.root, state):
@@ -565,14 +573,18 @@ def _constitution(
     history = _constitution_history(store, state)
     if data.get("supersedes") != (history[-1]["id"] if history else None):
         raise ContinuityError("INVALID_DECISION_REFERENCE", "an amendment must supersede the exact current Constitution")
-    terms, rationale = constitution_terms(data.get("terms"), data.get("rationale"))
+    terms, rationale = (
+        (constitution_principles(data.get("terms")), None)
+        if native else constitution_terms(data.get("terms"), data.get("rationale"))
+    )
     if not history:
         _check_project_path_claim(store, state, PROJECT_CONSTITUTION_PATH, include_historical=True)
     return _scoped_clarify(
         store, state, session_id, {
-            **{key: value for key, value in data.items() if key not in ("terms", "rationale")},
-            "decision_scope": "PROJECT",
-        }, opencode_observed, constitution=(terms, rationale),
+             **{key: value for key, value in data.items() if key not in ("terms", "rationale")},
+             "decision_scope": "PROJECT",
+             "decision_phase": {"preview": "propose", "apply": "record"}.get(phase, phase),
+        }, opencode_observed, constitution=(terms, rationale), native_constitution=native,
     )
 
 
@@ -803,13 +815,14 @@ def _check_constitution_review(
         return {key: value for key, value in data.items() if key != "constitution_review"}
     if adopted := next((item for item in state.get("decision_admissions", []) if "adoption_digest" in item), None):
         inferred: set[str] = set()
-        criteria = data.get("criteria")
-        if type(criteria) is list:
-            inferred.update(
-                adoption.path_key(item["check_target"]) for item in criteria
-                if type(item) is dict and item.get("check_kind") == "artifact-present"
-                and isinstance(item.get("check_target"), str)
-            )
+        for field in ("criteria", "criterion_bindings"):
+            criteria = data.get(field)
+            if type(criteria) is list:
+                inferred.update(
+                    adoption.path_key(item["check_target"]) for item in criteria
+                    if type(item) is dict and item.get("check_kind") == "artifact-present"
+                    and isinstance(item.get("check_target"), str)
+                )
         explicit = adoption.impact_paths(data["adoption_paths"]) if "adoption_paths" in data else set()
         if inferred or explicit:
             adoption_history, _ = adoption.read_archive(_adoption_archive(store, adopted))
@@ -821,11 +834,12 @@ def _check_constitution_review(
 
 def _constitution_proposal(
     revision: int, supersedes: object, active_task_id: str | None,
-    terms: ContinuityConstitution, rationale: str, adoption_material: dict[str, object] | None,
+    terms: ContinuityConstitution, rationale: str | None, adoption_material: dict[str, object] | None,
 ) -> dict[str, object]:
     return {
         "decision_scope": "PROJECT", "feature_id": None, "supersedes": supersedes,
-        "basis_revision": revision, "kind": "CONSTITUTION", "terms": terms, "rationale": rationale,
+        "basis_revision": revision, "kind": "CONSTITUTION", "terms": terms,
+        **({"rationale": rationale} if rationale is not None else {}),
         "active_task_id": active_task_id,
         **({"adoption": adoption_material} if adoption_material is not None else {}),
     }
@@ -855,8 +869,9 @@ def _decision_observation_message(observation: object, binding: str) -> str:
 def _scoped_clarify(
     store: ContinuityPersistence, state: ContinuityStateData, session_id: str,
     data: dict[str, object], opencode_observed: bool,
-    *, constitution: tuple[ContinuityConstitution, str] | None = None,
+    *, constitution: tuple[ContinuityConstitution, str | None] | None = None,
     adoption_publication: tuple[dict[str, object], bytes] | None = None,
+    native_constitution: bool = False,
 ) -> dict[str, object]:
     phase = data.get("decision_phase")
     if phase not in ("propose", "record"):
@@ -981,8 +996,12 @@ def _scoped_clarify(
             "mode": "COMPOSED", "revision": state["revision"],
             "decision_proposal": {**proposal, "binding": binding},
         }
-    message_id = _decision_observation_message(data.get("decision_observation"), binding)
-    source = "OPENCODE_SESSION_CONTEXT" if opencode_observed else "CALLER_SUPPLIED"
+    if native_constitution:
+        message_id = f"native-constitution:{binding}"
+        source = "OPENCODE_NATIVE_COMMAND"
+    else:
+        message_id = _decision_observation_message(data.get("decision_observation"), binding)
+        source = "OPENCODE_SESSION_CONTEXT" if opencode_observed else "CALLER_SUPPLIED"
     if any(
         (item["source"], item["session_id"], item["message_id"]) == (source, session_id, message_id)
         for item in history
@@ -1252,9 +1271,15 @@ def _mutate(
         writes.update(_render_decision_write(root, candidate, feature_id, decisions, feature))
 
     elif operation == "plan":
-        _keys(data, {"feature_id", "plan"})
-        plan = _text(data.get("plan"), "plan", maximum=16_384, multiline=True)
-        writes.update(_render_plan_write(root, candidate, feature_id, feature, plan))
+        _keys(data, {"feature_id", "plan", "criterion_bindings"})
+        if "criterion_bindings" in data:
+            if candidate["execution"] is not None:
+                raise ContinuityError("EXECUTION_BUSY", "reconcile the current Task before binding verification")
+            _bind_criteria(feature["criteria"], data["criterion_bindings"], state)
+            writes.update(_render_spec_write(root, candidate, feature_id, feature))
+        if "plan" in data or "criterion_bindings" not in data:
+            plan = _text(data.get("plan"), "plan", maximum=16_384, multiline=True)
+            writes.update(_render_plan_write(root, candidate, feature_id, feature, plan))
 
     elif operation in ("tasks", "converge"):
         if operation == "converge":
@@ -1377,10 +1402,12 @@ def _mutate(
         _keys(data, {
             "feature_id", "task_id", "phase", "report", "result", "mandate_id",
             "mode", "close_feature", "replace_mandate_id", "task_ids",
-            "increment_ids",
+            "increment_ids", "criterion_bindings",
         })
         task_id = data.get("task_id")
         phase = data.get("phase", "queue")
+        if "criterion_bindings" in data and phase != "start":
+            raise ContinuityError("INVALID_REQUEST", "bind verification during plan or implement start")
         if phase == "start":
             if not isinstance(data.get("feature_id"), str):
                 raise ContinuityError(
@@ -1564,6 +1591,9 @@ def _mutate(
                 raise ContinuityError(
                     "FEATURE_PAUSED", "resume the selected Feature before starting a mandate",
                 )
+            if "criterion_bindings" in data:
+                _bind_criteria(criteria_scope, data["criterion_bindings"], state)
+                writes.update(_render_spec_write(root, candidate, feature_id, feature))
             replace_id = data.get("replace_mandate_id")
             if current_mandate is not None:
                 same_bounds = (
@@ -1646,11 +1676,6 @@ def _mutate(
                 candidate.setdefault("mandate_history", []).append(current_mandate)
             current_mandates[feature_id] = new_mandate
             candidate["mandates"] = current_mandates
-            if not _read_plan(root, state, feature_id)["plan"]:
-                writes.update(_render_plan_write(
-                    root, candidate, feature_id, feature,
-                    "Implement the selected work within the agreed scope and check its linked criteria.",
-                ))
             if writes:
                 return _publish_mutation(store, state, candidate, writes, session_id)
             governance_reads = _governance_read_digests(state) if PROJECT_CONSTITUTION_PATH in state["documents"] else {}
@@ -1752,6 +1777,8 @@ def _mutate(
 
     elif operation == "verify":
         criterion = _by_id(feature["criteria"], data.get("criterion_id"), "C", "criterion_id")
+        if criterion["check_kind"] == UNBOUND_CHECK:
+            raise ContinuityError("CHECK_UNBOUND", "bind this criterion during plan or implement before verification")
         if (
             data.get("check_kind") != criterion["check_kind"]
             or data.get("check_target") != criterion["check_target"]
@@ -3271,8 +3298,6 @@ def _new_feature(
         raise ContinuityError("INVALID_REQUEST", "a Feature needs 1 to 200 explicit acceptance criteria")
     allocated: set[str] = set()
     criteria = [_new_criterion(item, prior_state, allocated) for item in criteria_raw]
-    if len({item["check_target"] for item in criteria}) > _MAX_CRITERIA:
-        raise ContinuityError("INVALID_REQUEST", "criteria are invalid")
     increments_raw = data.get("increments", [])
     if type(increments_raw) is not list or len(increments_raw) > _MAX_INCREMENTS:
         raise ContinuityError("INVALID_REQUEST", "increments must be an array of at most 100 items")
@@ -3333,8 +3358,18 @@ def _new_criterion(
     if type(raw) is not dict or set(raw) - {"id", "description", "check_kind", "check_target"}:
         raise ContinuityError("INVALID_REQUEST", "criterion fields are invalid")
     description = _text(raw.get("description"), "criterion description", maximum=2048)
-    kind = raw.get("check_kind")
-    target = _text(raw.get("check_target"), "criterion check_target", maximum=512)
+    kind, target = (
+        _criterion_check(raw.get("check_kind"), raw.get("check_target"), state)
+        if {"check_kind", "check_target"} & raw.keys() else (UNBOUND_CHECK, "")
+    )
+    return {
+        "id": _new_id("C", state, allocated),
+        "description": description, "check_kind": kind, "check_target": target,
+    }
+
+
+def _criterion_check(kind: object, value: object, state: ContinuityStateData) -> tuple[str, str]:
+    target = _text(value, "criterion check_target", maximum=512)
     if (
         not isinstance(kind, str)
         or kind not in CONTINUITY_CHECK_METHODS
@@ -3346,10 +3381,21 @@ def _new_criterion(
         )
     if _managed_project_artifact(state, kind, target):
         raise ContinuityError("UNSAFE_ARTIFACT", "artifact evidence cannot target managed project governance")
-    return {
-        "id": _new_id("C", state, allocated),
-        "description": description, "check_kind": kind, "check_target": target,
-    }
+    return kind, target
+
+
+def _bind_criteria(criteria: list[ContinuityCriterionDocument], raw: object, state: ContinuityStateData) -> None:
+    if type(raw) is not list or not 1 <= len(raw) <= _MAX_CRITERIA:
+        raise ContinuityError("INVALID_REQUEST", "criterion_bindings must name 1 to 200 current criteria")
+    for binding in raw:
+        if type(binding) is not dict or set(binding) != {"criterion_id", "check_kind", "check_target"}:
+            raise ContinuityError("INVALID_REQUEST", "a check binding needs only criterion_id, check_kind and check_target")
+        criterion = _by_id(criteria, binding["criterion_id"], "C", "criterion_id")
+        if criterion["check_kind"] != UNBOUND_CHECK:
+            raise ContinuityError("CHECK_ALREADY_BOUND", "use an explicit change to replace a bound check")
+        kind, target = _criterion_check(binding["check_kind"], binding["check_target"], state)
+        criterion["check_kind"] = kind
+        criterion["check_target"] = target
 
 
 def _amend_feature(

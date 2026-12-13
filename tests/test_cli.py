@@ -426,19 +426,26 @@ class CliTests(unittest.TestCase):
         self._use_private_profile()
         with TemporaryDirectory() as temporary:
             project = ("--project", temporary)
-            for reason in (
-                "Windows ACL owner mismatch",
-                "unsafe Windows ACL: write grant to an untrusted principal",
+            for reason, expected_result in (
+                ("Windows ACL owner mismatch", PLUGIN),
+                ("unsafe Windows ACL: write grant to an untrusted principal", "CURRENT"),
             ):
                 with self.subTest(reason=reason), patch(
                     "evospec.persistence.assert_windows_private_acl", side_effect=_WindowsACLRejected(reason),
                 ):
-                    applied, listing = io.StringIO(), io.StringIO()
-                    self.assertEqual(main((*project, "integrate", "opencode"), applied), 2)
+                    applied, listing, batch = io.StringIO(), io.StringIO(), io.StringIO()
+                    self.assertEqual(main((*project, "integrate", "opencode"), applied), 0)
                     self.assertEqual(main(("integrate", "list"), listing), 2)
-                    self.assertIn("project operation completed; inventory not confirmed", applied.getvalue())
-                    for result in (applied, listing):
-                        self.assertIn(f"profile directory rejected: {reason}", result.getvalue())
+                    self.assertEqual(main(("integrate", "update"), batch), 2)
+                    rejection = f"integration index profile directory rejected: {reason}"
+                    warning, result_line = applied.getvalue().splitlines()
+                    self.assertTrue(
+                        warning.startswith(f"WARNING project operation completed; inventory not confirmed: {rejection}"),
+                    )
+                    self.assertIn(expected_result, result_line.split(" | "))
+                    for result in (listing, batch):
+                        self.assertTrue(result.getvalue().startswith(f"ERROR {rejection}"))
+                    for result in (applied, listing, batch):
                         self.assertNotIn(str(self.index_home), result.getvalue())
                     self.assertEqual(_files(self.index_home), {})
             inspected = OpenCodeIntegrationProvider().inspect(Path(temporary))

@@ -883,23 +883,44 @@ class ContinuityTests(unittest.TestCase):
             root = Path(temporary)
             result = self.call(root, "specify", 0, data={
                 "title": "Export reports", "outcome": "Users can export reports.",
-                "criteria": [{"description": "Export tests pass", "check_kind": "python-unittest",
-                              "check_target": "tests.test_export"}],
+                "criteria": [{"description": "Exported reports contain the selected period only."}],
             })
-            feature_id = _selected_feature(result)["id"]
-            self.assertEqual(_selected_feature(result)["tasks"], [])
+            before = _selected_feature(result)
+            feature_id = before["id"]
+            self.assertEqual(before["tasks"], [])
+            (unbound,) = before["criteria"]
+            self.assertEqual(unbound["check_kind"], "unbound")
+            with self.assertRaises(ContinuityError) as rejected_unbound:
+                self.call(root, "verify", result["revision"], data={"criterion_id": unbound["id"]})
+            self.assertEqual(rejected_unbound.exception.code, "CHECK_UNBOUND")
+            binding = {
+                "criterion_id": unbound["id"], "check_kind": "python-unittest", "check_target": "tests.test_export",
+            }
+            bad_binding = {"criterion_bindings": [{**binding, "description": "A different requirement"}]}
+            snapshot = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as invalid:
+                self.call(root, "plan", result["revision"], data=bad_binding)
+            self.assertEqual(invalid.exception.code, "INVALID_REQUEST")
+            self.assertEqual(_tree_snapshot(root), snapshot)
             started = self.call(root, "implement", result["revision"], data={
                 "phase": "start", "feature_id": feature_id,
+                "criterion_bindings": [binding],
             })
             feature = _selected_feature(started)
             (task,) = feature["tasks"]
             (criterion,) = feature["criteria"]
+            self.assertEqual(criterion["id"], unbound["id"])
+            self.assertEqual(criterion["description"], unbound["description"])
+            self.assertEqual(criterion["check_target"], "tests.test_export")
             mandate_id = started.get("mandate", {}).get("id")
             if not isinstance(mandate_id, str):
                 self.fail("expected an exact implementation mandate ID")
             self.assertEqual(task["depends_on"], [])
             self.assertEqual(task["criteria_ids"], [criterion["id"]])
-            self.assertTrue(feature["plan"])
+            self.assertEqual(feature["plan"], "")
+            with self.assertRaises(ContinuityError) as replace:
+                self.call(root, "plan", started["revision"], data={"criterion_bindings": [binding]})
+            self.assertEqual(replace.exception.code, "CHECK_ALREADY_BOUND")
             reported = self.report_success(root, started, task, mandate_id=mandate_id)
             checked = self.record_check(root, reported["revision"], task, criterion, mandate_id=mandate_id)
             self.assertEqual(_selected_feature(checked)["status"], "OPEN")
@@ -935,6 +956,30 @@ class ContinuityTests(unittest.TestCase):
                 opencode_observed=True,
             ))
             self.assertEqual(_selected_feature(completed)["status"], "CLOSED")
+
+    def test_agile_plan_binds_only_the_named_feature_without_selecting_it(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            first = self.call(root, "specify", 0, data={
+                "title": "Report", "outcome": "A report appears.", "criteria": [{"description": "A report appears."}],
+            })
+            second = self.call(root, "specify", first["revision"], data=spec_request("Other work"))
+            target = _selected_feature(first)
+            selection = _selected_feature(second)["id"]
+            unbound = target["criteria"][0]
+            planned = self.call(root, "plan", second["revision"], data={
+                "feature_id": target["id"],
+                "criterion_bindings": [{
+                    "criterion_id": unbound["id"], "check_kind": "python-unittest", "check_target": "tests.test_report",
+                }],
+            })
+            self.assertEqual(_selected_feature(planned)["id"], selection)
+            review = execute(root, "review", None, "observer", {"feature_id": target["id"]})
+            projected = cast(dict[str, object], review["review_feature"])
+            (criterion,) = cast(list[dict[str, object]], projected["criteria"])
+            self.assertEqual(criterion["check_kind"], "python-unittest")
+            self.assertEqual(criterion["description"], unbound["description"])
+            self.assertNotEqual(criterion["evidence_status"], "VERIFIED")
 
     def test_agile_review_list_and_convergence_preserve_feature_selection_and_scope(self) -> None:
         with self._temp() as temporary:
@@ -1033,6 +1078,36 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(created["revision"], 2)
                 self.assertEqual(created["constitution_id"], identity)
                 self.assertEqual((root / "specs/constitution.md").read_bytes(), before_feature[Path("specs/constitution.md")][1])
+
+    def test_native_constitution_amendment_keeps_legacy_terms_and_rationale(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            legacy_terms = constitution_request()
+            legacy = self.scoped_record_data(root, 0, "legacy", "old-msg", "constitution", **legacy_terms)
+            initial = execute(root, "constitution", 0, "legacy", legacy, opencode_observed=True)
+            old_id = initial["recorded_decision_id"]
+            payload: dict[str, object] = {
+                "decision_phase": "apply", "terms": {"principles": ["Verify behavior with unittest."]},
+                "supersedes": old_id,
+            }
+            snapshot = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as forbidden:
+                execute(root, "constitution", 1, "new", payload)
+            self.assertEqual(forbidden.exception.code, "DECISION_AGREEMENT_REQUIRED")
+            self.assertEqual(_tree_snapshot(root), snapshot)
+            recorded = execute(root, "constitution", 1, "new", payload, opencode_observed=True)
+            old_page = execute(root, "constitution", 2, "reader", {"decision_phase": "history"})
+            (old,) = cast(list[dict[str, object]], old_page["constitution_history"])
+            self.assertEqual(old["terms"], legacy_terms["terms"])
+            self.assertEqual(old["rationale"], legacy_terms["rationale"])
+            self.assertEqual(old["source"], "OPENCODE_SESSION_CONTEXT")
+            current = execute(root, "constitution", None, "reader", {"decision_phase": "consult"})
+            head = cast(dict[str, object], current["constitution"])
+            self.assertEqual(head["id"], recorded["recorded_decision_id"])
+            self.assertEqual(head["terms"], payload["terms"])
+            self.assertEqual(head["supersedes"], old_id)
+            self.assertEqual(head["source"], "OPENCODE_NATIVE_COMMAND")
+            self.assertNotIn("rationale", head)
 
     def test_constitution_amendment_preserves_checkpoint_evidence_and_exact_history(self) -> None:
         with self._temp() as temporary:

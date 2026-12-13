@@ -12,11 +12,11 @@ fourteen Composed slash commands:
 
 | Command | Operation | Use |
 | --- | --- | --- |
-| `/evospec.constitution` | `constitution` | Consult governance, show requested history, or explicitly create or amend it. |
+| `/evospec.constitution` | native `constitution` | Consult governance, create with supplied principles, or explicitly amend it. |
 | `/evospec.adopt` | `adopt` | Inventory an existing project, propose exact historical adoption, or retrieve adopted history on demand. |
 | `/evospec.specify` | `specify` | Initialize Composed continuity on a fresh root or add a Feature. |
 | `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
-| `/evospec.plan` | `plan`, `tasks` | Record a concise plan and linked Tasks with real dependencies. |
+| `/evospec.plan` | `plan`, `tasks` | Record an optional approach or bind a check to an observable criterion. |
 | `/evospec.review` | `review` | Assess requirements, work, and evidence without changing them. |
 | `/evospec.implement` | `implement`, `verify` | Prepare what's missing, implement agreed work, and check it. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct gaps in the agreed scope and recheck without completing. |
@@ -30,6 +30,9 @@ fourteen Composed slash commands:
 Start with `specify → implement → complete`. Constitution is optional; so are
 `clarify`, `plan`, `review`, and `converge`. Review can be used before or after
 implementation; use an explicit convergence or change request to act on findings.
+Specify observable behavior without choosing tests or file layout. Plan or
+implementation can bind an unbound criterion without changing its meaning.
+An unbound, missing, stale, or insufficient check does not pass.
 The former `tasks`, `verify`, `pause`, and `close` slash commands have no aliases.
 An explicit request to persist a workflow pause still works; a request just
 to stop does not change workflow state. The plugin has no State-era
@@ -59,7 +62,7 @@ layer was actually exercised by an appropriate check.
 The transactional integration registry still supports `evospec integrate opencode`,
 provider refresh, and manifest-owned removal while preserving conflicts.
 EvoSpec still distributes the packaged
-plugin (which registers `evospec.complete`), thirteen command templates, one
+plugin (which registers `evospec.complete` and `evospec.constitution`), twelve command templates, one
 skill, and its Composed implementation
 companion; it does not overwrite unmanifested or foreign resources.
 CI results apply only to their recorded SHAs;
@@ -87,12 +90,46 @@ To disconnect the project, run `evospec integrate opencode --remove`; it
 removes only manifest-owned integration, not the runtime or workflow authority.
 Reload in an idle or fresh host session rather than disrupting shared work.
 
+### Try the source candidate
+
+Use a trusted checkout at the candidate revision, a disposable project, and
+an isolated profile/session. Do not replace a published installation or use
+an existing project's workflow state. From the source checkout, with a
+resolvable Python 3.11+ interpreter in an environment outside the trial
+project, run:
+
+```text
+python -m evospec.cli --project <trial-project> integrate opencode --dry-run
+python -m evospec.cli --project <trial-project> integrate opencode
+python -m evospec.cli --project <trial-project> doctor
+```
+
+Keep that checkout and interpreter available. Activate the trial's Python
+environment before opening the trial project in OpenCode. Keep the host's
+selected model. In the trial session:
+
+```text
+/evospec.constitution Maintain simple code, use the Python standard library, and verify behavior with unittest.
+/evospec.specify Add calculator.clamp(value, low, high): return low or high outside the interval and the value inside it.
+/evospec.implement
+/evospec.complete
+/evospec.status
+```
+
+For an empty Python project, a suitable check is `tests.test_calculator`
+with real unittest cases for below, above, and inside the interval. No manual
+plan or Task is needed. Confirm the check ran, the Feature is `CLOSED`, and
+`/evospec.resume` later reports closure rather than reopening it. This is a
+candidate trial, not a published release or a native qualification claim.
+
 ### Refresh enrolled projects
 
 Run `evospec integrate --refresh` in a project (or use `--project <path>`)
 with the runtime the project should use. Successful explicit integration
 or refresh enrolls that physical directory in the per-user locator; successful
-removal unregisters it. A branch switch in the same directory keeps the
+removal unregisters it when the optional locator is available.
+[Locator warnings](standalone-cli.md#opencode-installation-utility) do not undo
+a successful local operation. A branch switch in the same directory keeps the
 integration. Integrate each separate worktree explicitly; this does not copy
 workflow authority or managed Feature documents.
 
@@ -183,12 +220,13 @@ and the [packaged procedure](../evospec/resources/opencode/skills/evospec/IMPLEM
 ### Project Constitution
 
 Ask to see the Project Constitution or use `/evospec.constitution`. This reads
-only the current terms; ask for history separately. Explicit creation or
-amendment can record attributable terms already supplied by the user. A proposal
-is for unresolved material terms, not a second confirmation of the same intent.
-The same [decision procedure](#scoped-decisions) applies.
-Host write permission remains separate. Do not edit `specs/constitution.md`
-or use `/evospec.clarify` to replace its admitted Decision.
+only the current terms; ask for history separately. To create it, give the
+native command the exact principles, one per nonblank line. No identity,
+purpose, invariants, boundaries, success conditions, or rationale are required.
+To amend, run `/evospec.constitution --amend <current-ID>` followed by the
+complete replacement principles. The exact scope is checked by Core and host
+permission is still required. Prior terms, including historical structured
+versions, remain in history. Do not edit the managed documents to amend them.
 
 Consult current terms before materially affected work. Report conflicts before
 effects and use explicit amendment, replan/revalidation, or hold. The

@@ -41,6 +41,7 @@ def execute(root: Path, payload: str, *, opencode_observed: bool = False) -> str
         phase = data.get("decision_phase")
         if opencode_observed and not (
             phase == "record" and operation in ("clarify", "constitution", "adopt")
+            or phase == "apply" and operation == "constitution"
             or phase == "recover_admission" and operation == "adopt"
             or operation in ("review_decision", "accept", "close")
         ):

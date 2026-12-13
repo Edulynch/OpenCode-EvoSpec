@@ -17,6 +17,19 @@ def request(action: str, **values: JsonValue) -> str:
 
 
 class AgentProtocolTests(unittest.TestCase):
+    def test_plain_protocol_cannot_apply_native_constitution(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            data: dict[str, JsonValue] = {"terms": {"principles": ["Keep tests simple."]}}
+            base: dict[str, JsonValue] = {
+                "operation": "constitution", "session_id": "native-session", "expected_revision": 0,
+            }
+            preview = json.loads(execute(root, request("continuity", **base, data={**data, "decision_phase": "preview"})))
+            self.assertEqual(preview["continuity"]["decision_proposal"]["terms"], data["terms"])
+            direct = json.loads(execute(root, request("continuity", **base, data={**data, "decision_phase": "apply"})))
+            self.assertEqual(direct["error"]["code"], "DECISION_AGREEMENT_REQUIRED")
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_constitution_uses_composed_envelope_and_record_requires_observed_root_and_session(self) -> None:
         with TemporaryDirectory() as temporary, TemporaryDirectory() as other:
             root = Path(temporary)

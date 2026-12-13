@@ -159,8 +159,7 @@ def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, out
             try:
                 record_integration_project(root, directory_id, remove=arguments.remove)
             except (IntegrationRegistryError, OSError, RecoveryError) as error:
-                print(f"ERROR project operation completed; inventory not confirmed: {error}", file=output)
-                return 2
+                print(f"WARNING project operation completed; inventory not confirmed: {error}", file=output)
     except (IntegrationRegistryError, OSError, RecoveryError, RuntimeError) as error:
         print(f"ERROR {error}", file=output)
         return 2

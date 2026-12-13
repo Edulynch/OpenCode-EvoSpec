@@ -686,7 +686,8 @@ class ContinuityPersistence:
             )
             if archive is not None:
                 history, _ = read_archive(archive)
-                if history.get("terms") != constitutions[-1]["terms"] or history.get("rationale") != constitutions[-1]["rationale"]:
+                rationale = constitutions[-1].get("rationale")
+                if rationale is None or history.get("terms") != constitutions[-1]["terms"] or history.get("rationale") != rationale:
                     raise ContinuityError("CORRUPT_CONTINUITY", "adoption history does not match the approved Constitution")
                 verify_snapshot(self.__root, self.repository_id, archive)
         read_set = self.__pending_read_set(state, pending)

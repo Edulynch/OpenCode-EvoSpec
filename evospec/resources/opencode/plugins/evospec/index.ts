@@ -254,7 +254,7 @@ function continuityCalls(message) {
 
 function scopedDecisionCalls(message) {
   return continuityCalls(message).filter((part) =>
-    ["clarify", "constitution", "adopt"].includes(part.state?.input?.operation) &&
+    ["clarify", "adopt"].includes(part.state?.input?.operation) &&
     ["propose", "record"].includes(part.state.input.data?.decision_phase))
 }
 
@@ -449,13 +449,7 @@ function authorizesDecision(observed, proposal, presentation, operation) {
   if (proposal.adoption) {
     return text === `Adopt this project history:\n${presentation.split("\n").slice(1).join("\n")}`
   }
-  if (proposal.adoption_paths || proposal.supersedes && proposal.kind !== "CONSTITUTION") return false
-  if (proposal.kind === "CONSTITUTION") {
-    const action = proposal.supersedes ? "Amend" : "Create"
-    const terms = presentation.split("\n").slice(1).filter((line) =>
-      !line.startsWith("Replaces the current") && !line.startsWith("The interrupted work")).join("\n")
-    return text === `${action} the project constitution:\n${terms}`
-  }
+  if (proposal.adoption_paths || proposal.supersedes) return false
   return (proposal.decision_scope === "PROJECT" &&
     text === `Project decision — ${proposal.question}\n${proposal.decision}`) ||
     (proposal.feature_id && observed.origin?.feature_id === proposal.feature_id &&
@@ -530,7 +524,7 @@ async function executeScopedDecision(runtime, args, context, root) {
   const { decision_proposal: proposal, decision_presentation: presentation } = continuityValue(canonical)
   if (observed.proposalText !== null && canonical !== observed.proposalText ||
       !proposal || proposal.basis_revision !== args.expected_revision ||
-      (proposal.kind === "CONSTITUTION") !== (["constitution", "adopt"].includes(operation)) ||
+       (proposal.kind === "CONSTITUTION") !== (operation === "adopt") ||
       Boolean(proposal.adoption) !== (operation === "adopt") ||
       !/^[0-9a-f]{64}$/.test(proposal.binding ?? "")) {
     throw decisionAgreementRequired("the latest proposal output no longer matches Core")
@@ -549,7 +543,7 @@ async function executeScopedDecision(runtime, args, context, root) {
       question: proposal.question,
       supersedes: proposal.supersedes,
       ...(proposal.adoption_paths ? { adoption_paths: proposal.adoption_paths } : {}),
-      ...(["constitution", "adopt"].includes(operation) ? {
+       ...(operation === "adopt" ? {
         decision_kind: proposal.kind,
         terms: proposal.terms,
         rationale: proposal.rationale,
@@ -857,6 +851,81 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
   await reportClosed()
 }
 
+async function executeConstitution(runtime, { sessionID, prompt, delivery }) {
+  if (delivery !== "steer" || !decisionIdentity(sessionID) || typeof prompt?.text !== "string" ||
+      [prompt.files, prompt.agents, prompt.skills].some((items) => items?.length)) {
+    throw decisionAgreementRequired("run /evospec.constitution directly with text only; it is not queued")
+  }
+  const text = prompt.text.trim()
+  const context = { sessionID }
+  const session = await runtime.session.get(context)
+  const root = session.location.directory
+  if (!isAbsolute(root) || !decisionIdentity(session.agent)) {
+    throw decisionAgreementRequired("the session repository or agent is unavailable")
+  }
+  const request = async (revision, data, observed = false) => continuityValue(await rawExecuteRequest(
+    runtime, continuityRequest("constitution", revision, sessionID, data), context, root, observed,
+  ))
+  const tell = (text) => runtime.session.synthetic({ sessionID, text, resume: false })
+  const current = await request(null, { decision_phase: "consult" })
+  const head = current.constitution
+  if (!Number.isSafeInteger(current.revision) || (head !== null && !decisionIdentity(head?.id))) {
+    throw new Error("Constitution state is incomplete; no write was attempted")
+  }
+  if (!text) {
+    const sections = head === null ? [] : Object.entries(head.terms).map(([key, value]) =>
+      `${key.replaceAll("_", " ")}: ${Array.isArray(value) ? value.join("; ") : value}`)
+    await tell(head === null ? "No Project Constitution is recorded." :
+      `Project Constitution ${head.id}\n${sections.join("\n")}`)
+    return
+  }
+  const amendment = /^--amend\s+(D-[A-Za-z0-9-]+)\s+([\s\S]+)$/.exec(text)
+  if ((head !== null && amendment?.[1] !== head.id) ||
+      (head === null && (amendment || text.startsWith("--")))) {
+    throw decisionAgreementRequired(head === null ? "supply only the principles to create the Constitution" :
+      `amend with /evospec.constitution --amend ${head.id} followed by the complete replacement principles`)
+  }
+  const data = {
+    terms: { principles: (amendment?.[2] ?? text).split(/\r?\n/).map((line) => line.trim()).filter(Boolean) },
+    ...(amendment ? { supersedes: amendment[1] } : {}),
+  }
+  const preview = async () => (await request(current.revision, {
+    ...data, decision_phase: "preview",
+  })).decision_proposal
+  const proposal = await preview()
+  if (!/^[0-9a-f]{64}$/.test(proposal?.binding ?? "")) {
+    throw new Error("Constitution preview is incomplete; no write was attempted")
+  }
+  await runtime.permission.assert({
+    sessionID, agent: session.agent,
+    action: "evospec_continuity_write",
+    resources: [JSON.stringify({
+      repository_root: resolve(root), operation: "constitution", expected_revision: current.revision,
+      target_paths: [".evospec/continuity.json", "specs/constitution.md", "specs/decisions.md"],
+      terms: data.terms, supersedes: proposal.supersedes, active_task_id: proposal.active_task_id,
+    })],
+  })
+  const fresh = await runtime.session.get(context)
+  if (fresh.agent !== session.agent || resolve(fresh.location.directory) !== resolve(root) ||
+      !isDeepStrictEqual(await preview(), proposal)) {
+    throw new Error("STALE_REVISION: Constitution, session, or repository changed; no write was attempted")
+  }
+  let result
+  try {
+    result = await request(current.revision, { ...data, decision_phase: "apply" }, true)
+  } catch (cause) {
+    throw new Error(`Constitution write not confirmed: ${cause.message}. Consult before issuing another command.`, { cause })
+  }
+  if (result.revision !== current.revision + 1 || !decisionIdentity(result.recorded_decision_id)) {
+    throw new Error("CONSTITUTION_OUTCOME_UNKNOWN: consult current authority before issuing another command")
+  }
+  try {
+    await tell(`Project Constitution ${result.recorded_decision_id} recorded.`)
+  } catch (cause) {
+    throw new Error(`Core recorded Constitution ${result.recorded_decision_id}; notification failed`, { cause })
+  }
+}
+
 async function authorizeContinuityWrite(
   runtime, context, root, operation, data, action, permissionScope = null,
 ) {
@@ -961,6 +1030,7 @@ function implementationStartBinding(snapshot, data, expectedRevision) {
 }
 
 async function executeContinuity(runtime, args, context) {
+  args = structuredClone(args)
   const root = await sessionRoot(runtime, context)
   if (typeof root !== "string" || !isAbsolute(root)) {
     throw new Error("OpenCode V2 did not provide an absolute continuity repository root")
@@ -973,9 +1043,12 @@ async function executeContinuity(runtime, args, context) {
   if (data.constitution_review?.status === "CONFLICT") {
     throw new Error("CONSTITUTION_CONFLICT: hold the effect; amend explicitly or replan and revalidate")
   }
+  if (operation === "constitution" && !["consult", "history"].includes(data.decision_phase)) {
+    throw decisionAgreementRequired("use the native /evospec.constitution command to create or amend")
+  }
   if (
     (operation === "clarify" && (Object.hasOwn(data, "decision_scope") || Object.hasOwn(data, "decision_phase"))) ||
-    (["constitution", "adopt"].includes(operation) && ["propose", "record"].includes(data.decision_phase))
+    (operation === "adopt" && ["propose", "record"].includes(data.decision_phase))
   ) {
     return executeScopedDecision(runtime, structuredClone(args), context, root)
   }
@@ -1013,7 +1086,10 @@ async function executeContinuity(runtime, args, context) {
           before, data, args.expected_revision,
         )
         const requester = await authorizeContinuityWrite(
-          runtime, context, root, operation, data, action, startBinding.permission,
+          runtime, context, root, operation, data, action, {
+            ...startBinding.permission,
+            ...(data.criterion_bindings === undefined ? {} : { criterion_bindings: data.criterion_bindings }),
+          },
         )
         const fresh = continuityValue(await rawExecuteRequest(
           runtime,
@@ -1034,7 +1110,9 @@ async function executeContinuity(runtime, args, context) {
         if (operation === "specify") {
           await preflightSpecify(runtime, context, root, args.expected_revision)
         }
-        await authorizeContinuityWrite(runtime, context, root, operation, data, action)
+        const permission = data.criterion_bindings === undefined ? null :
+          { expected_revision: args.expected_revision, criterion_bindings: data.criterion_bindings }
+        await authorizeContinuityWrite(runtime, context, root, operation, data, action, permission)
       }
     }
     return withFeatureContext(await rawExecuteRequest(
@@ -1079,6 +1157,9 @@ async function executeContinuity(runtime, args, context) {
   if (args.expected_revision !== undefined && args.expected_revision !== null &&
       args.expected_revision !== requested.revision) {
     throw new Error("STALE_REVISION: reread continuity status before verification")
+  }
+  if (criterion.check_kind === "unbound") {
+    throw new Error("CHECK_UNBOUND: bind this criterion during plan or implement before verification")
   }
   const executable = ["python-unittest", "node-test"].includes(criterion.check_kind)
   const command = executable
@@ -1152,6 +1233,10 @@ async function executeContinuity(runtime, args, context) {
   if (!Number.isInteger(result.exitStatus) || result.exitStatus < 0 || result.exitStatus > 255) {
     throw new Error("Continuity check did not return a supported process exit code")
   }
+  if (criterion.check_kind === "python-unittest" && result.exitStatus === 0 &&
+      /(?:^|\n)Ran 0 tests?\b/.test(result.error)) {
+    throw new Error("CHECK_NOT_RECORDED: unittest ran no tests; inspect the exact bound module")
+  }
   if (!sameRequester(context, requester) || resolve(await sessionRoot(runtime, context)) !== resolve(root)) {
     throw new Error("OpenCode continuity requester or repository changed while the check was running")
   }
@@ -1198,6 +1283,7 @@ async function executeContinuity(runtime, args, context) {
     context,
     root,
   )
+  const core = JSON.parse(recorded)
   return withFeatureContext(JSON.stringify({
     check: {
       command,
@@ -1205,9 +1291,10 @@ async function executeContinuity(runtime, args, context) {
       output_sha256: outputDigest,
       stdout: result.output,
       stderr: result.error,
-      result: result.exitStatus === 0 ? "CHECK_RECORDED_PASS" : "CHECK_RECORDED_FAIL",
+      result: core.continuity ? (result.exitStatus === 0 ? "CHECK_RECORDED_PASS" : "CHECK_RECORDED_FAIL") :
+        "CHECK_NOT_RECORDED",
     },
-    core: JSON.parse(recorded),
+    core,
   }), operation, data, root, requester.sessionID)
 }
 
@@ -1216,7 +1303,7 @@ const continuityCriterion = object({
   description: string,
   check_kind: { type: "string", enum: ["python-unittest", "node-test", "artifact-present", "review"] },
   check_target: string,
-}, ["description", "check_kind", "check_target"])
+}, ["description"])
 const constitutionLine = { type: "string", minLength: 1, maxLength: 240 }
 const constitutionList = { type: "array", items: constitutionLine, minItems: 1, maxItems: 5 }
 const adoptionSource = object({
@@ -1248,6 +1335,9 @@ const continuityData = object({
   title: string,
   outcome: string,
   criteria: { type: "array", items: continuityCriterion, maxItems: 200 },
+  criterion_bindings: { type: "array", minItems: 1, maxItems: 200, items: object({
+    criterion_id: string, check_kind: continuityCriterion.properties.check_kind, check_target: string,
+  }) },
   increments: { type: "array", items: object({ title: string, outcome: string }), maxItems: 100 },
   tasks: { type: "array", items: object({
     title: string,
@@ -1333,11 +1423,18 @@ export default {
   id: "evospec",
   async setup(runtime) {
     if (typeof runtime.command?.transform === "function") {
-      await runtime.command.transform((editor) => editor.add({
-        name: "evospec.complete",
-        description: __EVOSPEC_COMPLETION_HELP__,
-        execute: (input) => executeCompletion(runtime, input),
-      }))
+      await runtime.command.transform((editor) => {
+        editor.add({
+          name: "evospec.complete",
+          description: __EVOSPEC_COMPLETE_HELP__,
+          execute: (input) => executeCompletion(runtime, input),
+        })
+        editor.add({
+          name: "evospec.constitution",
+          description: __EVOSPEC_CONSTITUTION_HELP__,
+          execute: (input) => executeConstitution(runtime, input),
+        })
+      })
     }
     const runtimeTools = tools.map((definition) => ({
       ...definition,
@@ -1353,7 +1450,7 @@ export default {
     await runtime.session.hook("context", (event) => {
       event.system.push({
         type: "text",
-        text: "For EvoSpec repository work, use the current `evospec_continuity` projection, revision and legal operation. Route project adoption (`/evospec.adopt` or explicit natural language) to `adopt` discovery and preserve originals. Route Project Constitution requests to `constitution`; consult by default, and record only explicit creation or amendment. Honor exact observed user decisions, ask only for material missing choices, and never manufacture a reply. Host write permission is independent. Surface material governance conflicts before effects. Recover other applicable decisions from `current_decisions`, not history. Only the exact `CONTINUITY_NOT_INITIALIZED` result establishes a fresh worktree; explicit `specify` may use revision zero with ordinary host write permission. Status, list and review are read-only. Only the user's native /evospec.complete command can accept or close; chat prose is not a command. A request to stop is nonmutating; use internal `pause` only for an explicit durable workflow pause. Missing, malformed, corrupt, mixed, divergent or ambiguous authority is a stop. Use Read on `.opencode/skills/evospec/IMPLEMENTATION.md` when needed; never load it as a skill or ask for pasted content. Lead with a short human-readable outcome; keep technical detail on demand. There is no State dispatcher or legacy fallback.",
+        text: "Use the evospec skill and current `evospec_continuity` projection for EvoSpec work. Only the exact `CONTINUITY_NOT_INITIALIZED` result permits explicit `specify` at revision zero with ordinary host write permission. Status, list, and review are read-only; adoption starts with discovery. Only the user's native commands can write the Project Constitution or complete a Feature. Do not act on denied, unknown, or ambiguous authority.",
       })
     })
   },
