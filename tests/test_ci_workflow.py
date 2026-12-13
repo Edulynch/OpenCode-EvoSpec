@@ -15,8 +15,7 @@ from tests import installed_runtime_smoke
 from tests._tempdir import TemporaryDirectory
 
 ROOT: Final = Path(__file__).parents[1]
-WORKFLOW: Final = ROOT / ".github" / "workflows" / "phase4c-validation.yml"
-QUALIFICATION: Final = WORKFLOW.with_name("phase4c-qualification.yml")
+WORKFLOW: Final = ROOT / ".github" / "workflows" / "ci.yml"
 
 
 def job_block(workflow: Path, name: str) -> str:
@@ -44,75 +43,64 @@ def selected_test_ids(selectors: list[str]) -> list[str]:
     return flatten(suite)
 
 
-class Phase4CValidationWorkflowTests(unittest.TestCase):
-    def test_triggers_manual_input_and_permissions(self) -> None:
+class CIWorkflowTests(unittest.TestCase):
+    def test_triggers_and_permissions(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
         triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-        # Workflow-level filters would leave required PR checks pending.
-        automatic, manual = triggers.split("  workflow_dispatch:\n", 1)
-        self.assertEqual(automatic, "  pull_request:\n  push:\n    branches: [master]\n")
-        smoke = manual.split("      smoke_only:\n", 1)[1]
-        for field in ("type: boolean", "required: true", "default: false"):
-            self.assertIn(field, smoke)
-        qualification = QUALIFICATION.read_text(encoding="utf-8")
-        qualification_triggers = qualification.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(
-            qualification_triggers.strip("\n"),
-            '  push:\n    tags: ["v*"]\n  workflow_call:',
+            triggers.strip("\n"),
+            '  pull_request:\n  push:\n    branches: [master]\n    tags: ["v*"]\n  workflow_dispatch:',
         )
-        for text in (workflow, qualification):
-            for removed in ("runner_target", "RUNNER_TARGET", "self-hosted", "pull_request_target"):
-                self.assertNotIn(removed, text)
-            self.assertIn("permissions:\n  contents: read", text)
-            self.assertNotIn("contents: write", text)
+        for removed in (
+            "runner_target", "RUNNER_TARGET", "self-hosted", "pull_request_target",
+            "smoke_only", "workflow_call", "Verify runner identity",
+        ):
+            self.assertNotIn(removed, workflow)
+        self.assertIn("\npermissions:\n  contents: read\n\njobs:\n", workflow)
+        self.assertEqual(re.findall(r"(?m)^[ \t]*permissions:", workflow), ["permissions:"])
+        self.assertNotIn("contents: write", workflow)
+        for old_workflow in ("phase4c-validation.yml", "phase4c-qualification.yml"):
+            self.assertFalse(WORKFLOW.with_name(old_workflow).exists())
 
     def test_all_jobs_use_hosted_runners_and_keep_check_names(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        qualification = QUALIFICATION.read_text(encoding="utf-8")
-        self.assertTrue(workflow.startswith("name: Phase 4C validation\n"))
-        self.assertTrue(qualification.startswith("name: Phase 4C qualification\n"))
-        for path, text, checks in (
-            (WORKFLOW, workflow, (
-                ("runner-smoke", "Linux runner smoke", "ubuntu-22.04"),
-                ("windows-runner-smoke", "Windows runner smoke", "windows-2022"),
-                ("validate", "${{ matrix.os }} / Python ${{ matrix.python }}", "${{ matrix.os }}"),
-                ("full-qualification", "Full qualification", None),
-            )),
-            (QUALIFICATION, qualification, (
-                ("release-identity", "Exact release tag identity", "ubuntu-22.04"),
-                ("build-distribution", "Assemble distribution input", "ubuntu-22.04"),
-                ("full-validation", "Full suite / ${{ matrix.os }} / ${{ matrix.shard }} / Python ${{ matrix.python }}", "${{ matrix.os }}"),
-                ("release-candidate", "Release candidate", "ubuntu-22.04"),
-            )),
-        ):
-            jobs = text.split("\njobs:\n", 1)[1]
-            self.assertEqual(re.findall(r"(?m)^  ([\w-]+):$", jobs), [job for job, _, _ in checks])
-            for job, name, runner in checks:
-                block = job_block(path, job)
-                self.assertEqual(re.findall(r"(?m)^    name: (.+)$", block), [name])
-                self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", block), [runner] if runner else [])
-        ordinary = job_block(WORKFLOW, "validate")
-        self.assertIn("fail-fast: false", ordinary)
-        self.assertIn("os: [ubuntu-22.04, windows-2022]", ordinary)
-        self.assertIn('python: ["3.11"]', ordinary)
-        full = job_block(QUALIFICATION, "full-validation")
+        self.assertTrue(workflow.startswith("name: CI\n"))
+        checks = (
+            ("validate", "${{ matrix.os }} / Python ${{ matrix.python }}", "${{ matrix.os }}"),
+            ("release-identity", "Exact release tag identity", "ubuntu-22.04"),
+            ("build-distribution", "Assemble distribution input", "ubuntu-22.04"),
+            ("full-validation", "Full suite / ${{ matrix.os }} / ${{ matrix.shard }} / Python ${{ matrix.python }}", "${{ matrix.os }}"),
+            ("installed-smoke", "Typecheck and installed smoke / ${{ matrix.os }}", "${{ matrix.os }}"),
+            ("release-candidate", "Release candidate", "ubuntu-22.04"),
+        )
+        jobs = workflow.split("\njobs:\n", 1)[1]
+        self.assertEqual(re.findall(r"(?m)^  ([\w-]+):$", jobs), [job for job, _, _ in checks])
+        for job, name, runner in checks:
+            block = job_block(WORKFLOW, job)
+            self.assertEqual(re.findall(r"(?m)^    name: (.+)$", block), [name])
+            self.assertEqual(re.findall(r"(?m)^    runs-on: (.+)$", block), [runner])
+        for job in ("validate", "installed-smoke"):
+            block = job_block(WORKFLOW, job)
+            strategy = block.split("    strategy:\n", 1)[1].split("    steps:\n", 1)[0]
+            self.assertEqual(
+                strategy,
+                '      fail-fast: false\n      matrix:\n        os: [ubuntu-22.04, windows-2022]\n'
+                '        python: ["3.11"]\n',
+            )
+        full = job_block(WORKFLOW, "full-validation")
         strategy = full.split("    strategy:\n", 1)[1].split("    steps:\n", 1)[0]
         self.assertEqual(
             strategy,
             "      fail-fast: false\n      matrix:\n        include:\n"
-            '          - { os: ubuntu-22.04, python: "3.11", shard: linux, qualify: true }\n'
-            '          - { os: windows-2022, python: "3.11", shard: windows-a, qualify: false }\n'
-            '          - { os: windows-2022, python: "3.11", shard: windows-b, qualify: false }\n'
-            '          - { os: windows-2022, python: "3.11", shard: windows-c, qualify: true }\n',
+            '          - { os: ubuntu-22.04, python: "3.11", shard: linux }\n'
+            '          - { os: windows-2022, python: "3.11", shard: windows-a }\n'
+            '          - { os: windows-2022, python: "3.11", shard: windows-b }\n'
+            '          - { os: windows-2022, python: "3.11", shard: windows-c }\n',
         )
 
     def test_ordinary_matrix_runs_only_the_explicit_source_subset(self) -> None:
         validate = job_block(WORKFLOW, "validate")
-        self.assertEqual(
-            re.findall(r"(?m)^    if: (.+)$", validate),
-            ["${{ github.event_name != 'workflow_dispatch' }}"],
-        )
-        self.assertNotRegex(validate, r"(?m)^    needs:|continue-on-error:|fetch-depth: 0|fetch-tags: true")
+        self.assertNotRegex(validate, r"fetch-depth: 0|fetch-tags: true")
         self.assertEqual(validate.count("      - "), 3)
         command = validate.split("        run: >-\n", 1)[1].split()
         self.assertEqual(
@@ -120,52 +108,31 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
             (
                 "uv run --no-project --python ${{ matrix.python }} python -B -m unittest -v "
                 "tests.test_domain tests.test_acceptance tests.test_authority_surface "
-                "tests.test_agent_protocol tests.test_release_assets tests.test_phase4c_validation_workflow"
+                "tests.test_agent_protocol tests.test_release_assets tests.test_ci_workflow"
             ).split(),
         )
 
-    def test_manual_smokes_verify_hosted_environment_os_and_architecture(self) -> None:
-        linux = job_block(WORKFLOW, "runner-smoke")
-        windows = job_block(WORKFLOW, "windows-runner-smoke")
-        gate = "if: ${{ github.event_name == 'workflow_dispatch' && inputs.smoke_only }}"
-        for job in (linux, windows):
-            self.assertIn(gate, job)
-            self.assertIn("timeout-minutes: 5", job)
-            self.assertEqual(job.count("      - name:"), 1)
-            self.assertNotRegex(job, r"uses:|needs:|checkout|install|build|upload|assemble|secrets\.")
-            for variable, context in (("RUNNER_OS", "os"), ("RUNNER_ARCH", "arch"), ("RUNNER_ENVIRONMENT", "environment"), ("RUNNER_NAME", "name")):
-                self.assertIn(f"{variable}: ${{{{ runner.{context} }}}}", job)
-            self.assertNotIn("RUNNER_TARGET", job)
-        linux_script = linux.split("        run: |\n")[1]
-        self.assertIn('test "$RUNNER_OS" = Linux', linux_script)
-        self.assertIn('test "$RUNNER_ARCH" = X64', linux_script)
-        self.assertIn('test "$RUNNER_ENVIRONMENT" = github-hosted', linux_script)
-        self.assertIn("printf 'name=%s os=%s arch=%s environment=%s\\n'", linux_script)
-        windows_script = windows.split("        run: |\n")[1]
-        self.assertIn("if ($env:RUNNER_OS -ne 'Windows')", windows_script)
-        self.assertIn("if ($env:RUNNER_ARCH -ne 'X64')", windows_script)
-        self.assertIn("if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted')", windows_script)
-        self.assertIn('Write-Output "name=$env:RUNNER_NAME os=$env:RUNNER_OS arch=$env:RUNNER_ARCH environment=$env:RUNNER_ENVIRONMENT"', windows_script)
-
-    def test_full_dispatch_calls_qualification_and_candidate_excludes_prs(self) -> None:
-        dispatch = job_block(WORKFLOW, "full-qualification")
-        self.assertEqual(
-            dispatch.strip(),
-            "name: Full qualification\n"
-            "    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.smoke_only }}\n"
-            "    uses: ./.github/workflows/phase4c-qualification.yml",
+    def test_event_routing_dependencies_and_non_success_blocking(self) -> None:
+        manual = "github.event_name == 'workflow_dispatch'"
+        guarded_jobs = (
+            ("validate", "github.event_name == 'pull_request' || "
+             "(github.event_name == 'push' && github.ref == 'refs/heads/master')", []),
+            ("release-identity", "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')", []),
+            ("build-distribution", manual, []),
+            ("full-validation", manual, []),
+            ("installed-smoke", manual + " && success()", ["build-distribution"]),
+            ("release-candidate", manual + " && success()", ["[build-distribution, full-validation, installed-smoke]"]),
         )
-        build = job_block(QUALIFICATION, "build-distribution")
-        self.assertIn("if: ${{ github.event_name == 'workflow_dispatch' }}", build)
-        candidate = job_block(QUALIFICATION, "release-candidate")
-        self.assertIn("needs: [build-distribution, full-validation]", candidate)
-        full = job_block(QUALIFICATION, "full-validation")
-        self.assertNotRegex(full + candidate, r"(?m)^    if:|^\s+continue-on-error:|\b(?:always|failure|cancelled)\(")
+        for name, condition, needs in guarded_jobs:
+            with self.subTest(job=name):
+                block = job_block(WORKFLOW, name)
+                self.assertEqual(re.findall(r"(?m)^    if: (.+)$", block), [f"${{{{ {condition} }}}}"])
+                self.assertEqual(re.findall(r"(?m)^    needs: (.+)$", block), needs)
+                self.assertNotRegex(block, r"(?m)^\s+continue-on-error:|\b(?:always|failure|cancelled)\(")
 
     def test_linux_discovery_and_windows_shards_preserve_source_coverage(self) -> None:
-        validate = job_block(QUALIFICATION, "full-validation")
-        source = validate.split("      - name: Linux source tests (full discovery)\n", 1)[1]
-        source = source.split("      - name: Typecheck\n", 1)[0]
+        validate = job_block(WORKFLOW, "full-validation")
+        source = validate.split("      - name: Linux source tests (full discovery)\n", 1)[1].rstrip() + "\n"
         linux, *windows = re.split(r"(?m)^      - name: Windows source tests \(shard ([A-C])\)\n", source)
         self.assertEqual(
             linux,
@@ -222,41 +189,45 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
 
     def test_pinned_checks_qualify_the_same_wheel_and_sdist_on_both_platforms(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        qualification = QUALIFICATION.read_text(encoding="utf-8")
-        validate = job_block(QUALIFICATION, "full-validation")
-        self.assertIn("needs: build-distribution", validate)
-        self.assertIn("uv python install ${{ matrix.python }}", validate)
-        download = validate.split("      - name: Download exact distribution input\n", 1)[1]
-        download, smoke = download.split("      - name: Isolated uv tool lifecycle and installed artifact smoke\n", 1)
-        gate = "        if: ${{ matrix.qualify }}\n"
-        self.assertEqual(validate.count(gate), 4)
-        bun = validate.split("      - uses: oven-sh/setup-bun@", 1)[1].split("      - uses:", 1)[0]
-        self.assertIn(gate, bun)
-        self.assertTrue(download.startswith(gate))
-        self.assertEqual(validate.count("uses: actions/download-artifact@"), 1)
+        source = job_block(WORKFLOW, "full-validation")
+        self.assertIn("uv python install ${{ matrix.python }}", source)
+        bun = source.split("      - uses: oven-sh/setup-bun@", 1)[1].split("      - uses:", 1)[0]
+        self.assertIn("if: ${{ matrix.shard == 'linux' || matrix.shard == 'windows-c' }}", bun)
+        self.assertIn('bun-version: "1.3.11"', bun)
+        smoke = job_block(WORKFLOW, "installed-smoke")
+        before_download, after_download = smoke.split("      - name: Download exact distribution input\n", 1)
+        download, lifecycle = after_download.split("      - name: Isolated uv tool lifecycle and installed artifact smoke\n", 1)
+        self.assertNotRegex(smoke, r"(?m)^        if:")
+        self.assertEqual(smoke.count("uses: actions/download-artifact@"), 1)
         self.assertIn("artifact-ids: ${{ needs.build-distribution.outputs.artifact-id }}", download)
         self.assertIn("path: ${{ runner.temp }}/distribution-input", download)
+        self.assertIn("merge-multiple: true", download)
         self.assertEqual(
-            smoke,
-            gate + "        env:\n"
+            lifecycle,
+            "        env:\n"
             "          EXPECTED_MANIFEST: ${{ needs.build-distribution.outputs.manifest-sha256 }}\n"
             "        run: >-\n"
             "          uv run --no-project --python ${{ matrix.python }} python -B tests/installed_runtime_smoke.py\n"
             '          --artifacts "${{ runner.temp }}/distribution-input"\n\n',
         )
-        self.assertNotIn("uv build", validate)
-        build = job_block(QUALIFICATION, "build-distribution")
+        build = job_block(WORKFLOW, "build-distribution")
+        self.assertEqual(workflow.count("uv build"), 1)
         self.assertIn('uv build --python 3.11 --wheel --sdist --no-create-gitignore', build)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"', build)
         self.assertIn('scripts/assemble_release_assets.py', build)
+        self.assertIn("artifact-id: ${{ steps.upload.outputs.artifact-id }}", build)
+        self.assertIn("manifest-sha256: ${{ steps.assemble.outputs.manifest-sha256 }}", build)
+        self.assertIn('checksum="$(sha256sum "$RUNNER_TEMP/distribution-input/SHA256SUMS")"', build)
+        self.assertIn('>> "$GITHUB_OUTPUT"', build)
         self.assertIn('name: distribution-input', build)
         self.assertIn('if-no-files-found: error', build)
         self.assertIn('[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]', build)
-        typecheck = validate.split("      - name: Typecheck\n", 1)[1].split("      - name:", 1)[0]
-        self.assertTrue(typecheck.startswith(gate))
-        self.assertEqual(validate.count("uvx --from basedpyright==1.39.10 basedpyright"), 1)
-        self.assertEqual(validate.count("tests/installed_runtime_smoke.py"), 1)
+        typecheck = before_download.split("      - name: Typecheck\n", 1)[1]
+        self.assertEqual(workflow.count("uvx --from basedpyright==1.39.10 basedpyright"), 1)
+        self.assertEqual(workflow.count("tests/installed_runtime_smoke.py"), 1)
         install_backend, check = typecheck.split("uvx --from basedpyright==1.39.10 basedpyright", 1)
         self.assertIn("shell: bash", install_backend)
+        self.assertIn("uv venv --python ${{ matrix.python }}", install_backend)
         self.assertIn("uv run --no-sync --python ${{ matrix.python }} python -c", install_backend)
         self.assertIn('["build-system"]["requires"]', install_backend)
         self.assertIn('["uv", "pip", "install", "--python", ".venv", *requires], check=True', install_backend)
@@ -270,16 +241,15 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
             "EVOSPEC_RUN_BROWSER_TESTS", "EVOSPEC_REQUIRE_BROWSER_TESTS",
             "tests.test_r3b_runtime_digest",
         ):
-            self.assertNotIn(retired, validate)
-        for text, count in ((workflow, 1), (qualification, 4)):
-            self.assertEqual(text.count("uses: actions/checkout@"), count)
-            self.assertEqual(text.count("persist-credentials: false"), count)
+            self.assertNotIn(retired, workflow)
+        self.assertEqual(workflow.count("uses: actions/checkout@"), 6)
+        self.assertEqual(workflow.count("persist-credentials: false"), 6)
         for forbidden in (
             "action-gh-release", "gh release", "uv publish", "git tag", "build_native_bundle",
             "test_remote_installers", "install-evospec.ps1", "install-evospec.sh",
         ):
-            self.assertNotIn(forbidden, workflow + qualification)
-        uses = re.findall(r"(?m)^(?:    |      - |        )uses:[ \t]+(\S+)", workflow + qualification)
+            self.assertNotIn(forbidden, workflow)
+        uses = re.findall(r"(?m)^(?:    |      - |        )uses:[ \t]+(\S+)", workflow)
         actions = [use for use in uses if not use.startswith(("./", "$/"))]
         self.assertTrue(actions)
         for action in actions:
@@ -322,7 +292,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
                         audit.assert_not_called()
 
     def test_release_candidate_round_trip_checks_all_three_uploaded_files(self) -> None:
-        candidate = job_block(QUALIFICATION, "release-candidate")
+        candidate = job_block(WORKFLOW, "release-candidate")
         before_upload, uploaded = candidate.split("      - uses: actions/upload-artifact@", 1)
         upload, after_upload = uploaded.split("      - name: Require uploaded release candidate artifact ID\n", 1)
         guard, after_guard = after_upload.split("      - name: Download uploaded release candidate\n", 1)
@@ -331,6 +301,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn('commit="$(git rev-parse HEAD)"', before_upload)
         self.assertIn('test "$commit" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"', before_upload)
         self.assertIn('artifact-ids: ${{ needs.build-distribution.outputs.artifact-id }}', before_upload)
+        self.assertIn("EXPECTED_MANIFEST: ${{ needs.build-distribution.outputs.manifest-sha256 }}", before_upload)
         self.assertIn('test "${checksum%% *}" = "$EXPECTED_MANIFEST"', before_upload)
         self.assertIn('--artifacts "$qualified" --verify', before_upload)
         self.assertIn('sha256sum -- *) | tee "$RUNNER_TEMP/release-candidate.sha256"', before_upload)
@@ -356,10 +327,11 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn('done < "$RUNNER_TEMP/release-candidate.sha256"', log)
 
     def test_tag_restore_uses_step_scoped_secret_and_safe_environment_ref(self) -> None:
-        validate = job_block(QUALIFICATION, "release-identity")
+        validate = job_block(WORKFLOW, "release-identity")
         step = validate.split("      - name: Restore triggering tag object\n", 1)[1].split("\n      - uses:", 1)[0]
-        self.assertIn("github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')", validate)
+        self.assertIn("github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')", validate)
         self.assertIn('test "$TRIGGERING_REF" = "refs/tags/v${version}"', validate)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"', validate)
         self.assertIn("python -B scripts/validate_release_identity.py\n", validate)
         self.assertNotIn("Installed artifact smoke", validate)
         self.assertIn("shell: bash", step)
@@ -376,7 +348,7 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         self.assertIn('git fetch --no-tags origin "+${TRIGGERING_REF}:${TRIGGERING_REF}"', run)
 
     def test_tag_restore_masks_synthetic_header_before_git_and_treats_shell_ref_as_data(self) -> None:
-        validate = job_block(QUALIFICATION, "release-identity")
+        validate = job_block(WORKFLOW, "release-identity")
         step = validate.split("      - name: Restore triggering tag object\n", 1)[1].split("\n      - uses:", 1)[0]
         run = step.split("        run: |\n", 1)[1]
         bash = shutil.which("bash")
@@ -426,23 +398,26 @@ class Phase4CValidationWorkflowTests(unittest.TestCase):
         readiness = (ROOT / "docs" / "release-readiness.md").read_text(encoding="utf-8")
         documentation = readiness.split("## GitHub-hosted CI\n", 1)[1].split("\n## ", 1)[0]
         for required in (
-            WORKFLOW.name, QUALIFICATION.name, "GitHub-hosted", "ubuntu-22.04", "windows-2022",
+            WORKFLOW.name, "GitHub-hosted", "ubuntu-22.04", "windows-2022",
             "self-hosted", "does not delete",
         ):
             self.assertIn(required, documentation)
-        for obsolete in ("C:\\actions-runners", "Administrator PowerShell", "Get-Service", "Start-Service", "registration token"):
+        for obsolete in (
+            "C:\\actions-runners", "Administrator PowerShell", "Get-Service", "Start-Service", "registration token",
+            "Phase 4C", "phase4c-", "smoke_only", "workflow_call",
+        ):
             self.assertNotIn(obsolete, documentation)
         ordinary, qualification = " ".join(documentation.split()).split("**Targeted qualification:**", 1)
         self.assertIn("including docs/specs-only changes, run only the deterministic Python 3.11 unittest subset", ordinary)
         self.assertIn("does not build or upload artifacts", ordinary)
         self.assertNotRegex(ordinary, r"typecheck|wheel/sdist|installed-artifact smoke")
         for required in (
-            "runs only on full manual dispatch", "`v*` tag pushes run only the separate exact-tag identity job",
+            "runs only on manual dispatch, with no inputs", "`v*` tag pushes run only the exact-tag identity job",
             "Linux runs full unittest discovery", "Windows runs the focused source set in three parallel shards",
-            "Only Linux and Windows C typecheck", "After Linux and all three Windows shards pass",
+            "While the build runs", "Independent Linux and Windows jobs wait only for the build",
+            "typecheck the checkout", "After the build, all four source lanes, and both installed-smoke jobs pass",
             "exact checkout commit, manifest digest", "isolated uv tool lifecycle",
             "`distribution-input`", "`release-candidate`",
-            "`smoke_only: true` runs only", "`smoke_only: false` (the default) calls full qualification",
             "full qualification on the exact final candidate commit",
         ):
             self.assertIn(required, qualification)

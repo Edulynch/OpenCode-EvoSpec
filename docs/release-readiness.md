@@ -23,31 +23,26 @@ no native campaign for this distribution change
 
 ## GitHub-hosted CI
 
-[Phase 4C validation](../.github/workflows/phase4c-validation.yml) and
-[Phase 4C qualification](../.github/workflows/phase4c-qualification.yml) use only GitHub-hosted
+[CI](../.github/workflows/ci.yml) uses only GitHub-hosted
 `ubuntu-22.04` and `windows-2022` runners, with `contents: read` and SHA-pinned actions.
 
 - **Ordinary validation:** Pull requests and pushes to `master`, including docs/specs-only changes,
   run only the deterministic Python 3.11 unittest subset on both runners. This fast lane targets
   roughly 20 seconds; it does not build or upload artifacts.
-- **Targeted qualification:** Distribution qualification runs only on full manual dispatch.
+- **Targeted qualification:** Distribution qualification runs only on manual dispatch, with no inputs.
   A build job audits the wheel and sdist and checksums both in the `distribution-input` artifact.
-  Linux runs full unittest discovery, including the portable permutations. Windows runs the
+  While the build runs, Linux runs full unittest discovery, including the portable permutations. Windows runs the
   focused source set in three parallel shards. A covers refresh and worktrees, B covers
   integration registration, Unicode pipes, and unsafe locators, and C keeps persistence
-  together with the remaining platform and integration checks. Only Linux and Windows C
-  typecheck, download the same artifact by ID, and verify the exact checkout commit, manifest
-  digest, and package contents. Both rebuild a wheel from that sdist and exercise the isolated
-  uv tool lifecycle and installed runtime outside the checkout. `v*` tag pushes run only the
-  separate exact-tag identity job.
-- **Candidate assembly:** After Linux and all three Windows shards pass, the workflow uploads
-  the same three files as `release-candidate`. It downloads that
-  artifact by ID, checks exact file names and all three digests, verifies `SHA256SUMS`,
-  and reaudits the wheel and sdist. Neither workflow publishes a release or creates a tag.
-- **Manual dispatch:** In Phase 4C validation, `smoke_only: true` runs only the Linux and Windows
-  runner checks (OS, X64 architecture, and `github-hosted` environment), logging identity metadata
-  without secrets. `smoke_only: false` (the default) calls full qualification at the selected commit,
-  without path filtering.
+  together with the remaining platform and integration checks. Independent Linux and Windows jobs
+  wait only for the build, typecheck the checkout, then download the same artifact by ID and verify
+  the exact checkout commit, manifest digest, and package contents. Both rebuild a wheel from that
+  sdist and exercise the isolated uv tool lifecycle and installed runtime outside the checkout.
+- **Candidate assembly:** After the build, all four source lanes, and both installed-smoke jobs pass,
+  the workflow uploads the same three files as `release-candidate`. It downloads that artifact by ID,
+  checks exact file names and all three digests, verifies `SHA256SUMS`, and reaudits the wheel and sdist.
+- **Version tags:** `v*` tag pushes run only the exact-tag identity job. CI does not publish a release
+  or create a tag.
 
 An ordinary CI measurement does not qualify a release. Run full qualification on the exact final
 candidate commit and satisfy the separate [publication gates](#remaining-v070-candidate-gates).
@@ -151,7 +146,7 @@ and the open roadmap in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issue
   acceptance of remaining qualification limits.
 - [ ] Reconcile current documentation and changelog with the exact candidate.
 - [ ] Qualify the exact final candidate commit and artifacts in
-  [Phase 4C qualification](#github-hosted-ci):
+  [manual CI qualification](#github-hosted-ci):
   tests/typecheck, archive safety, Python package identity, license, metadata,
   resources and entry points; installed wheel and sdist-rebuilt wheel; and
   the three-file exact-byte candidate round trip. The isolated lifecycle
