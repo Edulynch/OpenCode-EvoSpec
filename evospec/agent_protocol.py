@@ -15,6 +15,7 @@ from .agent_protocol_schema import (
     parse_continuity_request,
     validate_action_request,
 )
+from .continuity_status import completion_continuity_result
 from .domain import ContinuityError
 from .persistence import JsonValue, RecoveryError
 from .version import runtime_version
@@ -33,6 +34,7 @@ def _encode(value: dict[str, JsonValue]) -> str:
 
 def execute(
     root: Path, payload: str, *, opencode_observed: bool = False, compact: bool = False,
+    completion: bool = False,
 ) -> str:
     """Execute one Composed JSON request; retired actions fail before filesystem access."""
     try:
@@ -40,6 +42,8 @@ def execute(
         action = parse_action(request)
         validate_action_request(request, action)
         operation, expected_revision, session_id, data = parse_continuity_request(request)
+        if completion and (compact or operation not in ("status", "accept", "close")):
+            raise ProtocolError("the OpenCode completion projection requires status, accept, or close")
         phase = data.get("decision_phase")
         if opencode_observed and not (
             phase == "record" and operation in ("clarify", "constitution", "adopt")
@@ -52,6 +56,8 @@ def execute(
             operation, expected_revision, session_id, dict(data),
             opencode_observed=opencode_observed, compact=compact,
         )
+        if completion:
+            result = completion_continuity_result(result)
         response = _encode({"continuity": cast(JsonValue, result)})
         if (
             len(response) >= _INLINE_DECISION_RESPONSE_BYTES
@@ -80,7 +86,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     values = tuple(sys.argv[1:] if argv is None else argv)
     flags = values[2:]
-    if len(set(flags)) != len(flags) or set(flags) - {"--opencode-observed-decision", "--opencode-compact"}:
+    if len(set(flags)) != len(flags) or set(flags) - {
+        "--opencode-observed-decision", "--opencode-compact", "--opencode-completion",
+    }:
         raise ProtocolError("unsupported agent protocol host flag")
     if not values:
         root = Path(".")
@@ -97,6 +105,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             root, payload,
             opencode_observed="--opencode-observed-decision" in flags,
             compact="--opencode-compact" in flags,
+            completion="--opencode-completion" in flags,
         )
     sys.stdout.buffer.write((response + "\n").encode("utf-8"))
     return 0

@@ -160,7 +160,7 @@ _MAX_INCREMENTS = 100
 _MAX_DECISIONS = 1000
 _COMMANDS = frozenset((
     "adopt", "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change",
-    "status", "list", "review", "converge", "input_snapshot", "verify", "review_decision", "accept",
+    "status", "list", "review", "converge", "input_snapshot", "verify_preflight", "verify", "review_decision", "accept",
     "pause", "resume", "close", "reopen",
     "reconcile", "upgrade_markdown",
 ))
@@ -368,7 +368,7 @@ def execute(
     if operation == "adopt" and data.get("decision_phase") == "record":
         store.check_adoption_paths()
     if (
-        operation in ("status", "list", "review", "input_snapshot")
+        operation in ("status", "list", "review", "input_snapshot", "verify_preflight")
         or operation in ("adopt", "constitution") and data.get("decision_phase") not in ("record", "apply")
         or operation == "clarify" and data.get("decision_phase") == "propose"
         or operation == "tasks" and set(data) <= {"feature_id"}
@@ -485,6 +485,25 @@ def _execute_operation(
         return {
             "mode": "COMPOSED", "revision": state["revision"],
             "input_snapshot": _continuity_input_scope(root, state),
+        }
+    if operation == "verify_preflight":
+        _keys(data, {"feature_id", "criterion_id", "task_id", "mandate_id"})
+        if expected_revision is not None:
+            _expect_revision(expected_revision, state["revision"])
+        supplied = data.get("feature_id")
+        if "feature_id" in data and (not isinstance(supplied, str) or supplied not in state["features"]):
+            raise ContinuityError("FEATURE_REQUIRED", "verification requires an exact existing Feature ID")
+        feature_id = _selected_feature(state, session_id, supplied)
+        feature = _read_feature(root, state, feature_id)
+        tasks = _read_tasks(root, state, feature_id)
+        criterion, task, mandate = _verification_target(state, feature, tasks, data)
+        return {
+            "mode": "COMPOSED", "revision": state["revision"],
+            "feature_id": feature_id, "feature_cycle": state["features"][feature_id]["cycle"],
+            "task_id": task["id"], "task_digest": _digest(task),
+            "mandate_id": None if mandate is None else mandate["id"],
+            "criterion_id": criterion["id"], "criterion_digest": _digest(criterion),
+            "check_kind": criterion["check_kind"], "check_target": criterion["check_target"],
         }
     if operation in ("status", "tasks") and not data:
         return _project(store, state, session_id)
@@ -1778,31 +1797,8 @@ def _mutate(
             raise ContinuityError("INVALID_REQUEST", "implement phase must be queue, begin, or report")
 
     elif operation == "verify":
-        criterion = _by_id(feature["criteria"], data.get("criterion_id"), "C", "criterion_id")
-        if criterion["check_kind"] == UNBOUND_CHECK:
-            raise ContinuityError("CHECK_UNBOUND", "bind this criterion during plan or implement before verification")
-        if (
-            data.get("check_kind") != criterion["check_kind"]
-            or data.get("check_target") != criterion["check_target"]
-        ):
-            raise ContinuityError("STALE_CRITERION", "check target differs from the current criterion")
-        if "feature_id" in data and data["feature_id"] != feature_id:
-            raise ContinuityError("FEATURE_MISMATCH", "evidence Feature differs from the selected Feature")
-        if candidate["execution"] is not None:
-            raise ContinuityError("EXECUTION_BUSY", "reconcile the in-flight Task before verifying")
-        task_id = _text(data.get("task_id"), "task_id", maximum=256)
-        task = _by_id(tasks, task_id, "T", "task_id")
-        mandate = _validate_mandate_request(
-            candidate, feature_id, data, feature, tasks,
-        )
-        if mandate is not None and not _mandate_allows_task(mandate, task):
-            raise ContinuityError(
-                "MANDATE_SCOPE", "verification Task is outside the active implementation mandate",
-            )
-        if criterion["id"] not in task["criteria_ids"]:
-            raise ContinuityError(
-                "INVALID_REQUEST", "verification Task must be linked to the current criterion",
-            )
+        criterion, task, mandate = _verification_target(candidate, feature, tasks, data, receipt=True)
+        task_id = task["id"]
         method = criterion["check_kind"]
         source: str
         evidence_status: str
@@ -2802,6 +2798,39 @@ def _mandate_allows_task(
     return (
         task["increment_id"] is None or task["increment_id"] in increments
     ) and set(task["criteria_ids"]) <= criteria
+
+
+def _verification_target(
+    state: ContinuityStateData, feature: ContinuityFeatureDocument,
+    tasks: list[ContinuityTaskDocument], data: dict[str, object],
+    *, receipt: bool = False,
+) -> tuple[ContinuityCriterionDocument, ContinuityTaskDocument, ContinuityMandate | None]:
+    """Apply the same current scope checks before a check and before admitting its receipt."""
+    feature_id = feature["id"]
+    criterion = _by_id(feature["criteria"], data.get("criterion_id"), "C", "criterion_id")
+    if criterion["check_kind"] == UNBOUND_CHECK:
+        raise ContinuityError("CHECK_UNBOUND", "bind this criterion during plan or implement before verification")
+    if receipt and (
+        data.get("check_kind") != criterion["check_kind"]
+        or data.get("check_target") != criterion["check_target"]
+    ):
+        raise ContinuityError("STALE_CRITERION", "check target differs from the current criterion")
+    if "feature_id" in data and data["feature_id"] != feature_id:
+        raise ContinuityError("FEATURE_MISMATCH", "evidence Feature differs from the selected Feature")
+    if state["features"][feature_id]["status"] != "OPEN":
+        raise ContinuityError("REOPEN_INTENT_REQUIRED", "reopen the Feature before verifying")
+    if state["execution"] is not None:
+        raise ContinuityError("EXECUTION_BUSY", "reconcile the in-flight Task before verifying")
+    if feature_id in state["paused_features"]:
+        raise ContinuityError("FEATURE_PAUSED", "resume the Feature before verifying")
+    task_id = _text(data.get("task_id"), "task_id", maximum=256)
+    task = _by_id(tasks, task_id, "T", "task_id")
+    mandate = _validate_mandate_request(state, feature_id, data, feature, tasks)
+    if mandate is not None and not _mandate_allows_task(mandate, task):
+        raise ContinuityError("MANDATE_SCOPE", "verification Task is outside the active implementation mandate")
+    if criterion["id"] not in task["criteria_ids"]:
+        raise ContinuityError("INVALID_REQUEST", "verification Task must be linked to the current criterion")
+    return criterion, task, mandate
 
 
 def _record_mandate_task(

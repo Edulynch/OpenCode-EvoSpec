@@ -139,7 +139,7 @@ function isolatedProcessEnvironment() {
   ))
 }
 
-async function rawExecuteRequest(runtime, request, context, rootOverride, opencodeObserved = false, compact = false) {
+async function rawExecuteRequest(runtime, request, context, rootOverride, opencodeObserved = false, view = null) {
   const root = rootOverride ?? await sessionRoot(runtime, context)
   if (typeof root !== "string" || !isAbsolute(root)) {
     throw new Error("EvoSpec Core requires an absolute session root")
@@ -155,7 +155,7 @@ async function rawExecuteRequest(runtime, request, context, rootOverride, openco
   const payload = typeof request === "string" ? request : JSON.stringify(request)
   const result = await spawnCommand(
     [...AGENT_COMMAND, "--root", root, ...(opencodeObserved ? ["--opencode-observed-decision"] : []),
-      ...(compact ? ["--opencode-compact"] : [])],
+      ...(view ? [`--opencode-${view}`] : [])],
     dirname(executable), context, payload,
     isolatedProcessEnvironment(), MAX_PROTOCOL_RESPONSE_CHARACTERS,
   )
@@ -255,11 +255,6 @@ async function continuityInputSnapshot(runtime, expectedRevision, sessionID, con
     throw new Error("STALE_REVISION: Core authority changed while continuity inputs were being fingerprinted")
   }
   return canonicalContinuityInputSnapshot(current.input_snapshot)
-}
-
-function taskLinksCriterion(feature, taskID, criterionID) {
-  return feature?.tasks?.some((task) =>
-    task.id === taskID && Array.isArray(task.criteria_ids) && task.criteria_ids.includes(criterionID)) === true
 }
 
 function continuityWrites(operation, data) {
@@ -595,7 +590,7 @@ async function executeScopedDecision(runtime, args, context, root) {
   return rawExecuteRequest(runtime, continuityRequest(operation, args.expected_revision, requester.sessionID, {
     ...data, decision_issuance: fresh.issuance,
     decision_observation: { binding: proposal.binding, message_id: fresh.messageID },
-  }), context, root, true, true)
+  }), context, root, true, "compact")
 }
 
 function sameRequester(context, requester) {
@@ -781,7 +776,7 @@ async function executeReviewDecision(runtime, args, context, root) {
   context.signal?.throwIfAborted()
   return rawExecuteRequest(runtime, continuityRequest(operation, args.expected_revision, requester.sessionID, {
     ...authorizedData, observed_message_id: fresh.user.id,
-  }), context, root, true, true)
+  }), context, root, true, "compact")
 }
 
 async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
@@ -797,21 +792,19 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
   const root = session.location.directory
   if (!isAbsolute(root)) throw decisionAgreementRequired("the session repository is unavailable")
   const request = async (operation, revision, data) => continuityValue(await rawExecuteRequest(
-    runtime, continuityRequest(operation, revision, sessionID, data), context, root,
+    runtime, continuityRequest(operation, revision, sessionID, data), context, root, false, "completion",
   ))
   const read = async () => {
     const snapshot = await request("status", null)
     if (!Number.isSafeInteger(snapshot.revision) || Object.hasOwn(snapshot, "status") ||
-        !Array.isArray(snapshot.features)) {
+        (snapshot.feature && !/^[0-9a-f]{64}$/.test(snapshot.feature.basis_digest))) {
       throw decisionAgreementRequired("inspect current continuity before completing a Feature")
     }
     return snapshot
   }
   const messages = structuredClone(await runtime.session.context(context))
   const snapshot = await read()
-  const feature = snapshot.selection_scope === "session"
-    ? snapshot.features.find(({ id }) => id === snapshot.selected_feature_id)
-    : undefined
+  const feature = snapshot.selection_scope === "session" ? snapshot.feature : undefined
   if (!feature || !decisionIdentity(feature.id)) {
     throw decisionAgreementRequired("select the Feature for this session with /evospec.use before completing")
   }
@@ -824,11 +817,10 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
     const blockers = feature.close_readiness?.blockers?.join("; ") || "inspect the Feature with /evospec.review"
     throw new Error(`COMPLETION_BLOCKED: ${blockers}`)
   }
-  if (feature.criteria.some((criterion) => criterion.check_kind === "review" &&
-      !(criterion.review_decision?.decision === "ACCEPTED" && criterion.review_decision.observed_message_id))) {
+  if (feature.reviews_observed !== true) {
     throw new Error("COMPLETION_BLOCKED: a subjective criterion still needs an attributable review decision")
   }
-  const target = { feature_id: feature.id, ...(feature.mandate ? { mandate_id: feature.mandate.id } : {}) }
+  const target = { feature_id: feature.id, ...(feature.mandate_id ? { mandate_id: feature.mandate_id } : {}) }
   const commit = async (operation, basis, expectedFeature, fields) => {
     const readBound = async () => {
       const fresh = await read()
@@ -837,8 +829,8 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
       if (current.agent !== session.agent || resolve(current.location.directory) !== resolve(root) ||
           !isDeepStrictEqual(currentMessages, messages) ||
           fresh.revision !== basis || fresh.selection_scope !== "session" ||
-          fresh.selected_feature_id !== feature.id ||
-          !isDeepStrictEqual(fresh.features.find(({ id }) => id === feature.id), expectedFeature)) {
+          fresh.feature?.id !== feature.id ||
+          !isDeepStrictEqual(fresh.feature, expectedFeature)) {
         throw new Error("STALE_REVISION: the session or Feature changed; inspect status before completing")
       }
     }
@@ -857,8 +849,9 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
     } catch (cause) {
       throw new Error(`Completion ${operation} was not confirmed: ${cause.message}. Inspect /evospec.status before retrying.`, { cause })
     }
-    const updated = next.features?.find(({ id }) => id === feature.id)
-    if (next.revision !== basis + 1 || !updated || updated.cycle !== feature.cycle) {
+    const updated = next.feature
+    if (next.revision !== basis + 1 || updated?.id !== feature.id || updated.cycle !== feature.cycle ||
+        !/^[0-9a-f]{64}$/.test(updated.basis_digest)) {
       throw new Error("COMPLETION_OUTCOME_UNKNOWN: inspect status before retrying")
     }
     return updated
@@ -1164,66 +1157,61 @@ async function executeContinuity(runtime, args, context) {
       context,
       root,
       false,
-      true,
+      "compact",
     ), operation, data, root, context.sessionID)
   }
 
-  const requested = continuityValue(await rawExecuteRequest(
-    runtime,
-    continuityRequest("status", null, context.sessionID),
-    context,
-    root,
-  ))
-  const featureID = data.feature_id ?? requested.selected_feature_id
-  const feature = requested.features?.find((item) => item.id === featureID)
-  const mandate = feature?.mandate ?? (
-    requested.mandate?.feature_id === featureID ? requested.mandate : undefined
-  )
-  if (mandate && (
-      data.mandate_id !== mandate.id ||
-      featureID !== mandate.feature_id ||
-      !mandate.criterion_ids?.includes(data.criterion_id))) {
-    throw new Error("Continuity verification requires the exact active mandate, Feature, and criterion")
-  }
-  if (!mandate && data.mandate_id !== undefined) {
-    throw new Error("Continuity verification supplied a mandate that Core does not have")
-  }
-  const selectedFeature = feature ?? requested.features?.find((item) =>
-    item.id === (mandate?.feature_id ?? requested.selected_feature_id))
-  const criterion = selectedFeature?.criteria?.find((item) => item.id === data.criterion_id)
-  const taskID = data.task_id
-  if (!selectedFeature || !criterion || selectedFeature.status !== "OPEN" || selectedFeature.paused ||
-      mandate?.status === "STALE_SCOPE" || requested.execution !== null) {
-    throw new Error("Continuity verification is stale, ambiguous, closed, or blocked by an unresolved Task attempt")
-  }
-  if (typeof taskID !== "string" || !taskID.trim() ||
-      !taskLinksCriterion(selectedFeature, taskID, criterion.id)) {
-    throw new Error("Continuity verification requires a current Task linked to the selected criterion")
-  }
-  if (args.expected_revision !== undefined && args.expected_revision !== null &&
-      args.expected_revision !== requested.revision) {
-    throw new Error("STALE_REVISION: reread continuity status before verification")
-  }
-  if (criterion.check_kind === "unbound") {
-    throw new Error("CHECK_UNBOUND: bind this criterion during plan or implement before verification")
-  }
-  const executable = ["python-unittest", "node-test"].includes(criterion.check_kind)
   const canonicalRoot = realpathSync(root)
+  const ids = {
+    task_id: data.task_id, criterion_id: data.criterion_id,
+    ...(Object.hasOwn(data, "feature_id") ? { feature_id: data.feature_id } : {}),
+    ...(Object.hasOwn(data, "mandate_id") ? { mandate_id: data.mandate_id } : {}),
+  }
+  const readVerification = async (revision, sessionID, target) => continuityValue(await rawExecuteRequest(
+    runtime, continuityRequest("verify_preflight", revision, sessionID, target), context, root,
+  ))
+  const requested = await readVerification(args.expected_revision ?? null, context.sessionID, ids)
+  if (requested.mode !== "COMPOSED" || !Number.isSafeInteger(requested.revision) ||
+      (args.expected_revision != null && args.expected_revision !== requested.revision) ||
+      !decisionIdentity(requested.feature_id) ||
+      (Object.hasOwn(ids, "feature_id") && requested.feature_id !== ids.feature_id) ||
+      !decisionIdentity(ids.task_id) || requested.task_id !== ids.task_id ||
+      !decisionIdentity(ids.criterion_id) || requested.criterion_id !== ids.criterion_id ||
+      requested.mandate_id !== (ids.mandate_id ?? null) ||
+      !Number.isSafeInteger(requested.feature_cycle) || requested.feature_cycle < 1 ||
+      !/^[0-9a-f]{64}$/.test(requested.task_digest) ||
+      !/^[0-9a-f]{64}$/.test(requested.criterion_digest) ||
+      typeof requested.check_target !== "string") {
+    throw new Error("STALE_REVISION: Core did not confirm the exact verification scope")
+  }
+  const { revision, check_kind, check_target, feature_id } = requested
+  const target = { ...ids, feature_id }
+  const evidence = { ...target, check_kind, check_target }
+  const executable = ["python-unittest", "node-test"].includes(check_kind)
   const command = executable
-    ? criterionCommand(criterion.check_kind, criterion.check_target, canonicalRoot)
+    ? criterionCommand(check_kind, check_target, canonicalRoot)
     : null
   const interpreter = command === null ? null : executableIdentity(command)
   const assertInterpreter = () => {
     if (realpathSync(root) !== canonicalRoot) throw new Error("The session repository changed after permission was granted")
     if (command !== null && (
-      !isDeepStrictEqual(command, criterionCommand(criterion.check_kind, criterion.check_target, canonicalRoot)) ||
+      !isDeepStrictEqual(command, criterionCommand(check_kind, check_target, canonicalRoot)) ||
       !isDeepStrictEqual(interpreter, executableIdentity(command))
     )) throw new Error("The criterion interpreter changed after permission was granted")
   }
-  if (command === null && !["artifact-present", "review"].includes(criterion.check_kind)) {
+  const assertLocation = async (requester) => {
+    const location = await sessionRoot(runtime, context)
+    if (!sameRequester(context, requester) || resolve(location) !== resolve(root) ||
+        realpathSync(location) !== canonicalRoot) {
+      throw new Error("OpenCode continuity requester or repository changed during verification")
+    }
+    context.signal?.throwIfAborted()
+    assertInterpreter()
+  }
+  if (command === null && !["artifact-present", "review"].includes(check_kind)) {
     throw new Error("Continuity criterion has no supported adapter evidence route")
   }
-  if (criterion.check_kind === "review") {
+  if (check_kind === "review") {
     if (typeof data.report !== "string" || !data.report.trim()) {
       throw new Error("A review criterion requires a nonblank caller report")
     }
@@ -1236,88 +1224,51 @@ async function executeContinuity(runtime, args, context) {
   }
   const requester = await authorizeContinuityWrite(
     runtime, context, root, operation,
-    { ...data, feature_id: selectedFeature.id, criterion_id: criterion.id,
-      check_kind: criterion.check_kind, check_target: criterion.check_target },
+    evidence,
     "evospec_continuity_verify",
-    interpreter === null ? null : {
+    { expected_revision: revision, ...(interpreter === null ? {} : {
       command, resolved_executable: interpreter.path, executable_sha256: interpreter.sha256,
       ...(interpreter.pyvenv_cfg_sha256 ? { pyvenv_cfg_sha256: interpreter.pyvenv_cfg_sha256 } : {}),
-    },
+    }) },
   )
   assertInterpreter()
-  const fresh = continuityValue(await rawExecuteRequest(
-    runtime,
-    continuityRequest("status", null, requester.sessionID),
-    context,
-    root,
-  ))
-  const freshFeature = fresh.features?.find((item) => item.id === selectedFeature.id)
-  const freshCriterion = freshFeature?.criteria?.find((item) => item.id === criterion.id)
-  if (fresh.revision !== requested.revision || fresh.execution !== null ||
-      (mandate && freshFeature?.mandate?.id !== mandate.id) ||
-      freshCriterion?.digest !== criterion.digest ||
-      freshCriterion?.check_kind !== criterion.check_kind ||
-      freshCriterion?.check_target !== criterion.check_target ||
-      !taskLinksCriterion(freshFeature, taskID, criterion.id)) {
+  const fresh = await readVerification(revision, requester.sessionID, target)
+  if (!isDeepStrictEqual(fresh, requested)) {
     throw new Error("STALE_REVISION: Core authority changed while continuity permission was pending")
   }
-  if (!sameRequester(context, requester) || resolve(await sessionRoot(runtime, context)) !== resolve(root)) {
-    throw new Error("OpenCode continuity requester or repository changed before evidence recording")
-  }
   if (command === null) {
+    await assertLocation(requester)
     return withFeatureContext(await rawExecuteRequest(
       runtime,
-      continuityRequest("verify", fresh.revision, requester.sessionID, {
-        feature_id: selectedFeature.id,
-        criterion_id: criterion.id,
-        check_kind: criterion.check_kind,
-        check_target: criterion.check_target,
-        task_id: taskID,
-        ...(data.mandate_id !== undefined ? { mandate_id: data.mandate_id } : {}),
-        ...(criterion.check_kind === "review" ? { report: data.report } : {}),
+      continuityRequest("verify", revision, requester.sessionID, {
+        ...evidence, ...(check_kind === "review" ? { report: data.report } : {}),
       }),
       context,
       root,
       false,
-      true,
+      "compact",
     ), operation, data, root, requester.sessionID)
   }
   const inputSnapshotBefore = await continuityInputSnapshot(
-    runtime, fresh.revision, requester.sessionID, context, root,
+    runtime, revision, requester.sessionID, context, root,
   )
-  assertInterpreter()
+  await assertLocation(requester)
   const result = await spawnCommand(command, canonicalRoot, context, undefined,
-    criterion.check_kind === "python-unittest" ? isolatedProcessEnvironment() : undefined)
+    check_kind === "python-unittest" ? isolatedProcessEnvironment() : undefined)
   if (!Number.isInteger(result.exitStatus) || result.exitStatus < 0 || result.exitStatus > 255) {
     throw new Error("Continuity check did not return a supported process exit code")
   }
-  if (criterion.check_kind === "python-unittest" && result.exitStatus === 0 &&
+  if (check_kind === "python-unittest" && result.exitStatus === 0 &&
       /(?:^|\n)Ran 0 tests?\b/.test(result.error)) {
     throw new Error("CHECK_NOT_RECORDED: unittest ran no tests; inspect the exact bound module")
   }
-  if (!sameRequester(context, requester) || resolve(await sessionRoot(runtime, context)) !== resolve(root)) {
-    throw new Error("OpenCode continuity requester or repository changed while the check was running")
-  }
-  assertInterpreter()
-  const checked = continuityValue(await rawExecuteRequest(
-    runtime,
-    continuityRequest("status", null, requester.sessionID),
-    context,
-    root,
-  ))
-  const checkedFeature = checked.features?.find((item) => item.id === selectedFeature.id)
-  const checkedCriterion = checkedFeature?.criteria?.find((item) => item.id === criterion.id)
-  if (checked.revision !== fresh.revision || checked.execution !== null ||
-      checkedCriterion?.digest !== criterion.digest ||
-      checkedCriterion?.check_kind !== criterion.check_kind ||
-      checkedCriterion?.check_target !== criterion.check_target) {
+  await assertLocation(requester)
+  const checked = await readVerification(revision, requester.sessionID, target)
+  if (!isDeepStrictEqual(checked, requested)) {
     throw new Error("STALE_REVISION: Core authority changed while the continuity check was running")
   }
-  if (!taskLinksCriterion(checkedFeature, taskID, criterion.id)) {
-    throw new Error("STALE_REVISION: the verification Task is no longer linked to the criterion")
-  }
   const inputSnapshotAfter = await continuityInputSnapshot(
-    runtime, checked.revision, requester.sessionID, context, root,
+    runtime, revision, requester.sessionID, context, root,
   )
   if (inputSnapshotBefore.policy_id !== inputSnapshotAfter.policy_id ||
       inputSnapshotBefore.policy_digest !== inputSnapshotAfter.policy_digest ||
@@ -1325,24 +1276,20 @@ async function executeContinuity(runtime, args, context) {
     throw new Error("STALE_INPUT: repository inputs changed while the continuity check was running")
   }
   const outputDigest = createHash("sha256").update(`${result.output}\n${result.error}`).digest("hex")
+  await assertLocation(requester)
   const recorded = await rawExecuteRequest(
     runtime,
-    continuityRequest("verify", checked.revision, requester.sessionID, {
-      feature_id: selectedFeature.id,
-      criterion_id: criterion.id,
-      check_kind: criterion.check_kind,
-      check_target: criterion.check_target,
+    continuityRequest("verify", revision, requester.sessionID, {
+      ...evidence,
       exit_code: result.exitStatus,
       output_sha256: outputDigest,
-      task_id: taskID,
-      ...(data.mandate_id !== undefined ? { mandate_id: data.mandate_id } : {}),
       input_snapshot_before: inputSnapshotBefore,
       input_snapshot_after: inputSnapshotAfter,
     }),
     context,
     root,
     false,
-    true,
+    "compact",
   )
   const core = JSON.parse(recorded)
   return withFeatureContext(JSON.stringify({

@@ -1073,6 +1073,17 @@ const commands = new Map(), permissions = [], notices = []
 const sessionID = "calculator-session", root = process.cwd()
 assert.equal(process.env.VIRTUAL_ENV, undefined)
 let tool, deny = false, seq = 0
+let coreCommand, coreOptions, checkLaunches = 0
+const nativeSpawn = Bun.spawn.bind(Bun)
+Object.defineProperty(Bun, "spawn", { value(command, options) {
+  if (options.stdin) {
+    coreCommand = command
+    coreOptions = options
+  } else {
+    checkLaunches++
+  }
+  return nativeSpawn(command, options)
+} })
 await plugin.setup({
   command: { transform: async (fn) => fn({ add: (item) => commands.set(item.name, item) }) },
   tool: {
@@ -1157,8 +1168,54 @@ class ClampTest(unittest.TestCase):
 const reported = (await call("implement", begun.revision, {
   ...scope, phase: "report", result: "SUCCEEDED", report: "Added clamp and three unittest cases.",
 })).continuity
+assert.equal(reported.feature.criteria[0].evidence_status, "REPORTED")
+const other = "unrelated-session", linked = Array.from({ length: 12 }, (_, index) => index)
+let unrelated = (await call("specify", reported.revision, {
+  title: "Unrelated Feature", outcome: "Keep separate work.",
+  criteria: linked.map((index) => ({
+    description: `Separate requirement ${index}.`, check_kind: "python-unittest",
+    check_target: "tests.test_calculator",
+  })),
+  tasks: ["In scope", "Outside the partial scope"].map((title) => ({ title, criteria: linked })),
+  constitution_review,
+}, other)).continuity
+const otherID = unrelated.feature.id
+const [inside, outside] = unrelated.feature.tasks
+const sharedCriterion = unrelated.feature.criteria[0].id
+unrelated = (await call("implement", unrelated.revision, {
+  phase: "start", feature_id: otherID, mode: "PARTIAL", task_ids: [inside.id], constitution_review,
+}, other)).continuity
+const otherScope = { feature_id: otherID, mandate_id: unrelated.feature.mandate.id }
+unrelated = (await call("implement", unrelated.revision, {
+  ...otherScope, phase: "begin", task_id: inside.id, constitution_review,
+}, other)).continuity
+unrelated = (await call("implement", unrelated.revision, {
+  ...otherScope, phase: "report", task_id: inside.id, result: "SUCCEEDED",
+  report: String.fromCharCode(127).repeat(4096),
+}, other)).continuity
+const selected = (await call("use", unrelated.revision, { feature_id }, "later-session")).continuity
+const probe = nativeSpawn(coreCommand.filter((arg) => arg !== "--opencode-compact"), {
+  ...coreOptions, stdin: new Blob([JSON.stringify({ action: "continuity", operation: "status",
+    expected_revision: null, session_id: "later-session", data: {},
+  })]),
+})
+const fullStatus = await new Response(probe.stdout).text()
+assert.equal(await probe.exited, 0)
+assert.ok(fullStatus.length > 262144, "unrelated Task report history exceeds the full adapter transport cap")
+const beforePreflight = permissions.length
+const ledger = Bun.file(".evospec/continuity.json")
+const beforeDeniedBytes = await ledger.text()
+await assert.rejects(() => call("verify", selected.revision, {
+  ...otherScope, task_id: outside.id, criterion_id: sharedCriterion,
+}, other), /MANDATE_SCOPE/)
+await assert.rejects(() => call("verify", selected.revision, {
+  ...scope, feature_id: "F-" + "0".repeat(32), criterion_id,
+}, "later-session"), /FEATURE_REQUIRED/)
+assert.equal(permissions.length, beforePreflight)
+assert.equal(checkLaunches, 0)
+assert.equal(await ledger.text(), beforeDeniedBytes)
 const resumed = (await call("status", null, {}, "later-session")).continuity
-assert.equal(resumed.revision, reported.revision)
+assert.equal(resumed.revision, selected.revision)
 assert.deepEqual(resumed.next_verification, { task_id: task.id, criterion_id })
 assert.deepEqual(resumed.next_verification, reported.next_verification)
 assert.equal(resumed.next_task, undefined)
@@ -1177,11 +1234,10 @@ assert.equal(verified.feature.acceptance, undefined)
 assert.equal(verified.next_verification, undefined)
 assert.match(JSON.parse(permissions.at(-1).resources[0]).executable_sha256, /^[0-9a-f]{64}$/)
 const listed = (await call("list", null, {}, "other-session")).continuity
-assert.deepEqual(listed.features.map(({ id, status }) => [id, status]), [[feature_id, "OPEN"]])
+assert.deepEqual(new Set(listed.features.map(({ id }) => id)), new Set([feature_id, otherID]))
 await call("review", null, { feature_id }, "other-session")
 await assert.rejects(() => issue("other-session"), /select the Feature/)
 await assert.rejects(() => issue(sessionID, feature_id), /without arguments/)
-await call("use", verified.revision, { feature_id }, "later-session")
 await issue("later-session")
 assert.equal(notices.at(-1).description, `Feature ${feature_id} is complete.`)
 assert.equal(notices.at(-1).resume, true)
@@ -1556,7 +1612,9 @@ let testExitStatus = 0
 let scenarioOperations = []
 let scenarioCursor = 0
 let protocolCallCount = 0
-let onPermission
+let onPermission, onSnapshot, preflightError
+let location = process.cwd()
+const preflight = "verify_preflight"
 const featureID = "F-00000000000000000000000000000001"
 const criterionID = "C-00000000000000000000000000000002"
 const taskID = "T-00000000000000000000000000000003"
@@ -1579,11 +1637,13 @@ const state = (revision) => ({
   }],
 })
 const assert = (condition, message) => { if (!condition) throw new Error(message) }
-const beginScenario = (operations, { mutateInputs = false, driftRevision = false } = {}) => {
+const beginScenario = (operations, { mutateInputs = false, driftRevision = false, error = null, snapshotHook = null } = {}) => {
   scenarioOperations = operations
   scenarioCursor = 0
   mutateInputsDuringTest = mutateInputs
   driftRevisionDuringTest = driftRevision
+  preflightError = error
+  onSnapshot = snapshotHook
 }
 const snapshot = () => ({
   policy_id: "continuity-root-input-v1",
@@ -1598,7 +1658,7 @@ const runtime = {
   session: {
     get: async ({ sessionID }) => {
       assert(sessionID === "ses-continuity", "continuity uses the executing session")
-      return { location: { directory: process.cwd() } }
+      return { location: { directory: location } }
     },
     hook: async () => {},
   },
@@ -1641,17 +1701,31 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
     const slot = protocolCallCount++
     const operation = scenarioOperations[scenarioCursor++]
     assert(operation, "the plugin made only expected Core requests")
-    pendingReads.push(options.stdin.text().then((text) => {
-      protocolRequests[slot] = JSON.parse(text)
-    }))
+    const read = options.stdin.text().then((text) => {
+      const request = JSON.parse(text)
+      protocolRequests[slot] = request
+      assert(request.operation === operation, "the exact expected Core operation was used")
+    })
+    pendingReads.push(read)
     const revision = operation === "verify" ? coreRevision + 1 : coreRevision
-    const continuity = operation === "input_snapshot"
+    const continuity = operation === preflight ? {
+      mode: "COMPOSED", revision, feature_id: featureID, feature_cycle: 1, task_id: taskID,
+      task_digest: "c".repeat(64), criterion_id: criterionID, criterion_digest: criterion.digest,
+      mandate_id: null, check_kind: criterion.check_kind, check_target: criterion.check_target,
+    } : operation === "input_snapshot"
       ? { ...state(revision), input_snapshot: snapshot() }
       : state(revision)
     if (operation === "verify") coreRevision = revision
     if (operation === "input_snapshot") inputSnapshotsProduced.push(snapshot())
+    const reply = operation === preflight && preflightError !== null
+      ? { error: { code: "INVALID_REQUEST", detail: preflightError } } : { continuity }
     return {
-      stdout: new Blob([JSON.stringify({ continuity })]).stream(),
+      stdout: new ReadableStream({ async start(controller) {
+        await read
+        if (operation === "input_snapshot") onSnapshot?.()
+        controller.enqueue(new TextEncoder().encode(JSON.stringify(reply)))
+        controller.close()
+      } }),
       stderr: new Blob([""]).stream(),
       exited: Promise.resolve(0),
     }
@@ -1691,7 +1765,7 @@ for (const data of [{}, { feature_id: "  " }]) {
     && protocolRequests.length === protocolCount,
   "reopen without an explicit Feature is rejected before permission or Core state")
 }
-beginScenario(["status"])
+beginScenario([preflight], { error: "Task must be linked" })
 let unlinkedTaskRejected = false
 try {
   await tool.execute({
@@ -1711,7 +1785,7 @@ assert(unlinkedTaskRejected && permissionRequests.length === 0 && testCommands.l
 "an unlinked Task cannot request permission or execute a check")
 const activation = process.env.VIRTUAL_ENV
 process.env.VIRTUAL_ENV = process.cwd()
-beginScenario(["status"])
+beginScenario([preflight])
 let inProjectInterpreterRejected = false
 try {
   await tool.execute({
@@ -1725,7 +1799,7 @@ try {
 }
 assert(inProjectInterpreterRejected && permissionRequests.length === 0 && testCommands.length === 0,
   "an activated path inside the project may not supply an interpreter")
-beginScenario(["status", "status", "input_snapshot", "status", "input_snapshot", "verify"])
+beginScenario([preflight, preflight, "input_snapshot", preflight, "input_snapshot", "verify"])
 const passed = JSON.parse((await tool.execute({
   operation: "verify",
   expected_revision: 10,
@@ -1756,7 +1830,7 @@ assert(permissionResource.repository_root === process.cwd()
 assert(testCommands.length === 1, "only the allow-listed criterion command executes")
 
 inputFingerprint = "b".repeat(64)
-beginScenario(["status", "status", "input_snapshot", "status", "input_snapshot"], { mutateInputs: true })
+beginScenario([preflight, preflight, "input_snapshot", preflight, "input_snapshot"], { mutateInputs: true })
 let inputChangeRejected = false
 try {
   await tool.execute({
@@ -1775,7 +1849,7 @@ assert(protocolRequests.filter((request) => request.operation === "verify").leng
 "changed inputs are never sent to Core as a receipt")
 
 inputFingerprint = "d".repeat(64)
-beginScenario(["status", "status", "input_snapshot", "status"], { driftRevision: true })
+beginScenario([preflight, preflight, "input_snapshot", preflight], { driftRevision: true })
 let staleRejected = false
 try {
   await tool.execute({
@@ -1845,7 +1919,7 @@ assert(permissionRequests.slice(0, 3).every((request) =>
 "each verification attempt passes through host permission")
 await Promise.all(pendingReads)
 assert(protocolRequests.map((request) => request.operation).join(",") ===
-  "status,status,status,status,status,input_snapshot,status,input_snapshot,verify,status,status,input_snapshot,status,input_snapshot,status,status,input_snapshot,status,reconcile,upgrade_markdown,resume",
+  "status,verify_preflight,verify_preflight,verify_preflight,verify_preflight,input_snapshot,verify_preflight,input_snapshot,verify,verify_preflight,verify_preflight,input_snapshot,verify_preflight,input_snapshot,verify_preflight,verify_preflight,input_snapshot,verify_preflight,reconcile,upgrade_markdown,resume",
 "Core snapshots bracket each check after permission, stale cases do not submit receipts, and explicit document writes are routed")
 assert(protocolRequests.filter((request) => request.operation === "input_snapshot")
   .map((request) => request.expected_revision).join(",") === "10,10,11,11,11",
@@ -1866,7 +1940,7 @@ assert(explicitReopenPermission.action === "evospec_continuity_write"
   && explicitReopenRequest.data.feature_id === featureID,
 "an explicitly targeted reopen retains the existing permission and Core route")
 testExitStatus = 1
-beginScenario(["status", "status", "input_snapshot", "status", "input_snapshot", "verify"])
+beginScenario([preflight, preflight, "input_snapshot", preflight, "input_snapshot", "verify"])
 const failed = JSON.parse((await tool.execute({
   operation: "verify",
   expected_revision: coreRevision,
@@ -1909,7 +1983,7 @@ const deny = () => { throw new Error("SIMULATED_HOST_DENIED") }
 const blockedTarget = "tests.test_alternate"
 const originalTarget = criterion.check_target
 criterion.check_target = blockedTarget
-const alternateArgv = await blockedCheck(["status"], deny, "SIMULATED_HOST_DENIED")
+const alternateArgv = await blockedCheck([preflight], deny, "SIMULATED_HOST_DENIED")
 criterion.check_target = originalTarget
 assert(alternateArgv.resolved_executable === permissionResource.resolved_executable
   && JSON.stringify(alternateArgv.command.slice(0, -1)) === JSON.stringify(permissionResource.command.slice(0, -1))
@@ -1919,23 +1993,49 @@ const alternateVenv = process.env.EVOSPEC_FIXTURE_ALT_VENV
 const alternatePython = resolve(realpathSync(alternateVenv),
   process.platform === "win32" ? "Scripts/python.exe" : "bin/python")
 process.env.VIRTUAL_ENV = alternateVenv
-const alternateInterpreter = await blockedCheck(["status"], deny, "SIMULATED_HOST_DENIED")
+const alternateInterpreter = await blockedCheck([preflight], deny, "SIMULATED_HOST_DENIED")
 process.env.VIRTUAL_ENV = activation
 assert(alternateInterpreter.command[0] === alternatePython
   && alternateInterpreter.resolved_executable === realpathSync(alternatePython)
   && alternateInterpreter.resolved_executable !== permissionResource.resolved_executable
   && JSON.stringify(alternateInterpreter.command.slice(1)) === JSON.stringify(permissionResource.command.slice(1)),
 "two interpreter selections produce distinct resources for the same criterion and test arguments")
-const changedAfterApproval = await blockedCheck(["status"], () => {
+const changedAfterApproval = await blockedCheck([preflight], () => {
   process.env.VIRTUAL_ENV = alternateVenv
 }, "interpreter changed after permission")
 process.env.VIRTUAL_ENV = activation
-assert(JSON.stringify(changedAfterApproval) === JSON.stringify(permissionResource),
+assert(JSON.stringify(changedAfterApproval) === JSON.stringify({ ...permissionResource, expected_revision: coreRevision }),
   "the original resource is approved, not the interpreter substituted after permission")
 process.env.VIRTUAL_ENV = alternateVenv
-await blockedCheck(["status"], () => {
+await blockedCheck([preflight], () => {
   appendFileSync(alternatePython, "fixture substitution")
 }, "interpreter changed after permission")
+process.env.VIRTUAL_ENV = activation
+
+for (const movedOn of [1, 2]) {
+  const operations = [preflight, preflight, "input_snapshot",
+    ...(movedOn === 2 ? [preflight, "input_snapshot"] : [])]
+  const before = { launches: testCommands.length, receipts: protocolRequests.filter(({ operation }) => operation === "verify").length }
+  let snapshots = 0, rejected = false
+  beginScenario(operations, { snapshotHook: () => {
+    if (++snapshots === movedOn) location = resolve(process.cwd(), "..")
+  } })
+  try {
+    await tool.execute({
+      operation: "verify", expected_revision: coreRevision,
+      data: { feature_id: featureID, criterion_id: criterionID, task_id: taskID },
+    }, context)
+  } catch (error) {
+    rejected = String(error).includes("repository changed during verification")
+  } finally {
+    location = process.cwd()
+  }
+  await Promise.all(pendingReads)
+  assert(rejected && scenarioCursor === operations.length
+    && testCommands.length === before.launches + movedOn - 1
+    && protocolRequests.filter(({ operation }) => operation === "verify").length === before.receipts,
+    "a move during the pre-check snapshot prevents launch; a move during the post-check snapshot prevents a receipt")
+}
 ''',
                 encoding="utf-8",
             )

@@ -1003,6 +1003,12 @@ class ContinuityTests(unittest.TestCase):
             next_check = {"task_id": task_id, "criterion_id": criterion["id"]}
             self.assertEqual(reported["next_verification"], next_check)
             self.assertNotIn("next_task", reported)
+            reported_feature = cast(dict[str, object], reported["feature"])
+            (reported_criterion,) = cast(list[dict[str, object]], reported_feature["criteria"])
+            full_report = _selected_feature(self.call(root, "status", None, session="implementer"))
+            full_evidence_status = full_report["criteria"][0].get("evidence_status")
+            self.assertEqual(full_evidence_status, "REPORTED")
+            self.assertEqual(reported_criterion["evidence_status"], full_evidence_status)
             self.assertEqual(json.dumps(reported).count("The export was implemented."), 1)
             self.assertNotIn("attempt_history", json.dumps(reported))
             with self.assertRaises(ContinuityError) as premature:

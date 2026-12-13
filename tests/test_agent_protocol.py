@@ -33,6 +33,15 @@ class AgentProtocolTests(unittest.TestCase):
             full = json.loads(execute(root, status))["continuity"]
             self.assertEqual(full["selected_feature"]["id"], mutation["feature"]["id"])
             self.assertEqual(full["features"], [full["selected_feature"]])
+            completion = json.loads(execute(root, status, completion=True))["continuity"]
+            self.assertEqual(set(completion), {"mode", "revision", "feature", "selection_scope"})
+            self.assertEqual(completion["feature"]["id"], mutation["feature"]["id"])
+            self.assertRegex(completion["feature"]["basis_digest"], r"^[0-9a-f]{64}$")
+            for field in ("criteria", "tasks", "closure_history", "acceptance_history"):
+                self.assertNotIn(field, completion["feature"])
+            self.assertEqual(json.loads(execute(
+                root, status, compact=True, completion=True,
+            ))["error"]["code"], "INVALID_REQUEST")
             for bad in (
                 request("continuity", operation="status", session_id="s1", compact=True),
                 request("continuity", operation="status", session_id="s1", data={"compact": True}),

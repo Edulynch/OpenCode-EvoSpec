@@ -36,5 +36,5 @@ class WorkflowService:
         return execute_continuity(
             self.__root, operation, expected_revision, session_id,
             {} if data is None else data, self.__operations,
-            opencode_observed=opencode_observed, compact=compact,
+            opencode_observed=opencode_observed, **({"compact": True} if compact else {}),
         )

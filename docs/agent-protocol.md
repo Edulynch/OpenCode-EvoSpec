@@ -26,8 +26,10 @@ The Composed operation set is `adopt`, `constitution`, `specify`, `clarify`, `pl
 `implement`, `use`, `change`, `status`, `list`, `review`, `converge`, `verify`, `review_decision`, `accept`,
 `pause`, `resume`, `close`, `reopen`, `reconcile`, and `upgrade_markdown`.
 The provider-neutral protocol also supports the revision-bound, read-only
-`input_snapshot` operation used internally by the adapter; it is not an
-additional user-facing OpenCode tool or slash command. Successful responses
+`input_snapshot` and `verify_preflight` operations used internally by the adapter.
+The latter resolves the exact Feature, Task, criterion, and mandate using the
+same scope checks as receipt admission, before host permission or execution.
+Neither is a user-facing OpenCode tool or slash command. Successful responses
 carry `continuity`; their shape depends on the operation (full projection,
 scoped decision proposal/receipt/page, or input snapshot). Errors carry a
 structured `error`. Use exact IDs and the revision read from Core for every
@@ -37,8 +39,10 @@ The OpenCode bridge selects compact work replies at launch with
 contains the relevant Feature and its current mandate without historical
 copies. An optional `next_verification` supplies `task_id` and `criterion_id`
 for the existing `verify` operation at the returned revision, under that
-Feature and mandate. Internal authority reads and explicit `review` or
-decision detail retain their full contracts.
+Feature and mandate. Native completion uses the private `--opencode-completion`
+projection for status and acceptance/closure responses: only the selected
+Feature's readiness, receipt identity and basis digest cross the bridge.
+Explicit `review` or decision detail retains its full contract.
 The host supplies the executing session and enforces its ordinary tool
 permission boundary. See the [current architecture](architecture.md#current-architecture-composed-continuity)
 for decision pagination and provenance; [OpenCode guidance](opencode.md#implement-and-recover-within-the-current-mandate)

@@ -1237,8 +1237,8 @@ def compact_continuity_result(
         if criterion["check_kind"] != "unbound":
             item["check_target"] = criterion["check_target"]
         check = cast(dict[str, object] | None, criterion["check"])
-        item["evidence_status"] = "PENDING" if check is None else check["status"]
-        if check is not None:
+        item["evidence_status"] = criterion["evidence_status"]
+        if check is not None and check["status"] == criterion["evidence_status"]:
             evidence = {
                 key: check[key]
                 for key in ("evidence_ref", "task_id", "source", "stale_reason", "exit_code")
@@ -1304,6 +1304,39 @@ def compact_continuity_result(
         elif mandate is None and (task_id := _next_task(feature)) is not None:
             compact["next_task"] = task_id
     return compact
+
+
+def completion_continuity_result(result: dict[str, object]) -> dict[str, object]:
+    """Return the session-selected completion basis without transmitting histories."""
+    response = {
+        key: result[key] for key in ("mode", "revision", "status", "selection_scope")
+        if key in result
+    }
+    feature = cast(dict[str, object] | None, result.get("selected_feature"))
+    if feature is None:
+        return response
+    mandate = cast(dict[str, object] | None, feature.get("mandate"))
+    acceptance = cast(dict[str, object] | None, feature["acceptance"])
+    criteria = cast(list[dict[str, object]], feature["criteria"])
+    reviews = (
+        cast(dict[str, object], criterion.get("review_decision", {}))
+        for criterion in criteria if criterion["check_kind"] == "review"
+    )
+    response["feature"] = {
+        "id": feature["id"], "cycle": feature["cycle"], "status": feature["status"],
+        "basis_digest": _digest(feature),
+        "mandate_id": None if mandate is None else mandate["id"],
+        "close_readiness": feature["close_readiness"],
+        "reviews_observed": all(
+            review.get("decision") == "ACCEPTED" and isinstance(review.get("observed_message_id"), str)
+            and bool(review["observed_message_id"])
+            for review in reviews
+        ),
+        "acceptance": (
+            None if acceptance is None else {key: acceptance[key] for key in ("id", "status")}
+        ),
+    }
+    return response
 
 
 def _decision_history(
