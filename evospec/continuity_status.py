@@ -28,6 +28,7 @@ from .domain import (
     ContinuityAcceptanceTask,
     ContinuityAttempt,
     ContinuityCheck,
+    ContinuityClosure,
     ContinuityCriterionDocument,
     ContinuityDecisionDocument,
     ContinuityError,
@@ -1142,6 +1143,15 @@ def _project_status(
                 "blockers": close_blockers,
             },
         }
+        # A reused check's historical reason can be mandate_changed even after input drift.
+        if (
+            close_status == "CLOSED"
+            and acceptance_consumed
+            and acceptance is not None
+            and input_snapshot is not None
+            and acceptance["input_snapshot"] != input_snapshot
+        ):
+            feature_view["closed_acceptance_inputs_changed"] = True
         if feature_mandate is not None:
             feature_view["mandate"] = _implementation_projection(
                 state, feature_mandate, feature, tasks, input_snapshot,
@@ -1211,6 +1221,12 @@ def _compact_criterion(criterion: dict[str, object]) -> dict[str, object]:
         if item["evidence_status"] == "REPORTED" and "report" in check:
             evidence["report"] = check["report"]
         item["evidence"] = evidence
+    historical = cast(dict[str, object] | None, criterion.get("historical_evidence", criterion["check"]))
+    if historical is not None and "stale_reason" in historical:
+        item["historical_evidence"] = {
+            key: historical[key] for key in ("stale_reason", "historical_passed")
+            if key in historical
+        }
     decision = cast(dict[str, object] | None, criterion.get("review_decision"))
     if decision is not None:
         item["review_decision"] = {
@@ -1234,6 +1250,53 @@ def _compact_task(task: dict[str, object], repeated_description: object) -> dict
     return item
 
 
+def _closed_acceptance(feature: dict[str, object]) -> ContinuityAcceptance | None:
+    record = cast(dict[str, object] | None, feature["acceptance"])
+    if feature["status"] != "CLOSED" or record is None or record["status"] != "CONSUMED":
+        return None
+    identity = (feature["id"], feature["cycle"])
+    if (record["feature_id"], record["cycle"]) != identity or not any(
+        (closure["feature_id"], closure["cycle"]) == identity
+        and closure.get("acceptance_id") == record["id"]
+        for closure in cast(list[ContinuityClosure], feature["closure_history"])
+    ):
+        return None
+    # State validation binds this acceptance to the exact attempts and checks.
+    return cast(ContinuityAcceptance, cast(object, record))
+
+
+def _compact_work_rows(
+    feature: dict[str, object], view: str, acceptance: ContinuityAcceptance | None,
+    *, repeated_description: object = None,
+) -> list[dict[str, object]]:
+    rows = cast(list[dict[str, object]], feature[view])
+    if view == "tasks":
+        accepted_tasks = {} if acceptance is None else {
+            task["task_id"]: task["task_digest"] for task in acceptance["tasks"]
+        }
+        items = [_compact_task(row, repeated_description) for row in rows]
+        for row, item in zip(rows, items, strict=True):
+            digest = accepted_tasks.get(cast(str, row["id"]))
+            if digest is not None and digest == _digest(
+                _continuity_task_view(cast(ContinuityTaskDocument, cast(object, row)))
+            ):
+                item["accepted_at_close"] = True
+        return items
+    if view == "criteria":
+        accepted_criteria = {} if acceptance is None else {
+            criterion["criterion_id"]: criterion for criterion in acceptance["criteria"]
+        }
+        items = [_compact_criterion(row) for row in rows]
+        for item in items:
+            accepted = accepted_criteria.get(cast(str, item["id"]))
+            if accepted is not None and accepted["criterion_digest"] == item["digest"]:
+                item["accepted_at_close"] = (
+                    "CHECK_PASSED" if accepted["evidence_status"] == "VERIFIED" else "REVIEW_ACCEPTED"
+                )
+        return items
+    return rows
+
+
 def _json_size(value: object) -> int:
     # The wire encoder escapes non-ASCII; measure escaped JSON, not source text.
     return len(json.dumps(value, ensure_ascii=True, separators=(",", ":")))
@@ -1253,13 +1316,9 @@ def review_work_page(
     feature: dict[str, object], view: str, offset: int,
 ) -> dict[str, object]:
     source = f"specs/{feature['directory']}/{'tasks' if view == 'tasks' else 'spec'}.md"
-    rows = cast(list[dict[str, object]], feature[view])
+    rows = _compact_work_rows(feature, view, _closed_acceptance(feature))
     if offset > len(rows):
         raise ContinuityError("INVALID_REQUEST", "work_offset is past the end of the selected review view")
-    if view == "tasks":
-        rows = [_compact_task(row, None) for row in rows]
-    elif view == "criteria":
-        rows = [_compact_criterion(row) for row in rows]
     page = _work_page(rows, offset, _DETAIL_PAGE_BYTES)
     if not page and offset < len(rows):
         # Never trap pagination on a single oversized record, including reconciled Markdown.
@@ -1343,17 +1402,38 @@ def compact_continuity_result(
     if acceptance is not None:
         current["acceptance"] = {key: acceptance[key] for key in ("id", "status")}
 
-    criteria = [_compact_criterion(criterion) for criterion in cast(list[dict[str, object]], feature["criteria"])]
+    closed_acceptance = _closed_acceptance(feature)
+    criteria = _compact_work_rows(feature, "criteria", closed_acceptance)
     current["criteria"] = criteria
 
-    tasks = [_compact_task(task, feature["outcome"]) for task in cast(list[dict[str, object]], feature["tasks"])]
+    tasks = _compact_work_rows(feature, "tasks", closed_acceptance, repeated_description=feature["outcome"])
     current["tasks"] = tasks
-    current["progress"] = {
+    progress = {
         "tasks_completed": sum(item["status"] == "COMPLETED" for item in tasks),
         "tasks_total": len(tasks),
         "criteria_verified": sum(item["evidence_status"] == "VERIFIED" for item in criteria),
         "criteria_total": len(criteria),
     }
+    if closed_acceptance is not None:
+        if len(closed_acceptance["tasks"]) == len(tasks) and all("accepted_at_close" in item for item in tasks):
+            progress["tasks_accepted_at_close"] = len(tasks)
+        if len(closed_acceptance["criteria"]) == len(criteria) and all("accepted_at_close" in item for item in criteria):
+            progress["criteria_accepted_at_close"] = len(criteria)
+            progress["criteria_checks_passed_at_close"] = sum(
+                item["accepted_at_close"] == "CHECK_PASSED" for item in criteria
+            )
+    if (
+        feature.get("closed_acceptance_inputs_changed") is True
+        and any(
+            item.get("accepted_at_close") == "CHECK_PASSED" and item["evidence_status"] != "VERIFIED"
+            for item in criteria
+        )
+    ) or any(
+        cast(dict[str, object], item.get("historical_evidence", {})).get("stale_reason") == "input_changed"
+        for item in criteria
+    ):
+        current["previous_check_inputs_changed"] = True
+    current["progress"] = progress
 
     mandate = cast(dict[str, object] | None, feature.get("mandate"))
     if mandate is not None:

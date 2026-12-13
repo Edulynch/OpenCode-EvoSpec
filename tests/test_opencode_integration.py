@@ -131,6 +131,19 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("same Feature cycle, Task definitions, and repository inputs", implementation)
         self.assertNotIn("LEGACY.md", implementation)
         self.assertIn("STE-inspired", implementation)
+        constitution = " ".join(resources[".opencode/commands/evospec.constitution.md"].split())
+        status = " ".join(resources[".opencode/commands/evospec.status.md"].split())
+        skill = " ".join(resources[SKILL].split())
+        self.assertIn("With no context, consult only", constitution)
+        self.assertIn("a clear purpose alone is enough to create v1 through the existing permission gate", constitution)
+        self.assertIn('`principles: ["aplicación de ventas"]`', implementation)
+        self.assertIn("without questions, a separate user-facing proposal, or a second request", implementation)
+        self.assertIn("whether Casio or Cassio is the intended brand", implementation)
+        self.assertIn("Choose routine implementation details within the agreed outcome and constraints", implementation)
+        self.assertIn("Call `status` read-only", status)
+        self.assertIn("user's language and one icon-first heading", skill)
+        self.assertIn("actual named Increments or Slices only if present", skill)
+        self.assertIn("omit unsupported counts", skill)
         self.assertIn(
             "| Provenance | Recorded source and context of a claim, Decision, or Evidence. "
             "Provenance alone does not authenticate identity or establish approval. |",
@@ -661,7 +674,9 @@ const supplied = [
 ]
 const principles = [supplied[0], "Será enfocado en ventas de calculadoras.", "Solo venderemos calculadores cassio."]
 const ledger = Bun.file(".evospec/continuity.json")
-assert.equal((await consult()).constitution, null)
+const uninitialized = await consult()
+assert.equal(uninitialized.constitution, null)
+assert.equal(await ledger.exists(), false)
 await assert.rejects(() => apply([principles[0]], 0, null, { messageID: undefined }), /permission context/)
 await assert.rejects(() => invoke("constitution", {
   decision_phase: "apply", terms: { principles: [principles[0]] }, decision_observation: {},
@@ -679,9 +694,12 @@ await assert.rejects(() => apply(principles.slice(0, 1), 0), /no write was attem
 assert.equal(await ledger.exists(), false)
 drift = false
 agent = "build"
-const created = await apply(principles.slice(0, 1), 0)
+const beforeCreate = permissions.length
+const created = await apply(principles.slice(0, 1), uninitialized.revision)
 const initial = created.constitution
 assert.equal(created.constitution_version, 1)
+assert.equal(permissions.length, beforeCreate + 1)
+assert.equal(notices.length, 0)
 const scope = JSON.parse(permissions.at(-1).resources[0])
 assert.equal(permissions.at(-1).sessionID, sessionID)
 assert.deepEqual(permissions.at(-1).source, { type: "tool", messageID: initial.message_id, id: `call-${seq}` })
@@ -1520,6 +1538,31 @@ assert.equal(closedA.closure_history.at(-1).acceptance_id, accepted.id)
 assert.equal(closedA.closure_history.at(-1).observed_message_id, undefined)
 assert.equal((await call("review", current.revision, { feature_id: b.feature_id }, userSession)).view.review_feature.acceptance, null)
 assert.equal(notices.at(-1).resume, true)
+
+const receiptBefore = await Bun.file("receipt.txt").text()
+await Bun.write("receipt.txt", "Changed after closure.")
+const beforeStatus = writes
+const closedStatus = (await call("status", null, {}, userSession)).view
+const closedSummary = closedStatus.feature
+assert.equal(closedSummary.status, "CLOSED")
+assert.equal(closedSummary.acceptance.status, "CONSUMED")
+assert.equal(closedSummary.previous_check_inputs_changed, true)
+assert.equal(closedSummary.progress.tasks_accepted_at_close, 1)
+assert.equal(closedSummary.progress.criteria_accepted_at_close, 1)
+assert.equal(closedSummary.progress.criteria_checks_passed_at_close, 1)
+assert.equal(closedSummary.progress.criteria_verified, 0)
+assert.equal(closedSummary.tasks[0].status, "REPORTED")
+assert.equal(closedSummary.tasks[0].accepted_at_close, true)
+assert.equal(closedSummary.criteria[0].evidence_status, "STALE")
+assert.equal(closedSummary.criteria[0].accepted_at_close, "CHECK_PASSED")
+assert.deepEqual(closedSummary.criteria[0].historical_evidence, {
+  historical_passed: true, stale_reason: "input_changed",
+})
+assert.equal(closedStatus.next_verification, undefined)
+assert.equal((await call("resume", null, {}, userSession)).view.feature.status, "CLOSED")
+assert.equal(writes, beforeStatus)
+assert.equal(await record.text(), closedWithoutNotice)
+await Bun.write("receipt.txt", receiptBefore)
 
 // A literal title or ID never overrides the selected Feature; explicit use does.
 await rejectsBeforeWrite(() => complete("This Feature"))

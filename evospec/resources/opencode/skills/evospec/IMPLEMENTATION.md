@@ -133,10 +133,17 @@ shows only the current `constitution_id` if present. Never treat a file, prior
 version, imported claim, or an unapproved proposal as current governance.
 
 With no context, `/evospec.constitution` consults. Interpret context or an
-ordinary user message in its language. For an explicit change, consult,
-copy the current principles exactly, and change only what the user asks.
-Keep each supplied principle separate; do not invent a purpose, rationale,
-governance or approval. For material ambiguity ask once; otherwise do not ask
+ordinary user message in its language. When consultation returns
+`constitution: null`, a clear purpose on the command is sufficient intent to
+create: `/evospec.constitution aplicación de ventas` supplies exactly
+`principles: ["aplicación de ventas"]`. Go directly from consult to permissioned
+apply in the same turn, without questions, a separate user-facing proposal,
+or a second request.
+For an explicit amendment, consult, copy the current principles exactly, and
+change only what the user asks. Keep each supplied principle separate; do not
+invent a purpose, rationale, governance or approval. Ask once only if a
+foundational choice materially changes the terms (for example, whether Casio
+or Cassio is the intended brand if the distinction is unresolved). Do not ask
 for duplicate confirmation or expose flags, IDs, codes or structured input.
 Use `decision_phase: "apply"` with `terms: { principles: [...] }`, the exact
 consultation revision and `supersedes` (omit it for creation). The tool
@@ -279,6 +286,9 @@ the gap instead of picking a weaker check. A binding is not evidence.
 Before an implementation effect, persist the current Task's `begin`; work only
 inside the active scope and ordinary host permission. Report the observed
 result afterward; verify criteria separately with their current linked Task.
+Choose routine implementation details within the agreed outcome and constraints
+without asking the user to decide them. Ask only for a material unresolved
+choice or required approval, not to repeat an agreed decision.
 Use the skill's projection rule for the next operation; a report does not
 require an unconditional status read and does not prove acceptance or closure.
 There is no three-Task cap. If an agreed Increment has no Task, add a

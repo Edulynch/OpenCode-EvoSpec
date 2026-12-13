@@ -33,9 +33,10 @@ A clear explicit request for a new Feature may use `specify` only when current C
 For `/evospec.constitution` and plain-language Constitution requests, use the
 same `evospec_continuity` Constitution operation and the companion's
 [Constitution procedure](IMPLEMENTATION.md#project-constitution). No context
-means consult only; an explicit creation or amendment needs ordinary host
-permission, not a second confirmation. Ask only about material ambiguity.
-Do not invent terms. The Constitution never grants authority to act.
+means consult only. When no Constitution exists, clear purpose-only context
+on `/evospec.constitution` is a creation request; do not ask for more terms or
+another confirmation. Apply through ordinary host permission in the same
+turn. Do not invent terms. The Constitution never grants authority to act.
 
 Route an explicit request to adopt the existing project, including `/evospec.adopt`,
 to `evospec_continuity` with `operation: "adopt"` and `decision_phase: "discover"`.
@@ -46,10 +47,27 @@ ordinary status neither starts adoption nor loads historical originals.
 
 ## Common interaction rules
 
-`list` shows code, title, state and session selection. `status` shows code,
-title, state, named Tasks with their real states, and named Increments only
-when present. Show progress, named criteria and their current evidence,
-material blockers, and the next action. Use read-only `review` for detail.
+`list` shows code, title, state and session selection. For `status`, use the
+user's language and one icon-first heading with the Feature's code (if available),
+title and state. Use short bullets: named Tasks and criteria with truthful
+counters, actual named Increments or Slices only if present, grouped warnings,
+material blockers and a useful pending action if any. Omit empty sections and
+routine disclaimers. No administrative tables, internal IDs, revisions, cycles,
+receipts or mandates unless requested or needed to diagnose a problem.
+
+For CLOSED with a consumed acceptance, lead with the accepted work from
+`accepted_at_close` rows and matching `progress` counts, labeled as historical.
+`CHECK_PASSED` means the check passed at close; `REVIEW_ACCEPTED` means an
+accepted review, not a passed check. `previous_check_inputs_changed` calls for
+one grouped warning that previous results are not current; do not speculate on
+what changed. A current `REPORTED` or `STALE` result is never current `VERIFIED`.
+If history is incomplete, keep known closure and evidence facts and omit
+unsupported counts. A `historical_evidence` success without `accepted_at_close`
+is only an earlier result, not proof of acceptance. Do not turn later staleness
+into a closure blocker or suggest reopening or rerunning checks merely to report
+status.
+
+Use read-only `review` for detail.
 If `work_omitted` is present, totals still describe the full Feature, but its
 inline work is partial. Fetch needed detail with `review`, the exact
 `feature_id` and revision, `work_view` (`tasks`, `criteria`, or `increments`),

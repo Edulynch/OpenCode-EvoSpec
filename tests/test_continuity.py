@@ -1060,6 +1060,68 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(_mandate_id(full), mandate["id"])
             self.assertEqual(_criterion_check(finished["criteria"][0]).get("source"), "CORE_OBSERVED")
 
+            _ = (root / "export.txt").write_bytes(b"changed since close")
+            snapshot = _tree_snapshot(root)
+            result = execute(root, "status", None, "later-session")
+            full_feature = cast(dict[str, object], result["selected_feature"])
+            at_close = run("status", closed, session="later-session")
+            summary = cast(dict[str, object], at_close["feature"])
+            task, = cast(list[dict[str, object]], summary["tasks"])
+            criterion_at_close, = cast(list[dict[str, object]], summary["criteria"])
+            self.assertEqual((task["status"], task["accepted_at_close"]), ("REPORTED", True))
+            self.assertEqual(
+                (criterion_at_close["evidence_status"], criterion_at_close["accepted_at_close"]),
+                ("STALE", "CHECK_PASSED"),
+            )
+            self.assertEqual(criterion_at_close["historical_evidence"], {
+                "historical_passed": True, "stale_reason": "input_changed",
+            })
+            self.assertEqual(summary["progress"], {
+                "tasks_completed": 0, "tasks_total": 1,
+                "criteria_verified": 0, "criteria_total": 1,
+                "tasks_accepted_at_close": 1, "criteria_accepted_at_close": 1,
+                "criteria_checks_passed_at_close": 1,
+            })
+            self.assertNotIn("next_verification", at_close)
+            with patch.object(continuity_status, "_INLINE_WORK_BYTES", 4096):
+                bounded = cast(dict[str, object], run("status", closed, session="later-session")["feature"])
+            self.assertIn("work_omitted", bounded)
+            self.assertEqual(bounded["progress"], summary["progress"])
+            self.assertTrue(bounded["previous_check_inputs_changed"])
+            detail = run("review", closed, {"work_view": "criteria"}, session="later-session")
+            self.assertEqual(detail["work_items"], [criterion_at_close])
+
+            # Verify that a projected report does not hide or inherit the old check's result.
+            with patch.object(continuity_status, "continuity_task_reports", return_value={
+                criterion["id"]: {"source": "TASK_REPORT", "task_id": task_id},
+            }):
+                reported_summary = cast(dict[str, object], run("status", closed, session="later-session")["feature"])
+            reported_row, = cast(list[dict[str, object]], reported_summary["criteria"])
+            self.assertEqual(reported_row["evidence_status"], "REPORTED")
+            self.assertEqual(reported_row["evidence"], {"source": "TASK_REPORT", "task_id": task_id})
+            self.assertEqual(reported_row["accepted_at_close"], "CHECK_PASSED")
+            self.assertEqual(reported_row["historical_evidence"], criterion_at_close["historical_evidence"])
+
+            # An incomplete or wrong-cycle closure is not a basis for historical counts.
+            closure, = cast(list[dict[str, object]], full_feature["closure_history"])
+            for history in ([], [{**closure, "cycle": 0}]):
+                with self.subTest(closure_history=history):
+                    incomplete = {**full_feature, "closure_history": history}
+                    fallback = continuity_status.compact_continuity_result({
+                        **result, "selected_feature": incomplete,
+                    })
+                    feature_fallback = cast(dict[str, object], fallback["feature"])
+                    criterion_fallback, = cast(list[dict[str, object]], feature_fallback["criteria"])
+                    self.assertEqual(feature_fallback["status"], "CLOSED")
+                    self.assertTrue(feature_fallback["previous_check_inputs_changed"])
+                    self.assertEqual(criterion_fallback["evidence_status"], "STALE")
+                    self.assertNotIn("accepted_at_close", criterion_fallback)
+                    self.assertEqual(feature_fallback["progress"], {
+                        "tasks_completed": 0, "tasks_total": 1,
+                        "criteria_verified": 0, "criteria_total": 1,
+                    })
+            self.assertEqual(_tree_snapshot(root), snapshot)
+
     def test_agile_plan_binds_only_the_named_feature_without_selecting_it(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -8402,6 +8464,37 @@ if __name__ == "__main__":
             self.assertEqual(closed_state["attempts"], persisted["attempts"])
             self.assertEqual(closed_state["checks"], persisted["checks"])
 
+            def compact_closed() -> dict[str, object]:
+                status = execute(root, "status", None, "observer", compact=True)
+                self.assertEqual(status["revision"], closed["revision"])
+                self.assertNotIn("next_verification", status)
+                summary = cast(dict[str, object], status["feature"])
+                self.assertEqual(summary["status"], "CLOSED")
+                return summary
+
+            before_drift = compact_closed()
+            self.assertNotIn("previous_check_inputs_changed", before_drift)
+            self.assertEqual(cast(dict[str, object], before_drift["progress"])["criteria_verified"], 1)
+
+            _ = (root / "input.txt").write_bytes(b"new input after closure")
+            before_reads = _tree_snapshot(root)
+            after_drift = compact_closed()
+            criterion_after_drift, = cast(list[dict[str, object]], after_drift["criteria"])
+            self.assertEqual(criterion_after_drift["evidence_status"], "STALE")
+            self.assertEqual(criterion_after_drift["accepted_at_close"], "CHECK_PASSED")
+            self.assertEqual(criterion_after_drift["historical_evidence"], {
+                "historical_passed": True, "stale_reason": "mandate_changed",
+            })
+            self.assertTrue(after_drift["previous_check_inputs_changed"])
+            self.assertEqual(cast(dict[str, object], after_drift["progress"])["criteria_verified"], 0)
+            with patch.object(continuity_status, "_INLINE_WORK_BYTES", 4096):
+                bounded = compact_closed()
+            self.assertEqual(bounded["criteria"], [])
+            self.assertTrue(bounded["previous_check_inputs_changed"])
+            with patch("evospec.continuity.repository_input_snapshot", side_effect=InputFingerprintError("unavailable")):
+                self.assertNotIn("previous_check_inputs_changed", compact_closed())
+            self.assertEqual(_tree_snapshot(root), before_reads)
+
     def test_newer_legacy_failure_invalidates_reused_acceptance_evidence(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -9224,6 +9317,13 @@ if __name__ == "__main__":
             )
             closed = self.close_accepted(root, accepted)
             self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+            status = execute(root, "status", None, "observer", compact=True)
+            summary = cast(dict[str, object], status["feature"])
+            accepted_review, = cast(list[dict[str, object]], summary["criteria"])
+            progress = cast(dict[str, object], summary["progress"])
+            self.assertEqual(accepted_review["accepted_at_close"], "REVIEW_ACCEPTED")
+            self.assertEqual(progress["criteria_accepted_at_close"], 1)
+            self.assertEqual(progress["criteria_checks_passed_at_close"], 0)
 
     def test_acceptance_rechecks_unknown_effects_pause_and_incomplete_tasks(self) -> None:
         with self._temp() as temporary:
