@@ -44,36 +44,22 @@ EvoSpec keeps the agreed outcome, decisions and progress with your project. Open
 
 **Requirements:** [uv](https://docs.astral.sh/uv/getting-started/installation/) and OpenCode V2. EvoSpec uses Python 3.11+ internally; uv can manage the interpreter. The v0.7.0 package lifecycle is qualified on hosted Windows and Linux.
 
-**1. Download and verify.** Get the [v0.7.0 wheel](https://github.com/Edulynch/OpenCode-EvoSpec/releases/download/v0.7.0/evospec-0.7.0-py3-none-any.whl) and [SHA256SUMS](https://github.com/Edulynch/OpenCode-EvoSpec/releases/download/v0.7.0/SHA256SUMS) from the same release. In the download directory, compute the wheel's digest.
-
-**Windows (PowerShell):**
-
-```powershell
-Get-FileHash -Algorithm SHA256 ./evospec-0.7.0-py3-none-any.whl
-```
-
-**Linux:**
+**1. Install EvoSpec.** Run this command in PowerShell or a Linux shell:
 
 ```sh
-sha256sum evospec-0.7.0-py3-none-any.whl
+uv tool install --no-index --python 3.11 "https://github.com/Edulynch/OpenCode-EvoSpec/releases/download/v0.7.0/evospec-0.7.0-py3-none-any.whl"
 ```
 
-Compare with the wheel's exact entry in `SHA256SUMS`. Stop if the digest is missing, ambiguous or different.
+No Git clone, source checkout or manual package download is required. Install as your ordinary user. For an installation with an explicit SHA-256 check before execution, use the [verified wheel installation guide](docs/standalone-cli.md#uv-distribution) instead.
 
-**2. Install as your ordinary user (both platforms):**
-
-```sh
-uv tool install --no-index --python 3.11 ./evospec-0.7.0-py3-none-any.whl
-```
-
-✅ Open a fresh terminal and run:
+**2. Check the installation.** Open a fresh terminal and run:
 
 ```text
 evospec version
 evospec doctor
 ```
 
-The version should be 0.7.0. If the command is missing, use `uv tool update-shell` and open a fresh terminal. If another installation takes precedence, resolve it before integrating; never force an unrelated launcher overwrite. [Installation and troubleshooting →](docs/standalone-cli.md#uv-distribution)
+The version should be 0.7.0. If the command is missing, run `uv tool update-shell` and open a fresh terminal. If another installation takes precedence, resolve it before integrating; never force an unrelated launcher overwrite. [Installation and troubleshooting →](docs/standalone-cli.md#uv-distribution)
 
 **3. Connect your project.** From its root:
 
