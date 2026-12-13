@@ -1028,7 +1028,7 @@ if (adopting) {
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
 
-    def test_agile_calculator_from_unbound_spec_to_completion_with_real_unittest(self) -> None:
+    def test_agile_calculator_from_constitution_to_completion_with_real_unittest(self) -> None:
         with TemporaryDirectory(prefix="evospec-agile-calculator-") as temporary:
             parent = Path(temporary)
             root, environment = parent / "project", parent / "consumer-env"
@@ -1071,10 +1071,18 @@ const call = async (operation, revision, data = {}, owner = sessionID) => {
 const issue = (owner = sessionID, text = "") => commands.get("evospec.complete").execute({
   sessionID: owner, prompt: { text }, delivery: "steer",
 })
+const principles = "Maintain simple code, use the Python standard library, and verify behavior with unittest."
+await commands.get("evospec.constitution").execute({
+  sessionID, prompt: { text: principles }, delivery: "steer",
+})
+const governance = (await call("constitution", null, { decision_phase: "consult" })).continuity
+assert.deepEqual(governance.constitution.terms, { principles: [principles] })
+const constitution_review = { id: governance.constitution.id, status: "COMPATIBLE" }
 const behavior = "Return the lower or upper bound outside the interval; otherwise return the original value."
-const specified = (await call("specify", 0, {
+const specified = (await call("specify", governance.revision, {
   title: "calculator.clamp", outcome: "Clamp a number to a closed interval.",
   criteria: [{ description: behavior }],
+  constitution_review,
 })).continuity
 const feature = specified.features[0]
 const feature_id = feature.id
@@ -1088,7 +1096,7 @@ await assert.rejects(() => issue("other-session"), /select the Feature/)
 assert.equal(permissions.length, beforeRejected)
 
 const starting = {
-  phase: "start", feature_id,
+  phase: "start", feature_id, constitution_review,
   criterion_bindings: [{ criterion_id, check_kind: "python-unittest", check_target: "tests.test_calculator" }],
 }
 deny = true
@@ -1101,7 +1109,7 @@ const [task] = started.features[0].tasks
 const scope = { feature_id, task_id: task.id, mandate_id: started.mandate.id }
 assert.deepEqual(task.criteria_ids, [criterion_id])
 assert.equal(started.features[0].plan, "")
-const begun = (await call("implement", started.revision, { ...scope, phase: "begin" })).continuity
+const begun = (await call("implement", started.revision, { ...scope, phase: "begin", constitution_review })).continuity
 await Bun.write("calculator.py", "def clamp(value, low, high):\n    return min(high, max(low, value))\n")
 await Bun.write("tests/test_calculator.py", `import unittest
 from calculator import clamp
@@ -1126,15 +1134,23 @@ assert.equal(check.check.result, "CHECK_RECORDED_PASS")
 const verified = check.core.continuity
 assert.equal(verified.features[0].status, "OPEN")
 assert.equal(verified.features[0].acceptance, null)
-await call("list", null, {}, "other-session")
+const listed = (await call("list", null, {}, "other-session")).continuity
+assert.deepEqual(listed.features.map(({ id, status }) => [id, status]), [[feature_id, "OPEN"]])
 await call("review", null, { feature_id }, "other-session")
 await assert.rejects(() => issue("other-session"), /select the Feature/)
 await assert.rejects(() => issue(sessionID, feature_id), /without arguments/)
 await issue()
 const later = (await call("status", null, {}, "later-session")).continuity
 assert.equal(later.features[0].status, "CLOSED")
+assert.equal(later.features[0].id, feature_id)
 assert.equal(later.features[0].acceptance.status, "CONSUMED")
 assert.equal(later.execution, null)
+const reviewed = (await call("review", later.revision, { feature_id }, "later-session")).continuity.review_feature
+assert.equal(reviewed.criteria[0].id, criterion_id)
+assert.equal(reviewed.criteria[0].description, behavior)
+assert.equal(reviewed.criteria[0].evidence_status, "VERIFIED")
+assert.equal((await call("constitution", null, { decision_phase: "consult" }, "later-session"))
+  .continuity.constitution.id, constitution_review.id)
 ''',
                 encoding="utf-8",
             )

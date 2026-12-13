@@ -16,19 +16,22 @@ from typing import Final, Protocol, TypeAlias, TypeVar, cast
 from uuid import uuid4
 
 from .adoption import read_archive, verify_snapshot
-from .continuity_documents import admitted_constitutions
+from .continuity_documents import admitted_constitutions, parse_document_content, semantic_digest
 from .domain import (
     PROJECT_ADOPTION_PATH,
     PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
+    UNBOUND_CHECK,
     _CONTINUITY_DOC,
     ContinuityError,
     ContinuityPending,
     ContinuityPendingWrite,
     ContinuityStateData,
     RepositoryPath,
+    continuity_check_descriptor_valid,
     validate_continuity_state,
 )
+from .lifecycle import _continuity_digest
 
 JsonValue: TypeAlias = (
     str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
@@ -639,6 +642,7 @@ class ContinuityPersistence:
             "pending": pending_record,
         }
         validate_continuity_state(journal, repository_id=self.repository_id)
+        self.__check_governed_preparation(current, next_state, pending_writes)
         journal_bytes = _encode_recoverable_continuity(journal, "recovery journal")
         marker = _artifact_path(self.__root, "continuity.json")
         self.assert_legacy_absent()
@@ -694,6 +698,7 @@ class ContinuityPersistence:
         self.__check_read_set(
             read_set, pending["writes"], "before document publication; manual reconciliation is required",
         )
+        self.__check_governed_preparation(state, final_state, pending["writes"])
         prepared_writes: list[tuple[str, Path, bytes]] = []
         for item in pending["writes"]:
             relative = item["path"]
@@ -759,6 +764,84 @@ class ContinuityPersistence:
                 "PUBLICATION_UNCERTAIN",
                 "documents are published but the journal may still be pending; reread before retrying",
             ) from error
+
+    def __check_governed_preparation(
+        self, state: ContinuityStateData, final: ContinuityStateData, writes: list[ContinuityPendingWrite],
+    ) -> None:
+        if not writes or PROJECT_CONSTITUTION_PATH not in state["documents"]:
+            return
+        mandate = next((
+            item for item in final.get("mandates", {}).values() if item["recorded_revision"] == final["revision"]
+        ), None)
+        if mandate is None:
+            return
+        # The journal schema has already confined writes to this Feature's spec or direct Task.
+        feature_id = mandate["feature_id"]
+        prefix = f"specs/{state['features'][feature_id]['directory']}"
+        spec_path, tasks_path = f"{prefix}/spec.md", f"{prefix}/tasks.md"
+        intended = {item["path"]: item["content"].encode("utf-8") for item in writes}
+        spec_bytes = intended[spec_path] if spec_path in intended else self.read_document_bytes(spec_path)
+        invalid = ContinuityError("CORRUPT_CONTINUITY", "governed preparation must preserve the agreed Feature and Task scope")
+        if spec_bytes is None:
+            raise invalid
+        spec = parse_document_content(spec_bytes, spec_path, "spec", feature_id)
+        raw_criteria = spec.get("criteria")
+        if type(raw_criteria) is not list or any(
+            type(item) is not dict or not isinstance(item.get("id"), str) for item in raw_criteria
+        ):
+            raise invalid
+        criteria = cast(list[dict[str, object]], raw_criteria)
+        old_metadata, new_metadata = state.get("identity_metadata", {}), final.get("identity_metadata", {})
+        if spec_path in intended:
+            prior_criteria: list[dict[str, object]] = []
+            bound = {item["id"]: item["digest"] for item in mandate["criteria"]}
+            for criterion in criteria:
+                identity = cast(str, criterion["id"])
+                digest = _continuity_digest(criterion)
+                old = old_metadata.get(identity)
+                if old is None:
+                    raise invalid
+                if old["digest"] == digest:
+                    if new_metadata.get(identity) != old:
+                        raise invalid
+                    prior_criteria.append(criterion)
+                    continue
+                prior = {**criterion, "check_kind": UNBOUND_CHECK, "check_target": ""}
+                if (
+                    old["digest"] != _continuity_digest(prior) or bound.get(identity) != digest
+                    or not continuity_check_descriptor_valid(criterion.get("check_kind"), criterion.get("check_target"))
+                    or new_metadata.get(identity) != {**old, "digest": digest}
+                ):
+                    raise invalid
+                prior_criteria.append(prior)
+            if (
+                prior_criteria == criteria
+                or semantic_digest("spec", {**spec, "criteria": prior_criteria})
+                != state.get("semantic_digests", {}).get(spec_path)
+                or semantic_digest("spec", spec) != final.get("semantic_digests", {}).get(spec_path)
+                or new_metadata.get(feature_id) != {
+                    "feature_id": feature_id, "kind": "F", "active": True, "digest": _continuity_digest(spec),
+                }
+            ):
+                raise invalid
+        if tasks_path in intended:
+            (task_id,) = final["task_states"].keys() - state["task_states"].keys()
+            task = {
+                "id": task_id, "title": spec.get("title"), "description": spec.get("outcome"),
+                "increment_id": None, "criteria_ids": [item["id"] for item in criteria], "depends_on": [],
+            }
+            expected: dict[str, object] = {"feature_id": feature_id, "tasks": [task]}
+            if (
+                spec.get("increments") != []
+                or tasks_path in state["documents"] and state.get("semantic_digests", {}).get(tasks_path)
+                != semantic_digest("tasks", {"feature_id": feature_id, "tasks": []})
+                or parse_document_content(intended[tasks_path], tasks_path, "tasks", feature_id) != expected
+                or semantic_digest("tasks", expected) != final.get("semantic_digests", {}).get(tasks_path)
+                or new_metadata.get(task_id) != {
+                    "feature_id": feature_id, "kind": "T", "active": True, "digest": _continuity_digest(task),
+                }
+            ):
+                raise invalid
 
     @staticmethod
     def __pending_read_set(state: ContinuityStateData, pending: ContinuityPending) -> dict[str, str | None]:

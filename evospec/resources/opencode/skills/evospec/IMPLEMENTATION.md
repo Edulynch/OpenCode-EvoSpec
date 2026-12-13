@@ -138,7 +138,8 @@ For an amendment the user runs `/evospec.constitution --amend <current-ID>`
 followed by the complete replacement principles. Do not add fields or reasons,
 run the command on the user's behalf, or treat a transcript reply as authority.
 The command rechecks the exact revision and target after host permission.
-An approved first record can initialize revision 1 without a Feature.
+Standalone creation can initialize revision 1 without a Feature. Separately,
+[approved initial adoption](#project-adoption) can publish its agreed Constitution.
 `specs/constitution.md` shows the current version, and `specs/decisions.md`
 retains all admitted versions, including old structured terms and rationale.
 Do not edit either file to amend governance.
@@ -262,10 +263,11 @@ When a criterion has `check_kind: "unbound"`, inspect the repository conventions
 after establishing Core context. Add `criterion_bindings` at `plan` or
 `implement` with `phase: "start"`; each entry contains only `criterion_id`,
 `check_kind`, and `check_target`. Binding cannot replace a check or change the
-criterion's intent. For a small Feature without Tasks, full implementation
-prepares the linked Task automatically. Do not stop for a manual plan or Task
-step. For unsuitable or unsupported evidence, report the gap instead of picking
-a weaker check. A binding is not evidence.
+criterion's intent. For a Feature with no Tasks or Increments, full
+implementation prepares the direct Task without a manual plan. For Increments,
+add Tasks with explicit links to the criteria they serve; do not assign every
+criterion to every Increment. For unsuitable or unsupported evidence, report
+the gap instead of picking a weaker check. A binding is not evidence.
 
 Before an implementation effect, persist the current Task's `begin`; work only
 inside the active scope and ordinary host permission. Report the observed

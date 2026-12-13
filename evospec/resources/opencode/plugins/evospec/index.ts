@@ -1450,7 +1450,7 @@ export default {
     await runtime.session.hook("context", (event) => {
       event.system.push({
         type: "text",
-        text: "Use the evospec skill and current `evospec_continuity` projection for EvoSpec work. Only the exact `CONTINUITY_NOT_INITIALIZED` result permits explicit `specify` at revision zero with ordinary host write permission. Status, list, and review are read-only; adoption starts with discovery. Only the user's native commands can write the Project Constitution or complete a Feature. Do not act on denied, unknown, or ambiguous authority.",
+        text: "Use the evospec skill and current `evospec_continuity` projection for EvoSpec work. Only the exact `CONTINUITY_NOT_INITIALIZED` result permits explicit `specify` at revision zero with ordinary host write permission. Status, list, and review are read-only. Standalone Constitution writes and Feature completion require the user's native commands; adoption starts with discovery and can publish agreed initial governance only after approval. Do not act on denied, unknown, or ambiguous authority.",
       })
     })
   },

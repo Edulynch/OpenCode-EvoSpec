@@ -32,7 +32,9 @@ Start with `specify → implement → complete`. Constitution is optional; so ar
 implementation; use an explicit convergence or change request to act on findings.
 Specify observable behavior without choosing tests or file layout. Plan or
 implementation can bind an unbound criterion without changing its meaning.
-An unbound, missing, stale, or insufficient check does not pass.
+An unbound, missing, stale, or insufficient check does not pass. Implementation
+can prepare a direct Task automatically; Increment Tasks need explicit links
+to their own criteria.
 The former `tasks`, `verify`, `pause`, and `close` slash commands have no aliases.
 An explicit request to persist a workflow pause still works; a request just
 to stop does not change workflow state. The plugin has no State-era
@@ -220,13 +222,14 @@ and the [packaged procedure](../evospec/resources/opencode/skills/evospec/IMPLEM
 ### Project Constitution
 
 Ask to see the Project Constitution or use `/evospec.constitution`. This reads
-only the current terms; ask for history separately. To create it, give the
+only the current terms; ask for history separately. For standalone creation, give the
 native command the exact principles, one per nonblank line. No identity,
 purpose, invariants, boundaries, success conditions, or rationale are required.
 To amend, run `/evospec.constitution --amend <current-ID>` followed by the
 complete replacement principles. The exact scope is checked by Core and host
 permission is still required. Prior terms, including historical structured
-versions, remain in history. Do not edit the managed documents to amend them.
+versions, remain in history. Approved initial adoption can separately publish
+its agreed Constitution. Do not edit the managed documents to amend them.
 
 Consult current terms before materially affected work. Report conflicts before
 effects and use explicit amendment, replan/revalidation, or hold. The

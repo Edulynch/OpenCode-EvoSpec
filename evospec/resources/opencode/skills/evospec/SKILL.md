@@ -30,7 +30,7 @@ Completion does not depend on this display: it uses the session selection.
 
 A clear explicit request for a new Feature may use `specify` only when current Core context permits it: use `expected_revision=0` after the exact fresh-root result, or the exact current revision for an already-composed worktree. The operation still requires ordinary host write permission. Do not infer user intent, initialize implicitly, or impose a one-line request limit.
 
-Consult the Project Constitution through the read-only `constitution` tool operation. Only the user's native `/evospec.constitution` can create or amend it. Do not manufacture terms or turn chat into a write request. Consult current terms and surface material conflicts before relevant effects. A Constitution is optional and never grants authority to act.
+Consult through the read-only `constitution` tool. Standalone creation and amendments require the user's native `/evospec.constitution`; approved initial adoption can publish its agreed Constitution. Do not manufacture terms. Consult current terms and surface material conflicts before relevant effects. A Constitution is optional and never grants authority to act.
 
 Route an explicit request to adopt the existing project, including `/evospec.adopt`,
 to `evospec_continuity` with `operation: "adopt"` and `decision_phase: "discover"`.

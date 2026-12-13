@@ -981,6 +981,46 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(criterion["description"], unbound["description"])
             self.assertNotEqual(criterion["evidence_status"], "VERIFIED")
 
+    def test_implement_does_not_invent_links_between_increments_and_criteria(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data={
+                "title": "Two increments", "outcome": "Handle both bounds.",
+                "criteria": [
+                    {"description": f"Handle the {bound} bound.", "check_kind": "python-unittest",
+                     "check_target": f"tests.test_{bound}"}
+                    for bound in ("lower", "upper")
+                ],
+                "increments": [
+                    {"title": "Lower bound", "outcome": "Clamp low numbers."},
+                    {"title": "Upper bound", "outcome": "Clamp high numbers."},
+                ],
+            })
+            feature = _selected_feature(created)
+            started = self.call(root, "implement", created["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+            })
+            self.assertEqual(_selected_feature(started)["tasks"], [])
+            self.assertEqual(_mandate(started)["missing_increment_task_ids"], [
+                item["id"] for item in feature["increments"]
+            ])
+            mandate_id = _mandate_id(started)
+            current = started
+            for increment, criterion in zip(feature["increments"], feature["criteria"], strict=True):
+                current = self.call(root, "tasks", current["revision"], data={
+                    "feature_id": feature["id"], "mandate_id": mandate_id,
+                    "task_title": increment["title"], "increment_id": increment["id"],
+                    "criteria_ids": [criterion["id"]],
+                })
+            first, second = _selected_feature(current)["tasks"]
+            lower, upper = feature["criteria"]
+            self.assertEqual((first["criteria_ids"], second["criteria_ids"]), ([lower["id"]], [upper["id"]]))
+            reported = self.report_success(root, current, first, mandate_id=mandate_id)
+            with self.assertRaisesRegex(ContinuityError, "must be linked"):
+                self.record_check(root, reported["revision"], first, upper, mandate_id=mandate_id)
+            checked = self.record_check(root, reported["revision"], first, lower, mandate_id=mandate_id)
+            self.assertEqual(_mandate(checked)["next_task"], second["id"])
+
     def test_agile_review_list_and_convergence_preserve_feature_selection_and_scope(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -1406,6 +1446,86 @@ class ContinuityTests(unittest.TestCase):
                 self.assertIsNone(saved["execution"])
                 self.assertEqual(saved["attempts"][-1]["status"], "REPORTED")
                 self.assertEqual(foreign.read_bytes(), b"unreconciled governance edit\n")
+
+    def test_governed_preparation_recovers_only_its_original_scope(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            marker = root / ".evospec/continuity.json"
+            head = execute(root, "constitution", 0, "s1", {
+                "decision_phase": "apply", "terms": {"principles": ["Verify behavior."]},
+            }, opencode_observed=True)["recorded_decision_id"]
+            review = {"constitution_review": {"id": head, "status": "COMPATIBLE"}}
+            created = self.call(root, "specify", 1, "s1", {
+                "title": "Clamp", "outcome": "Numbers stay within bounds.",
+                "criteria": [{"description": "Numbers within bounds are unchanged."}], **review,
+            })
+            feature = _selected_feature(created)
+            other = self.call(root, "specify", created["revision"], "s1", {
+                "title": "Other Feature", "outcome": "Show the result.",
+                "criteria": [{"description": "The result is visible."}],
+                "tasks": [{"title": "Show the result", "criteria": [0]}], **review,
+            })
+            other_feature = _selected_feature(other)
+            other_path = f"specs/{other_feature['directory']}/spec.md"
+            revision = other["revision"]
+            with self.assertRaises(ContinuityError) as interrupted:
+                execute(root, "implement", revision, "s1", {
+                    "phase": "start", "feature_id": feature["id"], **review,
+                    "criterion_bindings": [{
+                        "criterion_id": feature["criteria"][0]["id"], "check_kind": "python-unittest",
+                        "check_target": "tests.test_clamp",
+                    }],
+                }, FailReplace(2))
+            self.assertEqual(interrupted.exception.code, "RECOVERY_INCOMPLETE")
+            prepared = marker.read_bytes()
+            spec_path = f"specs/{feature['directory']}/spec.md"
+            tasks_path = f"specs/{feature['directory']}/tasks.md"
+            for defect in ("missing governance", "other Feature", "changed requirement", "changed selection"):
+                with self.subTest(defect=defect):
+                    journal = json.loads(prepared)
+                    pending = journal["pending"]
+                    self.assertEqual({item["path"] for item in pending["writes"]}, {spec_path, tasks_path})
+                    if defect == "missing governance":
+                        del pending["read_set"]["specs/decisions.md"]
+                    elif defect == "other Feature":
+                        digest = journal["documents"][other_path]
+                        pending["writes"].append({
+                            "path": other_path, "before": digest, "sha256": digest,
+                            "content": (root / other_path).read_text(encoding="utf-8"),
+                        })
+                    elif defect == "changed requirement":
+                        spec = next(item for item in pending["writes"] if item["path"] == spec_path)
+                        spec["content"] = spec["content"].replace("Numbers stay within bounds.", "Numbers are unbounded.")
+                        spec["sha256"] = sha256(spec["content"].encode("utf-8")).hexdigest()
+                        pending["next_state"]["documents"][spec_path] = spec["sha256"]
+                    else:
+                        pending["next_state"]["session_features"] = {}
+                    marker.write_text(json.dumps(journal), encoding="utf-8")
+                    before = _tree_snapshot(root)
+                    with self.assertRaises(ContinuityError) as rejected:
+                        execute(root, "resume", revision, "s1")
+                    self.assertEqual(rejected.exception.code, "CORRUPT_CONTINUITY")
+                    self.assertEqual(_tree_snapshot(root), before)
+            marker.write_bytes(prepared)
+            spec_write = next(item for item in json.loads(prepared)["pending"]["writes"] if item["path"] == spec_path)
+            # Resume after the spec replacement succeeded but Task publication did not.
+            (root / spec_path).write_bytes(spec_write["content"].encode("utf-8"))
+            self.assertEqual(execute(root, "resume", revision, "s1")["revision"], revision + 1)
+            reviewed = execute(root, "review", None, "s1", {"feature_id": feature["id"]})
+            target = cast(dict[str, object], reviewed["review_feature"])
+            self.assertEqual(target["outcome"], feature["outcome"])
+            self.assertEqual(len(cast(list[object], target["tasks"])), 1)
+            existing_tasks = root / "specs" / other_feature["directory"] / "tasks.md"
+            original_tasks = existing_tasks.read_bytes()
+            spec_only = self.call(root, "implement", revision + 1, "s1", {
+                "phase": "start", "feature_id": other_feature["id"], **review,
+                "criterion_bindings": [{
+                    "criterion_id": other_feature["criteria"][0]["id"],
+                    "check_kind": "python-unittest", "check_target": "tests.test_result",
+                }],
+            })
+            self.assertEqual(_selected_feature(spec_only)["criteria"][0]["check_target"], "tests.test_result")
+            self.assertEqual(existing_tasks.read_bytes(), original_tasks)
 
     def test_constitution_amendment_recovery_rejects_schema_valid_unrelated_state_delta(self) -> None:
         with self._temp() as temporary:

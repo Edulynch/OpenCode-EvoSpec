@@ -1441,19 +1441,17 @@ def _mutate(
                     )
                 bound_task_ids: list[str] = []
                 bound_increment_ids: list[str] = []
-                if not tasks and current_mandate is None:
-                    scopes = feature["increments"] or [None]
-                    for increment in scopes:
-                        prepared_task: ContinuityTaskDocument = {
-                            "id": _new_id("T", candidate),
-                            "title": feature["title"] if increment is None else increment["title"],
-                            "description": feature["outcome"] if increment is None else increment["outcome"],
-                            "increment_id": None if increment is None else increment["id"],
-                            "criteria_ids": [criterion["id"] for criterion in feature["criteria"]],
-                            "depends_on": [],
-                        }
-                        tasks.append(prepared_task)
-                        candidate["task_states"][prepared_task["id"]] = {"attempts": 0}
+                if not tasks and not feature["increments"] and current_mandate is None:
+                    prepared_task: ContinuityTaskDocument = {
+                        "id": _new_id("T", candidate),
+                        "title": feature["title"],
+                        "description": feature["outcome"],
+                        "increment_id": None,
+                        "criteria_ids": [criterion["id"] for criterion in feature["criteria"]],
+                        "depends_on": [],
+                    }
+                    tasks.append(prepared_task)
+                    candidate["task_states"][prepared_task["id"]] = {"attempts": 0}
                     writes.update(_render_task_write(root, candidate, feature_id, tasks, feature))
                 selected_tasks = tasks
                 criteria_scope = feature["criteria"]

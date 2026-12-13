@@ -2244,6 +2244,7 @@ def validate_continuity_state(
         next_state, repository_id=repository_id, pending_state=True,
     )
     write_digests: dict[str, str] = {}
+    write_bases: dict[str, str | None] = {}
     next_documents = cast(dict[str, object], next_state["documents"])
     for item in writes:
         if (
@@ -2267,6 +2268,7 @@ def validate_continuity_state(
         if len(content_bytes) > 512 * 1024 or sha256(content_bytes).hexdigest() != item["sha256"]:
             invalid("recovery journal document digest or size is invalid")
         write_digests[item["path"]] = item["sha256"]
+        write_bases[item["path"]] = item["before"]
     governance_paths = {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH}
     existing_archive = document_map.get(PROJECT_ADOPTION_PATH)
     if existing_archive is not None and (
@@ -2277,19 +2279,10 @@ def validate_continuity_state(
         )
     ):
         invalid("an adopted journal must retain the exact admitted archive dependency")
-    mandate_dependencies = (
-        governance_paths | {PROJECT_ADOPTION_PATH} if existing_archive is not None else governance_paths
+    _validate_governed_mandate_journal(
+        cast(ContinuityStateData, cast(object, state)), cast(ContinuityStateData, cast(object, next_state)),
+        write_digests, write_bases, cast(dict[str, str | None], read_set_value), invalid,
     )
-    next_mandates = cast(dict[str, ContinuityMandate], next_state.get("mandates", {}))
-    if PROJECT_CONSTITUTION_PATH in document_map and any(
-        item["recorded_revision"] == revision + 1 for item in next_mandates.values()
-    ) and (
-        write_digests or any(
-            read_set_value.get(path) != document_map[path] or next_documents.get(path) != document_map[path]
-            for path in mandate_dependencies
-        )
-    ):
-        invalid("a new governed mandate must retain exact governance read dependencies")
     prior_admissions = cast(list[dict[str, object]], state.get("decision_admissions", []))
     next_admissions = cast(list[dict[str, object]], next_state.get("decision_admissions", []))
     prior_constitutions = [item for item in prior_admissions if item.get("kind") == "CONSTITUTION"]
@@ -2328,3 +2321,82 @@ def validate_continuity_state(
         or next_documents.get(PROJECT_ADOPTION_PATH) != document_map.get(PROJECT_ADOPTION_PATH)
     ):
         invalid("only the initial adoption approval may publish adoption history")
+
+
+def _validate_governed_mandate_journal(
+    state: ContinuityStateData, next_state: ContinuityStateData, writes: dict[str, str],
+    bases: dict[str, str | None], reads: dict[str, str | None], invalid: Callable[[str], NoReturn],
+) -> None:
+    documents = state["documents"]
+    if PROJECT_CONSTITUTION_PATH not in documents:
+        return
+    next_mandates = next_state.get("mandates", {})
+    new = [item for item in next_mandates.values() if item["recorded_revision"] == next_state["revision"]]
+    if not new:
+        return
+    dependencies = {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH}
+    if PROJECT_ADOPTION_PATH in documents:
+        dependencies.add(PROJECT_ADOPTION_PATH)
+    if dependencies & writes.keys() or any(
+        reads.get(path) != documents[path] or next_state["documents"].get(path) != documents[path]
+        for path in dependencies
+    ):
+        invalid("a new governed mandate must retain exact governance read dependencies")
+    if next_state["documents"] != {**documents, **writes}:
+        invalid("a governed mandate cannot change unjournaled documents")
+    if not writes:
+        return
+    mandate = new[0]
+    owner = mandate["feature_id"]
+    feature = state["features"].get(owner)
+    if (
+        len(new) != 1 or feature is None or feature["status"] != "OPEN"
+        or state["execution"] is not None or owner in state["paused_features"]
+    ):
+        invalid("governed preparation requires one existing open Feature")
+    prefix = f"specs/{feature['directory']}"
+    spec, tasks = f"{prefix}/spec.md", f"{prefix}/tasks.md"
+    allowed = {spec}
+    prior_mandates = dict(state.get("mandates", {}))
+    legacy_mandate = state.get("mandate")
+    if legacy_mandate is not None:
+        prior_mandates[legacy_mandate["feature_id"]] = legacy_mandate
+    metadata = state.get("identity_metadata", {})
+    if mandate["mode"] == "ALL" and not mandate["increments"] and owner not in prior_mandates and not any(
+        item["feature_id"] == owner and item["kind"] == "T" and item["active"] for item in metadata.values()
+    ):
+        allowed.add(tasks)
+    if not writes.keys() <= allowed or any(before != documents.get(path) for path, before in bases.items()) or (
+        reads != {**documents, **bases}
+    ):
+        invalid("a governed mandate may journal only its exact Feature preparation writes")
+    mutable = {
+        "revision", "pending", "mandate", "mandates", "mandate_history", "documents",
+        "semantic_digests", "identity_metadata", "ids", "task_states",
+    }
+    if {key: value for key, value in state.items() if key not in mutable} != {
+        key: value for key, value in next_state.items() if key not in mutable
+    }:
+        invalid("a governed preparation journal must not change unrelated Composed state")
+    replaced = [prior_mandates[owner]] if owner in prior_mandates else []
+    new_tasks = next_state["task_states"].keys() - state["task_states"].keys()
+    if (
+        next_mandates != {**prior_mandates, owner: mandate}
+        or next_state.get("mandate_history") != [*state.get("mandate_history", []), *replaced]
+        or len(new_tasks) != int(tasks in writes)
+        or next_state["task_states"] != {**state["task_states"], **dict.fromkeys(new_tasks, {"attempts": 0})}
+        or next_state["ids"] != [*state["ids"], *new_tasks, mandate["id"]]
+    ):
+        invalid("governed preparation cannot change unrelated mandates or Task history")
+    mutable_ids = set(new_tasks)
+    if spec in writes:
+        mutable_ids.update((owner, *(item["id"] for item in mandate["criteria"])))
+    for previous, updated, allowed_keys in (
+        (metadata, next_state.get("identity_metadata", {}), mutable_ids),
+        (state.get("semantic_digests", {}), next_state.get("semantic_digests", {}), set(writes)),
+    ):
+        if any(
+            previous.get(item) != updated.get(item) for item in previous.keys() | updated.keys()
+            if item not in allowed_keys
+        ):
+            invalid("governed preparation cannot change unrelated document metadata")
