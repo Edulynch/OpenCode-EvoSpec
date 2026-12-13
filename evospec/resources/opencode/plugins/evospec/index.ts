@@ -6,6 +6,7 @@ import { dirname, isAbsolute, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 
 const AGENT_COMMAND = __EVOSPEC_AGENT_COMMAND__
+const INTENT_PREFIXES = __EVOSPEC_INTENT_PREFIXES__
 const MAX_PROTOCOL_RESPONSE_CHARACTERS = 262144
 
 const string = { type: "string" }
@@ -237,7 +238,7 @@ function taskLinksCriterion(feature, taskID, criterionID) {
 }
 
 function continuityWrites(operation, data) {
-  if (["specify", "clarify", "plan", "change", "pause", "resume", "accept", "close",
+  if (["specify", "clarify", "plan", "change", "converge", "pause", "resume",
     "reopen", "review_decision", "reconcile", "upgrade_markdown"].includes(operation)) return true
   if (operation === "use") return Object.keys(data).length > 0
   if (operation === "tasks") return data.task_title !== undefined || data.task_event !== undefined
@@ -245,12 +246,20 @@ function continuityWrites(operation, data) {
   return false
 }
 
-function scopedDecisionCalls(message) {
+function continuityCalls(message) {
   return message?.type === "assistant" && Array.isArray(message.content)
-    ? message.content.filter((part) => part?.type === "tool" && part.name === "evospec_continuity" &&
-        ["clarify", "constitution", "adopt"].includes(part.state?.input?.operation) &&
-        ["propose", "record"].includes(part.state.input.data?.decision_phase))
+    ? message.content.filter((part) => part?.type === "tool" && part.name === "evospec_continuity")
     : []
+}
+
+function scopedDecisionCalls(message) {
+  return continuityCalls(message).filter((part) =>
+    ["clarify", "constitution", "adopt"].includes(part.state?.input?.operation) &&
+    ["propose", "record"].includes(part.state.input.data?.decision_phase))
+}
+
+function transitionCalls(message) {
+  return continuityCalls(message).filter((part) => part.state?.input?.operation === "review_decision")
 }
 
 function unreadableDecisionContext(message) {
@@ -260,7 +269,7 @@ function unreadableDecisionContext(message) {
 }
 
 function decisionAgreementRequired(detail) {
-  return new Error(`DECISION_AGREEMENT_REQUIRED: ${detail}; show a fresh full proposal and obtain a separate reply in this session`)
+  return new Error(`DECISION_AGREEMENT_REQUIRED: ${detail}`)
 }
 
 function decisionIdentity(value) {
@@ -268,14 +277,14 @@ function decisionIdentity(value) {
     !!value.trim() && !/[\x00-\x1f\x7f]/.test(value)
 }
 
-async function decisionTranscript(runtime, requester, args) {
+async function decisionTranscript(runtime, requester, args, matchingCalls = scopedDecisionCalls) {
   if (typeof runtime.session.context !== "function") {
     throw new Error("DECISION_OBSERVATION_UNAVAILABLE: OpenCode does not expose session context")
   }
   const messages = await runtime.session.context({ sessionID: requester.sessionID })
   if (!Array.isArray(messages)) throw decisionAgreementRequired("session context is unavailable")
   const current = messages.findIndex((message) => message?.id === requester.messageID)
-  const calls = scopedDecisionCalls(messages[current])
+  const calls = matchingCalls(messages[current])
   // Keep the original predicate order and fail closed; report only structural facts.
   let reason = current < 0 ? "requester message missing"
     : current !== messages.findLastIndex((message) => message?.id === requester.messageID) ? "duplicate requester message identity"
@@ -291,7 +300,7 @@ async function decisionTranscript(runtime, requester, args) {
         reason = `subsequent ${message.type} event`
       } else if (unreadableDecisionContext(message)) {
         reason = "subsequent decision context unreadable"
-      } else if (scopedDecisionCalls(message).length > 0) {
+      } else if (matchingCalls(message).length > 0) {
         reason = "subsequent scoped decision call"
       }
       if (reason !== null) break
@@ -313,66 +322,85 @@ function completedDecisionOutput(call) {
     output[0]?.type === "text" && typeof output[0].text === "string" ? output[0].text : null
 }
 
-function proposalCompactCommand(output) {
-  try {
-    return JSON.parse(output)?.continuity?.decision_proposal?.compact_confirmation
-  } catch {
-    return undefined
+function latestPlainUser(messages, current) {
+  const index = messages.slice(0, current).findLastIndex((message) => message?.type === "user")
+  const user = messages[index]
+  if (!user || !decisionIdentity(user.id) || typeof user.text !== "string" ||
+      messages.filter((message) => message?.id === user.id).length !== 1 ||
+      [user.files, user.agents, user.skills].some((items) =>
+        items !== undefined && (!Array.isArray(items) || items.length !== 0))) {
+    throw decisionAgreementRequired("no attributable user request or decision was observed")
   }
+  return { user, index }
 }
 
 function presentDecisionProposal(coreText) {
   const response = JSON.parse(coreText)
   const proposal = response.continuity?.decision_proposal
   if (!proposal) return coreText
+  const terms = Object.entries(proposal.terms ?? {}).map(([name, value]) =>
+    `${name.replaceAll("_", " ")}: ${Array.isArray(value) ? "\n" + value.map((line) => `- ${line}`).join("\n") : value}`)
+  const history = proposal.adoption?.history
+  const sourceName = (reference) => {
+    const { selector } = history.snapshot.sources.find((source) => source.id === reference)
+    return selector.path ?? selector.url ?? `Git commit ${selector.revision}`
+  }
   response.continuity.decision_presentation = [
-    "```text",
-    proposal.adoption ? "EvoSpec project adoption (historical evidence, not current work)" :
-      proposal.kind === "CONSTITUTION" ? "EvoSpec Project Constitution" : "EvoSpec scoped decision",
-    `Scope: ${proposal.decision_scope}`,
-    `Feature: ${proposal.feature_id ?? "(none)"}`,
-    `Supersedes: ${proposal.supersedes ?? "(none)"}`,
-    `Revision: ${proposal.basis_revision}`,
+    proposal.adoption ? "📚 Adopt the project history" :
+      proposal.kind === "CONSTITUTION" ? "🧭 Project Constitution" : "💬 Decision",
     ...(proposal.kind === "CONSTITUTION" ? [
-      `Checkpointed Task (unchanged): ${proposal.active_task_id ?? "(none)"}`,
-      `Terms: ${JSON.stringify(proposal.terms, null, 2)}`,
-      `Rationale: ${proposal.rationale}`,
-    ] : [`Question: ${proposal.question}`, `Decision: ${proposal.decision}`]),
-    ...(proposal.adoption_paths ? [`Affected paths: ${JSON.stringify(proposal.adoption_paths)}`] : []),
-    ...(proposal.adoption ? [
-      "Review the entire snapshot and historical mapping below. Originals are available by source ID.",
-      `Adoption: ${JSON.stringify(proposal.adoption).replaceAll("`", "\\u0060")}`,
+      ...terms, `Why: ${proposal.rationale}`,
+      ...(proposal.supersedes ? ["Replaces the current Constitution."] : []),
+      ...(proposal.active_task_id ? ["The interrupted work remains checkpointed."] : []),
+    ] : [
+      `Applies to: ${proposal.decision_scope === "PROJECT" ? "the project" : proposal.feature_id}`,
+      `Question: ${proposal.question}`, `Decision: ${proposal.decision}`,
+      ...(proposal.supersedes ? [`Replaces decision ${proposal.supersedes}.`] : []),
+    ]),
+    ...(proposal.adoption_paths ? [`Affected paths: ${proposal.adoption_paths.join(", ")}`] : []),
+    ...(history ? [
+      "Historical records only. No current work or acceptance is imported.",
+      ...history.snapshot.sources.map(({ id, selector }) =>
+        `- ${sourceName(id)} (${selector.disposition})${selector.note ? `: ${selector.note}` : ""}`),
+      ...history.mappings.map((mapping) =>
+        `- ${sourceName(mapping.source)} • ${mapping.anchor} → ${mapping.target}: ${mapping.summary} (${mapping.classification})` +
+        (mapping.original_id ? `; preserves ${mapping.original_id}` : "") +
+        (mapping.supersedes ? `; replaces mapping ${mapping.supersedes}` : "")),
+      ...history.gaps.flatMap((gap) => [
+        `- ${gap.question} (${gap.paths.join(", ")})`,
+        ...gap.assessments.map((assessment) =>
+          `  ${assessment.status} (${assessment.sources.map(sourceName).join(", ")}): ${assessment.findings}` +
+          (assessment.missing ? `; missing: ${assessment.missing}` : "")),
+      ]),
+      ...history.limitations.map((limit) => `- Limit: ${limit}`),
     ] : []),
-    "",
-    "To confirm, reply with only:",
-    proposal.compact_confirmation,
-    "```",
   ].join("\n")
   return JSON.stringify(response)
 }
 
-async function observedDecisionAgreement(runtime, requester, args, proposalArgs, allowAdoptionRecovery = false) {
+async function observedDecisionAgreement(runtime, requester, args, proposalArgs, root, allowAdoptionRecovery = false) {
   const { messages, current } = await decisionTranscript(runtime, requester, args)
   const before = messages.slice(0, current)
-  const index = before.findLastIndex((message) => message?.type === "user")
-  const user = before[index]
-  if (!user || !decisionIdentity(user.id) || typeof user.text !== "string" ||
-      messages.filter((message) => message?.id === user.id).length !== 1 ||
-      [user.files, user.agents, user.skills].some((items) =>
-        items !== undefined && (!Array.isArray(items) || items.length !== 0))) {
-    throw decisionAgreementRequired("no separate plain user confirmation was observed")
-  }
+  const { user, index } = latestPlainUser(messages, current)
   const priorUser = before.slice(0, index).findLastIndex((message) => message?.type === "user")
   const turn = before.slice(priorUser + 1)
   const priorAttempts = before.slice(index + 1).flatMap(scopedDecisionCalls)
   if (turn.some((message) => ["location-switched", "compaction"].includes(message?.type) ||
       unreadableDecisionContext(message)) ||
       priorAttempts.some((call) => !allowAdoptionRecovery || !isDeepStrictEqual(call.state.input, args))) {
-    throw decisionAgreementRequired("the confirmation turn was interrupted or already attempted")
+    throw decisionAgreementRequired("the decision turn was interrupted or already attempted")
   }
   const proposalIndex = before.findLastIndex((message, i) => i > priorUser && i < index &&
     scopedDecisionCalls(message).some((call) => call.state.input.data.decision_phase === "propose"))
   const proposalMessage = before[proposalIndex]
+  const text = user.text
+  if (!proposalMessage) {
+    return {
+      issuance: decisionIssuance(user.id, args.operation), proposalText: null, presentation: null,
+      text, messageID: user.id, priorAttempts: priorAttempts.length,
+      origin: originatingFeature(messages, index, root, requester.sessionID),
+    }
+  }
   const calls = scopedDecisionCalls(proposalMessage)
   if (!decisionIdentity(proposalMessage?.id) || calls.length !== 1 || !decisionIdentity(calls[0].id) ||
       messages.filter((message) => message?.id === proposalMessage.id).length !== 1 ||
@@ -390,37 +418,49 @@ async function observedDecisionAgreement(runtime, requester, args, proposalArgs,
     throw decisionAgreementRequired(`the latest proposal has no complete tool output (tool output: ${reason})`)
   }
   const issuance = decisionIssuance(proposalMessage.id, calls[0].id)
-  // Ignore only outer ASCII whitespace; retain the raw observed reply for the permission recheck.
-  const command = user.text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "")
-  let presentation = null
-  let presentationIssue = null
-  if (/^CONFIRM [0-9a-f]{20}$/.test(command) && proposalCompactCommand(proposalText) === command) {
-    // A short code is only valid if no other visible issuance carries it.
-    const collision = before.some((message) => message !== proposalMessage &&
-      scopedDecisionCalls(message).some((call) => call.state.input.data.decision_phase === "propose" &&
-        proposalCompactCommand(completedDecisionOutput(call)) === command))
-    if (collision) throw decisionAgreementRequired("the compact code matches more than one proposal")
-    const visible = before.slice(proposalIndex + 1, index).flatMap((message) =>
-      message?.type === "assistant" && Array.isArray(message.content)
-        ? message.content.filter((part) => part?.type === "text").map((part) => ({ id: message.id, text: part.text }))
-        : [])
-    // Diagnose the effective native view without exposing any transcript text.
-    if (visible.length !== 1) {
-      presentationIssue = `expected one assistant text part, observed ${visible.length}`
-    } else if (!decisionIdentity(visible[0].id)) {
-      presentationIssue = "invalid presentation message identity"
-    } else if (typeof visible[0].text !== "string") {
-      presentationIssue = "presentation text is not a string"
-    } else if (messages.filter((message) => message?.id === visible[0].id).length !== 1) {
-      presentationIssue = "ambiguous presentation message identity"
-    } else {
-      presentation = visible[0]
-    }
+  const visible = before.slice(proposalIndex + 1, index).flatMap((message) =>
+    message?.type === "assistant" && Array.isArray(message.content)
+      ? message.content.filter((part) => part?.type === "text").map((part) => ({ id: message.id, text: part.text }))
+      : [])
+  const [presentation] = visible
+  if (visible.length !== 1 || !decisionIdentity(presentation.id) || typeof presentation.text !== "string" ||
+      messages.filter((message) => message?.id === presentation.id).length !== 1) {
+    throw decisionAgreementRequired("the exact proposal was not attributable to one visible assistant message")
   }
   return {
-    issuance, proposalText, presentation, presentationIssue, command, priorAttempts: priorAttempts.length,
-    agreement: { confirmation: user.text, message_id: user.id },
+    issuance, proposalText, presentation, text, messageID: user.id, priorAttempts: priorAttempts.length,
   }
+}
+
+function userWords(text, operation, expanded) {
+  const request = text.replaceAll("\r\n", "\n").replace(/^[ \t\n]+/, "")
+  const prefix = INTENT_PREFIXES[operation]
+  const args = expanded && prefix && request.startsWith(prefix) ? request.slice(prefix.length) : request
+  return args.replace(/[ \t\r\n]+$/, "")
+}
+
+function authorizesDecision(observed, proposal, presentation, operation) {
+  const text = userWords(observed.text, operation, observed.proposalText === null)
+  if (observed.proposalText !== null) {
+    return observed.presentation.text === presentation &&
+      /^(?:yes|i agree|i approve|approved|go ahead|use those terms)[.!]?$/i.test(text)
+  }
+  // No attempt to infer an intent or a field from free-form assistant assertions.
+  if (proposal.adoption) {
+    return text === `Adopt this project history:\n${presentation.split("\n").slice(1).join("\n")}`
+  }
+  if (proposal.adoption_paths || proposal.supersedes && proposal.kind !== "CONSTITUTION") return false
+  if (proposal.kind === "CONSTITUTION") {
+    const action = proposal.supersedes ? "Amend" : "Create"
+    const terms = presentation.split("\n").slice(1).filter((line) =>
+      !line.startsWith("Replaces the current") && !line.startsWith("The interrupted work")).join("\n")
+    return text === `${action} the project constitution:\n${terms}`
+  }
+  return (proposal.decision_scope === "PROJECT" &&
+    text === `Project decision — ${proposal.question}\n${proposal.decision}`) ||
+    (proposal.feature_id && observed.origin?.feature_id === proposal.feature_id &&
+      observed.origin.revision === proposal.basis_revision &&
+      text === `Decision for the current Feature — ${proposal.question}\n${proposal.decision}`)
 }
 
 async function executeScopedDecision(runtime, args, context, root) {
@@ -452,9 +492,10 @@ async function executeScopedDecision(runtime, args, context, root) {
     }
     throw decisionAgreementRequired("the proposal requester or repository changed")
   }
-  const observe = () => observedDecisionAgreement(runtime, requester, args, proposalArgs, operation === "adopt")
+  const observe = () => observedDecisionAgreement(runtime, requester, args, proposalArgs, root, operation === "adopt")
   const observed = await observe()
-  if (operation === "adopt") {
+  const issued = observed.proposalText === null ? null : continuityValue(observed.proposalText)
+  if (operation === "adopt" && (issued?.decision_proposal || observed.priorAttempts > 0)) {
     if (!await sameRoot() || !sameRequester(context, requester)) {
       throw decisionAgreementRequired("the adoption requester or repository changed")
     }
@@ -462,7 +503,9 @@ async function executeScopedDecision(runtime, args, context, root) {
     const recovery = await rawExecuteRequest(runtime, continuityRequest(
       operation, args.expected_revision ?? null, requester.sessionID, {
         ...data, decision_phase: "recover_admission", decision_issuance: observed.issuance,
-        decision_agreement: observed.agreement,
+        decision_observation: {
+          ...(issued ? { binding: issued.decision_proposal.binding } : {}), message_id: observed.messageID,
+        },
       },
     ), context, root, true)
     if (JSON.parse(recovery)?.error?.code === "ADOPTION_NOT_ADMITTED") {
@@ -472,12 +515,10 @@ async function executeScopedDecision(runtime, args, context, root) {
     } else {
       const { decision_proposal: recovered, decision_presentation: shown, ...receipt } =
         continuityValue(presentDecisionProposal(recovery))
-      const issued = continuityValue(observed.proposalText)
       if (receipt.status !== "ALREADY_ADOPTED" || !decisionIdentity(receipt.recorded_decision_id) ||
           !recovered || recovered.basis_revision !== args.expected_revision || !recovered.adoption ||
-          !isDeepStrictEqual(recovered, issued.decision_proposal) || shown !== issued.decision_presentation ||
-          (observed.command !== recovered.confirmation &&
-            (observed.command !== recovered.compact_confirmation || observed.presentation?.text !== shown)) ||
+          (issued && (!isDeepStrictEqual(recovered, issued.decision_proposal) || shown !== issued.decision_presentation)) ||
+          !authorizesDecision(observed, recovered, shown, operation) ||
           !isDeepStrictEqual(await observe(), observed) || !await sameRoot() || !sameRequester(context, requester)) {
         throw decisionAgreementRequired("the completed adoption no longer matches the original proposal, reply, or requester")
       }
@@ -487,26 +528,15 @@ async function executeScopedDecision(runtime, args, context, root) {
   }
   const canonical = await recompute(observed.issuance)
   const { decision_proposal: proposal, decision_presentation: presentation } = continuityValue(canonical)
-  if (canonical !== observed.proposalText || !proposal || proposal.basis_revision !== args.expected_revision ||
+  if (observed.proposalText !== null && canonical !== observed.proposalText ||
+      !proposal || proposal.basis_revision !== args.expected_revision ||
       (proposal.kind === "CONSTITUTION") !== (["constitution", "adopt"].includes(operation)) ||
       Boolean(proposal.adoption) !== (operation === "adopt") ||
-      typeof proposal.confirmation !== "string" ||
-      !/^CONFIRM [0-9a-f]{20}$/.test(proposal.compact_confirmation || "")) {
+      !/^[0-9a-f]{64}$/.test(proposal.binding ?? "")) {
     throw decisionAgreementRequired("the latest proposal output no longer matches Core")
   }
-  if (observed.command !== proposal.confirmation) {
-    if (observed.command !== proposal.compact_confirmation) {
-      throw decisionAgreementRequired("the reply must be the latest compact command alone or the exact full line")
-    }
-    const requirement = "compact confirmation requires the exact proposal-and-command block in one assistant chat message before the reply"
-    if (!observed.presentation) {
-      throw decisionAgreementRequired(`${requirement} (presentation unavailable: ${observed.presentationIssue ?? "no attributable presentation"})`)
-    }
-    if (observed.presentation.text !== presentation) {
-      // Lengths and hashes aid diagnosis; they never replace exact equality.
-      const describe = (value) => `${Buffer.byteLength(value, "utf8")} bytes, SHA-256 ${createHash("sha256").update(value, "utf8").digest("hex")}`
-      throw decisionAgreementRequired(`${requirement} (presentation text mismatch: expected ${describe(presentation)}; observed ${describe(observed.presentation.text)})`)
-    }
+  if (!authorizesDecision(observed, proposal, presentation, operation)) {
+    throw decisionAgreementRequired("the user did not supply these exact terms or approve the current proposal")
   }
   if (!await sameRoot() || !sameRequester(context, requester)) {
     throw decisionAgreementRequired("the recording requester or repository changed")
@@ -544,12 +574,343 @@ async function executeScopedDecision(runtime, args, context, root) {
   }
   context.signal?.throwIfAborted()
   return rawExecuteRequest(runtime, continuityRequest(operation, args.expected_revision, requester.sessionID, {
-    ...data, decision_issuance: fresh.issuance, decision_agreement: fresh.agreement,
+    ...data, decision_issuance: fresh.issuance,
+    decision_observation: { binding: proposal.binding, message_id: fresh.messageID },
   }), context, root, true)
 }
 
 function sameRequester(context, requester) {
   return ["sessionID", "agent", "messageID", "id"].every((key) => context?.[key] === requester[key])
+}
+
+function reviewPresentations(feature) {
+  return (feature.criteria ?? []).flatMap((criterion) => {
+    const check = criterion.check
+    return criterion.check_kind === "review" && check?.fresh === true &&
+      typeof check.report === "string" && typeof check.evidence_ref === "string" &&
+      !(criterion.review_decision?.decision === "ACCEPTED" && criterion.review_decision.observed_message_id)
+      ? [{
+        criterion_id: criterion.id, evidence_ref: check.evidence_ref,
+        text: `🔍 Review decision for ${feature.title}\nCriterion: ${criterion.description}\nReport:\n${check.report}`,
+      }] : []
+  })
+}
+
+function featureDefinition(feature) {
+  return createHash("sha256").update(JSON.stringify([
+    feature.id, feature.cycle, feature.title, feature.outcome,
+    feature.criteria.map(({ id, digest }) => [id, digest]),
+    feature.increments.map(({ id, outcome }) => [id, outcome]),
+  ])).digest("hex")
+}
+
+const featureContextOperations = ["status", "specify", "implement", "use", "verify", "review"]
+
+function withFeatureContext(reply, operation, data, root, sessionID) {
+  if (!featureContextOperations.includes(operation)) return reply
+  let response
+  try { response = JSON.parse(reply) } catch { return reply }
+  const snapshot = (response?.core ?? response)?.continuity
+  const review = operation === "review"
+  const feature = review ? snapshot?.review_feature : snapshot?.selected_feature
+  if (!feature || snapshot.status || (!review && feature.id !== snapshot.selected_feature_id) ||
+      !Array.isArray(feature.criteria) || !Array.isArray(feature.increments) ||
+      (data.feature_id && data.feature_id !== feature.id)) return reply
+  snapshot.feature_context = {
+    feature_id: feature.id, definition: featureDefinition(feature), revision: snapshot.revision,
+    repository_root: resolve(root), session_id: sessionID,
+    ...(!review ? { text: `Current Feature: ${feature.title}` } : {}),
+  }
+  return JSON.stringify(response)
+}
+
+function uniquelyNamesFeature(features, label, featureID) {
+  if (!Array.isArray(features)) return false
+  const matches = features.filter((feature) => feature.id === label || feature.title === label)
+  return matches.length === 1 && matches[0].id === featureID
+}
+
+function featureLabels(messages) {
+  return messages.flatMap((message, position) =>
+    message?.type === "assistant" && Array.isArray(message.content)
+      ? message.content.filter((part) => part?.type === "text" && typeof part.text === "string")
+        .flatMap((part) => part.text.replaceAll("\r\n", "\n").split("\n")
+          .filter((line) => line.startsWith("Current Feature: ")).map((line) => ({ id: message.id, line, position })))
+      : [])
+}
+
+function featureContextBinding(call, root, sessionID) {
+  const operation = call.state?.input?.operation
+  const review = operation === "review"
+  if (!featureContextOperations.includes(operation) || !decisionIdentity(call.id)) return null
+
+  let snapshot
+  try {
+    const output = JSON.parse(completedDecisionOutput(call))
+    snapshot = (output?.core ?? output)?.continuity
+  } catch { return null }
+  const origin = snapshot?.feature_context
+  const featureID = review ? snapshot?.review_feature?.id : snapshot?.selected_feature_id
+  if (!origin || origin.repository_root !== resolve(root) || origin.session_id !== sessionID ||
+      !decisionIdentity(featureID) || origin.feature_id !== featureID || origin.revision !== snapshot.revision ||
+      !Number.isSafeInteger(origin.revision) || snapshot.status ||
+      !/^[0-9a-f]{64}$/.test(origin.definition)) return null
+  return { snapshot, origin }
+}
+
+function originatingFeature(messages, userIndex, root, sessionID) {
+  const priorUser = messages.slice(0, userIndex).findLastIndex((message) => message?.type === "user")
+  const turn = messages.slice(priorUser + 1, userIndex)
+  const index = turn.findLastIndex((message) => continuityCalls(message).length > 0)
+  const calls = continuityCalls(turn[index])
+  if (calls.length !== 1 || calls[0].state?.input?.operation === "review" ||
+      !decisionIdentity(turn[index].id) || messages.filter((message) => message?.id === turn[index].id).length !== 1 ||
+      turn.some((message) => ["location-switched", "compaction"].includes(message?.type) ||
+        unreadableDecisionContext(message))) return null
+  const binding = featureContextBinding(calls[0], root, sessionID)
+  if (!binding) return null
+  const { snapshot, origin } = binding
+  const [label, extra] = featureLabels(turn.slice(index + 1))
+  const title = snapshot.selected_feature?.title
+  return typeof origin.text === "string" && label?.line === origin.text && !extra && decisionIdentity(label.id) &&
+    messages.filter((message) => message?.id === label.id).length === 1
+    ? { ...origin, message_id: turn[index].id, call_id: calls[0].id, display_id: label.id,
+      uniqueTitle: origin.text === `Current Feature: ${title}` &&
+         uniquelyNamesFeature(snapshot.features, title, origin.feature_id) } : null
+}
+
+function completionOrigin(messages, root, sessionID) {
+  const counts = new Map()
+  for (const message of messages) {
+    const id = message?.id
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  let bound, text, selected = false, uniqueTitle = true, revision = 0
+  let first = 0, displayAfter = messages.length
+  // A successful session selection starts a new context; no read or display can replace it.
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (["location-switched", "compaction"].includes(message?.type) || unreadableDecisionContext(message)) return null
+    const calls = continuityCalls(message)
+    if (calls.length && (!decisionIdentity(message.id) || counts.get(message.id) !== 1)) return null
+    for (const call of calls) {
+      const binding = featureContextBinding(call, root, sessionID)
+      if (!binding) return null
+      const { snapshot, origin } = binding
+      if (bound && (bound.feature_id !== origin.feature_id || bound.definition !== origin.definition)) return null
+      bound = origin
+      revision = Math.max(revision, origin.revision)
+      const { operation, data } = call.state.input
+      if (operation !== "review") {
+        const title = snapshot.selected_feature?.title
+        if (typeof title !== "string" || origin.text !== `Current Feature: ${title}`) return null
+        text = origin.text
+        displayAfter = index
+        uniqueTitle &&= uniquelyNamesFeature(snapshot.features, title, origin.feature_id)
+      }
+      selected ||= snapshot.selection_scope === "session" && (operation === "specify" ||
+        (operation === "use" && data?.feature_id === origin.feature_id && (data.scope ?? "session") === "session"))
+    }
+    if (selected) {
+      first = index
+      break
+    }
+  }
+  const labels = featureLabels(messages.slice(first))
+  if (labels.some(({ id, line, position }) => position + first <= displayAfter ||
+      line !== text || !decisionIdentity(id) || counts.get(id) !== 1)) return null
+  const lastUser = messages.findLastIndex((message) => message?.type === "user")
+  const visible = labels.some(({ position }) => position + first > lastUser)
+  return bound && { ...bound, revision, text, selected, uniqueTitle, visible }
+}
+
+function observedReviewChoice(messages, index, snapshot, feature, data, text) {
+  const cards = reviewPresentations(feature)
+  const card = cards.find((item) => item.criterion_id === data.criterion_id && item.evidence_ref === data.evidence_ref)
+  if (!card || cards.filter((item) => item.text === card.text).length !== 1) {
+    throw decisionAgreementRequired("the review report is missing, stale, or ambiguous")
+  }
+  const priorUser = messages.slice(0, index).findLastIndex((message) => message?.type === "user")
+  const turn = messages.slice(priorUser + 1, index)
+  const proposalIndex = turn.findLastIndex((message) =>
+    continuityCalls(message).some((call) => call.state?.input?.operation === "review"))
+  const proposed = continuityCalls(turn[proposalIndex]).filter((call) => call.state?.input?.operation === "review")
+  const shown = completedDecisionOutput(proposed[0] ?? { state: {} })
+  let result
+  try { result = JSON.parse(shown)?.continuity } catch { /* fail closed below */ }
+  const visible = turn.slice(proposalIndex + 1).flatMap((message) =>
+    message?.type === "assistant" && Array.isArray(message.content)
+      ? message.content.filter((part) => part?.type === "text").map((part) => ({ id: message.id, text: part.text }))
+      : [])
+  if (proposed.length !== 1 || !decisionIdentity(proposed[0].id) ||
+      !decisionIdentity(turn[proposalIndex]?.id) ||
+      messages.filter((message) => message?.id === turn[proposalIndex].id).length !== 1 ||
+      result?.revision !== snapshot.revision || result.review_feature?.id !== feature.id ||
+      !result.review_presentations?.some((item) => isDeepStrictEqual(item, card)) ||
+      turn.some((message) => ["location-switched", "compaction"].includes(message?.type) || unreadableDecisionContext(message)) ||
+      visible.length !== 1 || visible[0].text !== card.text || !decisionIdentity(visible[0].id) ||
+      messages.filter((message) => message?.id === visible[0].id).length !== 1) {
+    throw decisionAgreementRequired("the exact current review report was not shown for this decision")
+  }
+  const reply = /^(?:I )?(accept|reject)(?:[.!]|: ([^\r\n]+))?$/i.exec(text.trim())
+  if (!reply || (reply[1].toLowerCase() === "accept" ? "ACCEPTED" : "REJECTED") !== data.decision) {
+    throw decisionAgreementRequired("the user did not make this review decision")
+  }
+  return {
+    presentation: visible[0], proposalID: turn[proposalIndex].id, callID: proposed[0].id,
+    reason: reply[2]?.trim() || "The user gave an explicit decision on the displayed review report.",
+  }
+}
+
+async function executeReviewDecision(runtime, args, context, root) {
+  const { operation, data } = args
+  const requester = {
+    sessionID: context.sessionID, agent: context.agent, messageID: context.messageID, id: context.id,
+  }
+  if (!Object.values(requester).every(decisionIdentity) || !Number.isSafeInteger(args.expected_revision) ||
+      typeof data?.feature_id !== "string") {
+    throw decisionAgreementRequired("the current Feature, revision, and complete requester identity are required")
+  }
+  const observe = async () => {
+    const snapshot = continuityValue(await rawExecuteRequest(
+      runtime, continuityRequest("status", null, requester.sessionID), context, root,
+    ))
+    if (snapshot.revision !== args.expected_revision || Object.hasOwn(snapshot, "status")) {
+      throw new Error("STALE_REVISION: reread current, healthy continuity before the decision")
+    }
+    const feature = snapshot.features?.find((item) => item.id === data.feature_id)
+    if (!feature || feature.status !== "OPEN") {
+      throw decisionAgreementRequired("the requested Feature is not current and open")
+    }
+    const { messages, current } = await decisionTranscript(runtime, requester, args, transitionCalls)
+    const { user, index } = latestPlainUser(messages, current)
+    const turn = messages.slice(index + 1, current)
+    if (turn.some((message) => ["location-switched", "compaction"].includes(message?.type) ||
+        unreadableDecisionContext(message) || transitionCalls(message).length > 0)) {
+      throw decisionAgreementRequired("the user decision was interrupted or already attempted")
+    }
+    const choice = observedReviewChoice(messages, index, snapshot, feature, data, user.text)
+    return structuredClone({ user, feature, choice, revision: snapshot.revision })
+  }
+  const observed = await observe()
+  const authorizedData = { ...data, reason: observed.choice.reason }
+  context.signal?.throwIfAborted()
+  await authorizeContinuityWrite(runtime, context, root, operation, authorizedData,
+    "evospec_continuity_write",
+    { expected_revision: observed.revision, observed_message_id: observed.user.id })
+  const fresh = await observe()
+  if (!isDeepStrictEqual(observed, fresh) || !sameRequester(context, requester) ||
+      resolve(await sessionRoot(runtime, requester)) !== resolve(root)) {
+    throw decisionAgreementRequired("the user request, report, Feature, or repository changed while permission was pending")
+  }
+  context.signal?.throwIfAborted()
+  return rawExecuteRequest(runtime, continuityRequest(operation, args.expected_revision, requester.sessionID, {
+    ...authorizedData, observed_message_id: fresh.user.id,
+  }), context, root, true)
+}
+
+async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
+  if (delivery === "queue") {
+    throw decisionAgreementRequired("run /evospec.complete when ready; completion is not queued")
+  }
+  if (!decisionIdentity(sessionID) || typeof prompt?.text !== "string" ||
+      [prompt.files, prompt.agents, prompt.skills].some((items) => items?.length)) {
+    throw decisionAgreementRequired("supply only the Feature title, or select the Feature first")
+  }
+  const context = { sessionID }
+  const session = await runtime.session.get(context)
+  const root = session.location.directory
+  if (!isAbsolute(root)) throw decisionAgreementRequired("the session repository is unavailable")
+  const request = async (operation, revision, data) => continuityValue(await rawExecuteRequest(
+    runtime, continuityRequest(operation, revision, sessionID, data), context, root,
+  ))
+  const read = async () => {
+    const snapshot = await request("status", null)
+    if (!Number.isSafeInteger(snapshot.revision) || Object.hasOwn(snapshot, "status") ||
+        !Array.isArray(snapshot.features)) {
+      throw decisionAgreementRequired("inspect current continuity before completing a Feature")
+    }
+    return snapshot
+  }
+  const messages = structuredClone(await runtime.session.context(context))
+  const snapshot = await read()
+  const selector = prompt.text.trim()
+  const origin = completionOrigin(messages, root, sessionID)
+  const shown = snapshot.features.find(({ id }) => id === origin?.feature_id)
+  const sameFeature = shown && origin.revision <= snapshot.revision && featureDefinition(shown) === origin.definition
+  const boundDisplay = sameFeature && origin.visible && origin.uniqueTitle &&
+    uniquelyNamesFeature(snapshot.features, shown.title, shown.id)
+  const selectedID = snapshot.selection_scope === "session" ? snapshot.selected_feature_id : null
+  let feature
+  if (boundDisplay && (!selectedID || selectedID === shown.id) && (!selector || selector === shown.title)) {
+    feature = shown
+  } else if (!selector && selectedID &&
+      (origin === undefined || (sameFeature && shown.id === selectedID && !origin.visible &&
+        (origin.selected || !origin.text)))) {
+    feature = snapshot.features.find(({ id }) => id === selectedID)
+  }
+  if (!feature) {
+    throw decisionAgreementRequired("the target is missing, ambiguous, or changed; select the Feature with /evospec.use")
+  }
+  const reportClosed = async () => {
+    try {
+      await runtime.session.synthetic({ sessionID, text: `Feature ${feature.id} is complete.`, resume: false })
+    } catch (cause) {
+      throw new Error(`Core confirms Feature ${feature.id} is complete; the session notification could not be delivered`, { cause })
+    }
+  }
+  if (feature.status === "CLOSED") return reportClosed()
+  if (feature.status !== "OPEN" || !["READY", "ACCEPTANCE_REQUIRED", "ACCEPTANCE_STALE"].includes(feature.close_readiness?.status)) {
+    const blockers = feature.close_readiness?.blockers?.join("; ") || "inspect the Feature with /evospec.review"
+    throw new Error(`COMPLETION_BLOCKED: ${blockers}`)
+  }
+  if (feature.criteria.some((criterion) => criterion.check_kind === "review" &&
+      !(criterion.review_decision?.decision === "ACCEPTED" && criterion.review_decision.observed_message_id))) {
+    throw new Error("COMPLETION_BLOCKED: a subjective criterion still needs an attributable review decision")
+  }
+  const target = { feature_id: feature.id, ...(feature.mandate ? { mandate_id: feature.mandate.id } : {}) }
+  const commit = async (operation, basis, expectedFeature, fields) => {
+    const readBound = async () => {
+      const fresh = await read()
+      const currentMessages = await runtime.session.context(context)
+      const current = await runtime.session.get(context)
+      if (current.agent !== session.agent || resolve(current.location.directory) !== resolve(root) ||
+          !isDeepStrictEqual(currentMessages, messages) ||
+          fresh.revision !== basis ||
+          !isDeepStrictEqual(fresh.features.find(({ id }) => id === feature.id), expectedFeature)) {
+        throw new Error("STALE_REVISION: the session or Feature changed; inspect status before completing")
+      }
+    }
+    await readBound()
+    await runtime.permission.assert({
+      sessionID, agent: session.agent,
+      action: operation === "close" ? "evospec_continuity_close" : "evospec_continuity_write",
+      resources: [JSON.stringify({ repository_root: resolve(root), operation, ...target,
+        expected_revision: basis, feature_cycle: feature.cycle,
+        ...(fields.acceptance_id ? { acceptance_id: fields.acceptance_id } : {}) })],
+    })
+    await readBound()
+    const next = await request(operation, basis, { ...target, ...fields })
+    const updated = next.features?.find(({ id }) => id === feature.id)
+    if (next.revision !== basis + 1 || !updated || updated.cycle !== feature.cycle) {
+      throw new Error("COMPLETION_OUTCOME_UNKNOWN: inspect status before retrying")
+    }
+    return updated
+  }
+  let current = feature
+  let revision = snapshot.revision
+  if (current.acceptance?.status !== "CURRENT") {
+    current = await commit("accept", revision, current, { reason: "Requested through /evospec.complete." })
+    revision++
+  }
+  if (current.acceptance?.status !== "CURRENT") {
+    throw new Error("COMPLETION_OUTCOME_UNKNOWN: no current acceptance was confirmed; inspect status")
+  }
+  const closed = await commit("close", revision, current, { acceptance_id: current.acceptance.id })
+  if (closed.status !== "CLOSED" || closed.acceptance?.status !== "CONSUMED") {
+    throw new Error("COMPLETION_OUTCOME_UNKNOWN: closure was not confirmed; inspect status")
+  }
+  await reportClosed()
 }
 
 async function authorizeContinuityWrite(
@@ -581,7 +942,6 @@ async function authorizeContinuityWrite(
       mandate_id: data.mandate_id ?? data.replace_mandate_id ?? null,
       task_event: data.task_event ?? null,
       ...(permissionScope ?? {}),
-      ...(data.acceptance_id !== undefined ? { acceptance_id: data.acceptance_id } : {}),
       ...(data.evidence_ref !== undefined ? { evidence_ref: data.evidence_ref } : {}),
       ...(data.decision !== undefined ? { decision: data.decision } : {}),
       ...(data.check_kind !== undefined ? { check_kind: data.check_kind } : {}),
@@ -663,7 +1023,7 @@ async function executeContinuity(runtime, args, context) {
   }
   const operation = args.operation
   const data = args.data ?? {}
-  if (Object.hasOwn(data, "decision_agreement") || Object.hasOwn(data, "decision_issuance")) {
+  if (["decision_observation", "decision_issuance", "observed_message_id"].some((key) => Object.hasOwn(data, key))) {
     throw new Error("OpenCode decision provenance is observed by the adapter, not supplied by the caller")
   }
   if (data.constitution_review?.status === "CONFLICT") {
@@ -675,6 +1035,20 @@ async function executeContinuity(runtime, args, context) {
   ) {
     return executeScopedDecision(runtime, structuredClone(args), context, root)
   }
+  if (operation === "accept" || operation === "close") {
+    throw decisionAgreementRequired("completion requires the user's native /evospec.complete command")
+  }
+  if (operation === "review_decision") {
+    return executeReviewDecision(runtime, structuredClone(args), context, root)
+  }
+  if (operation === "review") {
+    const response = JSON.parse(await rawExecuteRequest(runtime,
+      continuityRequest(operation, args.expected_revision ?? null, context.sessionID, data), context, root))
+    if (response.continuity?.review_feature) {
+      response.continuity.review_presentations = reviewPresentations(response.continuity.review_feature)
+    }
+    return withFeatureContext(JSON.stringify(response), operation, data, root, context.sessionID)
+  }
   if (operation === "reopen" &&
       (typeof data.feature_id !== "string" || !data.feature_id.trim())) {
     throw new Error("Explicit Feature reopening requires a nonblank feature_id")
@@ -682,7 +1056,7 @@ async function executeContinuity(runtime, args, context) {
   if (operation !== "verify") {
     const write = continuityWrites(operation, data)
     if (write) {
-      const action = operation === "close" ? "evospec_continuity_close" : "evospec_continuity_write"
+      const action = "evospec_continuity_write"
       let startBinding = null
       if (operation === "implement" && data.phase === "start") {
         const before = continuityValue(await rawExecuteRequest(
@@ -719,12 +1093,12 @@ async function executeContinuity(runtime, args, context) {
         await authorizeContinuityWrite(runtime, context, root, operation, data, action)
       }
     }
-    return rawExecuteRequest(
+    return withFeatureContext(await rawExecuteRequest(
       runtime,
       continuityRequest(operation, args.expected_revision ?? null, context.sessionID, data),
       context,
       root,
-    )
+    ), operation, data, root, context.sessionID)
   }
 
   const requested = continuityValue(await rawExecuteRequest(
@@ -808,7 +1182,7 @@ async function executeContinuity(runtime, args, context) {
     throw new Error("OpenCode continuity requester or repository changed before evidence recording")
   }
   if (command === null) {
-    return rawExecuteRequest(
+    return withFeatureContext(await rawExecuteRequest(
       runtime,
       continuityRequest("verify", fresh.revision, requester.sessionID, {
         feature_id: selectedFeature.id,
@@ -821,7 +1195,7 @@ async function executeContinuity(runtime, args, context) {
       }),
       context,
       root,
-    )
+    ), operation, data, root, requester.sessionID)
   }
   const inputSnapshotBefore = await continuityInputSnapshot(
     runtime, fresh.revision, requester.sessionID, context, root,
@@ -880,7 +1254,7 @@ async function executeContinuity(runtime, args, context) {
     context,
     root,
   )
-  return JSON.stringify({
+  return withFeatureContext(JSON.stringify({
     check: {
       command,
       exit_code: result.exitStatus,
@@ -890,7 +1264,7 @@ async function executeContinuity(runtime, args, context) {
       result: result.exitStatus === 0 ? "CHECK_RECORDED_PASS" : "CHECK_RECORDED_FAIL",
     },
     core: JSON.parse(recorded),
-  })
+  }), operation, data, root, requester.sessionID)
 }
 
 const continuityCriterion = object({
@@ -987,7 +1361,6 @@ const continuityData = object({
   exit_code: { type: "integer", minimum: 0, maximum: 255 },
   output_sha256: sha256,
   reason: string,
-  acceptance_id: string,
   detour_kind: { type: "string", enum: ["RELATED", "EXTERNAL"] },
   detour_title: string,
   return_task_id: string,
@@ -1002,7 +1375,7 @@ const tools = [
     "evospec_continuity",
     "Read or mutate document-backed Composed continuity for this OpenCode worktree. The host supplies session identity; mutations and checks require host permission. A permission result is not Feature acceptance.",
     object({
-      operation: { type: "string", enum: ["adopt", "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change", "status", "verify", "review_decision", "accept", "pause", "resume", "close", "reopen", "reconcile", "upgrade_markdown"] },
+      operation: { type: "string", enum: ["adopt", "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change", "status", "list", "review", "converge", "verify", "review_decision", "pause", "resume", "reopen", "reconcile", "upgrade_markdown"] },
       expected_revision: { type: ["integer", "null"], minimum: 0 },
       data: continuityData,
     }, ["operation"]),
@@ -1015,6 +1388,13 @@ const tools = [
 export default {
   id: "evospec",
   async setup(runtime) {
+    if (typeof runtime.command?.transform === "function") {
+      await runtime.command.transform((editor) => editor.add({
+        name: "evospec.complete",
+        description: __EVOSPEC_COMPLETION_HELP__,
+        execute: (input) => executeCompletion(runtime, input),
+      }))
+    }
     const runtimeTools = tools.map((definition) => ({
       ...definition,
       execute: (args, context) => definition.execute(args, context, runtime),
@@ -1029,7 +1409,7 @@ export default {
     await runtime.session.hook("context", (event) => {
       event.system.push({
         type: "text",
-        text: "For EvoSpec repository work, read `evospec_continuity` status first. Use its current Core projection, revision and legal operation. Route explicit natural-language project adoption (same as `/evospec.adopt`) to `adopt` discovery, never to initialization or Markdown reconciliation; follow the EvoSpec skill for bounded evidence and separate observed approval. Route natural-language Project Constitution requests to `constitution`; consult current terms before relevant research or effects, and request history only explicitly. Surface material conflicts before effects and hold until resolved. Neither a decision nor a Constitution grants implementation authority. Recover other applicable decisions from `current_decisions`, not history. Only an exact Core `CONTINUITY_NOT_INITIALIZED` result for this executing root establishes fresh continuity. An explicit Feature request may `specify` with `expected_revision=0` and ordinary host write permission; an explicit Constitution request uses proposal and separate observed approval, not generic initialization. Status and consultation are read-only. Missing, malformed, corrupt, mixed, divergent or ambiguous authority is a stop. Load packaged `IMPLEMENTATION.md` for governance, technical English and approval procedures. There is no State dispatcher or legacy fallback.",
+        text: "For EvoSpec repository work, use the current `evospec_continuity` projection, revision and legal operation. Route project adoption (`/evospec.adopt` or explicit natural language) to `adopt` discovery and preserve originals. Route Project Constitution requests to `constitution`; consult by default, and record only explicit creation or amendment. Honor exact observed user decisions, ask only for material missing choices, and never manufacture a reply. Host write permission is independent. Surface material governance conflicts before effects. Recover other applicable decisions from `current_decisions`, not history. Only the exact `CONTINUITY_NOT_INITIALIZED` result establishes a fresh worktree; explicit `specify` may use revision zero with ordinary host write permission. Status, list and review are read-only. Only the user's native /evospec.complete command can accept or close; chat prose is not a command. A request to stop is nonmutating; use internal `pause` only for an explicit durable workflow pause. Missing, malformed, corrupt, mixed, divergent or ambiguous authority is a stop. Use Read on `.opencode/skills/evospec/IMPLEMENTATION.md` when needed; never load it as a skill or ask for pasted content. Lead with a short human-readable outcome; keep technical detail on demand. There is no State dispatcher or legacy fallback.",
       })
     })
   },

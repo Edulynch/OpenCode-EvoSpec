@@ -1,4 +1,7 @@
-# AC0 — Composed continuity MVP contract
+# AC0 - Composed continuity MVP contract
+
+> Historical MVP contract. For the v0.8.0 candidate command surface and decision
+> procedures, see [current OpenCode integration](opencode.md#current-composed-integration).
 
 This document describes the source-implemented, opt-in composed workflow for
 tracking Features, optional Increments, Tasks, checks, pauses, and recovery in

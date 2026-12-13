@@ -32,15 +32,15 @@ The fourteen Composed commands map to the same Core operations:
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
 | `/evospec.clarify` | `clarify` | Propose and record a project or Feature decision at the current revision. |
 | `/evospec.plan` | `plan` | Record the selected Feature's plan. |
-| `/evospec.tasks` | `tasks` | Read Tasks or add a Task linked to current IDs. |
-| `/evospec.implement` | `implement` | Checkpoint, implement and report eligible Tasks. |
+| `/evospec.review` | `review` | Review current definitions, work and evidence without writes. |
+| `/evospec.implement` | `implement`, `verify` | Prepare what's missing, checkpoint, implement and verify. |
+| `/evospec.converge` | `converge`, `implement`, `verify` | Correct evidenced in-scope gaps without completing. |
+| `/evospec.complete` | `accept`, `close` | Assess and complete when evidence and authority support it. |
+| `/evospec.list` | `list` | Read all Feature states. |
 | `/evospec.use` | `use` | Read or change session/worktree Feature selection. |
 | `/evospec.change` | `change` | Record a correction or amend a Feature. |
 | `/evospec.status` | `status` | Read the Composed projection. |
-| `/evospec.verify` | `verify` | Run one supported criterion check and record its result. |
-| `/evospec.pause` | `pause` | Persist a pause and optional related/external detour. |
 | `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Resume/recover or explicitly adopt/upgrade Markdown. |
-| `/evospec.close` | `close` | Request closure when current Core guards pass. |
 
 Empty `status`, `tasks`, and `use` calls are read-only. Selecting a Feature with
 `use` is a mutation. A selection is session-local by default; change the
@@ -91,12 +91,12 @@ historical answer). State the limitation and the missing knowledge; do not
 infer that no past decision existed. Keep earlier findings when a subsequent
 assessment changes status.
 
-Propose concise American-English `terms` and a `rationale` using the AC7
-Constitution contract. Do not translate originals. Show the complete Core
-decision presentation: paths, source identities/digests, exclusions,
-normalization, gaps and the exact confirmation command. Follow the same
-separate-reply AC7 observation and permission procedure with `adopt` for both
-`propose` and `record`. Rejection or silence creates no authority. Adoption
+Use concise American-English `terms` and a `rationale` using the AC7
+Constitution contract. Do not translate originals. If the exact import and
+governance choices are attributable to the user's request, use `record`
+directly. Otherwise show the complete Core decision presentation and use the
+scoped observation procedure to resolve the undecided choices. Rejection or
+silence creates no authority. Adoption
 initializes only a fresh Composed ledger; in an already governed project,
 use the current Constitution or explicitly amend it. Never force a re-import.
 
@@ -137,11 +137,12 @@ On explicit creation or amendment intent, consult current governance and
 Composed state). Supply `terms` with `identity`, `purpose`, `principles`,
 `invariants`, `boundaries`, and `success_conditions`; the last four are
 nonempty short lists. Include `rationale`. Omit `supersedes` on creation;
-amendments must name the exact approved head. Use the same presentation and
-separate reply procedure as [scoped clarification](#scoped-clarification),
-with `constitution` in both calls and all typed terms and rationale visible.
-Do not supply issuance, message ID, or agreement as tool arguments. The host
-observes the same-session proposal and reply before ordinary write permission;
+amendments must name the exact approved head. When the user supplied the exact
+terms and rationale, try `record` directly rather than asking again. If the
+adapter cannot attribute those terms or material choices remain, use the
+[scoped clarification](#scoped-clarification) proposal and decision procedure
+with `constitution`. Do not supply issuance, binding or message ID. The
+adapter observes the same-session context before ordinary write permission;
 this is not proof of human identity. An approved first record can initialize
 revision 1 without a Feature. A Feature can also initialize without a
 Constitution. Never create a placeholder Feature or use generic clarification
@@ -218,33 +219,24 @@ agreement; it is not implementation authority, a change to agreed work, or
 verification evidence. Use the existing `change`, reconciliation, and
 verification procedures for materially affected work.
 
-1. Call `clarify` directly with `decision_phase: "propose"`, the current
+1. For undecided material terms, call `clarify` with `decision_phase: "propose"`, the current
    `expected_revision`, `question`, `decision`, and `decision_scope: "PROJECT"`
    (omit `feature_id`) or `"FEATURE"` (use the exact intended Feature ID).
    Supply `supersedes` only when explicitly replacing an active decision in
    that same scope; show the record being replaced.
-2. After the tool returns, send the decoded `decision_presentation` block
-   verbatim as one normal, scrollable assistant chat message. Keep the fence,
-   every line, and the command together; add no prose or other messages before
-   the user replies. The block contains the full canonical question and
-   decision (each up to 2,048 UTF-8 bytes), scope, Feature (or none),
-   superseded record ID (or none), revision, and compact command. Do not
-   summarize, split, truncate, or present it only in a tool summary, popup,
-   or Native Form. The user sends only the command as a new plain reply in
-   the same session, without fences, attachments or other text. Alternatively,
-   show the full `confirmation` line. Both native reply forms allow leading
-   and trailing ASCII space, tab, CR, and LF only. Do not reject a reply solely
-   for those outer characters; let the adapter validate it. All interior
-   characters, evidence digests, and the compact presentation must remain
-   exact. A generic yes or a code from an earlier proposal is not agreement.
-   Never reply on the user's behalf.
+2. If a decision is genuinely needed, show the decoded `decision_presentation`
+   as one exact user-visible message. It contains the terms rather than a
+   protocol dump or token. Let the user answer in their own words; a clear
+   affirmative reply such as “I agree” applies to that exact latest
+   presentation. A change, hesitation, interrupted turn or unreadable
+   observation does not approve it. Never reply on the user's behalf.
 3. After that reply, call `clarify` directly again with the same revision and
    proposal inputs, changing only `decision_phase` to `"record"`. The adapter
    observes the reply; do not pass a message ID or claim agreement. On success
    Core returns `recorded_decision_id` and the committed revision. This receipt
    alone cannot authorize a follow-on operation; read status if one needs a
    projection. Host permission is still required. If the proposal or
-   confirmation is stale, missing or unavailable, stop; do not silently record
+   user decision is stale, missing or unavailable, stop; do not silently record
    unscoped history or replay permission.
 
 The old unscoped `clarify` shape and historical Feature decisions remain
@@ -442,17 +434,20 @@ migrates legacy `state.json`.
 
 ## Verification and Feature decisions
 
-For `/evospec.verify`, use the current Feature, criterion and a Task linked to
+For internal `verify`, use the current Feature, criterion and a Task linked to
 that criterion; include the active mandate when present. Do not supply input
 snapshots or a claimed executable result. The adapter obtains Core snapshots
 before and after the supported check; Core admits a fresh receipt only if
 snapshots, criterion, Task, mandate, cycle and repository inputs still match.
 `artifact-present` proves only that the exact target is a regular file.
-`review` records a nonblank report as `REPORTED`, not a functional pass. For a
-review decision, show the exact current report and obtain the explicit
-`ACCEPTED` or `REJECTED` choice and reason; then record that decision at the
-current revision. Descriptive `build`, `integration` and `functional` checks
-are not executable evidence routes.
+`review` criteria record a nonblank report as `REPORTED`, not a functional pass.
+For a subjective choice use the read-only `review` operation and display one
+matching `review_presentations` entry's `text` in ordinary chat. Record the
+choice only after the user accepts or rejects that report in plain language
+(for example, “I accept.” or “I reject: the layout still clips.”). The adapter
+binds the displayed report to the current Core revision and takes the choice
+and any reason from the reply, not the caller. Descriptive `build`,
+`integration` and `functional` checks are not executable evidence routes.
 
 The `continuity-root-input-v1` freshness scope includes regular files and
 directory entries throughout the repository, including ignored and untracked
@@ -464,23 +459,23 @@ evidence, not an OS sandbox or proof that test code has no hidden dependency.
 Use the current Core projection to report evidence as passing, failing,
 reported, stale or pending, plus any pending review decision, close
 blocker/readiness, Core reason and next eligible Task. Do not infer status from
-an opaque ID or digest. Under explicit close intent, reconcile any unresolved
-`accept` or `close` effect through supported recovery before retrying. If Core
-confirms closure already happened, report it and stop.
+an opaque ID or digest. Only the user's native `/evospec.complete` command
+conveys completion intent. If the target is unclear, use `/evospec.use` to
+select the Feature before invoking completion. An optional title is literal,
+must uniquely match the Feature shown to the user in the preceding turn, and
+cannot select a new Feature if the title moves. The command uses the session's
+own selection or the preceding displayed Feature, never a fresh shared default.
+It does not rerun checks, implement, or decide subjective evidence. Resolve
+real blockers before invoking it. Reconcile any unknown outcome through
+supported recovery before retrying; if Core confirms closure, report it and stop.
 
-- If a complete matching Core projection shows `READY` with an exact `CURRENT`
-  acceptance, close against that existing receipt. Pass `feature_id`,
-  `acceptance_id`, and `mandate_id` when applicable at its projected
-  `expected_revision`. Do not record another `accept`, including when fresh
+- If Core shows `READY` with an exact `CURRENT` acceptance, the command closes
+  against that receipt. Do not record another `accept`, including when fresh
   status recovers the receipt after a lost acceptance reply.
-- If Core shows `ACCEPTANCE_REQUIRED` or `ACCEPTANCE_STALE`, verify that no
-  eligible receipt exists, evidence is current, explicit close intent still
-  applies, and Core permits `accept`. Record a reasoned `accept` with exact
-  current Feature and applicable mandate IDs and revision. A qualifying
-  adjacent result showing `READY` and exact `CURRENT` acceptance can go
-  directly to `close` using its returned IDs and revision, without an
-  intervening read or mutation. Otherwise use the skill's status/recovery
-  rule. For other blockers or incomplete authority, do not accept or close.
+- If Core shows `ACCEPTANCE_REQUIRED` or `ACCEPTANCE_STALE` with otherwise
+  current evidence, the command requests permission for `accept` and then
+  separately for `close`. Both requests use the same bound Feature and cycle.
+  A denied or interrupted close may leave an accepted but open Feature.
 
 These are distinct permissioned writes. Core checks compare-and-swap,
 evidence, input freshness and acceptance adjacency. `ACCEPTANCE_STALE` is not

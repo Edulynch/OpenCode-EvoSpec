@@ -1,7 +1,12 @@
 ---
-description: Dispatch and checkpoint eligible Tasks in the selected Feature.
+description: Implement and verify the agreed work, preparing only what is missing.
 ---
 <!-- EvoSpec-managed: opencode-v2 -->
 Apply the `evospec` skill's **Projection reuse and stops** rule before repository inspection or tests and between operations. Use the packaged implementation guide for the exact Feature, Task, Increment and mandate IDs, revision, `begin` checkpoint before effects, `report` of observed effects, linked verification and recovery. Stop and reconcile an unknown checkpoint before retrying; a report is not acceptance or closure.
 
-By default, implement all currently agreed eligible work in the selected Feature; `--all` is a compatibility spelling only. An explicit Task or Increment target narrows work to that exact item. If the user asks for a priority first and then the remainder, use the guide's explicit `PARTIAL` → `ALL` transition only once Core projects `FINISHED`, with the exact `replace_mandate_id`; neither `--all` nor `continúa` widens current authority. Do not repeat completed attempts. Keep a covered correction in its current Task; do not add a plan, detour, Increment or Feature. Never initialize, repair, commit or close implicitly. User input: $ARGUMENTS
+Work on all currently agreed eligible work by default. An explicit Task or
+Increment target narrows that scope. Start the bounded mandate; prepare only
+missing plan or Tasks and real dependencies. Use the guide for exact partial
+bounds and transitions; continuing cannot widen authority. Verify affected
+criteria without repeating credited attempts. Never initialize, repair, commit,
+or complete implicitly. User input: $ARGUMENTS

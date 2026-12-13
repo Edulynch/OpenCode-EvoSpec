@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.8.0 — Unreleased candidate
+
+- **Workflow:** Specify an outcome, implement and verify agreed work, then explicitly complete it when current evidence supports the decision. Clarification, planning, read-only review, and bounded convergence are optional.
+- **OpenCode:** Add `review`, `converge`, `complete`, and `list`; retire public `tasks`, `verify`, `pause`, and `close`. Natural-language pause and supported Composed history remain.
+- **Onboarding:** Use natural intent rather than confirmation codes, read the packaged companion with Read, and distinguish a ready fresh project from genuine readiness failures. Locator ownership failures explain the rejected stage without weakening checks.
+
 ## 0.7.0 — 2026-12-12
 
 - **Distribution:** [v0.7.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0) uses a universal Python wheel, an sdist, and `SHA256SUMS` through GitHub Releases only. `uv tool` installs and removes all three entry points; EvoSpec only prints update guidance. The unpublished native installer candidate is superseded, not qualified. The published v0.6.0 portable archives remain available. Project refresh and removal remain explicit. See [uv distribution](docs/standalone-cli.md#uv-distribution).

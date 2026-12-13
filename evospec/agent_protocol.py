@@ -42,8 +42,9 @@ def execute(root: Path, payload: str, *, opencode_observed: bool = False) -> str
         if opencode_observed and not (
             phase == "record" and operation in ("clarify", "constitution", "adopt")
             or phase == "recover_admission" and operation == "adopt"
+            or operation in ("review_decision", "accept", "close")
         ):
-            raise ProtocolError("the OpenCode observation route only records scoped decisions or recovers an exact adoption admission")
+            raise ProtocolError("the OpenCode observation route is restricted to observed decisions and exact adoption recovery")
         result = WorkflowService.open(root).continuity(
             operation, expected_revision, session_id, dict(data),
             opencode_observed=opencode_observed,

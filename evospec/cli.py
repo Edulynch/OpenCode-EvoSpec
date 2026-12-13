@@ -277,8 +277,8 @@ def _render_doctor(root: Path, workflow: WorkflowService, version: str, output: 
         return 2
     if status is None:
         print("Authority: UNINITIALIZED", file=output)
-        cli_readiness = "ACTION_REQUIRED"
-        print("Workflow: no Composed work", file=output)
+        cli_readiness = "READY"
+        print("Workflow: not started - use /evospec.specify when ready", file=output)
     else:
         if status.get("mode") != "COMPOSED":
             print("Authority: REJECTED (unexpected projection mode)", file=output)
@@ -302,7 +302,7 @@ def _render_doctor(root: Path, workflow: WorkflowService, version: str, output: 
     print(f"Readiness: {readiness}", file=output)
     _render_remediation(
         integration, output,
-        authority_ready=status is not None and "status" not in status,
+        authority_ready=status is None or "status" not in status,
     )
     return exit_code
 
@@ -314,7 +314,7 @@ def _doctor_exit_code(
     if integration.state in ("UNREADABLE", "CONFLICT"):
         return 2
     if status is None:
-        return 1
+        return 0 if integration.state == "CURRENT" else 1
     if status.get("mode") != "COMPOSED" or "status" in status:
         return 2
     return 0 if integration.state == "CURRENT" else 1

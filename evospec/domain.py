@@ -361,6 +361,7 @@ class ContinuityClosure(TypedDict):
     revision: int
     criteria: list[ContinuityCriterionDigest]
     session_id: str
+    observed_message_id: NotRequired[str]
     acceptance_id: NotRequired[str]
     basis_revision: NotRequired[int]
     mandate_id: NotRequired[str | None]
@@ -389,6 +390,7 @@ class ContinuityReviewDecision(TypedDict):
     reason: str
     revision: int
     session_id: str
+    observed_message_id: NotRequired[str]
 
 
 class ContinuityAcceptanceCriterion(TypedDict):
@@ -433,6 +435,7 @@ class ContinuityAcceptance(TypedDict):
     basis_revision: int
     revision: int
     session_id: str
+    observed_message_id: NotRequired[str]
     reason: str
     mandate_id: str | None
     input_snapshot: ContinuityInputScope
@@ -1491,11 +1494,12 @@ def validate_continuity_state(
     for record in review_decisions:
         if (
             type(record) is not dict
-            or set(record) != {
+            or set(record) - {"observed_message_id"} != {
                 "id", "feature_id", "feature_cycle", "criterion_id",
                 "criterion_digest", "evidence_ref", "task_id", "task_digest",
                 "mandate_id", "decision", "reason", "revision", "session_id",
             }
+            or ("observed_message_id" in record and not valid_text(record["observed_message_id"], 256))
             or not isinstance(record.get("id"), str)
             or _CONTINUITY_ID.fullmatch(cast(str, record.get("id"))) is None
             or cast(str, record.get("id"))[0] != "D"
@@ -1562,13 +1566,14 @@ def validate_continuity_state(
             "session_id", "reason", "mandate_id", "input_snapshot",
             "criteria", "tasks",
         }
-        acceptance_fields = set(record) if type(record) is dict else set()
+        acceptance_fields = set(record) - {"observed_message_id"} if type(record) is dict else set()
         if (
             type(record) is not dict
             or acceptance_fields not in (
                 legacy_acceptance_fields,
                 legacy_acceptance_fields | {"increment_coverage"},
             )
+            or ("observed_message_id" in record and not valid_text(record["observed_message_id"], 256))
             or not isinstance(record.get("id"), str)
             or _CONTINUITY_ID.fullmatch(cast(str, record.get("id"))) is None
             or cast(str, record.get("id"))[0] != "D"
@@ -2010,13 +2015,14 @@ def validate_continuity_state(
     for item in closures:
         if (
             type(item) is not dict
-            or set(item) not in (
+            or set(item) - {"observed_message_id"} not in (
                 {"id", "feature_id", "cycle", "revision", "criteria", "session_id"},
                 {
                     "id", "feature_id", "cycle", "revision", "criteria",
                     "session_id", "acceptance_id", "basis_revision", "mandate_id",
                 },
             )
+            or ("observed_message_id" in item and not valid_text(item["observed_message_id"], 256))
             or not isinstance(item["id"], str) or _CONTINUITY_ID.fullmatch(item["id"]) is None
             or item["id"][0] != "D" or item["id"] not in ids
             or not isinstance(item["feature_id"], str)

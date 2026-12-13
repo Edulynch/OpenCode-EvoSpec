@@ -18,7 +18,7 @@ from evospec.opencode_integration import (
     MANIFEST, PLUGIN, IntegrationRegistry, OpenCodeIntegrationProvider, _agent_command, _resource_bytes, project_directory_id,
 )
 from evospec.persistence import (
-    RecoveryError, assert_windows_private_acl, load_integration_index, save_integration_providers,
+    RecoveryError, _WindowsACLRejected, assert_windows_private_acl, load_integration_index, save_integration_providers,
     update_integration_index,
 )
 from evospec.version import source_version
@@ -300,7 +300,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(_files(root), before)
             self.assertIn("Authority: UNINITIALIZED", output.getvalue())
             self.assertNotIn("revision 0", output.getvalue())
-            self.assertIn("CLI: ACTION_REQUIRED", output.getvalue())
+            self.assertIn("CLI: READY", output.getvalue())
             self.assertIn("OpenCode: NOT INTEGRATED", output.getvalue())
             self.assertIn("OpenCode readiness: REFRESH_REQUIRED", output.getvalue())
 
@@ -414,10 +414,35 @@ class CliTests(unittest.TestCase):
             output = io.StringIO()
             self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
 
-            self.assertEqual(main(("--project", temporary, "doctor"), output), 1)
+            self.assertEqual(main(("--project", temporary, "doctor"), output), 0)
 
             self.assertIn("Authority: UNINITIALIZED", output.getvalue())
             self.assertIn("OpenCode: UP TO DATE", output.getvalue())
+            self.assertIn("Workflow: not started", output.getvalue())
+            self.assertIn("Readiness: READY", output.getvalue())
+            self.assertNotIn("Remediation:", output.getvalue())
+
+    def test_locator_acl_failure_explains_stage_without_undoing_local_integration(self) -> None:
+        self._use_private_profile()
+        with TemporaryDirectory() as temporary:
+            project = ("--project", temporary)
+            for reason in (
+                "Windows ACL owner mismatch",
+                "unsafe Windows ACL: write grant to an untrusted principal",
+            ):
+                with self.subTest(reason=reason), patch(
+                    "evospec.persistence.assert_windows_private_acl", side_effect=_WindowsACLRejected(reason),
+                ):
+                    applied, listing = io.StringIO(), io.StringIO()
+                    self.assertEqual(main((*project, "integrate", "opencode"), applied), 2)
+                    self.assertEqual(main(("integrate", "list"), listing), 2)
+                    self.assertIn("project operation completed; inventory not confirmed", applied.getvalue())
+                    for result in (applied, listing):
+                        self.assertIn(f"profile directory rejected: {reason}", result.getvalue())
+                        self.assertNotIn(str(self.index_home), result.getvalue())
+                    self.assertEqual(_files(self.index_home), {})
+            inspected = OpenCodeIntegrationProvider().inspect(Path(temporary))
+            self.assertEqual(inspected.state, "CURRENT")
 
     def test_doctor_reports_stale_opencode_as_refresh_required_without_mutation(self) -> None:
         self._use_private_profile()
@@ -709,6 +734,46 @@ class CliTests(unittest.TestCase):
         self.assertEqual(changed, {Path(valid.name) / name for name in (PLUGIN, MANIFEST)})
         self.assertEqual((valid / PLUGIN).read_bytes(), updated[PLUGIN])
         self.assertEqual(_files(self.index_home), index_before)
+
+    def test_batch_refresh_adds_new_commands_but_rejects_missing_owned_commands(self) -> None:
+        self._use_private_profile()
+        with TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            healthy, damaged = parent / "healthy", parent / "damaged"
+            prefix = ".opencode/commands/evospec."
+            added = {f"{prefix}{name}.md" for name in ("review", "converge", "complete", "list")}
+            retired = {f"{prefix}{name}.md" for name in ("tasks", "verify", "pause", "close")}
+            candidate = _resource_bytes()
+            previous = {path: content for path, content in candidate.items() if path not in added}
+            previous.update({path: f"previous {path}\n".encode() for path in retired})
+            with patch("evospec.opencode_integration._resource_bytes", return_value=previous), patch(
+                "evospec.opencode_integration._RETIRED_RESOURCES", frozenset(),
+            ):
+                for root in (healthy, damaged):
+                    root.mkdir()
+                    self.assertEqual(main(("--project", str(root), "integrate", "opencode"), io.StringIO()), 0)
+
+            missing = f"{prefix}status.md"
+            (damaged / missing).unlink()
+            before = _files(parent)
+            index_before = _files(self.index_home)
+            dry_run, applied = io.StringIO(), io.StringIO()
+            self.assertEqual(main(("integrate", "update", "--dry-run"), dry_run), 2)
+            self.assertIn(f"{healthy}: WOULD REFRESH", dry_run.getvalue())
+            self.assertIn(f"{damaged}: SKIPPED", dry_run.getvalue())
+            self.assertIn(missing, dry_run.getvalue())
+            self.assertEqual(_files(parent), before)
+            self.assertEqual(_files(self.index_home), index_before)
+
+            self.assertEqual(main(("integrate", "update"), applied), 2)
+            self.assertIn(f"{healthy}: REFRESHED", applied.getvalue())
+            self.assertIn(f"{damaged}: SKIPPED", applied.getvalue())
+            after = _files(parent)
+            changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+            self.assertEqual(changed, {Path(healthy.name) / path for path in added | retired | {MANIFEST}})
+            for path in added:
+                self.assertEqual((healthy / path).read_bytes(), candidate[path])
+            self.assertEqual(_files(self.index_home), index_before)
 
     def test_batch_refuses_unsafe_locator_and_requires_independent_ownership(self) -> None:
         self._use_private_profile()

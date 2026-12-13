@@ -65,7 +65,7 @@ def _approval(root: Path, draft: dict[str, Any]) -> dict[str, Any]:
     proposal: Any = execute(root, "adopt", 0, "session", {"decision_phase": "propose", **draft})["decision_proposal"]
     return {
         "decision_phase": "record", **draft,
-        "decision_agreement": {"confirmation": proposal["compact_confirmation"], "message_id": "approve-adoption"},
+        "decision_observation": {"binding": proposal["binding"], "message_id": "approve-adoption"},
     }
 
 
@@ -107,7 +107,7 @@ class AdoptionTests(unittest.TestCase):
                 self.assertEqual((_tree_snapshot(root), _tree_snapshot(Path(lock))), (before, {}))
                 self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "adopt", 0, approved)
                 self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "adopt", 0, {
-                    **approved, "decision_agreement": {"confirmation": "REJECT", "message_id": "reject"},
+                    **approved, "decision_observation": {"binding": "0" * 64, "message_id": "reject"},
                 }, opencode_observed=True)
                 self.assertEqual(_tree_snapshot(root), before)
                 saved = execute(root, "adopt", 0, "session", approved, opencode_observed=True)
@@ -190,8 +190,8 @@ class AdoptionTests(unittest.TestCase):
                     })
                 current: Any = execute(root, "clarify", revision, "session", {"decision_phase": "propose", **future})["decision_proposal"]
                 self.assertEqual(current["adoption_paths"], entry["paths"])
-                payload: dict[str, object] = {"decision_phase": "record", **future, "decision_agreement": {
-                    "confirmation": current["compact_confirmation"], "message_id": f"future-rule-{revision}",
+                payload: dict[str, object] = {"decision_phase": "record", **future, "decision_observation": {
+                    "binding": current["binding"], "message_id": f"future-rule-{revision}",
                 }}
                 self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "clarify", revision, payload)
                 if revision == 2:
@@ -234,8 +234,8 @@ class AdoptionTests(unittest.TestCase):
             issued = {**replacement, "decision_issuance": "d" * 64}
             proposal: Any = execute(root, "clarify", 4, "session", {"decision_phase": "propose", **issued})["decision_proposal"]
             self.assertEqual(proposal["supersedes"], active[0])
-            replacement_payload: dict[str, object] = {"decision_phase": "record", **issued, "decision_agreement": {
-                "confirmation": proposal["compact_confirmation"], "message_id": "replace-gap-rule",
+            replacement_payload: dict[str, object] = {"decision_phase": "record", **issued, "decision_observation": {
+                "binding": proposal["binding"], "message_id": "replace-gap-rule",
             }}
             self.assert_error("STALE_REVISION", root, "clarify", 3, replacement_payload, opencode_observed=True)
             self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "clarify", 4, replacement_payload)
@@ -370,7 +370,7 @@ class AdoptionTests(unittest.TestCase):
             draft = _draft(root, [_source("README.md")])
             approved = _approval(root, draft)
             for payload in (
-                {**approved, "decision_agreement": {"confirmation": "CONFIRM " + "c" * 20, "message_id": "incorrect"}},
+                {**approved, "decision_observation": {"binding": "c" * 64, "message_id": "incorrect"}},
                 {**approved, "rationale": "Unapproved normalization."},
             ):
                 self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "adopt", 0, payload, opencode_observed=True)

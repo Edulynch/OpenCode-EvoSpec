@@ -880,6 +880,10 @@ def integration_registry_content(providers: set[str]) -> str:
     return encode_json(value).decode("utf-8")
 
 
+class _WindowsACLRejected(OSError):
+    """A fixed, path- and principal-free reason safe to show in locator diagnostics."""
+
+
 def assert_windows_private_acl(
     path: Path, *, descriptor: int | None = None, allow_admin_owner: bool = False,
 ) -> None:
@@ -944,7 +948,7 @@ def assert_windows_private_acl(
     try:
         owner_sid = sid_string(owner.value)
         if owner_sid != user and not (allow_admin_owner and owner_sid == administrators):
-            raise OSError("Windows ACL owner mismatch")
+            raise _WindowsACLRejected("Windows ACL owner mismatch")
         if not dacl.value:
             raise OSError("unsafe Windows ACL: null DACL")
         ace_count = int.from_bytes(c.string_at(dacl, 6)[4:6], "little")
@@ -959,7 +963,7 @@ def assert_windows_private_acl(
                 continue
             allowed = 0xA01200A9  # Generic read/execute and file read/execute plus synchronize.
             if int.from_bytes(header[4:8], "little") & ~allowed and sid_string(ace.value + 8) not in trusted:
-                raise OSError("unsafe Windows ACL: write grant to an untrusted principal")
+                raise _WindowsACLRejected("unsafe Windows ACL: write grant to an untrusted principal")
     finally:
         kernel.LocalFree(acl_buffer)
 
@@ -982,7 +986,14 @@ def _project_index_path() -> Path:
         if parent.is_relative_to(base):
             if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
                 raise IntegrationRegistryError("integration index directory is not privately writable")
-            assert_windows_private_acl(parent, allow_admin_owner=parent == directory)
+            try:
+                assert_windows_private_acl(parent, allow_admin_owner=parent == directory)
+            except _WindowsACLRejected as error:
+                stage = "profile directory" if parent == base else "index directory"
+                raise IntegrationRegistryError(
+                    f"integration index {stage} rejected: {error}; "
+                    "have the profile owner or administrator inspect ownership and write access",
+                ) from error
     return directory / "projects.json"
 
 

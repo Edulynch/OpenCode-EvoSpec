@@ -157,7 +157,7 @@ _MAX_INCREMENTS = 100
 _MAX_DECISIONS = 1000
 _COMMANDS = frozenset((
     "adopt", "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change",
-    "status", "input_snapshot", "verify", "review_decision", "accept",
+    "status", "list", "review", "converge", "input_snapshot", "verify", "review_decision", "accept",
     "pause", "resume", "close", "reopen",
     "reconcile", "upgrade_markdown",
 ))
@@ -335,6 +335,15 @@ def execute(
         data = {}
     if type(data) is not dict:
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
+    observed_message_id = None
+    if operation in ("review_decision", "accept", "close"):
+        if opencode_observed:
+            if not isinstance(data.get("feature_id"), str) or not data["feature_id"]:
+                raise ContinuityError("FEATURE_REQUIRED", "an observed decision requires its exact Feature ID")
+            observed_message_id = _text(data.get("observed_message_id"), "observed message identity", maximum=256)
+            data = {key: value for key, value in data.items() if key != "observed_message_id"}
+        elif "observed_message_id" in data:
+            raise ContinuityError("INVALID_REQUEST", "only the OpenCode observation route supplies user attribution")
     if (
         operation in ("constitution", "adopt") and data.get("decision_phase") == "record"
         or operation == "adopt" and data.get("decision_phase") == "recover_admission"
@@ -352,7 +361,7 @@ def execute(
     if operation == "adopt" and data.get("decision_phase") == "record":
         store.check_adoption_paths()
     if (
-        operation in ("status", "input_snapshot")
+        operation in ("status", "list", "review", "input_snapshot")
         or operation in ("adopt", "constitution") and data.get("decision_phase") != "record"
         or operation == "clarify" and data.get("decision_phase") == "propose"
         or operation == "tasks" and set(data) <= {"feature_id"}
@@ -366,12 +375,14 @@ def execute(
     with store.transaction():
         return _execute_operation(
             store, operation, expected_revision, session_id, data, opencode_observed,
+            observed_message_id=observed_message_id,
         )
 
 
 def _execute_operation(
     store: ContinuityPersistence, operation: str, expected_revision: int | None,
     session_id: str, data: dict[str, object], opencode_observed: bool = False,
+    *, observed_message_id: str | None = None,
 ) -> dict[str, object]:
     """Preserve existing semantics after the caller selects synchronization."""
     root = store.root
@@ -390,12 +401,15 @@ def _execute_operation(
             expected_revision, session_id, data, opencode_observed,
         )
     if state is None:
+        if operation == "list":
+            _keys(data, set())
+            return {"mode": "COMPOSED", "revision": 0, "features": []}
         raise ContinuityError(
             "CONTINUITY_NOT_INITIALIZED",
             "use explicit specify, approved Constitution creation, or approved adoption to initialize Composed continuity",
         )
     if state["pending"] is not None:
-        if operation in ("status", "tasks", "use"):
+        if operation in ("status", "list", "review", "tasks", "use"):
             return _project_pending(store, state)
         if operation != "resume":
             raise ContinuityError(
@@ -444,10 +458,10 @@ def _execute_operation(
             return _reconcile_attempt_state_only(
                 store, state, expected_revision, session_id, data,
             )
-    elif operation not in ("status", "tasks", "use", "reconcile", "upgrade_markdown"):
+    elif operation not in ("status", "list", "review", "tasks", "use", "reconcile", "upgrade_markdown"):
         store.check_documents(state)
     if (
-        operation not in ("status", "tasks", "use", "input_snapshot", "upgrade_markdown")
+        operation not in ("status", "list", "review", "tasks", "use", "input_snapshot", "upgrade_markdown")
         and operation != "reconcile"
         and not (operation == "clarify" and data.get("decision_phase") == "propose")
         and _has_legacy_documents(root, state)
@@ -465,6 +479,31 @@ def _execute_operation(
         }
     if operation in ("status", "tasks") and not data:
         return _project(store, state, session_id)
+    if operation == "list":
+        _keys(data, set())
+        projection = _project(store, state, session_id)
+        if "status" in projection:
+            return projection
+        return {
+            "mode": "COMPOSED", "revision": state["revision"],
+            "features": [
+                {key: feature[key] for key in ("id", "title", "status", "paused")}
+                for feature in cast(list[dict[str, object]], projection["features"])
+            ],
+        }
+    if operation == "review":
+        _keys(data, {"feature_id"})
+        if expected_revision is not None:
+            _expect_revision(expected_revision, state["revision"])
+        feature_id = _selected_feature(state, session_id, data.get("feature_id"))
+        projection = _project(store, state, session_id)
+        if "status" in projection:
+            return projection
+        features = cast(list[dict[str, object]], projection["features"])
+        return {
+            "mode": "COMPOSED", "revision": state["revision"],
+            "review_feature": next(feature for feature in features if feature["id"] == feature_id),
+        }
     if operation == "use" and not data:
         return _project(store, state, session_id)
     if operation == "status":
@@ -480,14 +519,14 @@ def _execute_operation(
     if gap_decision and data.get("decision_phase") == "record" and not opencode_observed:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a gap rule requires the observed decision route")
     if (
-        operation in ("specify", "clarify", "plan", "change", "reconcile")
+        operation in ("specify", "clarify", "plan", "change", "converge", "reconcile")
         or operation == "implement" and data.get("phase") in ("start", "begin")
         or operation == "tasks" and "task_title" in data
     ):
         data = _check_constitution_review(store, state, data, gap_decision=gap_decision)
     if operation == "clarify" and {"decision_scope", "decision_phase"} & data.keys():
         return _scoped_clarify(store, state, session_id, data, opencode_observed)
-    return _mutate(store, state, operation, session_id, data)
+    return _mutate(store, state, operation, session_id, data, observed_message_id=observed_message_id)
 
 
 def _constitution(
@@ -518,7 +557,7 @@ def _constitution(
     if phase not in ("propose", "record"):
         raise ContinuityError("INVALID_REQUEST", "Constitution requires decision_phase consult, history, propose, or record")
     fields = {"decision_phase", "terms", "rationale", "supersedes", "decision_issuance"}
-    _keys(data, fields if phase == "propose" else fields | {"decision_agreement"})
+    _keys(data, fields if phase == "propose" else fields | {"decision_observation"})
     _expect_revision(expected_revision, state["revision"])
     store.check_documents(state)
     if _has_legacy_documents(store.root, state):
@@ -614,7 +653,7 @@ def _adopt(
     if phase not in ("propose", "record", "recover_admission"):
         raise ContinuityError("INVALID_REQUEST", "adopt requires discover, source, propose, record, history, or impact")
     allowed = {"decision_phase", "decision_issuance", "adoption", "terms", "rationale"}
-    _keys(data, allowed if phase == "propose" else allowed | {"decision_agreement"})
+    _keys(data, allowed if phase == "propose" else allowed | {"decision_observation"})
     revision = state["revision"] if phase == "propose" else 0
     _expect_revision(expected_revision, revision)
     if phase == "recover_admission" and admitted is None:
@@ -679,8 +718,15 @@ def _recover_adoption_admission(
         raise ContinuityError("CORRUPT_CONTINUITY", "adoption history requires the first observed Constitution admission")
     material = _adoption_proposal_material(history, digest)
     proposal = _constitution_proposal(0, None, None, terms, rationale, material)
-    confirmation, compact = _decision_confirmation(proposal, state, session_id, data.get("decision_issuance"))
-    message_id = _decision_agreement_message(data.get("decision_agreement"), confirmation, compact)
+    binding = _decision_binding(proposal, state, session_id, data.get("decision_issuance"))
+    observation = data.get("decision_observation")
+    if (
+        data.get("decision_phase") == "recover_admission"
+        and type(observation) is dict and set(observation) == {"message_id"}
+    ):
+        message_id = _text(observation["message_id"], "decision message identity", maximum=256)
+    else:
+        message_id = _decision_observation_message(observation, binding)
     if (
         admitted["session_id"] != session_id or admitted["message_id"] != message_id
         or issuance != data.get("decision_issuance")
@@ -691,7 +737,7 @@ def _recover_adoption_admission(
         "recorded_decision_id": admitted["id"],
     }
     if data.get("decision_phase") == "recover_admission":
-        result["decision_proposal"] = {**proposal, "confirmation": confirmation, "compact_confirmation": compact}
+        result["decision_proposal"] = {**proposal, "binding": binding}
     return result
 
 
@@ -785,32 +831,25 @@ def _constitution_proposal(
     }
 
 
-def _decision_confirmation(
+def _decision_binding(
     proposal: dict[str, object], state: ContinuityStateData, session_id: str, issuance: object,
-) -> tuple[str, str | None]:
-    binding = _digest({
+) -> str:
+    return _digest({
         **proposal, "repository_id": state["repository_id"], "session_id": session_id,
         **({"decision_issuance": issuance} if issuance is not None else {}),
     })
-    terms = json.dumps(proposal, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return f"CONFIRM EVOSPEC DECISION {binding} {terms}", f"CONFIRM {binding[:20]}" if issuance is not None else None
 
 
-def _decision_agreement_message(agreement: object, confirmation: str, compact: str | None) -> str:
-    reply = agreement.get("confirmation") if type(agreement) is dict else None
-    if type(agreement) is not dict or set(agreement) != {"confirmation", "message_id"} or not (
-        isinstance(reply, str) and (
-            reply == confirmation or (
-                compact is not None and reply.strip(" \t\r\n") in (confirmation, compact)
-            )
-        )
+def _decision_observation_message(observation: object, binding: str) -> str:
+    if (
+        type(observation) is not dict or set(observation) != {"binding", "message_id"}
+        or observation.get("binding") != binding
     ):
         raise ContinuityError(
             "DECISION_AGREEMENT_REQUIRED",
-            "review the latest proposal and reply separately with its compact command or exact full line"
-            if compact is not None else "an exact fresh decision confirmation is required",
+            "recording requires attribution to the exact current decision",
         )
-    return _text(agreement["message_id"], "agreement message_id", maximum=256)
+    return _text(observation["message_id"], "decision message_id", maximum=256)
 
 
 def _scoped_clarify(
@@ -826,7 +865,7 @@ def _scoped_clarify(
               "decision_issuance"}
     if _is_gap_decision(data):
         fields.add("adoption_paths")
-    _keys(data, fields if phase == "propose" else fields | {"decision_agreement"})
+    _keys(data, fields if phase == "propose" else fields | {"decision_observation"})
     issuance = data.get("decision_issuance")
     if "decision_issuance" in data and (
         not isinstance(issuance, str) or not re.fullmatch(r"[0-9a-f]{64}", issuance)
@@ -936,22 +975,19 @@ def _scoped_clarify(
             state["revision"], supersedes, None if execution is None else execution["task_id"],
             *constitution, None if adoption_publication is None else adoption_publication[0],
         )
-    confirmation, compact = _decision_confirmation(proposal, state, session_id, issuance)
+    binding = _decision_binding(proposal, state, session_id, issuance)
     if phase == "propose":
         return {
             "mode": "COMPOSED", "revision": state["revision"],
-            "decision_proposal": {
-                **proposal, "confirmation": confirmation,
-                **({"compact_confirmation": compact} if compact is not None else {}),
-            },
+            "decision_proposal": {**proposal, "binding": binding},
         }
-    message_id = _decision_agreement_message(data.get("decision_agreement"), confirmation, compact)
+    message_id = _decision_observation_message(data.get("decision_observation"), binding)
     source = "OPENCODE_SESSION_CONTEXT" if opencode_observed else "CALLER_SUPPLIED"
     if any(
         (item["source"], item["session_id"], item["message_id"]) == (source, session_id, message_id)
         for item in history
     ):
-        raise ContinuityError("DECISION_AGREEMENT_REPLAY", "that decision confirmation was already consumed")
+        raise ContinuityError("DECISION_AGREEMENT_REPLAY", "that decision observation was already consumed")
 
     candidate = _copy_state(state)
     record: ContinuityDecisionDocument = {
@@ -1065,6 +1101,7 @@ def _specify(
 def _mutate(
     store: ContinuityPersistence, state: ContinuityStateData, operation: str,
     session_id: str, data: dict[str, object],
+    *, observed_message_id: str | None = None,
 ) -> dict[str, object]:
     root = store.root
     if operation == "status":
@@ -1148,6 +1185,24 @@ def _mutate(
                 "FEATURE_REQUIRED", "accept requires an explicit Feature ID",
             )
     feature_id = _selected_feature(state, session_id, data.get("feature_id"))
+    if observed_message_id is not None:
+        identity = (session_id, observed_message_id)
+        if operation == "review_decision":
+            used = any(
+                (record["session_id"], record.get("observed_message_id")) == identity
+                for record in state.get("review_decisions", [])
+            )
+        else:
+            used = any(
+                (record["session_id"], record.get("observed_message_id")) == identity
+                for record in state["closures"]
+            ) or any(
+                (record["session_id"], record.get("observed_message_id")) == identity
+                and (operation == "accept" or record["id"] != data.get("acceptance_id"))
+                for record in state.get("acceptances", [])
+            )
+        if used:
+            raise ContinuityError("DECISION_AGREEMENT_REPLAY", "the user request already admitted a decision")
     if operation == "resume" and state["execution"] is not None:
         owner = _execution_feature(root, state)
         if data.get("feature_id") is not None and data["feature_id"] != owner:
@@ -1201,13 +1256,21 @@ def _mutate(
         plan = _text(data.get("plan"), "plan", maximum=16_384, multiline=True)
         writes.update(_render_plan_write(root, candidate, feature_id, feature, plan))
 
-    elif operation == "tasks":
+    elif operation in ("tasks", "converge"):
+        if operation == "converge":
+            _keys(data, {"feature_id", "task_title", "task_description", "increment_id", "criteria_ids", "mandate_id"})
+            if "criteria_ids" not in data:
+                raise ContinuityError("INVALID_REQUEST", "convergence must name the exact criteria that need correction")
+            if candidate["execution"] is not None or feature_id in candidate["paused_features"]:
+                raise ContinuityError("EXECUTION_BUSY", "resume or reconcile existing work before adding a correction")
         _keys(data, {
             "feature_id", "task_title", "task_description", "increment_id",
             "criteria_ids", "depends_on", "mandate_id", "task_event",
             "task_id", "reason", "evidence_ref",
         })
         if "task_title" not in data and "task_event" not in data:
+            if operation == "converge":
+                raise ContinuityError("INVALID_REQUEST", "convergence needs a bounded correction Task")
             return _project(store, state, session_id)
         mandate = _validate_mandate_request(
             candidate, feature_id, data, feature, tasks,
@@ -1351,6 +1414,20 @@ def _mutate(
                     )
                 bound_task_ids: list[str] = []
                 bound_increment_ids: list[str] = []
+                if not tasks and current_mandate is None:
+                    scopes = feature["increments"] or [None]
+                    for increment in scopes:
+                        prepared_task: ContinuityTaskDocument = {
+                            "id": _new_id("T", candidate),
+                            "title": feature["title"] if increment is None else increment["title"],
+                            "description": feature["outcome"] if increment is None else increment["outcome"],
+                            "increment_id": None if increment is None else increment["id"],
+                            "criteria_ids": [criterion["id"] for criterion in feature["criteria"]],
+                            "depends_on": [],
+                        }
+                        tasks.append(prepared_task)
+                        candidate["task_states"][prepared_task["id"]] = {"attempts": 0}
+                    writes.update(_render_task_write(root, candidate, feature_id, tasks, feature))
                 selected_tasks = tasks
                 criteria_scope = feature["criteria"]
                 increment_scope = feature["increments"]
@@ -1569,6 +1646,13 @@ def _mutate(
                 candidate.setdefault("mandate_history", []).append(current_mandate)
             current_mandates[feature_id] = new_mandate
             candidate["mandates"] = current_mandates
+            if not _read_plan(root, state, feature_id)["plan"]:
+                writes.update(_render_plan_write(
+                    root, candidate, feature_id, feature,
+                    "Implement the selected work within the agreed scope and check its linked criteria.",
+                ))
+            if writes:
+                return _publish_mutation(store, state, candidate, writes, session_id)
             governance_reads = _governance_read_digests(state) if PROJECT_CONSTITUTION_PATH in state["documents"] else {}
             return _publish_state_only(store, state, candidate, session_id, read_set=governance_reads)
         if phase == "queue" and task_id is None:
@@ -1880,6 +1964,8 @@ def _mutate(
             "revision": state["revision"] + 1,
             "session_id": session_id,
         }
+        if observed_message_id is not None:
+            review["observed_message_id"] = observed_message_id
         candidate.setdefault("review_decisions", []).append(review)
         writes.update(_render_task_write(root, candidate, feature_id, tasks, feature))
 
@@ -1933,6 +2019,8 @@ def _mutate(
             "tasks": accepted_tasks,
             "increment_coverage": increment_coverage,
         }
+        if observed_message_id is not None:
+            acceptance["observed_message_id"] = observed_message_id
         candidate.setdefault("acceptances", []).append(acceptance)
         return _publish_state_only(store, state, candidate, session_id)
 
@@ -2185,6 +2273,8 @@ def _mutate(
             "basis_revision": close_acceptance["basis_revision"],
             "mandate_id": None if mandate is None else mandate["id"],
         }
+        if observed_message_id is not None:
+            receipt["observed_message_id"] = observed_message_id
         candidate["closures"].append(receipt)
         feature_state["status"] = "CLOSED"
         writes.update(_render_spec_write(root, candidate, feature_id, feature))
@@ -3196,9 +3286,9 @@ def _new_feature(
     ]
     if any(type(item) is not dict or set(item) != {"title", "outcome"} for item in increments_raw):
         raise ContinuityError("INVALID_REQUEST", "each increment needs exactly title and outcome")
-    tasks_raw = data.get("tasks")
-    if type(tasks_raw) is not list or not tasks_raw or len(tasks_raw) > _MAX_TASKS:
-        raise ContinuityError("INVALID_REQUEST", "a Feature needs at least one Task (up to 1000)")
+    tasks_raw = data.get("tasks", [])
+    if type(tasks_raw) is not list or len(tasks_raw) > _MAX_TASKS:
+        raise ContinuityError("INVALID_REQUEST", "a Feature may contain up to 1000 Tasks")
     task_records: list[ContinuityTaskDocument] = []
     for index, raw in enumerate(tasks_raw):
         if type(raw) is not dict or set(raw) - {
@@ -3217,7 +3307,7 @@ def _new_feature(
             type(value) is not int or not 0 <= value < len(criteria) for value in criterion_indexes
         ):
             raise ContinuityError("INVALID_REQUEST", "Task criteria must name current criterion indexes")
-        dependency_indexes = raw.get("depends_on", [index - 1] if index else [])
+        dependency_indexes = raw.get("depends_on", [])
         if type(dependency_indexes) is not list or any(
             type(value) is not int or not 0 <= value < index for value in dependency_indexes
         ):

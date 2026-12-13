@@ -1,7 +1,6 @@
 # OpenCode V2 integration
 
-> **Current operational boundary — Composed only.** AC4.R1–R3 and the scoped
-> AC5 follow-ups are integrated. See [project status](../ROADMAP.md#current-focus)
+> **v0.8.0 source candidate, not published.** See [project status](../ROADMAP.md#current-focus)
 > and [release readiness](release-readiness.md) for the current evidence and
 > remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
 > workflow. For release availability, see [uv distribution](standalone-cli.md#uv-distribution).
@@ -17,20 +16,24 @@ fourteen Composed slash commands:
 | `/evospec.adopt` | `adopt` | Inventory an existing project, propose exact historical adoption, or retrieve adopted history on demand. |
 | `/evospec.specify` | `specify` | Initialize Composed continuity on a fresh root or add a Feature. |
 | `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
-| `/evospec.plan` | `plan` | Record a selected Feature's plan. |
-| `/evospec.tasks` | `tasks` | Read or update the current Task list. |
-| `/evospec.implement` | `implement` | Checkpoint, perform, and report eligible Task work. |
+| `/evospec.plan` | `plan`, `tasks` | Record a concise plan and linked Tasks with real dependencies. |
+| `/evospec.review` | `review` | Assess requirements, work, and evidence without changing them. |
+| `/evospec.implement` | `implement`, `verify` | Prepare what's missing, implement agreed work, and check it. |
+| `/evospec.converge` | `converge`, `implement`, `verify` | Correct gaps in the agreed scope and recheck without completing. |
+| `/evospec.complete` | `accept`, `close` | Assess and complete only with current evidence and applicable authority. |
+| `/evospec.list` | `list` | List all Features and their states without selecting any. |
 | `/evospec.use` | `use` | Read or explicitly change Feature selection. |
 | `/evospec.change` | `change` | Record a correction or Feature change. |
 | `/evospec.status` | `status` | Read the Composed projection. |
-| `/evospec.verify` | `verify` | Run a supported criterion check and record its observed result. |
-| `/evospec.pause` | `pause` | Persist a pause and optional detour. |
 | `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Recover, explicitly reconcile Markdown, or explicitly upgrade clean older Composed JSON-in-Markdown. |
-| `/evospec.close` | `close` | Request separately guarded closure. |
 
-The plugin exposes no State-era dispatcher or fallback. It does not install
-`/evospec.init`, `/evospec.start`, `/evospec.continue`, `/evospec.review`,
-`/evospec.converge`, `/evospec.context`, or a slash-command `doctor`. Status and
+Start with `specify → implement → complete`. Constitution is optional; so are
+`clarify`, `plan`, `review`, and `converge`. Review can be used before or after
+implementation; use an explicit convergence or change request to act on findings.
+The former `tasks`, `verify`, `pause`, and `close` slash commands have no aliases.
+An explicit request to persist a workflow pause still works; a request just
+to stop does not change workflow state. The plugin has no State-era
+dispatcher or fallback. Status and
 clarification always use Composed authority. A fresh root can start with
 `/evospec.specify` or the first approved Constitution; reads never initialize,
 select, resume, or recovery-write.
@@ -56,7 +59,8 @@ layer was actually exercised by an appropriate check.
 The transactional integration registry still supports `evospec integrate opencode`,
 provider refresh, and manifest-owned removal while preserving conflicts.
 EvoSpec still distributes the packaged
-plugin, fourteen command templates, one skill, and its Composed implementation
+plugin (which registers `evospec.complete`), thirteen command templates, one
+skill, and its Composed implementation
 companion; it does not overwrite unmanifested or foreign resources.
 CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
@@ -150,9 +154,9 @@ publish them.
    current terms. Retain exact locators, conflicting evidence, exclusions
    and unobserved sources; a checked item in a former task file is not an
    EvoSpec attempt. Review the complete Core proposal, including sources and
-   digests, mappings, gaps, target paths and Constitution. Confirm separately
-   using the [exact reply procedure](#confirm-a-scoped-decision); ordinary
-   host permission is a separate gate.
+   mappings, gaps, target paths and Constitution. Resolve any material terms
+   the original request did not decide. [Observed intent](#scoped-decisions)
+   and ordinary host permission are separate gates.
 3. **Recover and consult.** The journal publishes the approved Constitution,
    project decision and `specs/adoption-history.json` together. The immutable
    archive preserves exact source bytes, not current Feature or evidence
@@ -179,10 +183,10 @@ and the [packaged procedure](../evospec/resources/opencode/skills/evospec/IMPLEM
 ### Project Constitution
 
 Ask to see the Project Constitution or use `/evospec.constitution`. This reads
-only the current terms; ask for history separately. A request to create or
-amend it produces a proposal, not authority. Review the exact typed terms,
-rationale, superseded ID (for an amendment), revision, and any checkpointed
-Task. The same [confirmation procedure](#confirm-a-scoped-decision) applies.
+only the current terms; ask for history separately. Explicit creation or
+amendment can record attributable terms already supplied by the user. A proposal
+is for unresolved material terms, not a second confirmation of the same intent.
+The same [decision procedure](#scoped-decisions) applies.
 Host write permission remains separate. Do not edit `specs/constitution.md`
 or use `/evospec.clarify` to replace its admitted Decision.
 
@@ -193,24 +197,31 @@ defines the approval and active-work procedure and links to the controlled
 technical English profile. Deterministic adapter tests do not establish native
 execution or that a permission prompt was displayed.
 
-### Confirm a scoped decision
+### Scoped decisions
 
-With `/evospec.clarify`, review the full proposal block in one normal scrollable
-chat message: question and decision (up to 2,048 UTF-8 bytes each), project or
-Feature scope, any decision it replaces, revision, and its `CONFIRM <code>`
-command. Send only that command as a new plain reply in the same session.
-Only surrounding spaces, tabs and line breaks are
-ignored for the compact command; the full copy-and-paste confirmation remains
-an exact-match alternative. Always use the latest proposal, even if a previous
-one had identical wording. If any terms are missing, or the tool rejects the
-reply as stale or ambiguous, ask to see a fresh full proposal. Do not confirm
-from a collapsed tool summary, popup, or Native Form.
+An unambiguous user request conveys intent within what it actually states.
+When material terms remain undecided, review the latest full proposal in chat
+and reply naturally, for example “I agree”; no code or JSON is needed. A
+changed, incomplete or ambiguous reply is not agreement. Host write permission
+is independent. A receipt records observed session context, not a human signature
+or permission to implement. Executors use Read for the installed
+`IMPLEMENTATION.md` companion, not Skill discovery or user-pasted content.
 
-Host write permission is a separate check. A receipt records host-observed
-session context, not proof of a human signature or permission to implement.
-See [AC5 compact confirmation evidence](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/ac5-compact-confirmation.md) for the
-scoped qualification: an operator-reported Windows OpenCode 2.4.4 positive
-interaction and deterministic negative regressions were accepted for PR #86.
+To complete, run `/evospec.complete` yourself. It uses your session's own
+selection or the Feature shown in the preceding turn, not a fresh shared
+default. An optional title, as in `/evospec.complete Export reports`, is read
+literally and must uniquely match the preceding displayed Feature. If the
+target is unclear or changed, select it with `/evospec.use` before completing.
+Since the last explicit session selection or Feature creation, the available
+workflow context must agree on one Feature and cycle. Reviews and status
+reads do not reset that context. If it conflicts or cannot be verified,
+reselect the intended Feature first.
+Chat text does not authorize completion. The command checks current evidence
+without running checks or making subjective review decisions. Resolve those
+blockers before invoking it. Acceptance and closure require separate host
+permissions; if closure stops after acceptance, the next command can reuse
+the current acceptance. Completion is not queued. Refresh retires the old
+Markdown registration only when its recorded ownership and bytes still match.
 The native negatives were rejected by the agent before adapter execution;
 full native adapter/permission qualification is not established.
 

@@ -9,6 +9,7 @@ change. See [repository instructions](AGENTS.md) for maintenance rules.
 
 | Work | State |
 | --- | --- |
+| Agile command workflow | [#123](https://github.com/Edulynch/OpenCode-EvoSpec/issues/123) tracks the unpublished v0.8.0 candidate: an optional-stage workflow and intent-based decisions. Implementation review precedes integration; tag and release require separate owner authorization. |
 | Composed-only workflow | [AC0](docs/ac0-consolidated-mvp.md) describes the MVP; [AC4.R1](docs/ac4-r1-legacy-retirement.md) records State retirement without a migrator. Existing supported Composed history remains. |
 | Project governance and adoption | [AC7 #94](https://github.com/Edulynch/OpenCode-EvoSpec/issues/94) and [AC8 #95](https://github.com/Edulynch/OpenCode-EvoSpec/issues/95) integrated within accepted scopes. [AC9 #96](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454518714) operational cutover and self-dogfooding are `ACCEPTED_SCOPED`, not full native qualification. |
 | Guidance and documentation | [#111](https://github.com/Edulynch/OpenCode-EvoSpec/issues/111) simplifies packaged guidance and current references. It does not change Core authority or publish a release. |

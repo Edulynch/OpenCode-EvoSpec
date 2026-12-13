@@ -23,7 +23,7 @@ request has this shape:
 ```
 
 The Composed operation set is `adopt`, `constitution`, `specify`, `clarify`, `plan`, `tasks`,
-`implement`, `use`, `change`, `status`, `verify`, `review_decision`, `accept`,
+`implement`, `use`, `change`, `status`, `list`, `review`, `converge`, `verify`, `review_decision`, `accept`,
 `pause`, `resume`, `close`, `reopen`, `reconcile`, and `upgrade_markdown`.
 The provider-neutral protocol also supports the revision-bound, read-only
 `input_snapshot` operation used internally by the adapter; it is not an
@@ -64,7 +64,7 @@ Set `data.decision_phase` and pass the fields below as `data.adoption`.
 | `discover` | Optional `sources` list; omit to probe only fixed structure and local Git HEAD. | `null` or exact current revision |
 | `source` | `sources`, `snapshot_id`, `source_id`, `offset` (byte offset). | Exact inventory revision |
 | `propose` | `sources`, `snapshot_id`, `mappings`, `gaps`, `limitations`; also supply AC7 `data.terms` and `data.rationale`. | `0` for initial adoption; current revision to identify an already adopted snapshot |
-| `record` | Identical draft and terms, using the AC7 adapter-observed issuance and separate confirmation. | Original basis `0` |
+| `record` | Exact draft and terms, with adapter-observed decision attribution. | Original basis `0` |
 | `history` | Optional `view: "summary"`, `"sources"`, `"mappings"`, `"gaps"` or `"source"`, and `offset`; `"source"` additionally requires `source_id`. | Exact current revision |
 | `impact` | `paths`: exact repository-relative relevance paths. | Exact current revision |
 
@@ -167,13 +167,27 @@ Text fields accept up to 240 UTF-8 bytes per single line, except rationale
 fit within 2 KiB of compact UTF-8 JSON. On amendment include `supersedes` with
 the exact current head. The observed adapter uses `decision_phase: "record"`
 with the same proposal inputs, Core revision, host-issued `decision_issuance`,
-and its observed `decision_agreement` (`confirmation`, `message_id`).
+and `decision_observation` (`binding`, `message_id`). The binding is internal;
+the user does not copy it or supply the host message ID.
 Ordinary protocol callers cannot use caller-supplied agreement to record a
 Constitution. The digest binds the terms, rationale, direct predecessor,
 active Task ID (if any), revision, repository, session, and issuance. A record
-returns `recorded_decision_id` and the new global revision. Observe, confirm,
-and recheck through the existing trusted-local OpenCode boundary; the
+returns `recorded_decision_id` and the new global revision. Observe intent and
+recheck through the existing trusted-local OpenCode boundary; the
 subprocess flag is not authentication against code running as the same OS user.
+
+The OpenCode adapter uses the observed route for `review_decision` after
+binding a user message to the exact current report and checking again around
+host permission. Core retains the optional message identity and guards replay.
+Existing receipts with or without that field remain readable.
+
+**OpenCode completion.** The native `/evospec.complete` handler alone sends `accept` and `close` on
+behalf of OpenCode; the model-facing tool exposes neither. The handler pins the
+Feature ID, cycle, worktree and session before requesting permission and
+revalidates current authority for each write. It calls the ordinary Core
+protocol with the exact target and revision. OpenCode does not give the
+command a user message ID or tool call source; the handler invents neither.
+A native dispatch is not authentication of the human behind a client.
 
 Before `specify`, `clarify`, `plan`, `change`, `reconcile`, Task addition, and
 implementation `start`/`begin`, pass

@@ -62,36 +62,30 @@ Pre-admission state needs no migration. Older Core versions do not understand
 the optional admission history or the managed project decision path; do not
 downgrade a ledger after adding scoped decisions.
 
-OpenCode reads the executing session's active V2 context. It requires a
-separate user-role reply after the latest matching direct proposal tool call
-and before the matching record call. Both the compact command and the exact
-full line bind the canonical scope, Feature, question, decision, superseded
-ID and revision to the repository, session and host-observed issuance.
-Reissuing identical terms creates a new command. For compact confirmation the
-adapter adds a deterministic `decision_presentation` block to the proposal
-output and requires it verbatim in one ordinary assistant text part between
-the proposal call and the user reply, with no other visible assistant text
-in that interval. That text shows the terms and command together; it is
-presentation evidence, never approval. The adapter recomputes the full proposal
-output and after ordinary write permission rechecks it, the presentation
-identity and text (compact path), the unique user reply, the original tool
-requester, root and transcript calls. Exact-copy does not require this block.
-Core checks the actual reply under its existing atomic revision and replay
-gates. Ordinary scoped decisions and Constitution records do not retain the
-reply text or issuance. Missing or ambiguous
-history, a visible compact-code collision, or compaction across the exchange
-fails closed. Obtain a fresh proposal rather than reconstructing consent. This
-uses V2 session context, not a legacy message endpoint or Code Mode wrapper.
+OpenCode reads the executing session's active V2 context. It can attribute
+exact user-supplied terms to an explicit request. If material terms need a
+decision, it binds a plain affirmative reply to one exact, visible, current
+proposal. The adapter recomputes the canonical proposal and rechecks observed
+request, requester, presentation, and root after permission. Core verifies the
+exact scope, revision and internal binding under its atomic revision and replay
+gates. Ordinary scoped decisions and Constitution records do not retain reply
+text or issuance. Missing, ambiguous or interrupted observations fail closed.
 `OPENCODE_SESSION_CONTEXT` describes what the
 adapter observed, not human authentication: a client can submit a programmatic
 user-role prompt.
-Provider-neutral callers may explicitly supply a matching exact-copy confirmation and
-message identifier for ordinary scoped clarification; Core labels these
+Provider-neutral callers may supply a matching binding and message identifier
+for ordinary scoped clarification; Core labels these
 `CALLER_SUPPLIED`, never host-observed on the ordinary protocol route. The
 Constitution and adoption require the observed route. The adapter's local
 subprocess boundary is not a signature or protection against arbitrary code
 running as the same OS user. Model-free adapter tests are not evidence of host
 execution or a real permission dialog.
+
+Completion uses the native command boundary, not an observed chat message.
+The adapter binds the Feature once, then requests separate permissions for
+Core acceptance and closure. It never re-resolves a title or shared selection
+after binding and does not synthesize message provenance. See the
+[protocol contract](agent-protocol.md#composed-continuity-wire-contract).
 
 `WorkflowService` is the single application facade. It resolves the repository
 root and forwards each operation, including injected `FileOperations`, to
@@ -113,7 +107,7 @@ separate explicit operation only for clean older Composed JSON-in-Markdown
 documents.
 
 `/evospec.adopt` and an explicit adoption request both route to read-only
-`adopt` discovery. An exact, separately approved proposal uses the existing
+`adopt` discovery. An exact, attributable adoption decision uses the existing
 first Constitution admission and continuity journal to publish the Constitution,
 project decision, and `specs/adoption-history.json` together. The adoption
 admission retains the issuance digest for exact retries, not the reply text.

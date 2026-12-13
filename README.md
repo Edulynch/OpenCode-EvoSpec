@@ -16,13 +16,21 @@ New session ≠ start from zero.
 
 ## 🎯 Your First Task
 
-After [installing EvoSpec](#fast-install) and connecting your project, open OpenCode. Start a Feature with `/evospec.specify`, then describe what you want in plain language:
+After [installing EvoSpec](#fast-install) and connecting your project, open OpenCode. These commands describe the **unpublished v0.8.0 candidate**; the published wheel below still uses the [v0.7.0 workflow](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.7.0).
+
+🧭 **Optional project direction.** For a fresh project, use `/evospec.constitution` to set guiding principles if you need them. For an existing project, `/evospec.adopt` brings forward history without replacing originals.
+
+🎯 **Specify.** Use `/evospec.specify` and describe what you want in plain language:
 
 > 📱 **Build:** Create a habit tracker with local storage and a simple daily check-in screen.
 
 > ✨ **Improve:** Add dark mode to the dashboard. Keep it accessible and consistent with the current design.
 
-Already have an agreed Feature? Use `/evospec.resume` instead of creating a new one, then ask:
+🚀 **Implement.** Use `/evospec.implement` when you are ready to authorize the agreed work. EvoSpec prepares what's missing, and the agent implements and verifies within scope.
+
+✅ **Complete.** Run `/evospec.complete` for the selected Feature when its evidence is ready. Chat text alone does not complete work.
+
+Already have an agreed Feature? Use `/evospec.resume` instead of creating a new one:
 
 > 🔄 **Resume:** Pick up the agreed work from the previous session. Show me what remains.
 
@@ -90,7 +98,7 @@ Open or reload OpenCode in an idle session. Installing the CLI does not change y
 ## 🔄 How It Works
 
 ```text
-Describe the goal → Agree on scope → Build → Verify → Resume or close
+Specify → Implement and verify → Complete
 ```
 
 🧠 EvoSpec records Features, decisions, Tasks and evidence through its Core and managed project documents. OpenCode provides the reasoning and execution. Agreement, execution permissions, evidence and closure remain distinct.
@@ -101,19 +109,16 @@ Describe the goal → Agree on scope → Build → Verify → Resume or close
 
 ## 🧭 OpenCode Commands
 
-Speak naturally; use an explicit command when you need a direct control point.
+Speak naturally or use a command when you want a direct control point. You do not need to run them all.
 
-| Command | What it does |
+| When | Commands |
 | --- | --- |
-| `/evospec.specify` | Define a Feature and its outcome. |
-| `/evospec.constitution` | Consult or agree on project-wide rules. |
-| `/evospec.status` | See current work, progress and blockers. |
-| `/evospec.implement` | Work within the current agreed scope. |
-| `/evospec.verify` | Run and record a supported criterion check. |
-| `/evospec.pause` / `/evospec.resume` | Pause and recover work explicitly. |
-| `/evospec.close` | Request closure when the agreed outcome is supported. |
+| 🧭 Set up a project | `constitution` or `adopt` |
+| 🎯 Define, build and finish | `specify` → `implement` → `complete` |
+| 🔍 Optional controls | `clarify`, `plan`, `review`, `converge` |
+| 🔄 Manage ongoing work | `list`, `status`, `use`, `change`, `resume` |
 
-🧩 Already using another SDD tool or adopting an existing project? [Adopt without erasing its history →](docs/opencode.md#adopt-an-existing-project)
+Prefix each with `/evospec.` in OpenCode. Ask to pause in plain language.
 
 [All 14 commands and their behavior →](docs/opencode.md#current-composed-integration)
 

@@ -34,12 +34,10 @@ _REGISTRY = ".evospec/integrations.json"
 SKILL = ".opencode/skills/evospec/SKILL.md"
 IMPLEMENTATION_GUIDE = ".opencode/skills/evospec/IMPLEMENTATION.md"
 COMMANDS = (
-    "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md",
-    "evospec.tasks.md", "evospec.implement.md", "evospec.use.md",
-    "evospec.change.md", "evospec.status.md", "evospec.verify.md",
-    "evospec.pause.md", "evospec.resume.md", "evospec.close.md",
-    "evospec.constitution.md",
-    "evospec.adopt.md",
+    "evospec.constitution.md", "evospec.adopt.md",
+    "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md", "evospec.review.md",
+    "evospec.implement.md", "evospec.converge.md",
+    "evospec.list.md", "evospec.status.md", "evospec.use.md", "evospec.change.md", "evospec.resume.md",
 )
 AGENT_COMMAND_PLACEHOLDER = "__EVOSPEC_AGENT_COMMAND__"
 # Start without site or environment hooks, then admit only this runtime's package.
@@ -70,7 +68,7 @@ _RETIRED_RESOURCES = frozenset({
     ".opencode/plugins/evospec/continuation.mjs",
     ".opencode/skills/evospec/LEGACY.md",
     *(f".opencode/commands/evospec.{name}.md" for name in (
-        "init", "start", "continue", "review", "converge", "context", "doctor",
+        "init", "start", "continue", "context", "doctor", "tasks", "verify", "pause", "close", "complete",
     )),
 })
 LEGACY_V1_ONLY_RESOURCES = (
@@ -358,8 +356,17 @@ def _resource_templates() -> dict[str, str]:
 
 def _resources() -> dict[str, str]:
     resources = _resource_templates()
+    intent_prefixes = {
+        name: resources[f".opencode/commands/evospec.{name}.md"].split("---", 2)[2].lstrip().partition("$ARGUMENTS")[0]
+        for name in ("adopt", "clarify", "constitution")
+    }
+    completion_help = files("evospec").joinpath(
+        "resources", "opencode", "commands", "evospec.complete.md",
+    ).read_text(encoding="utf-8").strip()
     resources[PLUGIN] = resources[PLUGIN].replace(
         AGENT_COMMAND_PLACEHOLDER, json.dumps(_agent_command()),
+    ).replace("__EVOSPEC_INTENT_PREFIXES__", json.dumps(intent_prefixes)).replace(
+        "__EVOSPEC_COMPLETION_HELP__", json.dumps(completion_help),
     )
     return resources
 
@@ -878,7 +885,7 @@ def _plan(
                 continue
             recorded_hash = None if ownership is None else ownership.get(target)
             if current is None:
-                if indexed is not None:
+                if indexed is not None and recorded_hash is not None:
                     conflicts.append(target)
                 elif not remove:
                     operations.append(_Operation(root / target, resources[target]))

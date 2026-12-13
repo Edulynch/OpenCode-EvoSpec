@@ -68,11 +68,10 @@ class OpenCodeIntegrationTests(unittest.TestCase):
     def test_packaged_resources_are_composed_only_plugin_commands_and_skill(self) -> None:
         resources = _resources()
         expected_commands = (
-            "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md",
-            "evospec.tasks.md", "evospec.implement.md", "evospec.use.md",
-            "evospec.change.md", "evospec.status.md", "evospec.verify.md",
-            "evospec.pause.md", "evospec.resume.md", "evospec.close.md",
             "evospec.constitution.md", "evospec.adopt.md",
+            "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md", "evospec.review.md",
+            "evospec.implement.md", "evospec.converge.md",
+            "evospec.list.md", "evospec.status.md", "evospec.use.md", "evospec.change.md", "evospec.resume.md",
         )
         self.assertEqual(COMMANDS, expected_commands)
         self.assertEqual(set(resources), {
@@ -80,6 +79,8 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             *(f".opencode/commands/{name}" for name in COMMANDS),
         })
         plugin = resources[PLUGIN]
+        self.assertEqual(len(COMMANDS) + plugin.count('name: "evospec.complete"'), 14)
+        self.assertNotIn(".opencode/commands/evospec.complete.md", resources)
         self.assertIn('windowsHide: globalThis.process.platform === "win32"', plugin)
         self.assertIn('action: "continuity"', plugin)
         self.assertIn('"evospec_continuity"', plugin)
@@ -135,7 +136,6 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         status = resources[".opencode/commands/evospec.status.md"]
         clarify = resources[".opencode/commands/evospec.clarify.md"]
         resume = resources[".opencode/commands/evospec.resume.md"]
-        close = resources[".opencode/commands/evospec.close.md"]
         specify = resources[".opencode/commands/evospec.specify.md"]
         constitution = " ".join(resources[".opencode/commands/evospec.constitution.md"].split())
         adoption = resources[".opencode/commands/evospec.adopt.md"]
@@ -156,31 +156,24 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("immediately next operation only", skill)
         self.assertIn("always perform a read for an explicit status request", skill)
         self.assertIn("reconcile the exact checkpoint with evidence before any retry", skill)
-        for name in ("implement", "verify", "specify", "close"):
+        for name in ("implement", "specify"):
             self.assertIn("**Projection reuse and stops**", resources[f".opencode/commands/evospec.{name}.md"])
         self.assertNotIn("legacy workflow", skill)
         self.assertIn("Call `evospec_continuity` status only", status)
         self.assertNotIn("evospec_context", status)
-        self.assertIn('operation: "clarify"', clarify)
+        self.assertIn("scoped", clarify)
         self.assertNotIn("evospec_context", clarify)
         self.assertIn("CONTINUITY_NOT_INITIALIZED", specify)
         self.assertIn("expected_revision=0", specify)
         self.assertIn("ordinary host write permission", specify)
-        self.assertIn("at least one linked Task", specify)
-        self.assertIn("A plan and Increments are optional", specify)
-        self.assertIn("`depends_on: []`", specify)
+        self.assertIn("Tasks are optional", specify)
         self.assertIn("IMPLEMENTATION.md", resume)
         self.assertNotIn("LEGACY.md", resume)
-        self.assertIn("exact Feature ID", close)
-        self.assertIn("`CURRENT` acceptance ID and returned revision", close)
-        self.assertIn("without an intervening read or mutation", close)
-        self.assertIn("Never auto-renew stale acceptance", close)
-        for text in (close, implementation):
-            self.assertIn("`READY` with an exact `CURRENT` acceptance, close against that existing receipt", text)
-            self.assertIn("Do not record another `accept`", text)
-            self.assertIn("`ACCEPTANCE_REQUIRED` or `ACCEPTANCE_STALE`", text)
+        self.assertIn("Do not record another `accept`", implementation)
+        self.assertIn("`ACCEPTANCE_REQUIRED` or `ACCEPTANCE_STALE`", implementation)
         self.assertIn('also read `operation: "status"` to assess affected work, even an open mandate without a checkpoint', constitution)
-        self.assertIn("Propose and record only with `constitution`", constitution)
+        self.assertIn("to record exact observed", constitution)
+        self.assertIn("Use the host **Read** tool", skill)
         for text in (adoption, skill):
             self.assertIn('operation: "adopt"', text)
             self.assertIn('decision_phase: "discover"', text)
@@ -226,9 +219,10 @@ const event = { system: ["host text"] }
 await hooks.get("context")(event)
 assert(event.system[0] === "host text" && event.system.length === 2,
   "the generic context hook preserves host text and appends one block")
-assert(event.system[1].text.includes("evospec_continuity` status")
-  && event.system[1].text.includes("exact Core `CONTINUITY_NOT_INITIALIZED` result")
-  && event.system[1].text.includes("expected_revision=0")
+assert(event.system[1].text.includes("evospec_continuity` projection")
+  && event.system[1].text.includes("exact `CONTINUITY_NOT_INITIALIZED` result")
+  && event.system[1].text.includes("revision zero")
+  && event.system[1].text.includes("never load it as a skill")
   && event.system[1].text.includes("ordinary host write permission")
   && event.system[1].text.includes("no State dispatcher or legacy fallback")
   && !event.system[1].text.includes("evospec_context"),
@@ -323,95 +317,79 @@ const proposal = {
 const record = { ...proposal, decision_phase: "record" }
 const state = Bun.file(".evospec/continuity.json")
 const before = await state.text()
-const [proposalMessage, { confirmation, compact_confirmation: compact }, presentation] = await issue(
+const [proposalMessage, { binding }, presentation] = await issue(
   "proposal", initial.revision, proposal,
 )
-const tokenOnly = confirmation.split(" ").slice(0, 4).join(" ")
-assert.deepEqual(JSON.parse(confirmation.slice(tokenOnly.length + 1)), {
-  basis_revision: initial.revision, decision: proposal.decision, decision_scope: "PROJECT",
-  feature_id: null, question: proposal.question, supersedes: null,
-})
+assert.match(binding, /^[0-9a-f]{64}$/)
+assert.ok(!presentation.content[0].text.includes(binding))
 assert.equal(permissions.length, 1, "proposal does not request write permission")
 assert.equal(await state.text(), before, "proposal does not change Core state")
 
-assert.match(compact, /^CONFIRM [0-9a-f]{20}$/)
 const proposalText = proposalMessage.content[0].state.content[0].text
-const user = { type: "user", id: "msg_agreement", text: confirmation }
+const approval = "I agree"
+const user = { type: "user", id: "msg_agreement", text: approval }
 const recordCall = (revision, data) => assistant("msg_invocation", "call_write", request("clarify", revision, data))
 const invocation = recordCall(initial.revision, record)
-const valid = [proposalMessage, user, invocation]
-const compactUser = { ...user, text: compact }
-const compactTurn = [proposalMessage, presentation, compactUser, invocation]
+const valid = [proposalMessage, presentation, user, invocation]
 const block = presentation.content[0].text
 for (const [caseIndex, history] of [
   [proposalMessage, invocation],
   [user, proposalMessage, invocation],
   [proposalMessage, { ...user, type: "synthetic" }, invocation],
   [proposalMessage, { ...user, text: "yes" }, invocation],
-  [proposalMessage, { ...user, text: tokenOnly }, invocation],
-  [proposalMessage, { ...user, text: confirmation.replace(proposal.decision, "Changed terms") }, invocation],
-  [proposalMessage, { ...user, text: confirmation.replace('"PROJECT"', '"FEATURE"') }, invocation],
-  [proposalMessage, { ...user, text: confirmation.replace('"basis_revision":1', '"basis_revision":0') }, invocation],
+  [proposalMessage, presentation, { ...user, text: binding }, invocation],
+  [proposalMessage, presentation, { ...user, text: "Yes, but change the terms." }, invocation],
   [proposalMessage, { ...user, files: [{}] }, invocation],
-  [proposalMessage, presentation, { ...compactUser, skills: [{}] }, invocation],
+  [proposalMessage, presentation, { ...user, skills: [{}] }, invocation],
   [{ ...proposalMessage, content: [{ type: "text", text: proposalText }] }, user, invocation],
   [proposalMessage, user, { ...invocation, id: "msg_earlier_attempt" }, invocation],
-  [proposalMessage, presentation, compactUser, { ...compactUser }, invocation],
-  [proposalMessage, presentation, compactUser, { ...invocation }, invocation],
-  [proposalMessage, presentation, compactUser, { ...invocation, content: [...invocation.content, ...invocation.content] }],
-  [proposalMessage, presentation, compactUser, { type: "location-switched" }, invocation],
-  [...compactTurn, { type: "compaction" }],
-  [proposalMessage, presentation, compactUser, { ...compactUser, id: "msg_new", text: "reject" }, invocation],
+  [proposalMessage, presentation, user, { ...user }, invocation],
+  [proposalMessage, presentation, user, { ...invocation }, invocation],
+  [proposalMessage, presentation, user, { ...invocation, content: [...invocation.content, ...invocation.content] }],
+  [proposalMessage, presentation, user, { type: "location-switched" }, invocation],
+  [...valid, { type: "compaction" }],
+  [proposalMessage, presentation, user, { ...user, id: "msg_new", text: "reject" }, invocation],
   [proposalMessage, { type: "assistant", id: "msg_incomplete", content: [{
     type: "tool", name: tool.name, id: "call_incomplete", state: { status: "pending" },
-  }] }, presentation, compactUser, invocation],
-  [{ ...proposalMessage, content: [...proposalMessage.content, ...proposalMessage.content] }, presentation, compactUser, invocation],
-  [{ ...proposalMessage, id: "msg_collision" }, ...compactTurn],
+  }] }, presentation, user, invocation],
+  [{ ...proposalMessage, content: [...proposalMessage.content, ...proposalMessage.content] }, presentation, user, invocation],
+  [{ ...proposalMessage }, ...valid],
   [assistant("msg_proposal", "call_proposal", request("clarify", initial.revision, proposal),
-    proposalText + " "), presentation, compactUser, invocation],
+    proposalText + " "), presentation, user, invocation],
 ].entries()) {
   transcript = history
   await assert.rejects(invoke("clarify", initial.revision, record), /DECISION_AGREEMENT_REQUIRED/,
     `transcript case ${caseIndex}`)
 }
 for (const history of [
-  [proposalMessage, compactUser, invocation],
-  [presentation, proposalMessage, compactUser, invocation],
-  [proposalMessage, compactUser, presentation, invocation],
-  [proposalMessage, chat("split_terms", block.slice(0, block.indexOf(compact))),
-    chat("split_code", block.slice(block.indexOf(compact))), compactUser, invocation],
-  [proposalMessage, presentation, chat("conflicting", "Use a different policy."), compactUser, invocation],
-  [proposalMessage, { ...presentation, content: [{ type: "reasoning", text: block }] }, compactUser, invocation],
-  [...compactTurn, { ...presentation, content: [] }],
+  [proposalMessage, user, invocation],
+  [presentation, proposalMessage, user, invocation],
+  [proposalMessage, user, presentation, invocation],
+  [proposalMessage, chat("split_terms", block.slice(0, 10)),
+    chat("split_decision", block.slice(10)), user, invocation],
+  [proposalMessage, presentation, chat("conflicting", "Use a different policy."), user, invocation],
+  [proposalMessage, { ...presentation, content: [{ type: "reasoning", text: block }] }, user, invocation],
+  [...valid, { ...presentation, content: [] }],
 ]) {
   transcript = history
-  await assert.rejects(invoke("clarify", initial.revision, record), /exact proposal-and-command block/)
+  await assert.rejects(invoke("clarify", initial.revision, record), /exact proposal was not attributable/)
 }
 for (const history of [
-  [proposalMessage, presentation, compactUser, chat(user.id, "Later duplicate"), invocation],
-  [...compactTurn, chat(user.id, "Later duplicate after call")],
+  [proposalMessage, presentation, user, chat(user.id, "Later duplicate"), invocation],
+  [...valid, chat(user.id, "Later duplicate after call")],
 ]) {
   transcript = history
-  await assert.rejects(invoke("clarify", initial.revision, record), /no separate plain user confirmation/)
+  await assert.rejects(invoke("clarify", initial.revision, record), /no attributable user/)
 }
-const terms = JSON.parse(confirmation.slice(tokenOnly.length + 1))
 for (const text of [
-  ...["\\v", "\\f", "\\u00a0"].map((suffix) => confirmation + suffix),
-  "\\u00a0" + confirmation, "yes " + confirmation, confirmation + "\\n" + confirmation,
-  tokenOnly + " " + JSON.stringify(Object.fromEntries(Object.entries(terms).reverse())),
-  tokenOnly + " " + JSON.stringify(terms).replace("{", "{ "),
-  tokenOnly + " " + JSON.stringify(terms, null, 2),
-  tokenOnly + " " + JSON.stringify(terms, null, 2).replaceAll("\\n", "\\r\\n"),
-  confirmation.replace("é", "\\\\u00e9"),
-  compact.slice(0, -1), "CONFIRM " + "0".repeat(20), compact.toUpperCase(),
-  compact.replace(" ", "  "), compact + "\\v", compact + "\\f", compact + "\\u00a0",
-  compact + "\\n" + compact, "\x60" + compact + "\x60", "yes " + compact,
+  ...["\\v", "\\f", "\\u00a0"].map((suffix) => approval + suffix),
+  approval + "\\n" + approval, "I might agree", "CONFIRM " + "0".repeat(20),
 ]) {
-  transcript = [proposalMessage, { ...user, text }, invocation]
-  await assert.rejects(invoke("clarify", initial.revision, record), /reply must be the latest compact command alone/)
+  transcript = [proposalMessage, presentation, { ...user, text }, invocation]
+  await assert.rejects(invoke("clarify", initial.revision, record), /did not supply these exact terms/)
 }
 let attempt = invocationContext("ses_other")
-transcript = compactTurn
+transcript = valid
 await assert.rejects(tool.execute(request("clarify", initial.revision, record), attempt), /active decision tool call/)
 await assert.rejects(tool.execute(request("clarify", initial.revision, record), {
   ...invocationContext(), agent: "",
@@ -435,37 +413,34 @@ const [, featureProposal, featurePresentation] = await issue("feature", initial.
 })
 assert.ok(initial.selected_feature_id)
 assert.equal(featureProposal.feature_id, initial.selected_feature_id)
-assert.ok(featurePresentation.content[0].text.includes(
-  "Scope: FEATURE\\nFeature: " + initial.selected_feature_id + "\\nSupersedes: (none)\\n",
-))
+assert.ok(featurePresentation.content[0].text.includes("Applies to: " + initial.selected_feature_id))
 
 const [reissue, identical, newPresentation] = await issue("identical", initial.revision, proposal)
-assert.notEqual(identical.compact_confirmation, compact)
-assert.notEqual(identical.confirmation, confirmation)
+assert.notEqual(identical.binding, binding)
 const revisedProposal = { ...proposal, decision: "Use a different policy" }
 const revisedRecord = { ...revisedProposal, decision_phase: "record" }
-const [changed, revised] = await issue("changed", initial.revision, revisedProposal)
+const [changed] = await issue("changed", initial.revision, revisedProposal)
 transcript = [
   proposalMessage, changed,
-  chat("crossed", block.replace(compact, revised.compact_confirmation)),
-  { ...compactUser, text: revised.compact_confirmation }, recordCall(initial.revision, revisedRecord),
+  chat("crossed", block),
+  user, recordCall(initial.revision, revisedRecord),
 ]
-await assert.rejects(invoke("clarify", initial.revision, revisedRecord), /exact proposal-and-command block/)
+await assert.rejects(invoke("clarify", initial.revision, revisedRecord), /did not supply these exact terms/)
 for (const [last, input, reply] of [
-  [reissue, record, compact], [reissue, record, confirmation],
-  [changed, revisedRecord, identical.compact_confirmation],
+  [reissue, record, binding],
+  [changed, revisedRecord, identical.binding],
 ]) {
-  transcript = [proposalMessage, last, { ...user, text: reply }, recordCall(initial.revision, input)]
-  await assert.rejects(invoke("clarify", initial.revision, input), /reply must be the latest compact command alone/)
+  transcript = [proposalMessage, last, presentation, { ...user, text: reply }, recordCall(initial.revision, input)]
+  await assert.rejects(invoke("clarify", initial.revision, input), /did not supply these exact terms/)
 }
-transcript = [proposalMessage, changed, { ...user, text: revised.compact_confirmation }, invocation]
+transcript = [proposalMessage, changed, user, invocation]
 await assert.rejects(invoke("clarify", initial.revision, record), /latest proposal call/)
 
 transcript = valid
 await assert.rejects(invoke("clarify", initial.revision, { ...record, decision: "Changed" }),
   /DECISION_AGREEMENT_REQUIRED/)
 await assert.rejects(invoke("clarify", initial.revision, { ...record,
-  decision_agreement: { confirmation, message_id: user.id },
+  decision_observation: { binding, message_id: user.id },
 }), /observed by the adapter/)
 await assert.rejects(invoke("clarify", initial.revision, { ...record, decision_issuance: "0".repeat(64) }),
   /observed by the adapter/)
@@ -474,30 +449,30 @@ assert.equal(await state.text(), before)
 assert.equal(await Bun.file("specs/decisions.md").exists(), false)
 
 for (const [effect, error] of [
-  [() => { transcript = [proposalMessage, presentation, { ...compactUser, text: compact + " " }, invocation] },
+  [() => { transcript = [proposalMessage, presentation, { ...user, text: approval + " " }, invocation] },
     /reply, presentation, issuance, requester, or repository changed/],
-  [() => { transcript = [proposalMessage, presentation, { ...compactUser, id: "msg_replacement" }, invocation] },
+  [() => { transcript = [proposalMessage, presentation, { ...user, id: "msg_replacement" }, invocation] },
     /reply, presentation, issuance, requester, or repository changed/],
-  [() => { transcript = [reissue, newPresentation, { ...compactUser, text: identical.compact_confirmation }, invocation] },
+  [() => { transcript = [reissue, newPresentation, user, invocation] },
     /reply, presentation, issuance, requester, or repository changed/],
   [() => { transcript = [proposalMessage, chat(presentation.id, block.replace(proposal.decision, "New text")),
-    compactUser, invocation] }, /presentation, issuance, requester, or repository changed/],
-  [() => { transcript = [proposalMessage, chat("show_replaced", block), compactUser, invocation] },
+    user, invocation] }, /presentation, issuance, requester, or repository changed/],
+  [() => { transcript = [proposalMessage, chat("show_replaced", block), user, invocation] },
     /presentation, issuance, requester, or repository changed/],
-  [() => { transcript = [...compactTurn, chat(user.id, "Duplicate after permission")] },
-    /no separate plain user confirmation/],
+  [() => { transcript = [...valid, chat(user.id, "Duplicate after permission")] },
+    /no attributable user/],
   [() => { transcript = [
     assistant("msg_proposal", "call_proposal", request("clarify", initial.revision, proposal), proposalText + " "),
-    presentation, compactUser, invocation,
+    presentation, user, invocation,
   ] }, /reply, presentation, issuance, requester, or repository changed/],
-  [() => { transcript = [proposalMessage, presentation, compactUser, recordCall(initial.revision, revisedRecord)] },
+  [() => { transcript = [proposalMessage, presentation, user, recordCall(initial.revision, revisedRecord)] },
     /active decision tool call/],
   [() => { attempt.agent = "plan" }, /requester or repository changed/],
   [() => { directory += "-other" }, /repository changed/],
   [() => { throw new Error("fixture denied ordinary write permission") }, /fixture denied/],
   [(controller) => controller.abort(), /abort/i],
 ]) {
-  transcript = compactTurn
+  transcript = valid
   const controller = new AbortController()
   attempt = { ...invocationContext(), signal: controller.signal }
   duringPermission = () => effect(controller)
@@ -508,7 +483,7 @@ for (const [effect, error] of [
   assert.equal(await Bun.file("specs/decisions.md").exists(), false)
   directory = root
 }
-transcript = compactTurn
+transcript = valid
 const newBasis = JSON.stringify({ ...JSON.parse(before), revision: initial.revision + 1 })
 duringPermission = () => Bun.write(".evospec/continuity.json", newBasis)
 await assert.rejects(invoke("clarify", initial.revision, record), /STALE_REVISION/)
@@ -516,7 +491,7 @@ assert.equal(await state.text(), newBasis)
 assert.equal(await Bun.file("specs/decisions.md").exists(), false)
 await Bun.write(".evospec/continuity.json", before)
 duringPermission = null
-transcript = [proposalMessage, reissue, { ...user, text: " \\t\\r\\n" + identical.confirmation + "\\r\\n\\t " }, invocation]
+transcript = [proposalMessage, reissue, newPresentation, { ...user, text: " \\t\\r\\n" + approval + "\\r\\n\\t " }, invocation]
 
 const saved = JSON.parse(await invoke("clarify", initial.revision, record)).continuity
 const permission = permissions.at(-1)
@@ -531,7 +506,7 @@ assert.equal(decision.message_id, "msg_agreement")
 assert.equal(decision.session_id, "ses_first")
 assert.equal(decision.decision, proposal.decision)
 assert.equal(decision.revision, saved.revision)
-assert.ok(!(await state.text()).includes(confirmation), "agreement text is not copied into the ledger")
+assert.ok(!(await state.text()).includes(approval), "agreement text is not copied into the ledger")
 const callsBeforeStale = permissions.length
 await assert.rejects(invoke("clarify", initial.revision, record), /STALE_REVISION/)
 assert.equal(permissions.length, callsBeforeStale, "stale requests never reach permission")
@@ -577,12 +552,11 @@ const [draft] = await issue("draft", ledger.revision, { ...newProposal, decision
 const [largeProposalMessage, large, largePresentation] = await issue("large", ledger.revision, newProposal)
 assert.equal(large.supersedes, decision.id)
 const displayed = largePresentation.content[0].text.split("\\n")
-assert.deepEqual(displayed.slice(1, 8), [
-  "EvoSpec scoped decision", "Scope: PROJECT", "Feature: (none)", "Supersedes: " + decision.id,
-  "Revision: " + ledger.revision, "Question: " + newProposal.question, "Decision: " + newProposal.decision,
+assert.deepEqual(displayed, [
+  "💬 Decision", "Applies to: the project", "Question: " + newProposal.question,
+  "Decision: " + newProposal.decision, "Replaces decision " + decision.id + ".",
 ])
-assert.equal(displayed.at(-2), large.compact_confirmation)
-const rawReply = " \\t\\r\\n" + displayed.at(-2) + "\\r\\n\\t "
+const rawReply = " \\t\\r\\nGo ahead.\\r\\n\\t "
 transcript = [
   draft, largeProposalMessage, largePresentation, { ...user, id: "msg_new_agreement", text: rawReply },
   recordCall(ledger.revision, newRecord),
@@ -590,7 +564,7 @@ transcript = [
 const spawn = Bun.spawn.bind(Bun), submitted = []
 Object.defineProperty(Bun, "spawn", { value(command, options) {
   if (command.includes("--opencode-observed-decision")) {
-    submitted.push(options.stdin.text().then((payload) => JSON.parse(payload).data.decision_agreement))
+    submitted.push(options.stdin.text().then((payload) => JSON.parse(payload).data.decision_observation))
   }
   return spawn(command, options)
 } })
@@ -603,23 +577,23 @@ assert.equal(sameBasis.filter((result) => result.continuity).length, 1)
 assert.deepEqual(sameBasis.filter((result) => result.error).map((result) => result.error.code), ["STALE_REVISION"])
 assert.ok(submitted.length >= 1)
 for (const agreement of await Promise.all(submitted)) {
-  assert.deepEqual(agreement, { confirmation: rawReply, message_id: "msg_new_agreement" })
+  assert.deepEqual(agreement, { binding: large.binding, message_id: "msg_new_agreement" })
 }
 const last = winner.continuity
 ids.push(last.recorded_decision_id)
 assert.equal(last.revision, ledger.revision + 1)
 const afterCompact = await state.text()
 assert.equal((await state.json()).decision_admissions.length, seedCount + 2)
-assert.ok(!afterCompact.includes(large.compact_confirmation), "compact reply is not persisted")
-assert.ok(!(await Bun.file(projectPath).text()).includes(large.compact_confirmation))
+assert.ok(!afterCompact.includes(large.binding), "binding is not persisted")
+assert.ok(!(await Bun.file(projectPath).text()).includes(large.binding))
 const old = JSON.parse(await invoke("status", last.revision, { decision_view: "history" }, "ses_later"))
 assert.equal(old.continuity.decision_history[0].id, decision.id)
 assert.equal(old.continuity.decision_history[0].active, false)
 
-const [next, nextTerms, nextPresentation] = await issue("next", last.revision, proposal)
-transcript = [next, { ...user, text: large.compact_confirmation }, recordCall(last.revision, record)]
-await assert.rejects(invoke("clarify", last.revision, record), /latest compact command/)
-transcript = [next, nextPresentation, { ...user, text: nextTerms.compact_confirmation }, recordCall(last.revision, record)]
+const [next, , nextPresentation] = await issue("next", last.revision, proposal)
+transcript = [next, { ...user, text: large.binding }, recordCall(last.revision, record)]
+await assert.rejects(invoke("clarify", last.revision, record), /exact proposal was not attributable/)
+transcript = [next, nextPresentation, user, recordCall(last.revision, record)]
 assert.equal(JSON.parse(await invoke("clarify", last.revision, record)).error.code, "DECISION_AGREEMENT_REPLAY")
 assert.equal(await state.text(), afterCompact)
 
@@ -689,16 +663,23 @@ assert.equal(JSON.parse(await invoke("status", null, {})).error.code, "PROTOCOL_
     def test_adoption_uses_observed_transcript_and_rechecks_snapshot_after_permission(self) -> None:
         self._exercise_governance_observation("adopt")
 
-    def test_adoption_padded_full_confirmation_admits_and_recovers_without_rewriting(self) -> None:
-        self._exercise_governance_observation("adopt", confirmation_mode="padded_full")
+    def test_constitution_uses_exact_direct_intent_without_a_separate_reply(self) -> None:
+        self._exercise_governance_observation("constitution", confirmation_mode="direct")
+
+    def test_adoption_uses_exact_direct_intent_and_recovers_the_original_admission(self) -> None:
+        self._exercise_governance_observation("adopt", confirmation_mode="direct")
 
     def _exercise_governance_observation(
         self, operation: Literal["constitution", "adopt"], *,
-        confirmation_mode: Literal["compact", "padded_full"] = "compact",
+        confirmation_mode: Literal["natural", "direct"] = "natural",
     ) -> None:
         with TemporaryDirectory(prefix="evospec-ac7-adapter-") as temporary:
             root = Path(temporary)
-            (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
+            resources = _resources()
+            (root / "plugin.ts").write_text(resources[PLUGIN], encoding="utf-8")
+            (root / "direct-command.md").write_text(
+                resources[f".opencode/commands/evospec.{operation}.md"], encoding="utf-8",
+            )
             runner = root / "constitution.ts"
             runner.write_text(
                 '''import assert from "node:assert/strict"
@@ -707,8 +688,7 @@ import plugin from "./plugin.ts"
 const definitions = [], permissions = []
 const operation = Bun.argv[2], adopting = operation === "adopt"
 const confirmationMode = Bun.argv[3]
-assert.ok(["compact", "padded_full"].includes(confirmationMode))
-assert.ok(adopting || confirmationMode === "compact")
+assert.ok(["natural", "direct"].includes(confirmationMode))
 let transcript = [], deny = false, drift = false
 const runtime = {
   tool: {
@@ -832,13 +812,22 @@ assert.ok(decision_presentation.includes(data.rationale))
 assert.ok(decision_presentation.includes(terms.invariants[0]))
 const proposalCall = call("propose", propose, output)
 const presentation = { type: "assistant", id: "msg_shown", content: [{ type: "text", text: decision_presentation }] }
-const user = { type: "user", id: "msg_confirm", text: decision_proposal.compact_confirmation }
+const user = { type: "user", id: "msg_confirm", text: "I approve." }
 const record = request("record", data)
 const invocation = call("record", record)
 const valid = [proposalCall, presentation, user, invocation]
-const full = decision_proposal.confirmation
+const full = user.text
 const fullUser = { ...user, text: " \\t\\r\\n" + full + "\\r\\n\\t " }
-const fullTurn = [proposalCall, fullUser, invocation]
+const fullTurn = [proposalCall, presentation, fullUser, invocation]
+const directText = (adopting ? "Adopt this project history:\\n" : "Create the project constitution:\\n") +
+  decision_presentation.split("\\n").slice(1).join("\\n")
+const commandTemplate = await Bun.file("direct-command.md").text()
+const expanded = commandTemplate.split("---").slice(2).join("---").trimStart()
+const directTurn = [
+  { ...user, text: expanded.replace("$ARGUMENTS", directText) },
+  invocation,
+]
+assert.match(decision_proposal.binding, /^[0-9a-f]{64}$/)
 const withOutput = (state) => ({
   ...proposalCall,
   content: [{ ...proposalCall.content[0], state: { ...proposalCall.content[0].state, ...state } }],
@@ -853,14 +842,14 @@ const cases = [
     "tool output: expected one content part, observed 2"],
   [[withOutput({ content: [{ type: "reasoning", text: secretMarker }] }), presentation, user, invocation], "tool output: content part is not text"],
   [[withOutput({ content: [{ type: "text", text: null }] }), presentation, user, invocation], "tool output: text is not a string"],
-  [[proposalCall, user, invocation], "presentation unavailable: expected one assistant text part, observed 0"],
+  [[proposalCall, user, invocation], "exact proposal was not attributable"],
   [[proposalCall, { ...presentation, content: [...presentation.content, { type: "text", text: secretMarker }] }, user, invocation],
-    "presentation unavailable: expected one assistant text part, observed 2"],
-  [[proposalCall, { ...presentation, id: "" }, user, invocation], "presentation unavailable: invalid presentation message identity"],
-  [[proposalCall, withText(null), user, invocation], "presentation unavailable: presentation text is not a string"],
+    "exact proposal was not attributable"],
+  [[proposalCall, { ...presentation, id: "" }, user, invocation], "exact proposal was not attributable"],
+  [[proposalCall, withText(null), user, invocation], "exact proposal was not attributable"],
   [[proposalCall, presentation, { ...presentation, content: [{ type: "reasoning", text: secretMarker }] }, user, invocation],
-    "presentation unavailable: ambiguous presentation message identity"],
-  [[proposalCall, withText(decision_presentation + secretMarker), user, invocation], "presentation text mismatch:"],
+    "exact proposal was not attributable"],
+  [[proposalCall, withText(decision_presentation + secretMarker), user, invocation], "did not supply these exact terms"],
 ]
 for (const [messages, detail] of cases) {
   transcript = messages
@@ -868,10 +857,6 @@ for (const [messages, detail] of cases) {
     const message = String(error)
     assert.ok(message.includes("DECISION_AGREEMENT_REQUIRED") && message.includes(detail), message)
     assert.ok(!message.includes(secretMarker), "diagnostics must not disclose transcript text")
-    if (detail === "presentation text mismatch:") {
-      assert.ok(message.includes(`expected ${Buffer.byteLength(decision_presentation)} bytes, SHA-256 `))
-      assert.ok(message.includes(`observed ${Buffer.byteLength(decision_presentation + secretMarker)} bytes, SHA-256 `))
-    }
     return true
   })
   assert.deepEqual(permissions, [])
@@ -888,13 +873,8 @@ for (const messages of [
   transcript = messages
   await assert.rejects(invoke(record, "record"), /DECISION_AGREEMENT_REQUIRED/)
 }
-for (const text of [
-  full.replace(data.rationale, "Unapproved rationale."),
-  full.replace("{", "{ "),
-  full + "\\u00a0",
-  ...(adopting ? [full.replace(decision_proposal.adoption.archive_sha256, "0".repeat(64))] : []),
-]) {
-  transcript = [proposalCall, { ...user, text: " " + text + " " }, invocation]
+for (const text of ["Not yet", "I approve but change the rationale.", full + "\\u00a0"]) {
+  transcript = [proposalCall, presentation, { ...user, text: " " + text + " " }, invocation]
   await assert.rejects(invoke(record, "record"), /DECISION_AGREEMENT_REQUIRED/)
   assert.deepEqual(permissions, [])
   assert.equal(await state.exists(), false)
@@ -915,13 +895,12 @@ assert.equal(await state.exists(), false)
 assert.equal(await Bun.file("specs/constitution.md").exists(), false)
 transcript = fullTurn
 await assert.rejects(invoke(record, "record"), /fixture denied permission/)
-assert.equal(permissions.length, 2, "padded full confirmation reaches the same permission gate")
+assert.equal(permissions.length, 2, "padded natural approval reaches the same permission gate")
 assert.equal(await state.exists(), false)
 assert.equal(await Bun.file("specs/constitution.md").exists(), false)
 assert.equal(await Bun.file("specs/adoption-history.json").exists(), false)
 deny = false
-// Each positive confirmation route starts in its own fresh fixture.
-const admissionTurn = confirmationMode === "padded_full" ? fullTurn : valid
+const admissionTurn = confirmationMode === "direct" ? directTurn : valid
 transcript = admissionTurn
 if (adopting) {
   drift = true
@@ -935,7 +914,7 @@ assert.equal(saved.revision, 1)
 assert.deepEqual(permissions.at(-1).terms, terms)
 assert.equal(permissions.at(-1).operation, operation)
 if (adopting) {
-  assert.ok(decision_presentation.includes(data.adoption.snapshot_id))
+  assert.ok(decision_presentation.includes("README.md"))
   assert.ok(decision_presentation.includes(data.adoption.mappings[0].summary))
   assert.equal(permissions.at(-1).snapshot_id, data.adoption.snapshot_id)
   assert.ok(permissions.at(-1).target_paths.includes("specs/adoption-history.json"))
@@ -961,7 +940,8 @@ if (adopting) {
   await assert.rejects(invoke(changed, "changed"), /DECISION_AGREEMENT_REQUIRED/)
   transcript = [proposalCall, { ...presentation, content: [{ type: "text", text: "Incomplete presentation." }] },
     user, invocation, call("unshown", record)]
-  await assert.rejects(invoke(record, "unshown"), /DECISION_AGREEMENT_REQUIRED/)
+  await assert.rejects(invoke(record, "unshown"), confirmationMode === "direct" ?
+    /DECISION_AGREEMENT_REPLAY/ : /DECISION_AGREEMENT_REQUIRED/)
 } else {
   await assert.rejects(invoke(record, "record"), /STALE_REVISION/)
 }
@@ -989,12 +969,12 @@ if (adopting) {
   const draft = await invoke(gap, "gap_propose")
   const proposal = JSON.parse(draft).continuity
   assert.deepEqual(proposal.decision_proposal.adoption_paths, affected)
-  assert.ok(proposal.decision_presentation.includes(`Affected paths: ${JSON.stringify(affected)}`))
+  assert.ok(proposal.decision_presentation.includes(`Affected paths: ${affected.join(", ")}`))
   const recordGap = { ...gap, data: { ...gap.data, decision_phase: "record" } }
   transcript = [
     call("gap_propose", gap, draft),
     { ...presentation, content: [{ type: "text", text: proposal.decision_presentation }] },
-    { ...user, id: "msg_confirm_gap", text: proposal.decision_proposal.compact_confirmation },
+    { ...user, id: "msg_approve_gap" },
     call("gap_record", recordGap),
   ]
   assert.equal(JSON.parse(await invoke(recordGap, "gap_record")).continuity.revision, 2)
@@ -1007,6 +987,217 @@ if (adopting) {
                 ("bun", "run", str(runner), operation, confirmation_mode),
                 cwd=root, capture_output=True, text=True, check=False,
                 env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])},
+            )
+            self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
+
+    def test_completion_preserves_the_feature_identity_and_cycle_shown_before_the_request(self) -> None:
+        with TemporaryDirectory(prefix="evospec-completion-origin-") as temporary:
+            root = Path(temporary)
+            _ = (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
+            runner = root / "origin.ts"
+            _ = runner.write_text(
+                r'''import assert from "node:assert/strict"
+import plugin from "./plugin.ts"
+
+let tool, command, transcript = [], seq = 0, writes = 0, onPermission
+const notices = []
+const root = process.cwd(), userSession = "request-session", writer = "other-session"
+await plugin.setup({
+  command: { transform: async (register) => register({ add: (definition) => { command = definition } }) },
+  tool: {
+    transform: async (callback) => callback({ add: (registered) => { tool = registered } }),
+    list: async () => [{ id: tool.name }],
+  },
+  session: {
+    get: async () => ({ agent: "test", location: { directory: root } }),
+    context: async () => transcript,
+    synthetic: async (notice) => notices.push(notice),
+    hook: async () => {},
+  },
+  permission: { assert: async (request) => { writes++; await onPermission?.(request) } },
+})
+assert.equal(command.name, "evospec.complete")
+async function call(operation, revision, data = {}, sessionID = writer, history = []) {
+  const args = { operation, expected_revision: revision, data }
+  const id = `tool-${++seq}`, messageID = `message-${seq}`
+  const frame = { type: "assistant", id: messageID, content: [{
+    id, type: "tool", name: tool.name, state: { status: "running", input: args },
+  }] }
+  transcript = [...history, frame]
+  const { content } = await tool.execute(args, { id, messageID, sessionID, agent: "test" })
+  const result = JSON.parse(content)
+  if (result.error) throw new Error(`${result.error.code}: ${result.error.detail}`)
+  frame.content[0].state = { status: "completed", input: args, content: [{ type: "text", text: content }] }
+  return { view: result.continuity, frame }
+}
+await Bun.write("receipt.txt", "A pre-existing artifact.")
+const specify = async (title, revision) => (await call("specify", revision, {
+  title, outcome: title, criteria: [{ description: "Receipt exists", check_kind: "artifact-present",
+    check_target: "receipt.txt" }],
+})).view
+async function ready(title, revision) {
+  const specified = await specify(title, revision)
+  const feature_id = specified.selected_feature_id
+  const started = (await call("implement", specified.revision, { phase: "start", feature_id })).view
+  const { id: mandate_id } = started.mandate
+  const [task] = started.selected_feature.tasks, [criterion] = started.selected_feature.criteria
+  const selection = { feature_id, task_id: task.id, mandate_id }
+  const begun = (await call("implement", started.revision, { ...selection, phase: "begin" })).view
+  const reported = (await call("implement", begun.revision, {
+    ...selection, phase: "report", result: "SUCCEEDED", report: "Receipt exists.",
+  })).view
+  const checked = (await call("verify", reported.revision, { ...selection, criterion_id: criterion.id })).view
+  return { feature_id, mandate_id, revision: checked.revision }
+}
+const a = await ready("Feature A", 0)
+const b = await ready("Complete this Feature", a.revision)
+await call("use", b.revision, { feature_id: a.feature_id, scope: "worktree" })
+const shown = ({ view, frame }) => [frame, { type: "assistant", id: `shown-${frame.id}`, content: [
+  { type: "text", text: view.feature_context.text },
+] }]
+const shownA = await call("status", null, {}, userSession)
+const moved = (await call("use", shownA.view.revision, { feature_id: b.feature_id, scope: "worktree" })).view
+const reviewSession = "review-session"
+const selectedB = (await call("use", moved.revision, { feature_id: b.feature_id }, reviewSession)).view
+const record = Bun.file(".evospec/continuity.json")
+const complete = (text, history = [], sessionID = userSession) => {
+  transcript = [...history]
+  return command.execute({ sessionID, prompt: { text }, delivery: "steer" })
+}
+async function rejectsBeforeWrite(invoke) {
+  const state = await record.text(), permissions = writes
+  await assert.rejects(invoke(), /DECISION_AGREEMENT_REQUIRED/)
+  assert.equal(writes, permissions)
+  assert.equal(await record.text(), state)
+}
+await rejectsBeforeWrite(() => call("accept", moved.revision, {
+  feature_id: a.feature_id, mandate_id: a.mandate_id, reason: "Reported request.",
+}, userSession, [...shown(shownA), { type: "user", id: "reported", text: "Complete This Feature" }]))
+await rejectsBeforeWrite(() => complete(""))
+await rejectsBeforeWrite(() => command.execute({ sessionID: userSession, prompt: { text: a.feature_id }, delivery: "queue" }))
+await rejectsBeforeWrite(() => complete("Complete this Feature", shown(shownA)))
+
+const reviewA = await call("review", selectedB.revision, { feature_id: a.feature_id }, reviewSession)
+assert.equal(reviewA.view.review_feature.id, a.feature_id)
+assert.equal(reviewA.view.feature_context.feature_id, a.feature_id)
+assert.equal(reviewA.view.revision, selectedB.revision)
+await rejectsBeforeWrite(() => complete("", [reviewA.frame], reviewSession))
+const statusB = await call("status", null, {}, reviewSession)
+assert.equal(statusB.view.selected_feature_id, b.feature_id)
+await rejectsBeforeWrite(() => complete("", [reviewA.frame, ...shown(statusB)], reviewSession))
+await rejectsBeforeWrite(() => complete("", [
+  reviewA.frame, { type: "user", id: "later-status-request", text: "Show status." }, ...shown(statusB),
+], reviewSession))
+await rejectsBeforeWrite(() => complete("", [statusB.frame], reviewSession))
+await rejectsBeforeWrite(() => complete("", shown(shownA).slice(1), reviewSession))
+
+const reviewB = await call("review", selectedB.revision, { feature_id: b.feature_id }, reviewSession)
+await rejectsBeforeWrite(() => complete("", [reviewA.frame, reviewB.frame], reviewSession))
+const statusAfterReviewB = await call("status", null, {}, reviewSession)
+const stateBeforeReviewB = await record.text(), permissionsBeforeReviewB = writes
+onPermission = (request) => {
+  assert.equal(JSON.parse(request.resources[0]).feature_id, b.feature_id)
+  throw new Error("selected review permission denied")
+}
+await assert.rejects(complete("", [reviewB.frame], reviewSession), /selected review permission denied/)
+await assert.rejects(complete("", [reviewB.frame, ...shown(statusAfterReviewB)], reviewSession), /selected review permission denied/)
+assert.equal(writes, permissionsBeforeReviewB + 2)
+assert.equal(await record.text(), stateBeforeReviewB)
+onPermission = undefined
+const reselectedB = await call("use", selectedB.revision, { feature_id: b.feature_id }, reviewSession)
+const stateAfterReselect = await record.text()
+onPermission = (request) => {
+  assert.equal(JSON.parse(request.resources[0]).feature_id, b.feature_id)
+  throw new Error("reselected Feature permission denied")
+}
+await assert.rejects(complete("", [reviewA.frame, reselectedB.frame], reviewSession), /reselected Feature permission denied/)
+assert.equal(await record.text(), stateAfterReselect)
+
+const permissionBefore = writes
+const stateBefore = await record.text()
+onPermission = () => { transcript.push({ type: "user", id: "interrupted", text: "Stop" }) }
+await assert.rejects(complete("", shown(shownA)), /STALE_REVISION/)
+assert.equal(writes, permissionBefore + 1)
+assert.equal(await record.text(), stateBefore)
+assert.equal(notices.length, 0)
+onPermission = async () => {
+  onPermission = undefined
+  const before = transcript
+  await call("use", reselectedB.view.revision, { feature_id: a.feature_id }, writer)
+  transcript = before
+}
+await assert.rejects(complete("", shown(shownA)), /STALE_REVISION/)
+assert.equal(JSON.parse(await record.text()).acceptances?.length ?? 0, 0)
+assert.equal(notices.length, 0)
+onPermission = (request) => {
+  assert.equal(request.sessionID, userSession)
+  assert.equal(request.source, undefined)
+  assert.equal(JSON.parse(request.resources[0]).feature_id, a.feature_id)
+  if (request.action === "evospec_continuity_close") throw new Error("close denied")
+}
+await assert.rejects(complete("", shown(shownA)), /close denied/)
+let current = (await call("status", null, {}, userSession)).view
+const accepted = current.features.find(({ id }) => id === a.feature_id).acceptance
+assert.equal(accepted.status, "CURRENT")
+assert.equal(accepted.observed_message_id, undefined)
+assert.equal(notices.length, 0)
+onPermission = (request) => assert.equal(request.action, "evospec_continuity_close")
+await complete("", shown(shownA))
+onPermission = undefined
+current = (await call("status", null, {}, userSession)).view
+const closedA = current.features.find(({ id }) => id === a.feature_id)
+assert.equal(closedA.status, "CLOSED")
+assert.equal(closedA.closure_history.at(-1).acceptance_id, accepted.id)
+assert.equal(closedA.closure_history.at(-1).observed_message_id, undefined)
+assert.equal(current.features.find(({ id }) => id === b.feature_id).acceptance, null)
+assert.equal(notices.at(-1).resume, false)
+
+const shownB = await call("status", null, {}, userSession)
+await complete("Complete this Feature", shown(shownB))
+current = (await call("status", null, {}, userSession)).view
+assert.equal(current.features.find(({ id }) => id === b.feature_id).status, "CLOSED")
+const original = (await specify("Reused title", current.revision)).selected_feature
+const namedOrigin = await call("status", null, {}, userSession)
+assert.equal(namedOrigin.view.feature_context.feature_id, original.id)
+async function rename(from, to, revision) {
+  const path = `specs/${original.directory}/spec.md`
+  const text = await Bun.file(path).text()
+  assert.ok(text.startsWith(`# ${from}\n`))
+  await Bun.write(path, text.replace(`# ${from}\n`, `# ${to}\n`))
+  return (await call("reconcile", revision, { feature_id: original.id })).view
+}
+const renamed = await rename("Reused title", "Updated title", namedOrigin.view.revision)
+const replacement = await ready("Reused title", renamed.revision)
+current = (await call("status", null, {}, userSession)).view
+assert.deepEqual(current.features.filter(({ title }) => title === "Reused title").map(({ id }) => id),
+  [replacement.feature_id])
+await rejectsBeforeWrite(() => complete("Reused title", shown(namedOrigin)))
+await rejectsBeforeWrite(() => complete("Reused title", shown(namedOrigin), writer))
+const collision = await rename("Updated title", replacement.feature_id, current.revision)
+await rejectsBeforeWrite(() => complete(replacement.feature_id))
+const cleared = await rename(replacement.feature_id, "Updated title", collision.revision)
+await rejectsBeforeWrite(() => complete(replacement.feature_id))
+const duplicated = await rename("Updated title", "Reused title", cleared.revision)
+const duplicatedOrigin = await call("status", null, {}, userSession)
+await rejectsBeforeWrite(() => complete("Reused title", shown(duplicatedOrigin)))
+const uniqueAgain = await rename("Reused title", "Updated title", duplicated.revision)
+await rejectsBeforeWrite(() => complete("Reused title", shown(duplicatedOrigin)))
+const oldCycle = await call("use", uniqueAgain.revision, { feature_id: replacement.feature_id }, userSession)
+await complete("")
+const closedID = (await call("status", null, {}, userSession)).view
+assert.equal(closedID.selected_feature.status, "CLOSED")
+const reopened = (await call("reopen", closedID.revision, {
+  feature_id: replacement.feature_id, reason: "Start a separate cycle.",
+})).view
+assert.equal(oldCycle.view.selected_feature.cycle, 1)
+assert.equal(reopened.features.find(({ id }) => id === replacement.feature_id).cycle, 2)
+await rejectsBeforeWrite(() => complete("Reused title", shown(oldCycle)))
+await rejectsBeforeWrite(() => complete(replacement.feature_id, shown(oldCycle)))
+''',
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False,
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
 
@@ -1742,6 +1933,9 @@ const assert = (condition, message) => { if (!condition) throw new Error(message
 let activeSession = "ses-ac1-primary"
 let toolNumber = 0
 let denyNextPermission = false
+let transcript = []
+let completeCommand
+let reviewTurn = []
 const tool = {
   get context() {
     const sessionID = activeSession
@@ -1756,6 +1950,7 @@ const tool = {
   },
 }
 const runtime = {
+  command: { transform: async (register) => register({ add: (command) => { completeCommand = command } }) },
   tool: {
     transform: async (callback) => callback({
       add: (definition) => definitions.push(definition),
@@ -1765,18 +1960,22 @@ const runtime = {
   session: {
     get: async ({ sessionID }) => {
       assert(sessionID === activeSession, "adapter uses the executing simulated session")
-      return { location: { directory: process.cwd() } }
+      return { agent: "assistant", location: { directory: process.cwd() } }
     },
+    context: async () => transcript,
+    synthetic: async () => {},
     hook: async () => {},
   },
   permission: {
     assert: async (request) => {
       permissions.push(request)
-      assert(request.sessionID === activeSession && request.agent === "assistant"
-        && request.source?.type === "tool"
+      const operation = JSON.parse(request.resources[0]).operation
+      assert(request.sessionID === activeSession && request.agent === "assistant" &&
+        (["accept", "close"].includes(operation) ? request.source === undefined :
+        request.source?.type === "tool"
         && request.source.messageID === `msg-${activeSession}`
-        && typeof request.source.id === "string",
-      "each simulated native permission assertion binds the exact host session and tool caller")
+        && typeof request.source.id === "string"),
+      "permission uses the exact session, with tool provenance only for tool calls")
       if (denyNextPermission) throw new Error("SIMULATED_HOST_DENIED")
     },
   },
@@ -1838,30 +2037,50 @@ const continuityTool = definitions.find((definition) => definition.name === "evo
 assert(continuityTool, "the real packaged composed adapter is registered")
 assert(continuityTool.input.properties.data.properties.phase.enum.includes("start"),
   "the adapter schema exposes the one-time mandate start")
-assert(["review_decision", "accept", "close", "reopen"].every((operation) =>
+assert(["review_decision", "reopen"].every((operation) =>
   continuityTool.input.properties.operation.enum.includes(operation)),
-"Core's review and Feature lifecycle operations are exposed as typed adapter actions")
-assert(["artifact-present", "review"].every((kind) =>
-  continuityTool.input.properties.data.properties.check_kind.enum.includes(kind))
-  && continuityTool.input.properties.data.properties.acceptance_id.type === "string",
-"artifact/review criteria and exact acceptance IDs are supported by the adapter schema")
+"Core's review and reopening remain typed adapter actions")
+assert(!["accept", "close"].some((operation) => continuityTool.input.properties.operation.enum.includes(operation))
+  && ["artifact-present", "review"].every((kind) =>
+    continuityTool.input.properties.data.properties.check_kind.enum.includes(kind)),
+"accept and close are command-only; artifact and review criteria remain supported")
 const taskEventSchema = continuityTool.input.properties.data.properties
 // Inspect registration separately; direct execute below does not exercise native schema validation.
 assert(taskEventSchema.task_event.enum.includes("REOPENED") && taskEventSchema.evidence_ref.type === "string",
   "the registered schema exposes Task reopening and its evidence reference")
 const context = () => tool.context
+const complete = async (id) => {
+  const target = await call("status", undefined)
+  assert(target.selected_feature_id === id, "the session displays the intended completion target")
+  await completeCommand.execute({ sessionID: activeSession, prompt: { text: "" }, delivery: "steer" })
+  return call("status", undefined)
+}
 const call = async (operation, expectedRevision, data = {}) => {
   if (efficiencyMetrics) scriptedToolInvocations += 1
-  const result = await continuityTool.execute({
+  const args = {
     operation,
     ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }),
     data,
-  }, context())
+  }
+  const caller = context()
+  const active = { type: "assistant", id: caller.messageID, content: [{
+    type: "tool", name: continuityTool.name, id: caller.id, state: { status: "running", input: args },
+  }] }
+  if (operation === "review_decision") {
+    transcript = [...reviewTurn, active]
+  }
+  const result = await continuityTool.execute(args, caller)
   const response = JSON.parse(result.content)
   if (response.error) throw new Error(`${response.error.code}: ${response.error.detail}`)
   const continuity = response.core?.continuity ?? response.continuity
   assert(continuity && typeof continuity.revision === "number",
     `the real provider-neutral protocol returned Core continuity for ${operation}`)
+  if (operation === "status" && continuity.feature_context) transcript = [
+    { ...active, content: [{ ...active.content[0], state: {
+      status: "completed", input: args, content: [{ type: "text", text: result.content }],
+    } }] },
+    { type: "assistant", id: `display-${caller.id}`, content: [{ type: "text", text: continuity.feature_context.text }] },
+  ]
   return continuity
 }
 if (pythonCriterion) {
@@ -2127,21 +2346,15 @@ const permissionCountAfterStart = permissions.length
 const revisionBeforeMissingCoverageAcceptance = current.revision
 let missingCoverageAcceptanceError = ""
 try {
-  await call("accept", current.revision, {
-    feature_id: featureID,
-    reason: "Do not accept while an agreed Increment has no Task.",
-    mandate_id: mandateID,
-  })
+  await complete(featureID)
 } catch (error) {
   missingCoverageAcceptanceError = String(error)
 }
-const missingCoveragePermission = JSON.parse(permissions.at(-1).resources[0])
-assert(missingCoverageAcceptanceError.includes("ACCEPTANCE_BLOCKED")
-  && missingCoverageAcceptanceError.includes(increments[3].id)
+assert(missingCoverageAcceptanceError.includes("COMPLETION_BLOCKED")
+  && current.mandate.missing_increment_task_ids.includes(increments[3].id)
   && current.revision === revisionBeforeMissingCoverageAcceptance
-  && permissions.at(-1).action === "evospec_continuity_write"
-  && missingCoveragePermission.operation === "accept",
-"the packaged adapter routes acceptance through Core, which blocks the exact uncovered Increment")
+  && permissions.length === permissionCountAfterStart,
+"missing subjective consent fails before permission; the projection still identifies the uncovered Increment")
 const queued = await call("implement", current.revision, {
   feature_id: featureID, mandate_id: mandateID, phase: "queue",
 })
@@ -2149,9 +2362,9 @@ assert(queued.mandate.next_task === task1.id
   && queued.mandate.missing_increment_task_ids[0] === increments[3].id
   && queued.selected_feature.acceptance === null,
   "read-only queue returns the exact first eligible Task")
-assert(permissions.length === permissionCountAfterStart + 1
+assert(permissions.length === permissionCountAfterStart
   && permissionCountAfterStart === permissionCountBeforeStart + 2,
-  "the omitted start, equivalent legacy ALL repeat, and blocked acceptance use the existing write permission route")
+  "the two start calls use permission; missing consent and read-only queue do not")
 const technicalPlan = `Increment ${increments[0].id} — technical refinement 2:
 Use a bounded JSON parse around local storage reads; keep valid records and return an empty list for malformed storage.`
 current = await call("plan", current.revision, {
@@ -2444,15 +2657,47 @@ assert(reportedReview.status === "REPORTED"
 assert(checks.length === checksBeforeObservedEvidence,
 "artifact observation and review reporting spawn no Python or Node check")
 const reviewDecisionReason = "Accepted the exact current report after inspecting the isolated app."
-current = await call("review_decision", reviewResult.revision, {
+const reviewInputs = {
   feature_id: featureID, criterion_id: criteria[6].id,
   evidence_ref: reportedReview.evidence_ref, decision: "ACCEPTED",
-  reason: reviewDecisionReason, mandate_id: mandateID,
-})
+  reason: "An assistant assertion is not user provenance.", mandate_id: mandateID,
+}
+const reviewArgs = { operation: "review", expected_revision: reviewResult.revision, data: { feature_id: featureID } }
+const shown = await call(reviewArgs.operation, reviewArgs.expected_revision, reviewArgs.data)
+const card = shown.review_presentations.find((item) => item.criterion_id === criteria[6].id)
+assert(card.evidence_ref === reportedReview.evidence_ref && card.text.includes(reviewReport),
+  "the review presentation binds the exact current report")
+const reportTurn = [
+  { type: "user", id: "request-review", text: "Show me the outstanding review." },
+  { type: "assistant", id: "review-read", content: [{ type: "tool", name: continuityTool.name, id: "read-card",
+    state: { input: reviewArgs, status: "completed", content: [{
+      type: "text", text: JSON.stringify({ continuity: shown }),
+    }] } }] },
+  { type: "assistant", id: "review-display", content: [{ type: "text", text: card.text }] },
+]
+const beforeReviewPermission = permissions.length
+for (const [text, revision, evidence, displayed] of [
+  ["Complete this Feature", reviewResult.revision, reportedReview.evidence_ref, reportTurn],
+  ["I reject: not yet", reviewResult.revision, reportedReview.evidence_ref, reportTurn],
+  ["I might accept", reviewResult.revision, reportedReview.evidence_ref, reportTurn],
+  ["I accept.", reviewResult.revision - 1, reportedReview.evidence_ref, reportTurn],
+  ["I accept.", reviewResult.revision, "different-report", reportTurn],
+  ["I accept.", reviewResult.revision, reportedReview.evidence_ref, reportTurn.slice(0, -1)],
+]) {
+  reviewTurn = [...displayed, { type: "user", id: "subjective-reply", text }]
+  let denied = false
+  try { await call("review_decision", revision, { ...reviewInputs, evidence_ref: evidence }) }
+  catch (error) { denied = /DECISION_AGREEMENT_REQUIRED|STALE_REVISION/.test(String(error)) }
+  assert(denied && permissions.length === beforeReviewPermission, "permission cannot substitute for a current review decision")
+}
+reviewTurn = [...reportTurn, { type: "user", id: "subjective-reply", text: `I accept: ${reviewDecisionReason}` }]
+current = await call("review_decision", reviewResult.revision, reviewInputs)
 const acceptedReview = current.selected_feature.criteria
   .find((criterion) => criterion.id === criteria[6].id).review_decision
 assert(acceptedReview?.decision === "ACCEPTED"
   && acceptedReview.evidence_ref === reportedReview.evidence_ref
+  && acceptedReview.observed_message_id === "subjective-reply"
+  && acceptedReview.reason === reviewDecisionReason
   && current.selected_feature.tasks.find((task) => task.id === task6.id).status === "COMPLETED",
 "the separate exact review decision, not the report itself, completes the review Task")
 await Promise.all(pendingReads)
@@ -2477,7 +2722,7 @@ assert(reviewRequest.action === "continuity"
   && reviewRequest.data.check_kind === "review",
 "the adapter forwards the review report without executable outcome fields")
 assert(JSON.stringify(Object.keys(reviewDecisionRequest.data).sort()) === JSON.stringify([
-  "decision", "evidence_ref", "feature_id", "mandate_id", "reason", "criterion_id",
+  "decision", "evidence_ref", "feature_id", "mandate_id", "observed_message_id", "reason", "criterion_id",
 ].sort())
   && reviewDecisionRequest.data.evidence_ref === reportedReview.evidence_ref,
 "the exact review_decision wire keys bind the decision and reason to current evidence")
@@ -2527,24 +2772,16 @@ assert(finalStatus.selected_feature.criteria[4].description.includes("deleted")
   "the functional deletion Increment is accepted separately from the blue request")
 const attemptsBeforeAcceptance = finalStatus.selected_feature.tasks
   .map((task) => task.attempts).join(",")
-const acceptanceReasonA = "All current checks and review decisions satisfy the original Feature scope."
-const acceptedA = await call("accept", finalStatus.revision, {
-  feature_id: featureID, reason: acceptanceReasonA, mandate_id: mandateID,
-})
-const acceptanceA = acceptedA.selected_feature.acceptance
-assert(acceptedA.selected_feature.status === "OPEN"
-  && acceptanceA.status === "CURRENT"
-  && acceptedA.selected_feature.closure_history.length === 0
-  && acceptedA.mandate.id === mandateID
-  && acceptedA.mandate.close_feature === false,
-"late explicit acceptance of the original false-close mandate does not close or replace it")
-const closeA = await call("close", acceptedA.revision, {
-  feature_id: featureID, mandate_id: mandateID, acceptance_id: acceptanceA.id,
-})
+const closeA = await complete(featureID)
+const acceptanceA = closeA.selected_feature.acceptance
 const closureA = closeA.selected_feature.closure_history.at(-1)
 assert(closeA.selected_feature.status === "CLOSED"
+  && acceptanceA.status === "CONSUMED"
+  && acceptanceA.observed_message_id === undefined
+  && closureA.observed_message_id === undefined
   && closureA.acceptance_id === acceptanceA.id
   && closureA.mandate_id === mandateID
+  && closeA.mandate.close_feature === false
   && closeA.selected_feature.tasks.map((task) => task.attempts).join(",") === attemptsBeforeAcceptance,
 "one exact close consumes the accepted receipt without replacing or rerunning the original mandate")
 await Promise.all(pendingReads)
@@ -2558,14 +2795,14 @@ const closeIndexA = protocolRequests.findLastIndex((request) =>
   request.operation === "close" && request.data.feature_id === featureID)
 const acceptancePermissionA = JSON.parse(permissions.at(-2).resources[0])
 const closePermissionA = JSON.parse(permissions.at(-1).resources[0])
-assert(closeIndexA === acceptIndexA + 1,
-  "the complete successful accept projection flows directly to close without a redundant Core read")
+assert(protocolRequests.slice(acceptIndexA + 1, closeIndexA).map((item) => item.operation).join(",") === "status,status",
+  "close rechecks Core before and after permission without rerunning any criterion or approval")
 assert(acceptanceRequestA.action === "continuity"
   && JSON.stringify(Object.keys(acceptanceRequestA.data).sort()) === JSON.stringify([
     "feature_id", "mandate_id", "reason",
   ].sort())
-  && acceptanceRequestA.data.reason === acceptanceReasonA,
-"the adapter forwards late acceptance as its exact Core operation and reason")
+  && acceptanceRequestA.data.reason.includes("/evospec.complete"),
+"the adapter attributes acceptance to the native command without inventing a chat message")
 assert(closeRequestA.action === "continuity"
   && JSON.stringify(Object.keys(closeRequestA.data).sort()) === JSON.stringify([
     "acceptance_id", "feature_id", "mandate_id",
@@ -2789,22 +3026,10 @@ assert(completedB.mandate.status === "FINISHED"
   && completedB.mandate.close_feature === true
   && completedB.selected_feature.status === "OPEN",
 "close intent remains non-implicit after every replacement-mandate Task and check completes")
-const acceptedB = await call("accept", completedB.revision, {
-  feature_id: featureB.id,
-  reason: "Both current Feature B checks and Tasks are complete.",
-  mandate_id: replacementBID,
-})
-assert(acceptedB.selected_feature.status === "OPEN"
-  && acceptedB.selected_feature.acceptance.status === "CURRENT",
-"Feature B's close-intent mandate still requires a separate explicit acceptance")
-const closeB = await call("close", acceptedB.revision, {
-  feature_id: featureB.id,
-  mandate_id: replacementBID,
-  acceptance_id: acceptedB.selected_feature.acceptance.id,
-})
+const closeB = await complete(featureB.id)
 assert(closeB.selected_feature.status === "CLOSED"
   && closeB.selected_feature.closure_history.at(-1).acceptance_id
-    === acceptedB.selected_feature.acceptance.id,
+    === closeB.selected_feature.acceptance.id,
 "Feature B closes once against its exact accepted receipt without a redundant acceptance call")
 
 activeSession = "ses-ac1-primary"
@@ -2968,14 +3193,9 @@ assert(revalidatedCriterionC.check.status === "VERIFIED"
 "the exact changed criterion gets a fresh check and completed projection while retaining its original attempt and app bytes")
 assert(currentC.selected_feature.close_readiness.status === "ACCEPTANCE_REQUIRED",
   "current criterion, task and increment coverage still require an explicit acceptance")
-const acceptedC = await call("accept", currentC.revision, {
-  feature_id: featureC.id,
-  reason: "The revised criterion has current evidence and the original implementation remains attributable.",
-  mandate_id: replacementCID,
-})
-const acceptanceC = acceptedC.selected_feature.acceptance
-assert(acceptedC.selected_feature.status === "OPEN"
-  && acceptanceC.status === "CURRENT"
+const closedC = await complete(featureC.id)
+const acceptanceC = closedC.selected_feature.acceptance
+assert(acceptanceC.status === "CONSUMED"
   && acceptanceC.tasks[0].evidence_ref === originalAttemptC.evidence_ref
   && acceptanceC.tasks[0].attempt_mandate_id === mandateCID
   && acceptanceC.tasks[0].check_refs.length === 1
@@ -2983,10 +3203,6 @@ assert(acceptedC.selected_feature.status === "OPEN"
   && acceptanceC.increment_coverage.length === 1
   && acceptanceC.increment_coverage[0].increment_id === featureC.increments[0].id,
 "acceptance binds the original attributable attempt, fresh current check, and complete Increment coverage")
-const closedC = await call("close", acceptedC.revision, {
-  feature_id: featureC.id, mandate_id: replacementCID,
-  acceptance_id: acceptanceC.id,
-})
 assert(closedC.selected_feature.status === "CLOSED"
   && closedC.selected_feature.closure_history.at(-1).acceptance_id === acceptanceC.id
   && closedC.selected_feature.closure_history.at(-1).mandate_id === replacementCID
@@ -3169,6 +3385,7 @@ let activeSession = "ses-ac3-primary"
 let callNumber = 0
 let checkOrigin = "core-verify"
 const runtime = {
+  command: { transform: async (register) => register({ add: (command) => { completeCommand = command } }) },
   tool: {
     transform: async (register) => register({ add: (tool) => definitions.push(tool) }),
     list: async () => definitions.map((tool) => ({ id: tool.name })),
@@ -3176,22 +3393,27 @@ const runtime = {
   session: {
     get: async ({ sessionID }) => {
       assert(sessionID === activeSession, "Core root belongs to the exact executing session")
-      return { location: { directory: process.cwd() } }
+      return { agent: "assistant", location: { directory: process.cwd() } }
     },
+    context: async () => transcript,
+    synthetic: async () => {},
     hook: async () => {},
   },
   permission: {
     assert: async (request) => {
       permissions.push(request)
+      const operation = JSON.parse(request.resources[0]).operation
       assert(request.sessionID === activeSession
-        && request.agent === "assistant"
-        && request.source?.type === "tool"
+        && request.agent === "assistant" &&
+        (["accept", "close"].includes(operation) ? request.source === undefined :
+        request.source?.type === "tool"
         && request.source.messageID === `msg-${activeSession}`
-        && request.source.id === `call-${callNumber}`,
+        && request.source.id === `call-${callNumber}`),
       "each simulated permission assertion binds the current session and invoking tool")
     },
   },
 }
+let completeCommand
 await plugin.setup(runtime)
 Object.defineProperty(Bun, "spawn", {
   value(command, options) {
@@ -3211,18 +3433,28 @@ const context = () => ({
   messageID: `msg-${activeSession}`, id: `call-${callNumber}`,
   signal: new AbortController().signal,
 })
+let transcript = []
 const call = async (operation, expectedRevision, data = {}) => {
   callNumber++
-  const result = await continuityTool.execute({
+  const args = {
     operation,
     ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }),
     data,
-  }, context())
+  }
+  const caller = context()
+  const result = await continuityTool.execute(args, caller)
   const response = JSON.parse(result.content)
   if (response.error) throw new Error(`${response.error.code}: ${response.error.detail}`)
   const continuity = response.core?.continuity ?? response.continuity
   assert(continuity && typeof continuity.revision === "number",
     `real Core continuity is returned for ${operation}`)
+  if (operation === "status" && continuity.feature_context) transcript = [
+    { type: "assistant", id: caller.messageID, content: [{
+      type: "tool", name: continuityTool.name, id: caller.id,
+      state: { status: "completed", input: args, content: [{ type: "text", text: result.content }] },
+    }] },
+    { type: "assistant", id: `display-${caller.id}`, content: [{ type: "text", text: continuity.feature_context.text }] },
+  ]
   return continuity
 }
 const guideReads = []
@@ -3744,13 +3976,12 @@ assert(finalLedgerBeforeAcceptance.mandate_history.some((item) => item.id === ma
     finalLedgerBeforeAcceptance.checks.some((check) => check.evidence_ref === reference)),
 "the ledger retains the prior mandate, exact original attempts, and both pre-switch check receipts")
 
-const accepted = await call("accept", readyToAccept.revision, {
-  feature_id: feature.id, reason: "All remaining agreed work and current linked checks passed.",
-  mandate_id: allMandateID,
-})
-const acceptance = accepted.selected_feature.acceptance
-assert(accepted.selected_feature.status === "OPEN"
-  && acceptance.status === "CURRENT"
+assert((await call("status", undefined)).selected_feature_id === feature.id,
+  "the session displays the intended completion target")
+await completeCommand.execute({ sessionID: activeSession, prompt: { text: "" }, delivery: "steer" })
+current = await call("status", undefined)
+const acceptance = current.selected_feature.acceptance
+assert(acceptance.status === "CONSUMED"
   && acceptance.tasks.find((task) => task.task_id === task2.id).attempt_mandate_id === mandateID
   && acceptance.tasks.find((task) => task.task_id === task2.id).task_digest
     === priorEvidence.get(task2.id).attemptRow.task_digest
@@ -3762,14 +3993,6 @@ assert(accepted.selected_feature.status === "OPEN"
   && JSON.stringify(acceptance.tasks.find((task) => task.task_id === task3.id).check_refs)
     === JSON.stringify(priorEvidence.get(task3.id).checkRefs),
 "explicit acceptance binds the old partial attempts and their current linked checks")
-const acceptedStatus = await call("status", undefined)
-assert(acceptedStatus.selected_feature.close_readiness.status === "READY"
-  && acceptedStatus.selected_feature.acceptance.id === acceptance.id,
-"a fresh status read authorizes only the exact current acceptance for close")
-current = await call("close", acceptedStatus.revision, {
-  feature_id: feature.id, mandate_id: allMandateID,
-  acceptance_id: acceptance.id,
-})
 assert(current.selected_feature.status === "CLOSED"
   && current.selected_feature.closure_history.at(-1).acceptance_id === acceptance.id
   && current.selected_feature.closure_history.at(-1).mandate_id === allMandateID
@@ -4164,10 +4387,44 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
                 {path: sha256(content).hexdigest() for path, content in sorted(_resource_bytes().items())},
             )
 
+    def test_080_refresh_replaces_only_the_owned_command_surface(self) -> None:
+        prefix = ".opencode/commands/evospec."
+        added = {f"{prefix}{name}.md" for name in ("review", "converge", "list")}
+        shadow = f"{prefix}complete.md"
+        retired = {f"{prefix}{name}.md" for name in ("tasks", "verify", "pause", "close")} | {shadow}
+        candidate = _resource_bytes()
+        previous = {path: content for path, content in candidate.items() if path not in added}
+        previous.update({path: f"old {path}\n".encode() for path in retired})
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch("evospec.opencode_integration._resource_bytes", return_value=previous), patch(
+                "evospec.opencode_integration._RETIRED_RESOURCES", frozenset(),
+            ):
+                self.assertFalse(self.registry.integrate(root, "opencode", dry_run=False, remove=False).conflicts)
+            modified = shadow
+            (root / modified).write_bytes(b"user changes")
+            foreign = sorted(added)[0]
+            (root / foreign).write_bytes(b"user command")
+            before = {path: (root / path).read_bytes() for path in (*previous, foreign, MANIFEST)}
+            result = self.registry.refresh(root, dry_run=False)
+            self.assertEqual(set(result.conflicts), {modified, foreign})
+            self.assertEqual({path: (root / path).read_bytes() for path in before}, before)
+            (root / modified).write_bytes(previous[modified])
+            (root / foreign).unlink()
+            refreshed = self.registry.refresh(root, dry_run=False)
+            self.assertFalse(refreshed.conflicts)
+            self.assertEqual(set(refreshed.changed), retired | added | {MANIFEST})
+            self.assertFalse((root / shadow).exists())
+            self.assertEqual(self.provider.inspect(root).state, "CURRENT")
+
     def test_unmanifested_retired_residue_blocks_inspection_and_refresh(self) -> None:
-        retired = ".opencode/plugins/evospec/continuation.mjs"
-        for already_integrated in (False, True):
-            with self.subTest(already_integrated=already_integrated), TemporaryDirectory() as temporary:
+        cases = (
+            (".opencode/plugins/evospec/continuation.mjs", False),
+            (".opencode/plugins/evospec/continuation.mjs", True),
+            (".opencode/commands/evospec.complete.md", True),
+        )
+        for retired, already_integrated in cases:
+            with self.subTest(retired=retired, already_integrated=already_integrated), TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 if already_integrated:
                     self.registry.integrate(root, "opencode", dry_run=False, remove=False)

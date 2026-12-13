@@ -37,8 +37,8 @@ class AgentProtocolTests(unittest.TestCase):
             }
             reply = json.loads(execute(root, request("continuity", **base, data=proposal)))
             record: dict[str, JsonValue] = {
-                **proposal, "decision_phase": "record", "decision_agreement": {
-                    "confirmation": reply["continuity"]["decision_proposal"]["compact_confirmation"],
+                **proposal, "decision_phase": "record", "decision_observation": {
+                    "binding": reply["continuity"]["decision_proposal"]["binding"],
                     "message_id": "m1",
                 },
             }

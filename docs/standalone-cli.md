@@ -31,6 +31,8 @@ There is no standalone CLI mutation parity for Composed workflow operations.
 Use the installed OpenCode Composed integration for authority changes.
 Status and doctor do not initialize or recover state. The old `ui` command
 and embedded dashboard are not part of the v0.7.0 runtime.
+In the v0.8.0 candidate, a ready integration on a fresh project may report
+`Authority: UNINITIALIZED` and still be ready to start. This is not a failure.
 In OpenCode, Constitution consultation, history, and proposal do not
 initialize state. An explicitly approved [Constitution record](agent-protocol.md#project-constitution)
 can initialize a fresh Composed ledger without creating a Feature.
@@ -100,6 +102,12 @@ evospec integrate --refresh
 ```
 
 The provider registry and per-resource ownership manifest are separate tool-owned state under `.evospec`; they do not alter lifecycle state. Refresh dispatches registered providers and recognizes a valid V2 manifest. It does not adopt or migrate V1 integration resources or infer an integration from arbitrary `opencode.json` configuration.
+The candidate refresh removes retired command files only when the manifest
+owns their unchanged bytes, and preserves modified or foreign files.
+If the CLI says the project operation completed but inventory is not confirmed,
+local registration succeeded; Windows profile ownership or write access can
+still block the separate index. Inspect the reported stage without replacing
+the index or weakening access controls.
 
 Remove manifest-owned V2 resources whose bytes still match their recorded hashes:
 

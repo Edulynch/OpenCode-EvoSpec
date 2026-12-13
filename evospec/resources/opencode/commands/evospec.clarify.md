@@ -1,5 +1,9 @@
 ---
-description: Answer returned EvoSpec material clarification questions.
+description: Resolve material ambiguities in the agreed Feature.
 ---
 <!-- EvoSpec-managed: opencode-v2 -->
-Read `evospec_continuity` status. Use `operation: "clarify"` and the current revision. For a durable decision, follow the [scoped clarification procedure](../skills/evospec/IMPLEMENTATION.md#scoped-clarification): propose the exact scope, wording and any explicit replacement, then wait for the separate matching confirmation. Do not fall back to historical clarification when that gate is unavailable. If continuity is missing, corrupt, mixed, or ambiguous, stop. Preserve foreign SDD documents and ask only material questions. User input: $ARGUMENTS
+Read `evospec_continuity` status. Resolve what the evidence or user's request
+already answers; document reasonable, reversible assumptions as assumptions.
+For a durable decision, read the companion with Read and use its scoped
+clarification procedure. Ask only about unresolved material choices. Do not
+convert an assumption into approval or silently extend Feature scope. User input: $ARGUMENTS
