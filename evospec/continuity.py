@@ -144,6 +144,7 @@ from .continuity_status import (
     _mandate_task_scope_matches,
     _project_status,
     _task_owner,
+    compact_continuity_result,
 )
 from .persistence import (
     ContinuityPersistence,
@@ -327,8 +328,9 @@ def execute(
     operations: FileOperations | None = None,
     *,
     opencode_observed: bool = False,
+    compact: bool = False,
 ) -> dict[str, object]:
-    """Run one read or revision-bound write; host identity is supplied by its adapter."""
+    """Run a read or revision-bound write; compact only the outward reply if requested."""
     if operation not in _COMMANDS:
         raise ContinuityError("INVALID_OPERATION", "unsupported continuity operation")
     if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 256:
@@ -372,16 +374,18 @@ def execute(
         or operation == "tasks" and set(data) <= {"feature_id"}
         or operation == "use" and not data
     ):
-        return store.read_consistent(
+        result = store.read_consistent(
             lambda: _execute_operation(
                 store, operation, expected_revision, session_id, data,
             ),
         )
-    with store.transaction():
-        return _execute_operation(
-            store, operation, expected_revision, session_id, data, opencode_observed,
-            observed_message_id=observed_message_id,
-        )
+    else:
+        with store.transaction():
+            result = _execute_operation(
+                store, operation, expected_revision, session_id, data, opencode_observed,
+                observed_message_id=observed_message_id,
+            )
+    return compact_continuity_result(result, data.get("feature_id")) if compact else result
 
 
 def _execute_operation(

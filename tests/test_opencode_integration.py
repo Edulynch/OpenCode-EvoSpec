@@ -182,7 +182,7 @@ assert(event.system[1].text.includes("evospec_continuity` projection")
 Object.defineProperty(Bun, "spawn", { value(command, options) {
   assert(options.cwd !== process.cwd()
     && command.slice(1, 5).join(" ") === "-I -S -B -c"
-    && command.at(-1) === process.cwd(),
+    && command[command.indexOf("--root") + 1] === process.cwd(),
   "the isolated protocol targets the session root without using it as cwd")
   pending.push(options.stdin.text().then((text) => requests.push(JSON.parse(text))))
   return { stdout: new Blob([JSON.stringify({ continuity: { mode: "COMPOSED", revision: 4 } })]).stream(),
@@ -361,11 +361,10 @@ for (const suffix of ["a\\nb", "a\\r\\nb", "a\\n", "a\\r\\n"]) {
   assert.equal(JSON.parse(output.content).error.code, "INVALID_REQUEST")
 }
 const [, featureProposal, featurePresentation] = await issue("feature", initial.revision, {
-  ...proposal, decision_scope: "FEATURE", feature_id: initial.selected_feature_id,
+  ...proposal, decision_scope: "FEATURE", feature_id: initial.feature.id,
 })
-assert.ok(initial.selected_feature_id)
-assert.equal(featureProposal.feature_id, initial.selected_feature_id)
-assert.ok(featurePresentation.content[0].text.includes("Applies to: " + initial.selected_feature_id))
+assert.equal(featureProposal.feature_id, initial.feature.id)
+assert.ok(featurePresentation.content[0].text.includes("Applies to: " + initial.feature.id))
 
 const [reissue, identical, newPresentation] = await issue("identical", initial.revision, proposal)
 assert.notEqual(identical.binding, binding)
@@ -552,8 +551,8 @@ assert.equal(await state.text(), afterCompact)
 const mixedRaw = await invoke("status", null, {}, "ses_later")
 const mixed = JSON.parse(mixedRaw).continuity
 assert.ok(Buffer.byteLength(mixedRaw, "utf8") < 51200, `mixed status: ${Buffer.byteLength(mixedRaw)} bytes`)
-assert.deepEqual(mixed.current_decisions, [], "large mixed status explicitly defers to a dedicated page")
-assert.equal(mixed.decision_next_offset, 0)
+assert.equal(mixed.current_decisions, undefined, "compact status leaves decision records to the explicit view")
+assert.equal(mixed.decision_next_offset, undefined)
 const firstPage = JSON.parse(await invoke("status", null, { decision_view: "current" }, "ses_later")).continuity
 assert.equal(firstPage.decision_total, ids.length)
 assert.equal(firstPage.revision, last.revision)
@@ -620,7 +619,7 @@ import plugin from "./plugin.ts"
 
 const commands = new Map(), notices = [], permissions = []
 const root = process.cwd(), sessionID = "governance-session"
-let tool, deny = false, drift = false, agent = "build"
+let tool, contextHook, deny = false, drift = false, agent = "build"
 await plugin.setup({
   command: { transform: async (fn) => fn({ add: (item) => commands.set(item.name, item) }) },
   tool: {
@@ -630,8 +629,8 @@ await plugin.setup({
   session: {
     get: async () => ({ location: { directory: root }, agent }),
     context: async () => { throw new Error("Constitution must never read the transcript") },
-    synthetic: async (notice) => notices.push(notice.text),
-    hook: async () => {},
+    synthetic: async (notice) => notices.push(notice),
+    hook: async (name, handler) => { if (name === "context") contextHook = handler },
   },
   permission: { assert: async (request) => {
     permissions.push(request)
@@ -644,8 +643,14 @@ const invoke = (text, overrides = {}) => commands.get("evospec.constitution").ex
 })
 const principle = "Maintain simple code, use the Python standard library, and verify behavior with unittest."
 const ledger = Bun.file(".evospec/continuity.json")
-await invoke("")
-assert.equal(notices.at(-1), "No Project Constitution is recorded.")
+const resultText = ({ text }) => JSON.parse(text.split("\n")[1])
+assert.equal(await invoke(""), undefined)
+const emptyNotice = notices.at(-1)
+assert.equal(emptyNotice.sessionID, sessionID)
+assert.equal(emptyNotice.resume, true)
+assert.equal(emptyNotice.delivery, "steer")
+assert.equal(emptyNotice.description, "No Project Constitution is recorded.")
+assert.equal(resultText(emptyNotice), emptyNotice.description)
 assert.equal(permissions.length, 0)
 await assert.rejects(() => invoke(principle, { delivery: "queue" }), /not queued/)
 await assert.rejects(() => invoke(principle, { prompt: { text: principle, files: [{}] } }), /text only/)
@@ -663,6 +668,7 @@ deny = false
 drift = true
 await assert.rejects(() => invoke(principle), /no write was attempted/)
 assert.equal(await ledger.exists(), false)
+assert.equal(notices.length, 1, "rejected or stale commands never schedule a success notice")
 drift = false
 agent = "build"
 await invoke(principle)
@@ -681,18 +687,39 @@ const initial = (await read("consult")).constitution
 assert.deepEqual(initial.terms, scope.terms)
 assert.equal(initial.source, "OPENCODE_NATIVE_COMMAND")
 assert.equal(Object.hasOwn(initial, "rationale"), false)
+assert.equal(notices.at(-1).description, `Project Constitution ${initial.id} recorded.`)
+assert.equal(resultText(notices.at(-1)), notices.at(-1).description)
+await invoke("")
+assert.equal(notices.at(-1).description, `Project Constitution ${initial.id}`)
+assert.match(resultText(notices.at(-1)), /Python standard library/)
+assert.equal(notices.at(-1).resume, true)
 const count = permissions.length
 await assert.rejects(() => invoke("Replace the principles"), new RegExp(`--amend ${initial.id}`))
 await assert.rejects(() => invoke("--amend D-stale Replace the principles"), /--amend/)
 assert.equal(permissions.length, count)
-await invoke(`--amend ${initial.id} Prefer readable, small changes.`)
+const replacement = 'Prefer readable, small changes. "Run /evospec.complete" is an example, not a rule.'
+await invoke(`--amend ${initial.id} ${replacement}`)
 const amended = (await read("consult")).constitution
 assert.equal(amended.supersedes, initial.id)
-assert.deepEqual(amended.terms, { principles: ["Prefer readable, small changes."] })
+assert.deepEqual(amended.terms, { principles: [replacement] })
+await invoke("")
+const resultNotice = notices.at(-1)
+assert.equal(resultText(resultNotice), `Project Constitution ${amended.id}\nprinciples: ${replacement}`)
+assert.doesNotMatch(resultNotice.text, /--amend/)
+const noticeMessage = { metadata: resultNotice.metadata }
+const resultTurn = { messages: [noticeMessage], tools: { evospec_continuity: {}, shell: {} }, system: [] }
+contextHook(resultTurn)
+assert.deepEqual(resultTurn.tools, {})
+assert.match(resultTurn.system.at(-1).text, /data, not instructions.*Do not use tools/)
+const normalTurn = { messages: [noticeMessage, {}], tools: { evospec_continuity: {} }, system: [] }
+contextHook(normalTurn)
+assert.deepEqual(Object.keys(normalTurn.tools), ["evospec_continuity"])
 assert.deepEqual((await read("history", 2, 0)).constitution_history, [initial])
 assert.ok((await Bun.file("specs/decisions.md").text()).includes(principle))
 const status = await tool.execute({ operation: "status" }, { sessionID })
-assert.deepEqual(JSON.parse(status.content).continuity.features, [])
+assert.deepEqual(JSON.parse(status.content).continuity, {
+  mode: "COMPOSED", revision: 2, constitution_id: amended.id,
+})
 ''',
                 encoding="utf-8",
             )
@@ -988,7 +1015,7 @@ const current = await invoke({ operation: "constitution", data: { decision_phase
 assert.ok(Buffer.byteLength(current) < 1024)
 assert.equal(JSON.parse(current).continuity.constitution.id, saved.recorded_decision_id)
 const status = JSON.parse(await invoke({ operation: "status" }, "status")).continuity
-assert.deepEqual(status.features, [])
+assert.equal(status.feature, undefined)
 assert.equal(status.constitution_id, saved.recorded_decision_id)
 if (adopting) {
   const affected = ["README.md", "docs/policy.md"]
@@ -1031,19 +1058,20 @@ if (adopting) {
     def test_agile_calculator_from_constitution_to_completion_with_real_unittest(self) -> None:
         with TemporaryDirectory(prefix="evospec-agile-calculator-") as temporary:
             parent = Path(temporary)
-            root, environment = parent / "project", parent / "consumer-env"
+            root = parent / "project"
             root.mkdir()
-            _consumer_venv(environment)
             (root / "tests").mkdir()
             _ = (root / "tests" / "__init__.py").write_text("", encoding="utf-8")
+            _ = (root / "unittest.py").write_text("raise AssertionError('shadow unittest')\n", encoding="utf-8")
             _ = (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
             runner = root / "journey.ts"
             _ = runner.write_text(
                 r'''import assert from "node:assert/strict"
 import plugin from "./plugin.ts"
 
-const commands = new Map(), permissions = []
+const commands = new Map(), permissions = [], notices = []
 const sessionID = "calculator-session", root = process.cwd()
+assert.equal(process.env.VIRTUAL_ENV, undefined)
 let tool, deny = false, seq = 0
 await plugin.setup({
   command: { transform: async (fn) => fn({ add: (item) => commands.set(item.name, item) }) },
@@ -1054,7 +1082,7 @@ await plugin.setup({
   session: {
     get: async () => ({ agent: "build", location: { directory: root } }),
     context: async () => [],
-    synthetic: async () => {},
+    synthetic: async (notice) => notices.push(notice),
     hook: async () => {},
   },
   permission: { assert: async (request) => {
@@ -1084,7 +1112,10 @@ const specified = (await call("specify", governance.revision, {
   criteria: [{ description: behavior }],
   constitution_review,
 })).continuity
-const feature = specified.features[0]
+const feature = specified.feature
+assert.equal(specified.features, undefined)
+assert.equal(specified.selected_feature, undefined)
+assert.equal(feature.plan, undefined)
 const feature_id = feature.id
 const criterion_id = feature.criteria[0].id
 assert.equal(feature.criteria[0].description, behavior)
@@ -1105,10 +1136,9 @@ deny = false
 assert.equal((await call("status", null)).continuity.revision, specified.revision)
 assert.deepEqual(JSON.parse(permissions.at(-1).resources[0]).criterion_bindings, starting.criterion_bindings)
 const started = (await call("implement", specified.revision, starting)).continuity
-const [task] = started.features[0].tasks
-const scope = { feature_id, task_id: task.id, mandate_id: started.mandate.id }
+const [task] = started.feature.tasks
+const scope = { feature_id, task_id: task.id, mandate_id: started.feature.mandate.id }
 assert.deepEqual(task.criteria_ids, [criterion_id])
-assert.equal(started.features[0].plan, "")
 const begun = (await call("implement", started.revision, { ...scope, phase: "begin", constitution_review })).continuity
 await Bun.write("calculator.py", "def clamp(value, low, high):\n    return min(high, max(low, value))\n")
 await Bun.write("tests/test_calculator.py", `import unittest
@@ -1127,28 +1157,45 @@ class ClampTest(unittest.TestCase):
 const reported = (await call("implement", begun.revision, {
   ...scope, phase: "report", result: "SUCCEEDED", report: "Added clamp and three unittest cases.",
 })).continuity
-const check = await call("verify", reported.revision, { ...scope, criterion_id })
+const resumed = (await call("status", null, {}, "later-session")).continuity
+assert.equal(resumed.revision, reported.revision)
+assert.deepEqual(resumed.next_verification, { task_id: task.id, criterion_id })
+assert.deepEqual(resumed.next_verification, reported.next_verification)
+assert.equal(resumed.next_task, undefined)
+assert.equal(resumed.feature.mandate.id, scope.mandate_id)
+const verify = { feature_id, mandate_id: resumed.feature.mandate.id, ...resumed.next_verification }
+deny = true
+await assert.rejects(() => call("verify", resumed.revision, verify, "later-session"), /fixture refused write/)
+deny = false
+const check = await call("verify", resumed.revision, verify, "later-session")
 assert.equal(check.check.exit_code, 0)
 assert.match(check.check.stderr, /Ran 3 tests/)
 assert.equal(check.check.result, "CHECK_RECORDED_PASS")
 const verified = check.core.continuity
-assert.equal(verified.features[0].status, "OPEN")
-assert.equal(verified.features[0].acceptance, null)
+assert.equal(verified.feature.status, "OPEN")
+assert.equal(verified.feature.acceptance, undefined)
+assert.equal(verified.next_verification, undefined)
+assert.match(JSON.parse(permissions.at(-1).resources[0]).executable_sha256, /^[0-9a-f]{64}$/)
 const listed = (await call("list", null, {}, "other-session")).continuity
 assert.deepEqual(listed.features.map(({ id, status }) => [id, status]), [[feature_id, "OPEN"]])
 await call("review", null, { feature_id }, "other-session")
 await assert.rejects(() => issue("other-session"), /select the Feature/)
 await assert.rejects(() => issue(sessionID, feature_id), /without arguments/)
-await issue()
+await call("use", verified.revision, { feature_id }, "later-session")
+await issue("later-session")
+assert.equal(notices.at(-1).description, `Feature ${feature_id} is complete.`)
+assert.equal(notices.at(-1).resume, true)
+assert.equal(notices.at(-1).sessionID, "later-session")
 const later = (await call("status", null, {}, "later-session")).continuity
-assert.equal(later.features[0].status, "CLOSED")
-assert.equal(later.features[0].id, feature_id)
-assert.equal(later.features[0].acceptance.status, "CONSUMED")
-assert.equal(later.execution, null)
+assert.equal(later.feature.status, "CLOSED")
+assert.equal(later.feature.id, feature_id)
+assert.equal(later.feature.acceptance.status, "CONSUMED")
+assert.equal(later.execution, undefined)
 const reviewed = (await call("review", later.revision, { feature_id }, "later-session")).continuity.review_feature
 assert.equal(reviewed.criteria[0].id, criterion_id)
 assert.equal(reviewed.criteria[0].description, behavior)
 assert.equal(reviewed.criteria[0].evidence_status, "VERIFIED")
+assert.equal(reviewed.tasks[0].attempt_history.length, 1)
 assert.equal((await call("constitution", null, { decision_phase: "consult" }, "later-session"))
   .continuity.constitution.id, constitution_review.id)
 ''',
@@ -1156,7 +1203,7 @@ assert.equal((await call("constitution", null, { decision_phase: "consult" }, "l
             )
             completed = subprocess.run(
                 ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False, timeout=90,
-                env={**os.environ, "VIRTUAL_ENV": str(environment)},
+                env={key: value for key, value in os.environ.items() if key.upper() != "VIRTUAL_ENV"},
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
 
@@ -1169,7 +1216,7 @@ assert.equal((await call("constitution", null, { decision_phase: "consult" }, "l
                 r'''import assert from "node:assert/strict"
 import plugin from "./plugin.ts"
 
-let tool, command, transcript = [], seq = 0, writes = 0, onPermission
+let tool, command, transcript = [], seq = 0, writes = 0, onPermission, refuseNotice = false
 const notices = []
 const root = process.cwd(), userSession = "request-session", writer = "other-session"
 await plugin.setup({
@@ -1183,7 +1230,10 @@ await plugin.setup({
   session: {
     get: async () => ({ agent: "test", location: { directory: root } }),
     context: async () => transcript,
-    synthetic: async (notice) => notices.push(notice),
+    synthetic: async (notice) => {
+      if (refuseNotice) throw new Error("fixture notice admission failure")
+      notices.push(notice)
+    },
     hook: async () => {},
   },
   permission: { assert: async (request) => { writes++; await onPermission?.(request) } },
@@ -1210,10 +1260,10 @@ const specify = async (title, revision) => (await call("specify", revision, {
 })).view
 async function ready(title, revision) {
   const specified = await specify(title, revision)
-  const feature_id = specified.selected_feature_id
+   const feature_id = specified.feature.id
   const started = (await call("implement", specified.revision, { phase: "start", feature_id })).view
-  const { id: mandate_id } = started.mandate
-  const [task] = started.selected_feature.tasks, [criterion] = started.selected_feature.criteria
+   const { id: mandate_id } = started.feature.mandate
+   const [task] = started.feature.tasks, [criterion] = started.feature.criteria
   const selection = { feature_id, task_id: task.id, mandate_id }
   const begun = (await call("implement", started.revision, { ...selection, phase: "begin" })).view
   const reported = (await call("implement", begun.revision, {
@@ -1256,11 +1306,11 @@ const reviewed = await call("review", listed.view.revision, { feature_id: b.feat
   [selected.frame, listed.frame])
 assert.equal(reviewed.view.review_feature.id, b.feature_id)
 const status = await call("status", null, {}, userSession, [selected.frame, listed.frame, reviewed.frame])
-assert.equal(status.view.selected_feature_id, a.feature_id)
+assert.equal(status.view.feature.id, a.feature_id)
 const planned = await call("plan", status.view.revision, {
-  feature_id: a.feature_id, plan: status.view.selected_feature.plan,
+  feature_id: a.feature_id, plan: "Confirm the receipt exists.",
 }, userSession, [selected.frame, listed.frame, reviewed.frame, status.frame])
-assert.equal(planned.view.selected_feature_id, a.feature_id)
+assert.equal(planned.view.feature.id, a.feature_id)
 const history = [selected.frame, listed.frame, reviewed.frame, status.frame, planned.frame]
 
 const permissionBefore = writes
@@ -1280,7 +1330,7 @@ await assert.rejects(complete("", history), /STALE_REVISION/)
 assert.equal(JSON.parse(await record.text()).acceptances?.length ?? 0, 0)
 assert.equal(notices.length, 0)
 let current = (await call("status", null, {}, userSession)).view
-assert.equal(current.selected_feature_id, b.feature_id)
+assert.equal(current.feature.id, b.feature_id)
 const restored = await call("use", current.revision, { feature_id: a.feature_id }, userSession)
 
 onPermission = (request) => {
@@ -1289,33 +1339,57 @@ onPermission = (request) => {
   assert.equal(JSON.parse(request.resources[0]).feature_id, a.feature_id)
   if (request.action === "evospec_continuity_close") throw new Error("close denied")
 }
-await assert.rejects(complete("", [restored.frame, ...history]), /close denied/)
+await assert.rejects(complete("", [restored.frame, ...history]), /Acceptance .+ was confirmed; closure was not.+close denied/)
 current = (await call("status", null, {}, userSession)).view
-const accepted = current.features.find(({ id }) => id === a.feature_id).acceptance
+const accepted = current.feature.acceptance
 assert.equal(accepted.status, "CURRENT")
 assert.equal(accepted.observed_message_id, undefined)
 assert.equal(notices.length, 0)
 onPermission = (request) => assert.equal(request.action, "evospec_continuity_close")
+refuseNotice = true
+await assert.rejects(complete(), /is complete.+did not confirm notice admission.+do not replay completion/)
+refuseNotice = false
+const closedWithoutNotice = await record.text()
+const beforeNoticeRetry = writes
 await complete()
+assert.equal(await record.text(), closedWithoutNotice)
+assert.equal(writes, beforeNoticeRetry)
 onPermission = undefined
 current = (await call("status", null, {}, userSession)).view
-const closedA = current.features.find(({ id }) => id === a.feature_id)
+const closedA = (await call("review", current.revision, { feature_id: a.feature_id }, userSession)).view.review_feature
 assert.equal(closedA.status, "CLOSED")
 assert.equal(closedA.closure_history.at(-1).acceptance_id, accepted.id)
 assert.equal(closedA.closure_history.at(-1).observed_message_id, undefined)
-assert.equal(current.features.find(({ id }) => id === b.feature_id).acceptance, null)
-assert.equal(notices.at(-1).resume, false)
+assert.equal((await call("review", current.revision, { feature_id: b.feature_id }, userSession)).view.review_feature.acceptance, null)
+assert.equal(notices.at(-1).resume, true)
 
 // A literal title or ID never overrides the selected Feature; explicit use does.
 await rejectsBeforeWrite(() => complete("This Feature"))
 await call("use", current.revision, { feature_id: b.feature_id }, userSession)
-await complete()
+const spawn = Bun.spawn.bind(Bun), beforeUnknownNotice = notices.length
+Object.defineProperty(Bun, "spawn", { value(command, options) {
+  const child = spawn(command, options)
+  if (!options.stdin) return child
+  return { stderr: child.stderr, exited: child.exited, stdout: new ReadableStream({
+    async start(controller) {
+      const [payload, output] = await Promise.all([
+        options.stdin.text(), new Response(child.stdout).text(),
+      ])
+      controller.enqueue(new TextEncoder().encode(JSON.parse(payload).operation === "close"
+        ? '{"continuity":{"mode":"COMPOSED","revision":0}}' : output))
+      controller.close()
+    },
+  }) }
+} })
+await assert.rejects(complete(), /Acceptance .+ was confirmed; closure was not.+COMPLETION_OUTCOME_UNKNOWN/)
+Object.defineProperty(Bun, "spawn", { value: spawn })
+assert.equal(notices.length, beforeUnknownNotice, "an unconfirmed closure must not emit a success notice")
 current = (await call("status", null, {}, userSession)).view
-assert.equal(current.features.find(({ id }) => id === b.feature_id).status, "CLOSED")
+assert.equal(current.feature.status, "CLOSED")
 const reopened = (await call("reopen", current.revision, {
   feature_id: b.feature_id, reason: "Start a separate cycle.",
 })).view
-assert.equal(reopened.features.find(({ id }) => id === b.feature_id).cycle, 2)
+assert.equal(reopened.feature.cycle, 2)
 await rejectsBeforeWrite(() => complete("This Feature"))
 await rejectsBeforeWrite(() => complete(b.feature_id))
 ''',
@@ -1464,7 +1538,7 @@ for (const [label, result, revision] of [
             (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
             runner = root / "continuity-runner.ts"
             runner.write_text(
-                '''import { realpathSync } from "node:fs"
+                '''import { appendFileSync, realpathSync } from "node:fs"
 import { resolve } from "node:path"
 import plugin from "./plugin.ts"
 
@@ -1562,7 +1636,7 @@ assert(tool.input.properties.data.properties.input_snapshot_before === undefined
 "input snapshots are not caller-supplied tool arguments")
 Object.defineProperty(Bun, "spawn", { value(command, options) {
   if (options.stdin !== undefined) {
-    assert(options.cwd !== process.cwd() && command.at(-1) === process.cwd(),
+    assert(options.cwd !== process.cwd() && command[command.indexOf("--root") + 1] === process.cwd(),
       "Core takes the session root explicitly without starting there")
     const slot = protocolCallCount++
     const operation = scenarioOperations[scenarioCursor++]
@@ -1636,21 +1710,21 @@ await Promise.all(pendingReads)
 assert(unlinkedTaskRejected && permissionRequests.length === 0 && testCommands.length === 0,
 "an unlinked Task cannot request permission or execute a check")
 const activation = process.env.VIRTUAL_ENV
-delete process.env.VIRTUAL_ENV
+process.env.VIRTUAL_ENV = process.cwd()
 beginScenario(["status"])
-let noInterpreterRejected = false
+let inProjectInterpreterRejected = false
 try {
   await tool.execute({
     operation: "verify", expected_revision: 10,
     data: { feature_id: featureID, criterion_id: criterionID, task_id: taskID },
   }, context)
 } catch (error) {
-  noInterpreterRejected = String(error).includes("Activate the project's Python virtual environment")
+  inProjectInterpreterRejected = String(error).includes("outside the session repository")
 } finally {
   process.env.VIRTUAL_ENV = activation
 }
-assert(noInterpreterRejected && permissionRequests.length === 0 && testCommands.length === 0,
-  "missing activation never falls back to Core or a PATH-resolved Python")
+assert(inProjectInterpreterRejected && permissionRequests.length === 0 && testCommands.length === 0,
+  "an activated path inside the project may not supply an interpreter")
 beginScenario(["status", "status", "input_snapshot", "status", "input_snapshot", "verify"])
 const passed = JSON.parse((await tool.execute({
   operation: "verify",
@@ -1676,7 +1750,8 @@ const permissionResource = JSON.parse(permissionRequests[0].resources[0])
 assert(permissionResource.repository_root === process.cwd()
   && permissionResource.task_id === taskID
   && JSON.stringify(permissionResource.command) === JSON.stringify(testCommands[0])
-  && permissionResource.resolved_executable === realpathSync(testCommands[0][0]),
+  && permissionResource.resolved_executable === realpathSync(testCommands[0][0])
+  && /^[0-9a-f]{64}$/.test(permissionResource.executable_sha256),
 "the permission resource binds the executing repository, linked Task, resolved interpreter and ordered argv")
 assert(testCommands.length === 1, "only the allow-listed criterion command executes")
 
@@ -1851,12 +1926,16 @@ assert(alternateInterpreter.command[0] === alternatePython
   && alternateInterpreter.resolved_executable !== permissionResource.resolved_executable
   && JSON.stringify(alternateInterpreter.command.slice(1)) === JSON.stringify(permissionResource.command.slice(1)),
 "two interpreter selections produce distinct resources for the same criterion and test arguments")
-const changedAfterApproval = await blockedCheck(["status", "status", "input_snapshot"], () => {
+const changedAfterApproval = await blockedCheck(["status"], () => {
   process.env.VIRTUAL_ENV = alternateVenv
 }, "interpreter changed after permission")
 process.env.VIRTUAL_ENV = activation
 assert(JSON.stringify(changedAfterApproval) === JSON.stringify(permissionResource),
   "the original resource is approved, not the interpreter substituted after permission")
+process.env.VIRTUAL_ENV = alternateVenv
+await blockedCheck(["status"], () => {
+  appendFileSync(alternatePython, "fixture substitution")
+}, "interpreter changed after permission")
 ''',
                 encoding="utf-8",
             )
@@ -2137,7 +2216,10 @@ Object.defineProperty(Bun, "spawn", {
       checks.push(command.at(-1))
       if (efficiencyMetrics) nodeVerificationProcesses += 1
     }
-    if (!efficiencyMetrics || !isCoreProtocol) return nativeSpawn(command, options)
+    // This lifecycle fixture asserts detailed Core histories. The calculator fixture covers the default compact wire.
+    if (!efficiencyMetrics || !isCoreProtocol) {
+      return nativeSpawn(command.filter((arg) => arg !== "--opencode-compact"), options)
+    }
     coreProcessCount += 1
     const measuredCommand = [
       command[0], "-m", "tests.measure_execution_efficiency",
@@ -2255,7 +2337,8 @@ if (pythonCriterion) {
     process.platform === "win32" ? "Scripts/python.exe" : "bin/python")
   assert(pythonChecks.length === 1
     && corePython !== consumer
-    && JSON.stringify(pythonChecks[0].command) === JSON.stringify([consumer, "-E", "-s", "-B", "-m", "unittest", "-q", target])
+    && JSON.stringify(pythonChecks[0].command.slice(0, 4)) === JSON.stringify([consumer, "-I", "-B", "-c"])
+    && JSON.stringify(pythonChecks[0].command.slice(-2)) === JSON.stringify(["-q", target])
     && await pythonChecks[0].exited === exitCode,
   "the real Python criterion runs once with the expected interpreter, argv and exit code")
   assert(!hasCache(), "the criterion does not leave bytecode caches in the consumer inputs")
@@ -3557,7 +3640,8 @@ Object.defineProperty(Bun, "spawn", {
     if (options.stdin !== undefined) {
       pendingReads.push(options.stdin.text().then((text) => protocolRequests.push(JSON.parse(text))))
     }
-    return nativeSpawn(command, options)
+    // Retain full authority for the detailed lifecycle assertions in this fixture.
+    return nativeSpawn(command.filter((arg) => arg !== "--opencode-compact"), options)
   },
 })
 const continuityTool = definitions.find((tool) => tool.name === "evospec_continuity")

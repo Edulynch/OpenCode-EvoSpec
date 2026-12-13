@@ -106,9 +106,17 @@ python -m evospec.cli --project <trial-project> integrate opencode
 python -m evospec.cli --project <trial-project> doctor
 ```
 
-Keep that checkout and interpreter available. Activate the trial's Python
-environment before opening the trial project in OpenCode. Keep the host's
-selected model. In the trial session:
+Keep that checkout and interpreter available. For an already integrated
+disposable project, preview and refresh instead:
+
+```text
+python -m evospec.cli --project <trial-project> integrate --refresh --dry-run
+python -m evospec.cli --project <trial-project> integrate --refresh
+python -m evospec.cli --project <trial-project> doctor
+```
+
+Keep the host's selected model. This standard-library trial does not need
+an activated virtual environment. In the trial session:
 
 ```text
 /evospec.constitution Maintain simple code, use the Python standard library, and verify behavior with unittest.
@@ -121,8 +129,11 @@ selected model. In the trial session:
 For an empty Python project, a suitable check is `tests.test_calculator`
 with real unittest cases for below, above, and inside the interval. No manual
 plan or Task is needed. Confirm the check ran, the Feature is `CLOSED`, and
-`/evospec.resume` later reports closure rather than reopening it. This is a
-candidate trial, not a published release or a native qualification claim.
+`/evospec.resume` later reports closure rather than reopening it. If
+implementation is already reported and verified evidence is still pending,
+resume can verify under the same mandate without another implementation
+attempt. This is a candidate trial, not a published release or a native
+qualification claim.
 
 ### Refresh enrolled projects
 
@@ -160,18 +171,29 @@ DETECTED** or **UNABLE TO VERIFY** result calls for manual review.
 
 ### Python criterion checks
 
-For a `python-unittest` criterion, create the project's trusted virtual
-environment **outside the project root** and install test dependencies
-there. Verification fingerprints ignored and untracked files and rejects
-symlinked inputs; adding `.venv` to `.gitignore` does not exclude it.
-Activate the environment **before starting OpenCode** so the host inherits
-its absolute `VIRTUAL_ENV`.
+For a standard-library `python-unittest` criterion, no activation is needed:
+the adapter uses the absolute Python already bound to the EvoSpec integration,
+outside the project. It does not search `PATH` for Python. If tests need third-party
+dependencies, activate a trusted virtual environment **outside the project root**
+before starting OpenCode. An invalid inherited activation is not silently ignored.
+Verification fingerprints ignored and untracked files and rejects symlinked inputs;
+adding `.venv` to `.gitignore` does not exclude it.
 
-The permission request identifies the resolved interpreter and the exact
-ordered arguments. The check runs in the project root and does not fall
-back to the EvoSpec runtime, a PATH search, or an arbitrary Python command.
-If the environment is missing or changes after approval, the check does not
-run. Start OpenCode with the intended environment and request verification again.
+The permission request identifies the interpreter, its executable digest, and
+the exact ordered arguments. The check runs in the project root. A changed
+interpreter or activation after approval stops the check or receipt.
+
+### Native command results
+
+The native Constitution and completion commands ask OpenCode to resume the
+session to show the confirmed result via a
+[synthetic session notice](https://opencode.ai/docs/build/plugins/server#sessions).
+EvoSpec marks this as a result-only turn, removes tools from that request,
+and treats Constitution text as quoted data. Command return does not confirm
+that the result appeared. If no result appears, consult the Constitution
+read-only or use `/evospec.status` before repeating an effect. A denied close
+can leave an accepted Feature open; if the close outcome is unknown, check
+Core before claiming either state.
 
 ### Adopt an existing project
 

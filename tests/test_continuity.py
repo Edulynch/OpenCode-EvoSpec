@@ -957,6 +957,98 @@ class ContinuityTests(unittest.TestCase):
             ))
             self.assertEqual(_selected_feature(completed)["status"], "CLOSED")
 
+    def test_compact_continuity_recovers_with_verification_only(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+
+            def run(
+                operation: str, previous: dict[str, object] | None = None,
+                data: dict[str, object] | None = None, *, session: str = "implementer",
+            ) -> dict[str, object]:
+                revision = 0 if previous is None else cast(int, previous["revision"])
+                return execute(root, operation, revision, session, data, compact=True)
+
+            created = run("specify", data={
+                "title": "Export reports", "outcome": "Users can export reports.",
+                "criteria": [{
+                    "description": "An export file exists.",
+                    "check_kind": "artifact-present", "check_target": "export.txt",
+                }],
+            })
+            feature = cast(dict[str, object], created["feature"])
+            (criterion,) = cast(list[dict[str, object]], feature["criteria"])
+            self.assertEqual(set(created), {"mode", "revision", "feature", "selection_scope"})
+            self.assertEqual(criterion["description"], "An export file exists.")
+            self.assertEqual(criterion["evidence_status"], "PENDING")
+            self.assertNotIn("descriptor", criterion)
+            listed = run("list", created)
+            self.assertEqual(listed["features"], [{
+                "id": feature["id"], "title": "Export reports", "status": "OPEN", "paused": False,
+            }])
+
+            started = run("implement", created, {"phase": "start", "feature_id": feature["id"]})
+            mandate = cast(dict[str, object], cast(dict[str, object], started["feature"])["mandate"])
+            scope = {"feature_id": feature["id"], "mandate_id": mandate["id"]}
+            self.assertNotIn("criteria_scope", mandate)
+            task_id = started["next_task"]
+            begun = run("implement", started, {**scope, "task_id": task_id, "phase": "begin"})
+            self.assertNotIn("next_task", begun)
+            self.assertNotIn("next_verification", begun)
+            self.assertEqual(cast(dict[str, object], begun["execution"])["task_id"], task_id)
+            _ = (root / "export.txt").write_bytes(b"actual export")
+            reported = run("implement", begun, {
+                **scope, "task_id": task_id, "phase": "report",
+                "result": "SUCCEEDED", "report": "The export was implemented.",
+            })
+            next_check = {"task_id": task_id, "criterion_id": criterion["id"]}
+            self.assertEqual(reported["next_verification"], next_check)
+            self.assertNotIn("next_task", reported)
+            self.assertEqual(json.dumps(reported).count("The export was implemented."), 1)
+            self.assertNotIn("attempt_history", json.dumps(reported))
+            with self.assertRaises(ContinuityError) as premature:
+                _ = run("accept", reported, {**scope, "reason": "Not yet verified."})
+            self.assertEqual(premature.exception.code, "ACCEPTANCE_BLOCKED")
+            with self.assertRaises(ContinuityError) as replay:
+                _ = run("implement", reported, {**scope, "task_id": task_id, "phase": "begin"})
+            self.assertEqual(replay.exception.code, "TASK_NOT_ELIGIBLE")
+
+            paused = run("pause", reported, {**scope, "reason": "Wait to verify."})
+            self.assertNotIn("next_verification", paused)
+            resumed = run("resume", paused, scope, session="later-session")
+            status = run("status", resumed, session="later-session")
+            self.assertEqual(status["next_verification"], next_check)
+            verify = {
+                **scope, **next_check, "check_kind": criterion["check_kind"],
+                "check_target": criterion["check_target"],
+            }
+            with self.assertRaises(ContinuityError) as wrong_mandate:
+                _ = run("verify", status, {**verify, "mandate_id": "other"}, session="later-session")
+            self.assertEqual(wrong_mandate.exception.code, "MANDATE_MISMATCH")
+            checked = run("verify", status, verify, session="later-session")
+            checked_feature = cast(dict[str, object], checked["feature"])
+            (checked_criterion,) = cast(list[dict[str, object]], checked_feature["criteria"])
+            self.assertEqual(checked_criterion["evidence_status"], "VERIFIED")
+            self.assertNotIn("next_verification", checked)
+            _ = (root / "export.txt").write_bytes(b"updated export")
+            stale = run("status", checked, session="later-session")
+            self.assertEqual(stale["next_verification"], next_check)
+            refreshed = run("verify", stale, verify, session="later-session")
+            accepted = run(
+                "accept", refreshed, {**scope, "reason": "Accept the observed export."},
+                session="later-session",
+            )
+            acceptance = cast(dict[str, object], cast(dict[str, object], accepted["feature"])["acceptance"])
+            closed = run(
+                "close", accepted, {**scope, "acceptance_id": acceptance["id"]},
+                session="later-session",
+            )
+            self.assertEqual(cast(dict[str, object], closed["feature"])["status"], "CLOSED")
+            full = self.call(root, "status", None)
+            finished = _selected_feature(full)
+            self.assertEqual(finished["tasks"][0]["attempts"], 1)
+            self.assertEqual(_mandate_id(full), mandate["id"])
+            self.assertEqual(_criterion_check(finished["criteria"][0]).get("source"), "CORE_OBSERVED")
+
     def test_agile_plan_binds_only_the_named_feature_without_selecting_it(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -9024,6 +9116,20 @@ if __name__ == "__main__":
             self.assertEqual(report.get("status"), "REPORTED")
             self.assertFalse(report["passed"])
             self.assertEqual(reported_feature["tasks"][0]["status"], "REPORTED")
+            compact = execute(root, "status", None, "observer", compact=True)
+            compact_feature = cast(dict[str, object], compact["feature"])
+            (compact_criterion,) = cast(list[dict[str, object]], compact_feature["criteria"])
+            self.assertEqual(compact_criterion["evidence_status"], "REPORTED")
+            self.assertEqual(compact_criterion["evidence"], {
+                "evidence_ref": report.get("evidence_ref"), "task_id": task["id"],
+                "source": "CALLER_REPORTED", "report": "The review report is caller supplied.",
+            })
+            self.assertNotIn("check", compact_criterion)
+            details_data: dict[str, object] = {"feature_id": feature["id"]}
+            self.assertEqual(
+                execute(root, "review", None, "observer", details_data, compact=True),
+                execute(root, "review", None, "observer", details_data),
+            )
             with self.assertRaises(ContinuityError) as raised:
                 self.accept_feature(root, reported)
             self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")

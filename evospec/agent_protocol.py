@@ -31,7 +31,9 @@ def _encode(value: dict[str, JsonValue]) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def execute(root: Path, payload: str, *, opencode_observed: bool = False) -> str:
+def execute(
+    root: Path, payload: str, *, opencode_observed: bool = False, compact: bool = False,
+) -> str:
     """Execute one Composed JSON request; retired actions fail before filesystem access."""
     try:
         request = decode_request(payload)
@@ -48,7 +50,7 @@ def execute(root: Path, payload: str, *, opencode_observed: bool = False) -> str
             raise ProtocolError("the OpenCode observation route is restricted to observed decisions and exact adoption recovery")
         result = WorkflowService.open(root).continuity(
             operation, expected_revision, session_id, dict(data),
-            opencode_observed=opencode_observed,
+            opencode_observed=opencode_observed, compact=compact,
         )
         response = _encode({"continuity": cast(JsonValue, result)})
         if (
@@ -77,10 +79,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.buffer.write((response + "\n").encode("utf-8"))
         return 2
     values = tuple(sys.argv[1:] if argv is None else argv)
-    opencode_observed = len(values) == 3 and values[2] == "--opencode-observed-decision"
+    flags = values[2:]
+    if len(set(flags)) != len(flags) or set(flags) - {"--opencode-observed-decision", "--opencode-compact"}:
+        raise ProtocolError("unsupported agent protocol host flag")
     if not values:
         root = Path(".")
-    elif (len(values) == 2 or opencode_observed) and values[0] == "--root":
+    elif len(values) >= 2 and values[0] == "--root":
         root = Path(values[1])
     else:
         raise ProtocolError("usage: evospec.agent_protocol [--root PATH]")
@@ -89,7 +93,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except UnicodeDecodeError as error:
         response = encode_error("INVALID_REQUEST", str(error))
     else:
-        response = execute(root, payload, opencode_observed=opencode_observed)
+        response = execute(
+            root, payload,
+            opencode_observed="--opencode-observed-decision" in flags,
+            compact="--opencode-compact" in flags,
+        )
     sys.stdout.buffer.write((response + "\n").encode("utf-8"))
     return 0
 

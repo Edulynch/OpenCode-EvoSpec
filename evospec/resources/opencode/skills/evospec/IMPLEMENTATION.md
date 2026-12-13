@@ -298,13 +298,13 @@ forward only when Core still projects them as attributable and current for the
 same Feature cycle, Task definitions, and repository inputs. If the exact
 transition is not legal from the current Core projection, stop at its blocker.
 
-For revalidation, use a complete, current Core projection as above. If only
-check inputs changed for a previously completed Task under the same current,
-compatible mandate with no unresolved checkpoint, check for `REPORTED` and a
-stale linked criterion receipt with `stale_reason: input_changed`. When those
-conditions hold and Core allows `verify` for that exact criterion, use it at
-the current revision to rerun the check and record fresh evidence. Do not
-reopen, begin another attempt, replace the mandate, or redo implementation.
+For a successful Task report or verification-only recovery, use Core's
+`next_verification` pair with `feature.id`, `feature.mandate.id` and the current
+revision. Route to the existing permissioned `verify`, even when `next_task`
+is absent. If inputs changed and Core still offers that verification, refresh
+the stale receipt. Do not reopen, begin or report the Task again, replace the
+mandate, or redo implementation. Stop on denial, a failed check, unknown
+effects, or an unresolved blocker; a pending review requires a separate choice.
 
 Separately, if a previously completed Task is now `READY` and Core allows it
 under the current mandate, `begin` a new checkpointed attempt before running

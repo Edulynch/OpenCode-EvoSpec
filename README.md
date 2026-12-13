@@ -34,6 +34,9 @@ Already have an agreed Feature? Use `/evospec.resume` instead of creating a new 
 
 > 🔄 **Resume:** Pick up the agreed work from the previous session. Show me what remains.
 
+If the implementation was already reported, resume can verify the pending
+check without repeating the work.
+
 EvoSpec keeps the agreed outcome, decisions and progress with your project. OpenCode and its agents do the work; you stay in control of the scope and permissions.
 
 ## ⚡ Fast Install

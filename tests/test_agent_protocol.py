@@ -17,6 +17,28 @@ def request(action: str, **values: JsonValue) -> str:
 
 
 class AgentProtocolTests(unittest.TestCase):
+    def test_host_compact_mode_does_not_change_request_envelope_or_full_reads(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            create = request(
+                "continuity", operation="specify", expected_revision=0, session_id="s1",
+                data={"title": "Report", "outcome": "Show the report.",
+                      "criteria": [{"description": "The report is visible."}]},
+            )
+            mutation = json.loads(execute(root, create, compact=True))["continuity"]
+            status = request("continuity", operation="status", session_id="s1")
+            self.assertEqual(json.loads(execute(root, status, compact=True))["continuity"], mutation)
+            self.assertEqual(set(mutation), {"mode", "revision", "feature", "selection_scope"})
+            self.assertEqual(mutation["feature"]["criteria"][0]["description"], "The report is visible.")
+            full = json.loads(execute(root, status))["continuity"]
+            self.assertEqual(full["selected_feature"]["id"], mutation["feature"]["id"])
+            self.assertEqual(full["features"], [full["selected_feature"]])
+            for bad in (
+                request("continuity", operation="status", session_id="s1", compact=True),
+                request("continuity", operation="status", session_id="s1", data={"compact": True}),
+            ):
+                self.assertEqual(json.loads(execute(root, bad, compact=True))["error"]["code"], "INVALID_REQUEST")
+
     def test_plain_protocol_cannot_apply_native_constitution(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

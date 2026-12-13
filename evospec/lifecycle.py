@@ -797,6 +797,41 @@ def continuity_task_eligible(
     return continuity_task_status(state, feature, task, tasks) == "READY"
 
 
+def continuity_pending_verification(
+    state: ContinuityStateView, feature: ContinuityFeatureView,
+    tasks: Sequence[ContinuityTaskView], task: ContinuityTaskView,
+) -> str | None:
+    """Find a missing bound receipt for a Task already projected as REPORTED."""
+    attempt = next((
+        item for item in reversed(state["attempts"]) if item["task_id"] == task["id"]
+    ), None)
+    if (
+        attempt is None or attempt.get("task_digest") != _continuity_digest(task)
+        or not (
+            attempt["status"] == "RECONCILED_COMPLETE"
+            or (attempt["status"] == "REPORTED" and attempt.get("result_status") == "SUCCEEDED")
+        )
+    ):
+        return None
+    checks = continuity_current_checks(state, feature, tasks=tasks, task_id=task["id"])
+    reopened = next((
+        item["recorded_revision"] for item in reversed(state.get("task_events", ()))
+        if item["task_id"] == task["id"] and item["event"] == "REOPENED"
+    ), 0)
+    for criterion in feature["criteria"]:
+        identity = criterion["id"]
+        if identity not in task["criteria_ids"] or criterion.get("check_kind") not in (
+            "python-unittest", "node-test", "artifact-present", "review",
+        ):
+            continue
+        check = checks.get(identity)
+        if check is None or (
+            type(revision := check.get("recorded_revision")) is int and revision <= reopened
+        ):
+            return identity
+    return None
+
+
 def continuity_objective_coverage(
     state: ContinuityStateView,
     feature: ContinuityFeatureView,

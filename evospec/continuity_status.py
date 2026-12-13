@@ -46,6 +46,7 @@ from .lifecycle import (
     continuity_close_blockers,
     continuity_current_checks,
     continuity_objective_coverage,
+    continuity_pending_verification,
     continuity_task_reports,
 )
 from .persistence import ContinuityPersistence
@@ -740,6 +741,23 @@ def _implementation_projection(
 
     if execution is not None and execution_owner != mandate["feature_id"]:
         next_task = None
+    if (
+        status in ("REPORTED", "PENDING") and execution is None
+        and input_snapshot is not None
+        and state["features"][mandate["feature_id"]]["status"] == "OPEN"
+    ):
+        for task in task_views:
+            task_id = task["id"]
+            if task_statuses[task_id] != "REPORTED":
+                continue
+            criterion_id = continuity_pending_verification(
+                current_state, current_feature, task_views, task,
+            )
+            if criterion_id is not None:
+                view["next_verification"] = {
+                    "task_id": task_id, "criterion_id": criterion_id,
+                }
+                break
     view.update({
         "status": status, "criteria": criteria, "increments": increments,
         "tasks": task_projection, "next_task": next_task,
@@ -1146,6 +1164,146 @@ def _project_status(
             and state["execution"] is None else None
         )
     return result
+
+
+def _compact_mandate(mandate: dict[str, object]) -> dict[str, object]:
+    return {
+        key: mandate[key] for key in (
+            "id", "mode", "status", "close_feature", "stale_reason",
+            "task_ids", "increment_ids", "unassigned_criterion_ids",
+            "missing_increment_task_ids",
+        )
+        if key in mandate and (key != "increment_ids" or mandate["mode"] == "PARTIAL")
+        and (mandate[key] or key == "close_feature")
+    }
+
+
+def compact_continuity_result(
+    result: dict[str, object], feature_id: object = None,
+) -> dict[str, object]:
+    """Shape a model reply only; full projections remain available to callers."""
+    if "status" in result:
+        # Keep stop diagnostics, not historical records or actionable hints.
+        if "selected_feature" not in result:
+            return result
+        stopped = {
+            key: value for key, value in result.items()
+            if key not in ("features", "selected_feature", "mandate", "mandate_history", "next_task")
+        }
+        if "mandate" in result:
+            stopped["mandate"] = _compact_mandate(cast(dict[str, object], result["mandate"]))
+        return stopped
+    if "selected_feature" not in result:
+        # List, explicit review/decision details, and specialized receipts own their shapes.
+        return result
+    features = cast(list[dict[str, object]], result["features"])
+    selected = result.get("selected_feature")
+    feature = cast(dict[str, object] | None, selected)
+    if isinstance(feature_id, str):
+        feature = next((item for item in features if item["id"] == feature_id), feature)
+    compact = {key: result[key] for key in ("mode", "revision", "constitution_id") if key in result}
+    if feature is None:
+        return compact
+
+    current: dict[str, object] = {
+        key: feature[key] for key in (
+            "id", "title", "kind", "outcome", "status", "cycle", "directory",
+            "increments", "close_readiness",
+        )
+    }
+    compact["feature"] = current
+    current["unique_title"] = sum(
+        item["id"] == feature["title"] or item["title"] == feature["title"]
+        for item in features
+    ) == 1
+    compact["selection_scope"] = result["selection_scope"]
+    if result["selected_feature_id"] != feature["id"]:
+        compact["selected_feature_id"] = result["selected_feature_id"]
+    if feature["paused"]:
+        current["pause_reason"] = feature["pause_reason"]
+    detours = cast(list[dict[str, object]], feature["detours"])
+    pending_detour = next((item for item in detours if item["result"] is None), None)
+    if pending_detour is not None:
+        current["pending_detour"] = {
+            key: pending_detour[key] for key in ("id", "kind", "title", "return_task_id")
+        }
+    acceptance = cast(dict[str, object] | None, feature["acceptance"])
+    if acceptance is not None:
+        current["acceptance"] = {key: acceptance[key] for key in ("id", "status")}
+
+    criteria: list[dict[str, object]] = []
+    for criterion in cast(list[dict[str, object]], feature["criteria"]):
+        item = {key: criterion[key] for key in ("id", "description", "digest", "check_kind")}
+        if criterion["check_kind"] != "unbound":
+            item["check_target"] = criterion["check_target"]
+        check = cast(dict[str, object] | None, criterion["check"])
+        item["evidence_status"] = "PENDING" if check is None else check["status"]
+        if check is not None:
+            evidence = {
+                key: check[key]
+                for key in ("evidence_ref", "task_id", "source", "stale_reason", "exit_code")
+                if key in check
+            }
+            if check["status"] == "REPORTED" and "report" in check:
+                evidence["report"] = check["report"]
+            item["evidence"] = evidence
+        decision = cast(dict[str, object] | None, criterion.get("review_decision"))
+        if decision is not None:
+            item["review_decision"] = {
+                key: decision[key] for key in ("id", "decision", "reason", "observed_message_id")
+                if key in decision
+            }
+        criteria.append(item)
+    current["criteria"] = criteria
+
+    tasks: list[dict[str, object]] = []
+    for task in cast(list[dict[str, object]], feature["tasks"]):
+        item = {key: task[key] for key in ("id", "title", "status", "criteria_ids")}
+        item.update({
+            key: task[key] for key in ("increment_id", "depends_on")
+            if task[key]
+        })
+        if task["description"] and task["description"] != feature["outcome"]:
+            item["description"] = task["description"]
+        event = cast(dict[str, object] | None, task.get("latest_event"))
+        if (
+            event is not None and task["status"] in ("BLOCKED", "CANCELED")
+            and event["event"] == task["status"]
+        ):
+            item["reason"] = event["reason"]
+        elif task["status"] in ("REPORTED", "BLOCKED"):
+            attempt = cast(list[ContinuityAttempt], task["attempt_history"])[-1]
+            item["report"] = attempt["result"]
+        tasks.append(item)
+    current["tasks"] = tasks
+
+    mandate = cast(dict[str, object] | None, feature.get("mandate"))
+    if mandate is not None:
+        current["mandate"] = _compact_mandate(mandate)
+    active = cast(dict[str, object] | None, result.get("execution"))
+    if active is not None:
+        attempt = cast(dict[str, object], result["active_attempt"])
+        compact["execution"] = {
+            **active, "feature_id": result["execution_feature_id"],
+            "checkpoint": attempt["checkpoint"],
+            **({"result": attempt["result"]} if attempt["result"] else {}),
+            **(
+                {"mandate_id": attempt["mandate_id"]}
+                if "mandate_id" in attempt and (
+                    mandate is None or attempt["mandate_id"] != mandate["id"]
+                ) else {}
+            ),
+        }
+    if "input_snapshot_error" in result:
+        compact["input_snapshot_error"] = result["input_snapshot_error"]
+    elif active is None and not feature["paused"] and feature["status"] == "OPEN":
+        if mandate is not None and "next_verification" in mandate:
+            compact["next_verification"] = mandate["next_verification"]
+        elif mandate is not None and mandate["status"] == "PENDING" and mandate["next_task"] is not None:
+            compact["next_task"] = mandate["next_task"]
+        elif mandate is None and (task_id := _next_task(feature)) is not None:
+            compact["next_task"] = task_id
+    return compact
 
 
 def _decision_history(

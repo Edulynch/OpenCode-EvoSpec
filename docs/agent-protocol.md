@@ -32,6 +32,13 @@ carry `continuity`; their shape depends on the operation (full projection,
 scoped decision proposal/receipt/page, or input snapshot). Errors carry a
 structured `error`. Use exact IDs and the revision read from Core for every
 mutation; stale revisions are rejected, not rebound or automatically retried.
+The OpenCode bridge selects compact work replies at launch with
+`--opencode-compact`; this is not a request-envelope field. `continuity.feature`
+contains the relevant Feature and its current mandate without historical
+copies. An optional `next_verification` supplies `task_id` and `criterion_id`
+for the existing `verify` operation at the returned revision, under that
+Feature and mandate. Internal authority reads and explicit `review` or
+decision detail retain their full contracts.
 The host supplies the executing session and enforces its ordinary tool
 permission boundary. See the [current architecture](architecture.md#current-architecture-composed-continuity)
 for decision pagination and provenance; [OpenCode guidance](opencode.md#implement-and-recover-within-the-current-mandate)

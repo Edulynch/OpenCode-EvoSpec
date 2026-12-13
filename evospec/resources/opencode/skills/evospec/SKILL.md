@@ -41,8 +41,9 @@ ordinary status neither starts adoption nor loads historical originals.
 
 ## Common interaction rules
 
-`list` inventories all Features; `status` describes current work. `review` is a
-read-only assessment before or after implementation. None select or change
+`list` inventories all Features; `status` describes current work in `continuity.feature`.
+Use read-only `review` for the exact Feature's detailed evidence, plan, or
+history. None select or change
 work. A `use` request with a target changes selection. Resolve exact targets
 against the current Core projection; ask one concise question if several match.
 Never choose the newest item, select during status, or auto-resume.
@@ -56,7 +57,7 @@ For ordinary `/evospec.implement`, work through all currently agreed eligible wo
 
 ## Projection reuse and stops
 
-Core governs authority, legal operations, checkpoints and evidence; the executor chooses how to perform authorized work. A complete successful Core projection returned by an operation may guide the immediately next operation only when the executing session, root, applicable Feature or mandate scope, and returned revision still match, with no intervening mutation or known input, document, or authority drift. Use the exact Core IDs and revision; Core's compare-and-swap still applies. A compact receipt is not a complete projection. Do not read again merely because an operation returned; always perform a read for an explicit status request.
+Core governs authority, legal operations, checkpoints and evidence; the executor chooses how to perform authorized work. A successful Core work projection (including the compact `feature` reply) may guide the immediately next operation only when it supplies the exact needed fields and the executing session, root, applicable Feature or mandate scope, and returned revision still match, with no intervening mutation or known input, document, or authority drift. Use the exact Core IDs and revision; Core's compare-and-swap still applies. A decision receipt alone is not a work projection. Do not read again merely because an operation returned; always perform a read for an explicit status request.
 
 If the projection cannot be reused, obtain fresh `status` or use the supported recovery route. Absent, malformed, incomplete, corrupt, mixed, ambiguous, stale, or unknown authority never permits an effect. Correct an actionable input error only if the rejection is confirmed to have happened before effects, with the same intent and current authority. Never retry a denial, cancellation, or unknown outcome. Preserve and reconcile the exact checkpoint with evidence before any retry. Ask only for an unresolved material choice or required approval. Host permission is independent. Never fabricate consent, evidence or completion; never repair documents, edit `.evospec`, commit, publish or close implicitly.
 
