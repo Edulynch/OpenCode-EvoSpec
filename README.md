@@ -22,6 +22,8 @@ After [installing EvoSpec](#fast-install) and connecting your project, open Open
 
 > ✨ **Improve:** Add dark mode to the dashboard. Keep it accessible and consistent with the current design.
 
+Already have an agreed Feature? Use `/evospec.resume` instead of creating a new one, then ask:
+
 > 🔄 **Resume:** Pick up the agreed work from the previous session. Show me what remains.
 
 EvoSpec keeps the agreed outcome, decisions and progress with your project. OpenCode and its agents do the work; you stay in control of the scope and permissions.
@@ -73,8 +75,6 @@ Open or reload OpenCode in an idle session. Installing the CLI does not change y
 
 🔄 **Coming from v0.6.0?** [Switch safely from a portable installation →](docs/standalone-cli.md#switch-from-v060)
 
-<a id="how-it-works"></a>
-
 ## 🧠 Why EvoSpec?
 
 | | What you get |
@@ -84,6 +84,8 @@ Open or reload OpenCode in an idle session. Installing the CLI does not change y
 | 🔄 **Continuity** | Resume after an interruption or handoff with project-owned context. |
 | 🧪 **Evidence** | Keep observed checks connected to the agreed acceptance criteria. |
 | 🪶 **Less ceremony** | Use only the structure your task needs; small changes need not become big specifications. |
+
+<a id="how-it-works"></a>
 
 ## 🔄 How It Works
 
