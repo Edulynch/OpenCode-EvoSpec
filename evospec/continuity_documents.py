@@ -314,7 +314,16 @@ def admitted_constitutions(
         if entry.get("kind") != "CONSTITUTION":
             continue
         terms, rationale = read_constitution_decision(decisions[entry["id"]])
-        if (rationale is None) != (entry["source"] == "OPENCODE_NATIVE_COMMAND"):
+        if entry["source"] == "OPENCODE_TOOL_PERMISSION":
+            previous = history[-1] if history else None
+            previous_terms = {} if previous is None else previous["terms"]
+            if (
+                terms != {**previous_terms, "principles": terms["principles"]}
+                or terms == previous_terms
+                or rationale != (None if previous is None else previous.get("rationale"))
+            ):
+                raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution tool admission must change only its principles")
+        elif (rationale is None) != (entry["source"] == "OPENCODE_NATIVE_COMMAND"):
             raise ContinuityError("DOCUMENT_DIVERGED", "Constitution terms do not match their admission route")
         version: ConstitutionVersion = {
             "id": entry["id"], "terms": terms,
@@ -334,6 +343,14 @@ def admitted_constitutions(
     ):
         raise ContinuityError("DOCUMENT_DIVERGED", f"{PROJECT_CONSTITUTION_PATH} must match the exact admitted projection")
     return history
+
+
+def constitution_version(history: list[ConstitutionVersion]) -> int:
+    """Count committed content changes, without counting historical duplicate terms."""
+    return int(bool(history)) + sum(
+        (old["terms"], old.get("rationale")) != (new["terms"], new.get("rationale"))
+        for old, new in zip(history, history[1:])
+    )
 
 
 def render_document(

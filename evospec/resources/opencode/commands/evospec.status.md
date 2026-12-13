@@ -2,5 +2,5 @@
 description: Show authoritative EvoSpec status without mutation.
 ---
 <!-- EvoSpec-managed: opencode-v2 -->
-Call `evospec_continuity` status only. Report current work, evidence,
-blockers, and the next eligible action without taking it. User input: $ARGUMENTS
+Call `status` read-only and show the EvoSpec skill's status summary.
+Context: $ARGUMENTS

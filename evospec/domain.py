@@ -175,7 +175,7 @@ class ContinuityDecisionAdmission(TypedDict):
     feature_id: str | None
     supersedes: str | None
     content_digest: str
-    source: Literal["OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "CALLER_SUPPLIED"]
+    source: Literal["OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "OPENCODE_TOOL_PERMISSION", "CALLER_SUPPLIED"]
     message_id: str
     session_id: str
     revision: int
@@ -549,7 +549,9 @@ def _validate_decision_admissions(
             or (owner is not None and (not isinstance(owner, str) or owner not in features))
             or not isinstance(entry["content_digest"], str)
             or re.fullmatch(r"[0-9a-f]{64}", entry["content_digest"]) is None
-            or entry["source"] not in ("OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "CALLER_SUPPLIED")
+            or entry["source"] not in (
+                "OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "OPENCODE_TOOL_PERMISSION", "CALLER_SUPPLIED",
+            )
             or not valid_text(entry["message_id"], 256)
             or not valid_text(entry["session_id"], 1024)
             or len(entry["session_id"]) > 256
@@ -572,6 +574,8 @@ def _validate_decision_admissions(
             or re.fullmatch(r"native-constitution:[0-9a-f]{64}", entry["message_id"]) is None
         ):
             invalid("native Constitution admission has invalid provenance")
+        if entry["source"] == "OPENCODE_TOOL_PERMISSION" and entry.get("kind") != "CONSTITUTION":
+            invalid("permission-gated Constitution tool provenance is limited to Constitution admissions")
         if "kind" in entry:
             if (
                 entry["kind"] != "CONSTITUTION" or owner is not None

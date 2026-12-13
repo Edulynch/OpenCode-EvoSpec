@@ -46,7 +46,7 @@ def execute(
             raise ProtocolError("the OpenCode completion projection requires status, accept, or close")
         phase = data.get("decision_phase")
         if opencode_observed and not (
-            phase == "record" and operation in ("clarify", "constitution", "adopt")
+            phase == "record" and operation in ("clarify", "adopt")
             or phase == "apply" and operation == "constitution"
             or phase == "recover_admission" and operation == "adopt"
             or operation in ("review_decision", "accept", "close")

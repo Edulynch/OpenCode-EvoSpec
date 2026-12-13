@@ -27,7 +27,7 @@ The fourteen Composed commands map to the same Core operations:
 
 | Command | Operation | Use |
 | --- | --- | --- |
-| `/evospec.constitution` | native `constitution` | Consult, create with supplied principles, or amend explicitly. |
+| `/evospec.constitution` | `constitution` | Consult, create or amend in plain language. |
 | `/evospec.adopt` | `adopt` | Inventory existing sources, propose adoption, or retrieve adopted history. |
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
 | `/evospec.clarify` | `clarify` | Propose and record a project or Feature decision at the current revision. |
@@ -44,9 +44,9 @@ The fourteen Composed commands map to the same Core operations:
 
 Empty `status`, `tasks`, and `use` calls are read-only. Selecting a Feature with
 `use` is a mutation. A selection is session-local by default; change the
-worktree default only when explicitly requested. Use exact current Core IDs;
-resolve a displayed name or one-based choice against the current projection,
-and ask one concise question if it is ambiguous. Never choose the newest
+worktree default only when explicitly requested. Pass the user's exact code,
+title or ID as `feature_selector`; ask one concise question on ambiguity.
+Codes are unique directory prefixes, not list positions. Never choose the newest
 Feature. One unresolved Task checkpoint blocks another Task start, mandate
 start, or semantic document reconciliation across the worktree.
 
@@ -132,15 +132,20 @@ on request. Each history page returns one version. Follow
 shows only the current `constitution_id` if present. Never treat a file, prior
 version, imported claim, or an unapproved proposal as current governance.
 
-The native command with no arguments consults. With no current Constitution,
-the user's supplied text becomes the principles (one per nonblank line).
-For an amendment the user runs `/evospec.constitution --amend <current-ID>`
-followed by the complete replacement principles. Do not add fields or reasons,
-run the command on the user's behalf, or treat a transcript reply as authority.
-The command rechecks the exact revision and target after host permission.
-Standalone creation can initialize revision 1 without a Feature. Separately,
+With no context, `/evospec.constitution` consults. Interpret context or an
+ordinary user message in its language. For an explicit change, consult,
+copy the current principles exactly, and change only what the user asks.
+Keep each supplied principle separate; do not invent a purpose, rationale,
+governance or approval. For material ambiguity ask once; otherwise do not ask
+for duplicate confirmation or expose flags, IDs, codes or structured input.
+Use `decision_phase: "apply"` with `terms: { principles: [...] }`, the exact
+consultation revision and `supersedes` (omit it for creation). The tool
+checks host permission and revalidates the proposal. Report actual returned
+terms and `constitution_version` as v1, v2, etc. once; use a read-only consult
+after an uncertain outcome, not a retry. A no-op leaves the version alone.
+Creation can initialize continuity without a Feature. Separately,
 [approved initial adoption](#project-adoption) can publish its agreed Constitution.
-`specs/constitution.md` shows the current version, and `specs/decisions.md`
+`specs/constitution.md` shows current terms, and `specs/decisions.md`
 retains all admitted versions, including old structured terms and rationale.
 Do not edit either file to amend governance.
 
@@ -198,16 +203,15 @@ option. Reserve these words for normative statements.
 
 ## Scoped clarification
 
-When recovering work, read `current_decisions` from status for the active
-project decisions and only the selected Feature's active decisions. If
-`decision_next_offset` is not null, use read-only `status` with
-`data: { decision_view: "current", decision_offset: <next offset> }` and the
-same `expected_revision` and session. Continue until the offset is null and
-the collected count equals `decision_total`; restart from status on a stale
-revision. Use `"history"` with offset zero for the same scope's full scoped
-history, not for active constraints. A decision-only first page (offset zero)
-can also be read without a revision if mixed status does not fit; use its
-returned revision for later pages. If no Feature is selected, project
+Ordinary compact status omits decision records. When recovering work, start
+with read-only `status` and `data: { decision_view: "current" }` for active
+project decisions and the selected Feature's active decisions. Use the
+current status revision if known; otherwise bind later reads to the first
+page's returned revision. Follow `decision_next_offset` with the same session
+and `expected_revision`, passing that offset as `decision_offset`. Stop when
+the offset is null and the collected count equals `decision_total`; restart
+the current view on stale data. Use `"history"` from offset zero only for
+scoped history, not active constraints. If no Feature is selected, project
 decisions still apply. A decision records
 agreement; it is not implementation authority, a change to agreed work, or
 verification evidence. Use the existing `change`, reconciliation, and
@@ -248,6 +252,9 @@ target narrows the work to that exact current Core item. If the target cannot
 be resolved uniquely from current context, ask which item; do not choose the
 newest or widen the request. `continúa` and explicit resume continue within
 the same current authority and bounds; they do not expand scope.
+On resume read status first. Report CLOSED without effect, or show the next
+action and remaining work. If Core projects `next_verification`, run that
+check under the existing mandate, without beginning or reporting the Task again.
 
 Starting the full agreed work records one revision-bound mandate for the exact
 Feature. Core binds its normative Feature Outcome, criterion definitions, and

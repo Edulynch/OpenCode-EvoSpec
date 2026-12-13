@@ -18,7 +18,7 @@ New session ≠ start from zero.
 
 For the **unpublished v0.8.0 candidate**, follow the [isolated source trial](docs/opencode.md#try-the-source-candidate). The published wheel below still uses the [v0.7.0 workflow](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.7.0).
 
-🧭 **Optional project direction.** Run `/evospec.constitution` to consult, or supply the exact principles when creating one. For an existing project, `/evospec.adopt` brings forward history without replacing originals.
+🧭 **Optional project direction.** Run `/evospec.constitution` to see the current version, or describe what to add or change in plain language. For an existing project, `/evospec.adopt` brings forward history without replacing originals.
 
 🎯 **Specify.** Describe the behavior with `/evospec.specify`; checks, plan, and Tasks can wait:
 

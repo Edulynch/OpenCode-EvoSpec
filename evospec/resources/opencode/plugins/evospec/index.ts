@@ -163,7 +163,7 @@ async function rawExecuteRequest(runtime, request, context, rootOverride, openco
   if (text.endsWith("\n[diagnostics truncated]")) {
     return JSON.stringify({ error: {
       code: "PROTOCOL_RESPONSE_TOO_LARGE",
-      detail: "Core response exceeded transport capacity; reread status with decision_view for scoped decisions. Do not replay a write.",
+      detail: "Core response exceeded transport capacity; inspect current status and use bounded work or decision pages. Do not replay a write.",
     } })
   }
   return text
@@ -630,6 +630,7 @@ function withFeatureContext(reply, operation, data, root, sessionID) {
   const selectedID = snapshot?.selected_feature_id ?? snapshot?.feature?.id
   if (!feature || snapshot.status || (!review && feature.id !== selectedID) ||
       !Array.isArray(feature.criteria) || !Array.isArray(feature.increments) ||
+      feature.work_omitted?.criteria || feature.work_omitted?.increments ||
       (data.feature_id && data.feature_id !== feature.id)) return reply
   snapshot.feature_context = {
     feature_id: feature.id, definition: featureDefinition(feature), revision: snapshot.revision,
@@ -797,7 +798,10 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
   const read = async () => {
     const snapshot = await request("status", null)
     if (!Number.isSafeInteger(snapshot.revision) || Object.hasOwn(snapshot, "status") ||
-        (snapshot.feature && !/^[0-9a-f]{64}$/.test(snapshot.feature.basis_digest))) {
+        (snapshot.feature && (!/^[0-9a-f]{64}$/.test(snapshot.feature.basis_digest) ||
+          !decisionIdentity(snapshot.feature.title) ||
+          ![snapshot.feature.task_count, snapshot.feature.criterion_count].every((count) =>
+            Number.isSafeInteger(count) && count >= 0)))) {
       throw decisionAgreementRequired("inspect current continuity before completing a Feature")
     }
     return snapshot
@@ -808,11 +812,13 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
   if (!feature || !decisionIdentity(feature.id)) {
     throw decisionAgreementRequired("select the Feature for this session with /evospec.use before completing")
   }
-  const reportClosed = () => {
-    const label = `Feature ${feature.id} is complete.`
-    return scheduleCommandNotice(runtime, sessionID, label, label, "Inspect /evospec.status; do not replay completion.")
+  const reportClosed = (closed) => {
+    const label = `${closed.code ? `${closed.code} · ` : ""}${closed.title}`
+    return scheduleCommandNotice(runtime, sessionID, "EvoSpec completion result",
+      `✅ ${label} — CLOSED · Tasks: ${closed.task_count} · Criteria: ${closed.criterion_count}`,
+      "Inspect /evospec.status; do not replay completion.")
   }
-  if (feature.status === "CLOSED") return reportClosed()
+  if (feature.status === "CLOSED") return reportClosed(feature)
   if (feature.status !== "OPEN" || !["READY", "ACCEPTANCE_REQUIRED", "ACCEPTANCE_STALE"].includes(feature.close_readiness?.status)) {
     const blockers = feature.close_readiness?.blockers?.join("; ") || "inspect the Feature with /evospec.review"
     throw new Error(`COMPLETION_BLOCKED: ${blockers}`)
@@ -847,12 +853,13 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
     try {
       next = await request(operation, basis, { ...target, ...fields })
     } catch (cause) {
-      throw new Error(`Completion ${operation} was not confirmed: ${cause.message}. Inspect /evospec.status before retrying.`, { cause })
+      throw new Error(`${operation === "close" ? "Acceptance was confirmed; closure was not" : "Acceptance was not confirmed"}: ${cause.message}. Inspect /evospec.status before retrying.`, { cause })
     }
     const updated = next.feature
     if (next.revision !== basis + 1 || updated?.id !== feature.id || updated.cycle !== feature.cycle ||
         !/^[0-9a-f]{64}$/.test(updated.basis_digest)) {
-      throw new Error("COMPLETION_OUTCOME_UNKNOWN: inspect status before retrying")
+      const prefix = operation === "close" ? "Acceptance was confirmed; closure was not. " : ""
+      throw new Error(`${prefix}COMPLETION_OUTCOME_UNKNOWN: inspect status before retrying`)
     }
     return updated
   }
@@ -865,88 +872,56 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
   if (current.acceptance?.status !== "CURRENT") {
     throw new Error("COMPLETION_OUTCOME_UNKNOWN: no current acceptance was confirmed; inspect status")
   }
-  let closed
-  try {
-    closed = await commit("close", revision, current, { acceptance_id: current.acceptance.id })
-  } catch (cause) {
-    throw new Error(`Acceptance ${current.acceptance.id} was confirmed; closure was not. ${cause.message}. Inspect /evospec.status.`, { cause })
-  }
+  const closed = await commit("close", revision, current, { acceptance_id: current.acceptance.id })
   if (closed.status !== "CLOSED" || closed.acceptance?.status !== "CONSUMED") {
-    throw new Error(`COMPLETION_OUTCOME_UNKNOWN: acceptance ${current.acceptance.id} was confirmed; closure was not. Inspect /evospec.status.`)
+    throw new Error("COMPLETION_OUTCOME_UNKNOWN: acceptance was confirmed; closure was not. Inspect /evospec.status.")
   }
-  await reportClosed()
+  await reportClosed(closed)
 }
 
-async function executeConstitution(runtime, { sessionID, prompt, delivery }) {
-  if (delivery !== "steer" || !decisionIdentity(sessionID) || typeof prompt?.text !== "string" ||
-      [prompt.files, prompt.agents, prompt.skills].some((items) => items?.length)) {
-    throw decisionAgreementRequired("run /evospec.constitution directly with text only; it is not queued")
+async function executeConstitution(runtime, revision, data, context, root) {
+  const operation = "constitution"
+  const request = (payload, observed = false) => rawExecuteRequest(runtime,
+    continuityRequest(operation, revision, context.sessionID, payload), context, root, observed)
+  const snapshot = await runtime.session.get({ sessionID: context.sessionID })
+  if (resolve(snapshot.location.directory) !== resolve(root)) {
+    throw new Error("The session repository changed; no write was attempted")
   }
-  const text = prompt.text.trim()
-  const context = { sessionID }
-  const session = await runtime.session.get(context)
-  const root = session.location.directory
-  if (!isAbsolute(root) || !decisionIdentity(session.agent)) {
-    throw decisionAgreementRequired("the session repository or agent is unavailable")
-  }
-  const request = async (revision, data, observed = false) => continuityValue(await rawExecuteRequest(
-    runtime, continuityRequest("constitution", revision, sessionID, data), context, root, observed,
-  ))
-  const current = await request(null, { decision_phase: "consult" })
-  const head = current.constitution
-  if (!Number.isSafeInteger(current.revision) || (head !== null && !decisionIdentity(head?.id))) {
-    throw new Error("Constitution state is incomplete; no write was attempted")
-  }
-  if (!text) {
-    const sections = head === null ? [] : Object.entries(head.terms).map(([key, value]) =>
-      `${key.replaceAll("_", " ")}: ${Array.isArray(value) ? value.join("; ") : value}`)
-    const label = head === null ? "No Project Constitution is recorded." : `Project Constitution ${head.id}`
-    await scheduleCommandNotice(runtime, sessionID, label, sections.length ? `${label}\n${sections.join("\n")}` : label,
-      "Consult the Constitution with the read-only continuity tool.")
-    return
-  }
-  const amendment = /^--amend\s+(D-[A-Za-z0-9-]+)\s+([\s\S]+)$/.exec(text)
-  if ((head !== null && amendment?.[1] !== head.id) ||
-      (head === null && (amendment || text.startsWith("--")))) {
-    throw decisionAgreementRequired(head === null ? "supply only the principles to create the Constitution" :
-      `amend with /evospec.constitution --amend ${head.id} followed by the complete replacement principles`)
-  }
-  const data = {
-    terms: { principles: (amendment?.[2] ?? text).split(/\r?\n/).map((line) => line.trim()).filter(Boolean) },
-    ...(amendment ? { supersedes: amendment[1] } : {}),
-  }
-  const preview = async () => (await request(current.revision, {
-    ...data, decision_phase: "preview",
-  })).decision_proposal
-  const proposal = await preview()
-  if (!/^[0-9a-f]{64}$/.test(proposal?.binding ?? "")) {
+  const preview = () => request({ ...data, decision_phase: "preview" })
+  const previewText = await preview()
+  const current = continuityValue(previewText)
+  if (current.constitution_changed === false && current.revision === revision) return previewText
+  const proposal = current.decision_proposal
+  if (current.revision !== revision || proposal?.basis_revision !== revision ||
+      proposal.kind !== "CONSTITUTION" || proposal.feature_id !== null ||
+      proposal.supersedes !== (data.supersedes ?? null) ||
+      !isDeepStrictEqual(proposal.terms?.principles, data.terms?.principles) ||
+      !/^[0-9a-f]{64}$/.test(proposal.binding ?? "")) {
     throw new Error("Constitution preview is incomplete; no write was attempted")
   }
-  await runtime.permission.assert({
-    sessionID, agent: session.agent,
-    action: "evospec_continuity_write",
-    resources: [JSON.stringify({
-      repository_root: resolve(root), operation: "constitution", expected_revision: current.revision,
+  const requester = await authorizeContinuityWrite(
+    runtime, context, root, operation, data, "evospec_continuity_write", {
+      expected_revision: revision,
       target_paths: [".evospec/continuity.json", "specs/constitution.md", "specs/decisions.md"],
-      terms: data.terms, supersedes: proposal.supersedes, active_task_id: proposal.active_task_id,
-    })],
-  })
-  const fresh = await runtime.session.get(context)
-  if (fresh.agent !== session.agent || resolve(fresh.location.directory) !== resolve(root) ||
-      !isDeepStrictEqual(await preview(), proposal)) {
+      terms: proposal.terms, supersedes: proposal.supersedes, active_task_id: proposal.active_task_id,
+    },
+  )
+  const currentPreview = continuityValue(await preview())
+  const fresh = await runtime.session.get({ sessionID: requester.sessionID })
+  if (fresh.agent !== snapshot.agent || resolve(fresh.location.directory) !== resolve(root) ||
+      !isDeepStrictEqual(currentPreview, current) || !sameRequester(context, requester)) {
     throw new Error("STALE_REVISION: Constitution, session, or repository changed; no write was attempted")
   }
-  let result
-  try {
-    result = await request(current.revision, { ...data, decision_phase: "apply" }, true)
-  } catch (cause) {
-    throw new Error(`Constitution write not confirmed: ${cause.message}. Consult before issuing another command.`, { cause })
-  }
-  if (result.revision !== current.revision + 1 || !decisionIdentity(result.recorded_decision_id)) {
+  context.signal?.throwIfAborted()
+  const result = await request({
+    ...data, decision_observation: { binding: proposal.binding, message_id: requester.messageID },
+  }, true)
+  const committed = continuityValue(result)
+  if (committed.revision !== revision + 1 || committed.constitution_changed !== true ||
+      committed.constitution?.id !== committed.recorded_decision_id) {
     throw new Error("CONSTITUTION_OUTCOME_UNKNOWN: consult current authority before issuing another command")
   }
-  const label = `Project Constitution ${result.recorded_decision_id} recorded.`
-  await scheduleCommandNotice(runtime, sessionID, label, label, "Consult current authority; do not replay the write.")
+  return result
 }
 
 async function scheduleCommandNotice(runtime, sessionID, description, result, fallback) {
@@ -1079,8 +1054,41 @@ async function executeContinuity(runtime, args, context) {
   if (data.constitution_review?.status === "CONFLICT") {
     throw new Error("CONSTITUTION_CONFLICT: hold the effect; amend explicitly or replan and revalidate")
   }
-  if (operation === "constitution" && !["consult", "history"].includes(data.decision_phase)) {
-    throw decisionAgreementRequired("use the native /evospec.constitution command to create or amend")
+  if (operation === "constitution") {
+    if (data.decision_phase === "apply") {
+      return executeConstitution(runtime, args.expected_revision, data, context, root)
+    }
+    if (!["consult", "history"].includes(data.decision_phase)) {
+      throw decisionAgreementRequired("consult current governance before requesting a Constitution update")
+    }
+  }
+  if (operation === "use" && Object.hasOwn(data, "feature_selector")) {
+    if (Object.hasOwn(data, "feature_id")) throw new Error("Supply one Feature reference")
+    const read = async () => continuityValue(await rawExecuteRequest(runtime,
+      continuityRequest("list", args.expected_revision ?? null, context.sessionID, {
+        feature_selector: data.feature_selector,
+      }), context, root))
+    const before = await read()
+    if (!Number.isSafeInteger(before.revision) || !decisionIdentity(before.selection?.id)) {
+      throw new Error("Core did not confirm an unambiguous Feature selection")
+    }
+    const target = { ...data, feature_id: before.selection.id }
+    const requester = await authorizeContinuityWrite(runtime, context, root, operation, target,
+      "evospec_continuity_write", { expected_revision: before.revision, scope: data.scope ?? "session" })
+    if (!isDeepStrictEqual(await read(), before) ||
+        resolve(await sessionRoot(runtime, context)) !== resolve(root) || !sameRequester(context, requester)) {
+      throw new Error("STALE_REVISION: Feature selection changed while permission was pending")
+    }
+    context.signal?.throwIfAborted()
+    return withFeatureContext(await rawExecuteRequest(runtime,
+      continuityRequest(operation, before.revision, requester.sessionID, target), context, root, false, "compact"),
+      operation, target, root, requester.sessionID)
+  }
+  if (operation === "resume" && !Object.keys(data).length) {
+    const reply = await rawExecuteRequest(runtime,
+      continuityRequest("status", null, context.sessionID), context, root, false, "compact")
+    const status = JSON.parse(reply).continuity
+    if (!status?.status && status?.feature?.status === "CLOSED") return reply
   }
   if (
     (operation === "clarify" && (Object.hasOwn(data, "decision_scope") || Object.hasOwn(data, "decision_phase"))) ||
@@ -1356,13 +1364,14 @@ const continuityData = object({
   }, ["title"]), maxItems: 1000 },
   plan: string,
   feature_id: string,
+  feature_selector: string,
   scope: { type: "string", enum: ["session", "worktree"] },
   retire_ids: stringArray,
   reopen_feature_id: string,
   question: string,
   decision: string,
   decision_scope: { type: "string", enum: ["PROJECT", "FEATURE"] },
-  decision_phase: { type: "string", enum: ["propose", "record", "consult", "history", "discover", "source", "impact"] },
+  decision_phase: { type: "string", enum: ["propose", "record", "consult", "history", "apply", "discover", "source", "impact"] },
   adoption: adoptionData,
   adoption_paths: { type: "array", items: constitutionLine, maxItems: 32 },
   terms: object({
@@ -1372,7 +1381,7 @@ const continuityData = object({
     invariants: constitutionList,
     boundaries: constitutionList,
     success_conditions: constitutionList,
-  }),
+  }, ["principles"]),
   rationale: { type: "string", minLength: 1, maxLength: 512 },
   constitution_review: object({
     id: string,
@@ -1380,6 +1389,8 @@ const continuityData = object({
   }),
   decision_view: { type: "string", enum: ["current", "history"] },
   decision_offset: nonnegativeInteger,
+  work_view: { type: "string", enum: ["tasks", "criteria", "increments"] },
+  work_offset: nonnegativeInteger,
   supersedes: string,
   task_title: string,
   task_description: string,
@@ -1437,11 +1448,6 @@ export default {
           description: __EVOSPEC_COMPLETE_HELP__,
           execute: (input) => executeCompletion(runtime, input),
         })
-        editor.add({
-          name: "evospec.constitution",
-          description: __EVOSPEC_CONSTITUTION_HELP__,
-          execute: (input) => executeConstitution(runtime, input),
-        })
       })
     }
     const runtimeTools = tools.map((definition) => ({
@@ -1463,7 +1469,7 @@ export default {
       }
       event.system.push({
         type: "text",
-        text: "Use the evospec skill and current `evospec_continuity` projection for EvoSpec work. Only the exact `CONTINUITY_NOT_INITIALIZED` result permits explicit `specify` at revision zero with ordinary host write permission. Status, list, and review are read-only. Standalone Constitution writes and Feature completion require the user's native commands; adoption starts with discovery and can publish agreed initial governance only after approval. Do not act on denied, unknown, or ambiguous authority.",
+        text: "Use the evospec skill and current `evospec_continuity` projection. Status, list and review are read-only. Route explicit Constitution requests through the same tool, with host permission for updates. Only native /evospec.complete can close. Stop on denied, unknown or ambiguous authority.",
       })
     })
   },

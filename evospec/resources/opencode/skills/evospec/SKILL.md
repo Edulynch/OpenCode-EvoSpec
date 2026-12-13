@@ -24,13 +24,18 @@ access it, report that specific blocker.
 Start results with a short status: ✅ done, 🔍 finding, ⏳ pending, or ⚠️ blocked.
 Lead with the outcome or next useful action. Show protocol details, IDs, JSON
 and checkpoints only when needed to diagnose or disambiguate.
-When a result supplies `feature_context.text`, include that exact human-readable
-line in the response when discussing that Feature for scoped decisions.
+For scoped decisions, use `feature_context.text` as the Feature heading once
+when supplied.
 Completion does not depend on this display: it uses the session selection.
 
 A clear explicit request for a new Feature may use `specify` only when current Core context permits it: use `expected_revision=0` after the exact fresh-root result, or the exact current revision for an already-composed worktree. The operation still requires ordinary host write permission. Do not infer user intent, initialize implicitly, or impose a one-line request limit.
 
-Consult through the read-only `constitution` tool. Standalone creation and amendments require the user's native `/evospec.constitution`; approved initial adoption can publish its agreed Constitution. Do not manufacture terms. Consult current terms and surface material conflicts before relevant effects. A Constitution is optional and never grants authority to act.
+For `/evospec.constitution` and plain-language Constitution requests, use the
+same `evospec_continuity` Constitution operation and the companion's
+[Constitution procedure](IMPLEMENTATION.md#project-constitution). No context
+means consult only; an explicit creation or amendment needs ordinary host
+permission, not a second confirmation. Ask only about material ambiguity.
+Do not invent terms. The Constitution never grants authority to act.
 
 Route an explicit request to adopt the existing project, including `/evospec.adopt`,
 to `evospec_continuity` with `operation: "adopt"` and `decision_phase: "discover"`.
@@ -41,12 +46,21 @@ ordinary status neither starts adoption nor loads historical originals.
 
 ## Common interaction rules
 
-`list` inventories all Features; `status` describes current work in `continuity.feature`.
-Use read-only `review` for the exact Feature's detailed evidence, plan, or
-history. None select or change
-work. A `use` request with a target changes selection. Resolve exact targets
-against the current Core projection; ask one concise question if several match.
-Never choose the newest item, select during status, or auto-resume.
+`list` shows code, title, state and session selection. `status` shows code,
+title, state, named Tasks with their real states, and named Increments only
+when present. Show progress, named criteria and their current evidence,
+material blockers, and the next action. Use read-only `review` for detail.
+If `work_omitted` is present, totals still describe the full Feature, but its
+inline work is partial. Fetch needed detail with `review`, the exact
+`feature_id` and revision, `work_view` (`tasks`, `criteria`, or `increments`),
+and the group's `next_offset` as `work_offset`. Follow `work_next_offset` only
+as needed; on stale data, refresh status. A `detail_omitted` row requires a
+bounded Read of `work_source` for the definition. Do not infer missing work
+or evidence from omissions, or use a partial view to authorize full scope.
+Without a target, `use` only shows session selection; otherwise pass the
+exact reference as `feature_selector` (e.g. `001`), not a list position.
+If Core finds more than one match, ask one concise question. Do not choose
+the newest Feature, select during a read, or auto-resume.
 Only the user's native `/evospec.complete` command can accept and close a
 Feature. It takes no arguments and uses only the session-selected Feature.
 Select with `/evospec.use` first if needed. Chat prose can prompt read-only

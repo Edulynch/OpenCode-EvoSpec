@@ -4,6 +4,8 @@ import json
 import os
 import unittest
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
 from evospec.agent_protocol import execute
 from evospec.persistence import JsonValue
@@ -28,7 +30,7 @@ class AgentProtocolTests(unittest.TestCase):
             mutation = json.loads(execute(root, create, compact=True))["continuity"]
             status = request("continuity", operation="status", session_id="s1")
             self.assertEqual(json.loads(execute(root, status, compact=True))["continuity"], mutation)
-            self.assertEqual(set(mutation), {"mode", "revision", "feature", "selection_scope"})
+            self.assertEqual(set(mutation), {"mode", "revision", "feature", "selection_scope", "next_action"})
             self.assertEqual(mutation["feature"]["criteria"][0]["description"], "The report is visible.")
             full = json.loads(execute(root, status))["continuity"]
             self.assertEqual(full["selected_feature"]["id"], mutation["feature"]["id"])
@@ -48,12 +50,12 @@ class AgentProtocolTests(unittest.TestCase):
             ):
                 self.assertEqual(json.loads(execute(root, bad, compact=True))["error"]["code"], "INVALID_REQUEST")
 
-    def test_plain_protocol_cannot_apply_native_constitution(self) -> None:
+    def test_plain_protocol_cannot_apply_permission_gated_constitution(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             data: dict[str, JsonValue] = {"terms": {"principles": ["Keep tests simple."]}}
             base: dict[str, JsonValue] = {
-                "operation": "constitution", "session_id": "native-session", "expected_revision": 0,
+                "operation": "constitution", "session_id": "tool-session", "expected_revision": 0,
             }
             preview = json.loads(execute(root, request("continuity", **base, data={**data, "decision_phase": "preview"})))
             self.assertEqual(preview["continuity"]["decision_proposal"]["terms"], data["terms"])
@@ -61,27 +63,25 @@ class AgentProtocolTests(unittest.TestCase):
             self.assertEqual(direct["error"]["code"], "DECISION_AGREEMENT_REQUIRED")
             self.assertEqual(list(root.iterdir()), [])
 
-    def test_constitution_uses_composed_envelope_and_record_requires_observed_root_and_session(self) -> None:
+    def test_constitution_apply_requires_exact_root_session_and_tool_message(self) -> None:
         with TemporaryDirectory() as temporary, TemporaryDirectory() as other:
             root = Path(temporary)
-            terms: dict[str, JsonValue] = {
-                "identity": "Project", "purpose": "Keep records.",
-                "principles": ["Prefer simple records."], "invariants": ["Preserve history."],
-                "boundaries": ["Keep files local."], "success_conditions": ["Users can read the records."],
-            }
+            terms: dict[str, JsonValue] = {"principles": ["Prefer simple records."]}
             base: dict[str, JsonValue] = {"operation": "constitution", "session_id": "s1", "expected_revision": 0}
             consult: dict[str, JsonValue] = {"decision_phase": "consult"}
             result = json.loads(execute(root, request("continuity", **base, data=consult)))
             self.assertEqual(result["continuity"], {"mode": "COMPOSED", "revision": 0, "constitution": None})
             observed_read = json.loads(execute(root, request("continuity", **base, data=consult), opencode_observed=True))
             self.assertEqual(observed_read["error"]["code"], "INVALID_REQUEST")
-            proposal: dict[str, JsonValue] = {
-                "decision_phase": "propose", "terms": terms, "rationale": "Agree on limits.",
-                "decision_issuance": "a" * 64,
-            }
+            for retired in ("propose", "record"):
+                payload = request("continuity", **base, data={"decision_phase": retired, "terms": terms})
+                for observed in (False, True):
+                    self.assertEqual(json.loads(execute(root, payload, opencode_observed=observed))["error"]["code"],
+                                     "INVALID_REQUEST")
+            proposal: dict[str, JsonValue] = {"decision_phase": "preview", "terms": terms}
             reply = json.loads(execute(root, request("continuity", **base, data=proposal)))
             record: dict[str, JsonValue] = {
-                **proposal, "decision_phase": "record", "decision_observation": {
+                **proposal, "decision_phase": "apply", "decision_observation": {
                     "binding": reply["continuity"]["decision_proposal"]["binding"],
                     "message_id": "m1",
                 },
@@ -95,6 +95,125 @@ class AgentProtocolTests(unittest.TestCase):
                 self.assertEqual(list(target.iterdir()), [])
             approved = json.loads(execute(root, request("continuity", **base, data=record), opencode_observed=True))
             self.assertEqual(approved["continuity"]["revision"], 1)
+            self.assertEqual(approved["continuity"]["constitution_version"], 1)
+            self.assertEqual(approved["continuity"]["constitution"]["message_id"], "m1")
+
+    def test_feature_codes_resolve_managed_prefixes_not_positions_and_reads_preserve_state(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def call(operation: str, revision: int | None = None, **data: JsonValue) -> dict[str, Any]:
+                return json.loads(execute(root, request(
+                    "continuity", operation=operation, expected_revision=revision, session_id="s1", data=data,
+                ), compact=True))
+
+            self.assertIsNone(call("use")["continuity"]["feature"])
+            self.assertEqual(list(root.iterdir()), [])
+            work: dict[str, JsonValue] = {
+                "outcome": "Show the sales report.", "criteria": [{"description": "Sales totals are visible."}],
+                "increments": [{"title": "Sales totals", "outcome": "Show totals."}],
+                "tasks": [{"title": "Calculate totals", "increment_index": 0, "criteria": [0]}],
+            }
+            first = call("specify", 0, title="Report", **work)["continuity"]["feature"]
+            with patch("evospec.continuity._new_directory", return_value=("007-export", 7)):
+                second = call("specify", 1, title="Export", **work)["continuity"]["feature"]
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+            listed = call("list")["continuity"]["features"]
+            self.assertEqual({item["code"]: (item["title"], item["selected"]) for item in listed},
+                             {"001": ("Report", False), "007": ("Export", True)})
+            self.assertEqual(call("use")["continuity"]["feature"]["id"], second["id"])
+            status = call("status")["continuity"]
+            self.assertEqual(status["feature"]["tasks"][0]["title"], "Calculate totals")
+            self.assertEqual(status["feature"]["increments"][0]["title"], "Sales totals")
+            self.assertEqual(status["feature"]["criteria"][0]["evidence_status"], "PENDING")
+            self.assertEqual(status["feature"]["progress"], {
+                "tasks_completed": 0, "tasks_total": 1, "criteria_verified": 0, "criteria_total": 1,
+            })
+            self.assertEqual(status["next_action"], "Continue with Calculate totals.")
+            self.assertEqual({path: path.read_bytes() for path in before}, before)
+            selected = call("use", 2, feature_selector="001")["continuity"]["feature"]
+            self.assertEqual(selected["id"], first["id"])
+            self.assertEqual(call("list", feature_selector="Report")["continuity"]["selection"]["id"], first["id"])
+            self.assertEqual(call("list", feature_selector=second["id"])["continuity"]["selection"]["code"], "007")
+
+            with patch("evospec.continuity._new_directory", return_value=("001-import", 1)):
+                self.assertIn("continuity", call("specify", 3, title="Import", **work))
+            marker = root / ".evospec/continuity.json"
+            previous = marker.read_bytes()
+            for operation, revision in (("use", 4), ("list", None)):
+                self.assertEqual(call(operation, revision, feature_selector="001")["error"]["code"], "FEATURE_AMBIGUOUS")
+            self.assertEqual(marker.read_bytes(), previous)
+            self.assertEqual(call("list", feature_selector="Report")["continuity"]["selection"]["id"], first["id"])
+            self.assertIsNone(call("list", feature_selector="Report")["continuity"]["selection"]["code"])
+
+    def test_use_accepts_exact_feature_titles_up_to_2048_utf8_bytes(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            titles = ["A" * 257, "Sales " + "é" * 1021]
+            work: dict[str, JsonValue] = {
+                "outcome": "Show the report.", "criteria": [{"description": "The report is visible."}],
+            }
+            self.assertEqual([len(title.encode()) for title in titles], [257, 2048])
+            ids: list[str] = []
+            for revision, title in enumerate(titles):
+                created = json.loads(execute(root, request(
+                    "continuity", operation="specify", expected_revision=revision, session_id="author",
+                    data={**work, "title": title},
+                ), compact=True))["continuity"]["feature"]
+                ids.append(created["id"])
+                self.assertEqual(created["title"], title)
+            for revision, (title, feature_id) in enumerate(zip(titles, ids), 2):
+                selected = json.loads(execute(root, request(
+                    "continuity", operation="use", expected_revision=revision, session_id="reader",
+                    data={"feature_selector": title},
+                ), compact=True))["continuity"]["feature"]
+                self.assertEqual((selected["id"], selected["title"]), (feature_id, title))
+
+    def test_compact_large_feature_receipt_is_bounded_but_work_can_be_paged(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            description = "\x7f" * 4000
+
+            def call(operation: str, revision: int | None = None, *, compact: bool = True, **data: JsonValue) -> str:
+                return execute(root, request(
+                    "continuity", operation=operation, expected_revision=revision, session_id="author", data=data,
+                ), compact=compact)
+
+            created = call(
+                "specify", 0, title="Large report", outcome="Report the totals.",
+                criteria=[{"description": "Totals are visible."}],
+                tasks=[{"title": f"Task {index}", "description": description, "criteria": [0]} for index in range(70)],
+            )
+            view = json.loads(created)["continuity"]
+            feature = view["feature"]
+            feature_id = feature["id"]
+            self.assertEqual(view["revision"], 1)
+            self.assertLess(len(created), 48 * 1024)
+            self.assertGreater(len(call("status", compact=False)), 262144)
+            self.assertEqual(feature["progress"]["tasks_total"], 70)
+            self.assertEqual(feature["work_omitted"]["tasks"], {"total": 70, "next_offset": len(feature["tasks"])})
+            self.assertEqual(view["next_task"], feature["tasks"][0]["id"])
+            self.assertEqual(view["next_action"], "Continue with Task 0.")
+            self.assertEqual(feature["criteria"][0]["description"], "Totals are visible.")
+            self.assertEqual(feature["close_readiness"]["status"], "BLOCKED")
+
+            written = call("plan", 1, feature_id=feature_id, plan="Group the report work.")
+            self.assertLess(len(written), 48 * 1024)
+            receipt = json.loads(written)["continuity"]
+            self.assertEqual(receipt["revision"], 2)
+            self.assertEqual(receipt["next_task"], view["next_task"])
+            start: int = receipt["feature"]["work_omitted"]["tasks"]["next_offset"]
+            marker = root / ".evospec/continuity.json"
+            before = marker.read_bytes()
+            page_text = call("review", 2, feature_id=feature_id, work_view="tasks", work_offset=start)
+            self.assertLess(len(page_text), 32 * 1024)
+            page = json.loads(page_text)["continuity"]
+            self.assertEqual(page["work_items"][0]["description"], description)
+            self.assertEqual(page["work_items"][0]["title"], f"Task {start}")
+            self.assertEqual((page["work_total"], page["work_next_offset"]), (70, start + 1))
+            stale = call("review", 1, feature_id=feature_id, work_view="tasks", work_offset=start)
+            self.assertEqual(json.loads(stale)["error"]["code"], "STALE_REVISION")
+            self.assertEqual(marker.read_bytes(), before)
 
     def test_fresh_status_returns_exact_read_only_initialization_result(self) -> None:
         with TemporaryDirectory(

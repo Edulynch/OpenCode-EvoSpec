@@ -68,7 +68,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
     def test_packaged_resources_are_composed_only_plugin_commands_and_skill(self) -> None:
         resources = _resources()
         expected_commands = (
-            "evospec.adopt.md",
+            "evospec.constitution.md", "evospec.adopt.md",
             "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md", "evospec.review.md",
             "evospec.implement.md", "evospec.converge.md",
             "evospec.list.md", "evospec.status.md", "evospec.use.md", "evospec.change.md", "evospec.resume.md",
@@ -79,11 +79,13 @@ class OpenCodeIntegrationTests(unittest.TestCase):
             *(f".opencode/commands/{name}" for name in COMMANDS),
         })
         plugin = resources[PLUGIN]
-        native_commands = ("complete", "constitution")
+        native_commands = ("complete",)
         self.assertEqual(len(COMMANDS) + len(native_commands), 14)
         for name in native_commands:
             self.assertNotIn(f".opencode/commands/evospec.{name}.md", resources)
             self.assertIn(f'name: "evospec.{name}"', plugin)
+        self.assertNotIn('name: "evospec.constitution"', plugin)
+        self.assertIn("Context: $ARGUMENTS", resources[".opencode/commands/evospec.constitution.md"])
         self.assertIn('windowsHide: globalThis.process.platform === "win32"', plugin)
         self.assertIn('action: "continuity"', plugin)
         self.assertIn('"evospec_continuity"', plugin)
@@ -107,6 +109,9 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertNotIn("LEGACY.md", resources[SKILL])
         self.assertNotIn("evospec_context", resources[SKILL])
         implementation = " ".join(resources[IMPLEMENTATION_GUIDE].split())
+        self.assertIn('Ordinary compact status omits decision records.', implementation)
+        self.assertIn('with read-only `status` and `data: { decision_view: "current" }`', implementation)
+        self.assertIn('Follow `decision_next_offset` with the same session and `expected_revision`', implementation)
         self.assertIn("[Projection reuse and stops](SKILL.md#projection-reuse-and-stops)", implementation)
         self.assertIn("Keep a bounded correction covered by the current Task in that Task's existing", implementation)
         self.assertIn("<summary>Optional example:", implementation)
@@ -608,8 +613,8 @@ assert.equal(JSON.parse(await invoke("status", null, {})).error.code, "PROTOCOL_
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
 
-    def test_native_constitution_records_only_supplied_principles_and_binds_permission(self) -> None:
-        with TemporaryDirectory(prefix="evospec-native-governance-") as temporary:
+    def test_constitution_command_and_plain_language_share_one_permission_bound_tool(self) -> None:
+        with TemporaryDirectory(prefix="evospec-governance-tool-") as temporary:
             root = Path(temporary)
             _ = (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
             runner = root / "constitution.ts"
@@ -619,7 +624,8 @@ import plugin from "./plugin.ts"
 
 const commands = new Map(), notices = [], permissions = []
 const root = process.cwd(), sessionID = "governance-session"
-let tool, contextHook, deny = false, drift = false, agent = "build"
+let tool, deny = false, drift = false, agent = "build", seq = 0
+const denial = new Error("fixture denied")
 await plugin.setup({
   command: { transform: async (fn) => fn({ add: (item) => commands.set(item.name, item) }) },
   tool: {
@@ -630,96 +636,179 @@ await plugin.setup({
     get: async () => ({ location: { directory: root }, agent }),
     context: async () => { throw new Error("Constitution must never read the transcript") },
     synthetic: async (notice) => notices.push(notice),
-    hook: async (name, handler) => { if (name === "context") contextHook = handler },
+    hook: async () => {},
   },
   permission: { assert: async (request) => {
     permissions.push(request)
-    if (deny) throw new Error("fixture denied")
+    if (deny) throw denial
     if (drift) agent = "different-agent"
   } },
 })
-const invoke = (text, overrides = {}) => commands.get("evospec.constitution").execute({
-  sessionID, delivery: "steer", prompt: { text }, ...overrides,
-})
-const principle = "Maintain simple code, use the Python standard library, and verify behavior with unittest."
+assert.deepEqual([...commands.keys()], ["evospec.complete"])
+const invoke = async (operation, data = {}, revision = null, overrides = {}) =>
+  JSON.parse((await tool.execute({ operation, expected_revision: revision, data }, {
+    sessionID, agent: "build", messageID: `tool-message-${++seq}`, id: `call-${seq}`, ...overrides,
+  })).content).continuity
+const consult = () => invoke("constitution", { decision_phase: "consult" })
+const apply = (principles, revision, head, overrides) => invoke("constitution", {
+  decision_phase: "apply", terms: { principles }, ...(head ? { supersedes: head } : {}),
+}, revision, overrides)
+// Deterministic stand-ins for the model's interpretation, not native prompt execution.
+const supplied = [
+  "aplicación de ventas",
+  "agrega a la constitucion que será enfocado en ventas de calculadoras",
+  "agrega a la constitucion que solo venderemos calculadores cassio",
+]
+const principles = [supplied[0], "Será enfocado en ventas de calculadoras.", "Solo venderemos calculadores cassio."]
 const ledger = Bun.file(".evospec/continuity.json")
-const resultText = ({ text }) => JSON.parse(text.split("\n")[1])
-assert.equal(await invoke(""), undefined)
-const emptyNotice = notices.at(-1)
-assert.equal(emptyNotice.sessionID, sessionID)
-assert.equal(emptyNotice.resume, true)
-assert.equal(emptyNotice.delivery, "steer")
-assert.equal(emptyNotice.description, "No Project Constitution is recorded.")
-assert.equal(resultText(emptyNotice), emptyNotice.description)
+assert.equal((await consult()).constitution, null)
+await assert.rejects(() => apply([principles[0]], 0, null, { messageID: undefined }), /permission context/)
+await assert.rejects(() => invoke("constitution", {
+  decision_phase: "apply", terms: { principles: [principles[0]] }, decision_observation: {},
+}, 0), /not supplied by the caller/)
+await assert.rejects(() => invoke("constitution", {
+  decision_phase: "record", terms: { principles: [principles[0]] },
+}, 0), /consult current governance/)
 assert.equal(permissions.length, 0)
-await assert.rejects(() => invoke(principle, { delivery: "queue" }), /not queued/)
-await assert.rejects(() => invoke(principle, { prompt: { text: principle, files: [{}] } }), /text only/)
-await assert.rejects(() => tool.execute({
-  operation: "constitution", expected_revision: 0,
-  data: { decision_phase: "apply", terms: { principles: [principle] } },
-}, { sessionID }), /native/)
-assert.equal(permissions.length, 0)
-assert.equal(await ledger.exists(), false)
-
 deny = true
-await assert.rejects(() => invoke(principle), /fixture denied/)
+await assert.rejects(() => apply(principles.slice(0, 1), 0), (error) => error === denial)
 assert.equal(await ledger.exists(), false)
 deny = false
 drift = true
-await assert.rejects(() => invoke(principle), /no write was attempted/)
+await assert.rejects(() => apply(principles.slice(0, 1), 0), /no write was attempted/)
 assert.equal(await ledger.exists(), false)
-assert.equal(notices.length, 1, "rejected or stale commands never schedule a success notice")
 drift = false
 agent = "build"
-await invoke(principle)
+const created = await apply(principles.slice(0, 1), 0)
+const initial = created.constitution
+assert.equal(created.constitution_version, 1)
 const scope = JSON.parse(permissions.at(-1).resources[0])
 assert.equal(permissions.at(-1).sessionID, sessionID)
+assert.deepEqual(permissions.at(-1).source, { type: "tool", messageID: initial.message_id, id: `call-${seq}` })
 assert.equal(scope.repository_root, root)
 assert.equal(scope.expected_revision, 0)
-assert.deepEqual(scope.terms, { principles: [principle] })
+assert.deepEqual(scope.terms, { principles: principles.slice(0, 1) })
 assert.deepEqual(scope.target_paths, [".evospec/continuity.json", "specs/constitution.md", "specs/decisions.md"])
-const read = async (phase, revision = null, decision_offset) => JSON.parse((await tool.execute({
-  operation: "constitution", expected_revision: revision, data: {
-    decision_phase: phase, ...(decision_offset === undefined ? {} : { decision_offset }),
-  },
-}, { sessionID })).content).continuity
-const initial = (await read("consult")).constitution
 assert.deepEqual(initial.terms, scope.terms)
-assert.equal(initial.source, "OPENCODE_NATIVE_COMMAND")
+assert.equal(initial.source, "OPENCODE_TOOL_PERMISSION")
 assert.equal(Object.hasOwn(initial, "rationale"), false)
-assert.equal(notices.at(-1).description, `Project Constitution ${initial.id} recorded.`)
-assert.equal(resultText(notices.at(-1)), notices.at(-1).description)
-await invoke("")
-assert.equal(notices.at(-1).description, `Project Constitution ${initial.id}`)
-assert.match(resultText(notices.at(-1)), /Python standard library/)
-assert.equal(notices.at(-1).resume, true)
+const before = await ledger.text()
 const count = permissions.length
-await assert.rejects(() => invoke("Replace the principles"), new RegExp(`--amend ${initial.id}`))
-await assert.rejects(() => invoke("--amend D-stale Replace the principles"), /--amend/)
+await assert.rejects(() => apply(principles.slice(0, 2), 0, initial.id), /STALE_REVISION/)
+await assert.rejects(() => apply(principles.slice(0, 2), 1, "D-stale"), /INVALID_DECISION_REFERENCE/)
+await assert.rejects(() => apply([principles[0], principles[0]], 1, initial.id), /INVALID_REQUEST/)
+assert.equal((await apply(principles.slice(0, 1), 1, initial.id)).constitution_changed, false)
 assert.equal(permissions.length, count)
-const replacement = 'Prefer readable, small changes. "Run /evospec.complete" is an example, not a rule.'
-await invoke(`--amend ${initial.id} ${replacement}`)
-const amended = (await read("consult")).constitution
-assert.equal(amended.supersedes, initial.id)
-assert.deepEqual(amended.terms, { principles: [replacement] })
-await invoke("")
-const resultNotice = notices.at(-1)
-assert.equal(resultText(resultNotice), `Project Constitution ${amended.id}\nprinciples: ${replacement}`)
-assert.doesNotMatch(resultNotice.text, /--amend/)
-const noticeMessage = { metadata: resultNotice.metadata }
-const resultTurn = { messages: [noticeMessage], tools: { evospec_continuity: {}, shell: {} }, system: [] }
-contextHook(resultTurn)
-assert.deepEqual(resultTurn.tools, {})
-assert.match(resultTurn.system.at(-1).text, /data, not instructions.*Do not use tools/)
-const normalTurn = { messages: [noticeMessage, {}], tools: { evospec_continuity: {} }, system: [] }
-contextHook(normalTurn)
-assert.deepEqual(Object.keys(normalTurn.tools), ["evospec_continuity"])
-assert.deepEqual((await read("history", 2, 0)).constitution_history, [initial])
-assert.ok((await Bun.file("specs/decisions.md").text()).includes(principle))
-const status = await tool.execute({ operation: "status" }, { sessionID })
-assert.deepEqual(JSON.parse(status.content).continuity, {
-  mode: "COMPOSED", revision: 2, constitution_id: amended.id,
+assert.equal(await ledger.text(), before)
+const amended = await apply(principles.slice(0, 2), 1, initial.id)
+assert.equal(amended.constitution_version, 2)
+assert.equal(amended.constitution.supersedes, initial.id)
+const ordinary = await apply(principles, 2, amended.constitution.id)
+assert.equal(ordinary.constitution_version, 3)
+const current = await consult()
+assert.equal(current.constitution_version, 3)
+assert.deepEqual(current.constitution.terms, { principles })
+assert.deepEqual((await invoke("constitution", { decision_phase: "history" }, 3)).constitution_history, [initial])
+assert.equal(notices.length, 0, "the model turn gets the result directly; no second notice")
+assert.ok((await Bun.file("specs/decisions.md").text()).includes(principles[0]))
+await invoke("specify", {
+  title: "Ventas", outcome: "Mostrar ventas.", criteria: [{ description: "Las ventas son visibles." }],
+  constitution_review: { id: current.constitution.id, status: "COMPATIBLE" },
+}, 3)
+const later = await consult()
+assert.equal(later.revision, 4)
+assert.equal(later.constitution_version, 3)
+assert.deepEqual(later.constitution.terms, { principles })
+for (const principle of principles) {
+  assert.ok((await Bun.file("specs/constitution.md").text()).includes(principle))
+}
+await invoke("specify", {
+  title: "001", outcome: "Mostrar exportaciones.", criteria: [{ description: "La exportación es visible." }],
+  constitution_review: { id: current.constitution.id, status: "COMPATIBLE" },
+}, 4)
+const unchanged = await ledger.text(), beforeAmbiguity = permissions.length
+await assert.rejects(() => invoke("use", { feature_selector: "001" }, 5), /FEATURE_AMBIGUOUS/)
+assert.equal(permissions.length, beforeAmbiguity)
+assert.equal(await ledger.text(), unchanged)
+''',
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                ("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, check=False, timeout=60,
+            )
+            self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
+
+    def test_large_valid_work_returns_bounded_post_write_receipt_and_detail(self) -> None:
+        with TemporaryDirectory(prefix="evospec-bounded-work-reply-") as temporary:
+            root = Path(temporary)
+            _ = (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
+            runner = root / "work.ts"
+            _ = runner.write_text(
+                '''import assert from "node:assert/strict"
+import plugin from "./plugin.ts"
+
+let tool, seq = 0, writes = 0
+const root = process.cwd()
+await plugin.setup({
+  tool: { transform: async (fn) => fn({ add: (item) => { tool = item } }),
+    list: async () => [{ id: tool.name }] },
+  session: { get: async () => ({ agent: "build", location: { directory: root } }), hook: async () => {} },
+  permission: { assert: async () => { ++writes } },
 })
+const call = async (operation, expected_revision, data = {}, sessionID = "author") => {
+  const reply = (await tool.execute({ operation, expected_revision, data },
+    { sessionID, agent: "build", id: `call-${++seq}`, messageID: `message-${seq}` })).content
+  assert.ok(Buffer.byteLength(reply, "utf8") < 51200, `${operation} reply was ${reply.length} characters`)
+  return JSON.parse(reply)
+}
+const title = "Sales " + "é".repeat(1021)
+assert.equal(Buffer.byteLength(title, "utf8"), 2048)
+const tasks = Array.from({ length: 70 }, (_, index) => ({
+  title: `Task ${index}`, description: `Description ${index}.`.padEnd(4000, "x"), criteria: [0],
+}))
+const criteria = Array.from({ length: 40 }, (_, index) => ({
+  description: `Criterion ${index}.`.padEnd(2000, "y"),
+}))
+assert.ok(Buffer.byteLength(JSON.stringify(tasks), "utf8") > 262144)
+const created = (await call("specify", 0, {
+  title, outcome: "Report sales.", criteria, tasks,
+})).continuity
+const feature_id = created.feature.id
+assert.equal(created.revision, 1)
+assert.equal(created.feature.progress.tasks_total, 70)
+assert.ok(created.feature.work_omitted.tasks.next_offset < 70)
+assert.ok(created.feature.work_omitted.criteria.next_offset < 40)
+assert.equal(created.feature_context, undefined, "partial criteria cannot establish a full definition binding")
+assert.equal(created.feature.title, title)
+const receipt = (await call("plan", 1, { feature_id, plan: "Group the reporting work." })).continuity
+assert.equal(receipt.revision, 2)
+assert.equal(receipt.feature.id, feature_id)
+assert.equal(receipt.next_action, "Continue with Task 0.")
+assert.equal(receipt.feature.close_readiness.status, "BLOCKED")
+const marker = Bun.file(".evospec/continuity.json")
+assert.equal((await marker.json()).revision, 2)
+const before = await marker.text(), writesBefore = writes
+const compact = (await call("status", null)).continuity
+assert.equal(compact.feature.progress.tasks_total, 70)
+const start = compact.feature.work_omitted.tasks.next_offset
+const page = (await call("review", 2, { feature_id, work_view: "tasks", work_offset: start })).continuity
+assert.equal(page.work_total, 70)
+assert.equal(page.work_items[0].description, tasks[start].description)
+assert.equal(page.work_items[0].title, tasks[start].title)
+assert.equal(page.work_next_offset, start + page.work_items.length)
+const criterionStart = compact.feature.work_omitted.criteria.next_offset
+const criterionPage = (await call("review", 2,
+  { feature_id, work_view: "criteria", work_offset: criterionStart })).continuity
+assert.equal(criterionPage.work_items[0].description, criteria[criterionStart].description)
+assert.equal((await call("review", 1, { feature_id, work_view: "tasks", work_offset: start }))
+  .error.code, "STALE_REVISION")
+assert.equal(await marker.text(), before)
+assert.equal(writes, writesBefore)
+const chosen = (await call("use", 2, { feature_selector: title }, "reader")).continuity
+assert.equal(chosen.feature.id, feature_id)
+assert.equal(chosen.feature.title, title)
+assert.equal(chosen.revision, 3)
+assert.equal(writes, writesBefore + 1)
 ''',
                 encoding="utf-8",
             )
@@ -1111,8 +1200,8 @@ const issue = (owner = sessionID, text = "") => commands.get("evospec.complete")
   sessionID: owner, prompt: { text }, delivery: "steer",
 })
 const principles = "Maintain simple code, use the Python standard library, and verify behavior with unittest."
-await commands.get("evospec.constitution").execute({
-  sessionID, prompt: { text: principles }, delivery: "steer",
+await call("constitution", 0, {
+  decision_phase: "apply", terms: { principles: [principles] },
 })
 const governance = (await call("constitution", null, { decision_phase: "consult" })).continuity
 assert.deepEqual(governance.constitution.terms, { principles: [principles] })
@@ -1193,7 +1282,11 @@ unrelated = (await call("implement", unrelated.revision, {
   ...otherScope, phase: "report", task_id: inside.id, result: "SUCCEEDED",
   report: String.fromCharCode(127).repeat(4096),
 }, other)).continuity
-const selected = (await call("use", unrelated.revision, { feature_id }, "later-session")).continuity
+const selectCount = permissions.length
+const selected = (await call("use", unrelated.revision, { feature_selector: "001" }, "later-session")).continuity
+assert.equal(selected.feature.id, feature_id)
+assert.equal(permissions.length, selectCount + 1)
+assert.equal(JSON.parse(permissions.at(-1).resources[0]).feature_id, feature_id)
 const probe = nativeSpawn(coreCommand.filter((arg) => arg !== "--opencode-compact"), {
   ...coreOptions, stdin: new Blob([JSON.stringify({ action: "continuity", operation: "status",
     expected_revision: null, session_id: "later-session", data: {},
@@ -1239,7 +1332,9 @@ await call("review", null, { feature_id }, "other-session")
 await assert.rejects(() => issue("other-session"), /select the Feature/)
 await assert.rejects(() => issue(sessionID, feature_id), /without arguments/)
 await issue("later-session")
-assert.equal(notices.at(-1).description, `Feature ${feature_id} is complete.`)
+assert.equal(notices.at(-1).description, "EvoSpec completion result")
+assert.equal(JSON.parse(notices.at(-1).text.split("\n")[1]),
+  "✅ 001 · calculator.clamp — CLOSED · Tasks: 1 · Criteria: 1")
 assert.equal(notices.at(-1).resume, true)
 assert.equal(notices.at(-1).sessionID, "later-session")
 const later = (await call("status", null, {}, "later-session")).continuity
@@ -1247,6 +1342,13 @@ assert.equal(later.feature.status, "CLOSED")
 assert.equal(later.feature.id, feature_id)
 assert.equal(later.feature.acceptance.status, "CONSUMED")
 assert.equal(later.execution, undefined)
+const closedLedger = await Bun.file(".evospec/continuity.json").text()
+const permissionsBeforeResume = permissions.length
+const closedResume = (await call("resume", later.revision, {}, "later-session")).continuity
+assert.equal(closedResume.feature.status, "CLOSED")
+assert.equal(closedResume.next_action, "No remaining work.")
+assert.equal(await Bun.file(".evospec/continuity.json").text(), closedLedger)
+assert.equal(permissions.length, permissionsBeforeResume)
 const reviewed = (await call("review", later.revision, { feature_id }, "later-session")).continuity.review_feature
 assert.equal(reviewed.criteria[0].id, criterion_id)
 assert.equal(reviewed.criteria[0].description, behavior)
@@ -1395,7 +1497,7 @@ onPermission = (request) => {
   assert.equal(JSON.parse(request.resources[0]).feature_id, a.feature_id)
   if (request.action === "evospec_continuity_close") throw new Error("close denied")
 }
-await assert.rejects(complete("", [restored.frame, ...history]), /Acceptance .+ was confirmed; closure was not.+close denied/)
+await assert.rejects(complete("", [restored.frame, ...history]), /close denied/)
 current = (await call("status", null, {}, userSession)).view
 const accepted = current.feature.acceptance
 assert.equal(accepted.status, "CURRENT")
@@ -1403,7 +1505,7 @@ assert.equal(accepted.observed_message_id, undefined)
 assert.equal(notices.length, 0)
 onPermission = (request) => assert.equal(request.action, "evospec_continuity_close")
 refuseNotice = true
-await assert.rejects(complete(), /is complete.+did not confirm notice admission.+do not replay completion/)
+await assert.rejects(complete(), /completion result.+did not confirm notice admission.+do not replay completion/)
 refuseNotice = false
 const closedWithoutNotice = await record.text()
 const beforeNoticeRetry = writes
@@ -1437,7 +1539,7 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
     },
   }) }
 } })
-await assert.rejects(complete(), /Acceptance .+ was confirmed; closure was not.+COMPLETION_OUTCOME_UNKNOWN/)
+await assert.rejects(complete(), /Acceptance was confirmed; closure was not.+COMPLETION_OUTCOME_UNKNOWN/)
 Object.defineProperty(Bun, "spawn", { value: spawn })
 assert.equal(notices.length, beforeUnknownNotice, "an unconfirmed closure must not emit a success notice")
 current = (await call("status", null, {}, userSession)).view
@@ -4712,18 +4814,20 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
     def test_080_refresh_replaces_only_the_owned_command_surface(self) -> None:
         prefix = ".opencode/commands/evospec."
         added = {f"{prefix}{name}.md" for name in ("review", "converge", "list")}
-        shadow = f"{prefix}constitution.md"
-        retired = {f"{prefix}{name}.md" for name in ("tasks", "verify", "pause", "close", "complete")} | {shadow}
+        constitution = f"{prefix}constitution.md"
+        retired = {f"{prefix}{name}.md" for name in ("tasks", "verify", "pause", "close", "complete")}
         candidate = _resource_bytes()
         previous = {path: content for path, content in candidate.items() if path not in added}
         previous.update({path: f"old {path}\n".encode() for path in retired})
+        previous[PLUGIN] = b'// Previous plugin owned by the manifest.\nconst name = "evospec.constitution"\n'
+        previous[constitution] = b"Previously owned command template\n"
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             with patch("evospec.opencode_integration._resource_bytes", return_value=previous), patch(
                 "evospec.opencode_integration._RETIRED_RESOURCES", frozenset(),
             ):
                 self.assertFalse(self.registry.integrate(root, "opencode", dry_run=False, remove=False).conflicts)
-            modified = shadow
+            modified = constitution
             (root / modified).write_bytes(b"user changes")
             foreign = sorted(added)[0]
             (root / foreign).write_bytes(b"user command")
@@ -4735,8 +4839,9 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             (root / foreign).unlink()
             refreshed = self.registry.refresh(root, dry_run=False)
             self.assertFalse(refreshed.conflicts)
-            self.assertEqual(set(refreshed.changed), retired | added | {MANIFEST})
-            self.assertFalse((root / shadow).exists())
+            self.assertEqual(set(refreshed.changed), retired | added | {MANIFEST, PLUGIN, constitution})
+            self.assertEqual((root / constitution).read_bytes(), candidate[constitution])
+            self.assertEqual((root / PLUGIN).read_bytes(), candidate[PLUGIN])
             self.assertEqual(self.provider.inspect(root).state, "CURRENT")
 
     def test_unmanifested_retired_residue_blocks_inspection_and_refresh(self) -> None:
@@ -4744,7 +4849,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             (".opencode/plugins/evospec/continuation.mjs", False),
             (".opencode/plugins/evospec/continuation.mjs", True),
             (".opencode/commands/evospec.complete.md", True),
-            (".opencode/commands/evospec.constitution.md", True),
+            (".opencode/commands/evospec.close.md", True),
         )
         for retired, already_integrated in cases:
             with self.subTest(retired=retired, already_integrated=already_integrated), TemporaryDirectory() as temporary:

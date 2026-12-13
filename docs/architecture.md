@@ -68,7 +68,7 @@ decision, it binds a plain affirmative reply to one exact, visible, current
 proposal. The adapter recomputes the canonical proposal and rechecks observed
 request, requester, presentation, and root after permission. Core verifies the
 exact scope, revision and internal binding under its atomic revision and replay
-gates. Ordinary scoped decisions and Constitution records do not retain reply
+gates. Ordinary scoped decisions do not retain reply
 text or issuance. Missing, ambiguous or interrupted observations fail closed.
 `OPENCODE_SESSION_CONTEXT` describes what the
 adapter observed, not human authentication: a client can submit a programmatic
@@ -76,7 +76,12 @@ user-role prompt.
 Provider-neutral callers may supply a matching binding and message identifier
 for ordinary scoped clarification; Core labels these
 `CALLER_SUPPLIED`, never host-observed on the ordinary protocol route. The
-Constitution and adoption require the observed route. The adapter's local
+Adoption retains the observed decision route. Standalone Constitution updates
+instead use one permission-gated tool for both the template and ordinary prose.
+It binds the exact revision, head and proposed principles; the recorded
+message is the actual host tool message, not a human approval or a synthetic
+command identity. Core preserves historical admissions and derives the visible
+version from their validated content. The adapter's local
 subprocess boundary is not a signature or protection against arbitrary code
 running as the same OS user. Model-free adapter tests are not evidence of host
 execution or a real permission dialog.

@@ -34,7 +34,7 @@ and embedded dashboard are not part of the v0.7.0 runtime.
 In the v0.8.0 candidate, a ready integration on a fresh project may report
 `Authority: UNINITIALIZED` and still be ready to start. This is not a failure.
 In OpenCode, Constitution consultation or history does not initialize
-state. An approved [native Constitution command](opencode.md#project-constitution)
+state. An explicit, permission-gated [Constitution update](opencode.md#project-constitution)
 can initialize a fresh Composed ledger without creating a Feature.
 `/evospec.specify` can initialize without a Constitution or add a Feature to
 the same ledger. State-era CLI lifecycle and schema-upgrade commands are retired.
@@ -76,9 +76,9 @@ No PyPI release is used. See the distribution options below.
 
 ## OpenCode Installation Utility
 
-`integrate opencode` installs the packaged plugin, twelve command templates,
+`integrate opencode` installs the packaged plugin, thirteen command templates,
 skill and companion, tracked by `.evospec/opencode-resources.json`. The plugin
-registers the other two commands, `constitution` and `complete`. It does not
+registers native `complete`; `constitution` is one of the templates. It does not
 edit `opencode.json`, add project Node dependencies, or initialize workflow authority.
 
 Preview an installation:

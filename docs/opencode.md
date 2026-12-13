@@ -12,7 +12,7 @@ fourteen Composed slash commands:
 
 | Command | Operation | Use |
 | --- | --- | --- |
-| `/evospec.constitution` | native `constitution` | Consult governance, create with supplied principles, or explicitly amend it. |
+| `/evospec.constitution` | `constitution` | Consult, create or amend in plain language. |
 | `/evospec.adopt` | `adopt` | Inventory an existing project, propose exact historical adoption, or retrieve adopted history on demand. |
 | `/evospec.specify` | `specify` | Initialize Composed continuity on a fresh root or add a Feature. |
 | `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
@@ -64,7 +64,7 @@ layer was actually exercised by an appropriate check.
 The transactional integration registry still supports `evospec integrate opencode`,
 provider refresh, and manifest-owned removal while preserving conflicts.
 EvoSpec still distributes the packaged
-plugin (which registers `evospec.complete` and `evospec.constitution`), twelve command templates, one
+plugin (which registers native `evospec.complete`), thirteen command templates, one
 skill, and its Composed implementation
 companion; it does not overwrite unmanifested or foreign resources.
 CI results apply only to their recorded SHAs;
@@ -185,13 +185,12 @@ interpreter or activation after approval stops the check or receipt.
 
 ### Native command results
 
-The native Constitution and completion commands ask OpenCode to resume the
-session to show the confirmed result via a
+Native `/evospec.complete` asks OpenCode to show the confirmed code, title,
+task and criterion counts, and CLOSED state via a
 [synthetic session notice](https://opencode.ai/docs/build/plugins/server#sessions).
-EvoSpec marks this as a result-only turn, removes tools from that request,
-and treats Constitution text as quoted data. Command return does not confirm
-that the result appeared. If no result appears, consult the Constitution
-read-only or use `/evospec.status` before repeating an effect. A denied close
+EvoSpec marks this as a result-only turn and removes tools from that request.
+Command return does not confirm that the result appeared. If no result appears,
+use `/evospec.status` before repeating an effect. A denied close
 can leave an accepted Feature open; if the close outcome is unknown, check
 Core before claiming either state.
 
@@ -243,20 +242,21 @@ and the [packaged procedure](../evospec/resources/opencode/skills/evospec/IMPLEM
 
 ### Project Constitution
 
-Ask to see the Project Constitution or use `/evospec.constitution`. This reads
-only the current terms; ask for history separately. For standalone creation, give the
-native command the exact principles, one per nonblank line. No identity,
-purpose, invariants, boundaries, success conditions, or rationale are required.
-To amend, run `/evospec.constitution --amend <current-ID>` followed by the
-complete replacement principles. The exact scope is checked by Core and host
-permission is still required. Prior terms, including historical structured
-versions, remain in history. Approved initial adoption can separately publish
-its agreed Constitution. Do not edit the managed documents to amend them.
+Run `/evospec.constitution` without context or ask to see the current terms
+and version. Ask for history separately. To create or amend, describe the
+change after the command or in ordinary chat, for example, “Add that the
+application focuses on calculator sales.” Both use the same tool: the model
+interprets intent, Core validates the exact change, and OpenCode enforces
+write permission. No flags, IDs or second confirmation are needed for a clear
+request. Unrelated principles and existing structured terms are preserved.
+The first committed Constitution is v1; only an effective committed change
+advances its version. Approved initial adoption can separately publish its agreed
+Constitution. Do not edit the managed documents to amend them.
 
 Consult current terms before materially affected work. Report conflicts before
 effects and use explicit amendment, replan/revalidation, or hold. The
 [packaged guidance](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md#project-constitution)
-defines the approval and active-work procedure and links to the controlled
+defines the permission and active-work procedure and links to the controlled
 technical English profile. Deterministic adapter tests do not establish native
 execution or that a permission prompt was displayed.
 
@@ -276,6 +276,14 @@ on the Feature selected for your session. Creating a Feature selects it;
 shared worktree default must select its Feature first. List, status, review
 and planning do not change the selection; reviewing another Feature does not
 select it. The command binds the current Feature ID and cycle before permission.
+`/evospec.list` shows Feature codes, titles, states and this session's selection;
+`/evospec.use 001` selects by unique directory code, not list position. Empty
+`use` only reports selection. Status shows named work, progress, criteria and
+current evidence, blockers, and next action. Resume reports CLOSED without
+reopening or continues only the authorized remaining work.
+When a large Feature's inline work is partial, reported totals still cover
+the whole Feature. Ask for the remaining Task, criterion, or Increment
+details to use bounded, read-only review pages.
 Chat text does not authorize completion. The command checks current evidence
 without running checks or making subjective review decisions. Resolve those
 blockers before invoking it. Acceptance and closure require separate host

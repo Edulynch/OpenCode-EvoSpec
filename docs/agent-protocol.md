@@ -41,15 +41,28 @@ copies. An optional `next_verification` supplies `task_id` and `criterion_id`
 for the existing `verify` operation at the returned revision, under that
 Feature and mandate. Native completion uses the private `--opencode-completion`
 projection for status and acceptance/closure responses: only the selected
-Feature's readiness, receipt identity and basis digest cross the bridge.
+Feature's summary, readiness, receipt identity and basis digest cross the bridge.
 Explicit `review` or decision detail retains its full contract.
+Compact status and write replies can omit oversized work groups. The
+`feature.work_omitted` entries report each group's `total` and `next_offset`;
+progress and the next action still describe the full Feature. Use read-only
+`review` with the exact `feature_id`, `work_view` (`tasks`, `criteria`, or
+`increments`), and `work_offset`. Follow `work_next_offset` at the same
+revision. A single oversized row is marked `detail_omitted`; `work_source`
+names the managed Markdown for bounded definition reads. These pages do not
+replace full review for history or grant authority from partial work.
+
+Compact work projections omit scoped decision records. Start active-decision
+recovery with `status` and `data: { "decision_view": "current" }`; follow
+`decision_next_offset` at the same revision and in the same session.
+
 The host supplies the executing session and enforces its ordinary tool
 permission boundary. See the [current architecture](architecture.md#current-architecture-composed-continuity)
 for decision pagination and provenance; [OpenCode guidance](opencode.md#implement-and-recover-within-the-current-mandate)
 distinguishes evidence refresh from a new implementation attempt.
 
 `status`, `tasks` with no requested change, `use` with no target, and
-Constitution consultation/history/proposal and non-recording adoption phases
+Constitution consultation/history/preview and non-recording adoption phases
 are reads. They do not initialize state or write through recovery. Explicit
 `specify`, the first approved Constitution record, or approved adoption can
 initialize fresh Composed state. Missing, corrupt, mixed, diverged, cross-root or
@@ -58,6 +71,13 @@ read or converted. Preserve that tree; if historical inspection is needed,
 make a copy manually and use a compatible older version only against the copy.
 There is no migrator. Explicit `upgrade_markdown` applies only to clean older
 Composed JSON-in-Markdown documents and is not a State converter.
+
+`list` returns the codes, titles and states of current Features, including
+whether each is selected for this session. `use` without a target reports
+selection only in the compact adapter view. For a selection change, the adapter
+resolves an exact `feature_selector` with `list` before permission, binds the
+resolved Feature ID and revision, and rechecks the same selector before writing.
+Codes are unique managed directory prefixes; ambiguous matches fail closed.
 
 The OpenCode command-to-operation mapping and installation boundary are in the
 [OpenCode guide](opencode.md); state, persistence and recovery guarantees are
@@ -143,14 +163,15 @@ An uninitialized root returns revision `0` and `constitution: null` without
 initializing anything; legacy fresh `status` still returns
 `CONTINUITY_NOT_INITIALIZED`. An initialized root with no approved Constitution
 also returns `null`, at its current revision. A published head includes its
-ID, typed terms, rationale, provenance, revision, and direct supersession link.
+ID, typed terms, historical rationale when present, provenance, revision, and direct supersession link.
+Consult also returns `constitution_version`, independent of the global revision.
 For `decision_phase: "history"` the first page may omit `decision_offset`.
 Use the returned `constitution_next_offset` and the same revision for
 subsequent pages; each page includes `constitution_total`. History is not
 part of ordinary current status or the generic decision pages.
 
-Example provider-neutral proposal at a fresh root (OpenCode supplies session
-and issuance itself):
+OpenCode's model-facing tool accepts only typed principles for a standalone
+update. The user supplies natural-language intent, never this payload:
 
 ```json
 {
@@ -159,33 +180,29 @@ and issuance itself):
   "expected_revision": 0,
   "session_id": "<host session>",
   "data": {
-    "decision_phase": "propose",
-    "terms": {
-      "identity": "Sample application",
-      "purpose": "Help people track expenses.",
-      "principles": ["Keep records easy to inspect."],
-      "invariants": ["Preserve each recorded amount."],
-      "boundaries": ["Do not initiate payments."],
-      "success_conditions": ["A user can export every recorded expense."]
-    },
-    "rationale": "Establish shared limits before defining the first Feature."
+    "decision_phase": "apply",
+    "terms": {"principles": ["Keep records easy to inspect."]}
   }
 }
 ```
 
-Text fields accept up to 240 UTF-8 bytes per single line, except rationale
-(512 bytes); lists allow one to five distinct lines each. Terms and rationale
-fit within 2 KiB of compact UTF-8 JSON. On amendment include `supersedes` with
-the exact current head. The observed adapter uses `decision_phase: "record"`
-with the same proposal inputs, Core revision, host-issued `decision_issuance`,
-and `decision_observation` (`binding`, `message_id`). The binding is internal;
-the user does not copy it or supply the host message ID.
-Ordinary protocol callers cannot use caller-supplied agreement to record a
-Constitution. The digest binds the terms, rationale, direct predecessor,
-active Task ID (if any), revision, repository, session, and issuance. A record
-returns `recorded_decision_id` and the new global revision. Observe intent and
-recheck through the existing trusted-local OpenCode boundary; the
-subprocess flag is not authentication against code running as the same OS user.
+Principles allow one to five distinct lines (240 UTF-8 bytes each). Use the
+exact consulted revision and `supersedes` head for amendments. Core preserves
+existing non-principle terms and rationale. The adapter first calls read-only
+`preview`, asserts the applicable write permission, and rechecks the exact
+proposal, requester and location. It then sends `apply` through the trusted
+local boundary with `decision_observation` (`binding`, actual tool `message_id`).
+The admission's `OPENCODE_TOOL_PERMISSION` source does not attest to a human
+signature or to an ASK dialog. Ordinary protocol callers cannot apply it; the
+old standalone `propose`/`record` route is retired. Historical reads and the
+initial adoption contract are unchanged.
+
+The receipt returns the current Constitution, its version, and
+`constitution_changed`; an effective commit also returns `recorded_decision_id`
+and advances the global revision. No-op preview returns the current version
+without requesting a write. Denial and failure do not advance a version; an
+unconfirmed outcome requires consultation before another effect. The subprocess
+flag is not authentication against code running as the same OS user.
 
 The OpenCode adapter uses the observed route for `review_decision` after
 binding a user message to the exact current report and checking again around

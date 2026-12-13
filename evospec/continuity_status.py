@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections import Counter
 from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
@@ -792,6 +794,14 @@ def _constitution_history(
     )
 
 
+def feature_directory_code(directory: str) -> str:
+    return directory.partition("-")[0]
+
+
+def feature_selection_summary(feature: dict[str, object]) -> dict[str, object]:
+    return {key: feature[key] for key in ("id", "code", "title", "status", "paused")}
+
+
 def _project_status(
     root: Path, state: ContinuityStateData, session_id: str,
     input_snapshot: ContinuityInputScope | None,
@@ -910,6 +920,7 @@ def _project_status(
         result["adoption"] = {"decision_id": adopted["id"], "archive_sha256": adopted["adoption_digest"]}
     if input_snapshot_error is not None:
         result["input_snapshot_error"] = input_snapshot_error
+    code_counts = Counter(feature_directory_code(item["directory"]) for item in state["features"].values())
     for feature_id in sorted(state["features"]):
         parsed = parsed_documents[feature_id]
         feature = cast(ContinuityFeatureDocument, parsed["spec"])
@@ -1084,8 +1095,10 @@ def _project_status(
                 "method": criterion["check_kind"],
                 "descriptor": criterion["check_target"],
             })
+        code = feature_directory_code(feature_state["directory"])
         feature_view: dict[str, object] = {
             "id": feature_id, "directory": feature_state["directory"],
+            "code": code if code_counts[code] == 1 else None,
             "kind": feature["kind"], "title": feature["title"],
             "outcome": feature["outcome"], "status": feature_state["status"],
             "cycle": feature_state["cycle"], "criteria": criterion_projection,
@@ -1178,6 +1191,105 @@ def _compact_mandate(mandate: dict[str, object]) -> dict[str, object]:
     }
 
 
+WORK_DETAIL_VIEWS = ("tasks", "criteria", "increments")
+_INLINE_WORK_BYTES = 48 * 1024
+_DETAIL_PAGE_BYTES = 28 * 1024
+
+
+def _compact_criterion(criterion: dict[str, object]) -> dict[str, object]:
+    item = {key: criterion[key] for key in ("id", "description", "digest", "check_kind")}
+    if criterion["check_kind"] != "unbound":
+        item["check_target"] = criterion["check_target"]
+    check = cast(dict[str, object] | None, criterion["evidence"])
+    item["evidence_status"] = criterion["evidence_status"]
+    if check is not None:
+        evidence = {
+            key: check[key]
+            for key in ("evidence_ref", "task_id", "source", "stale_reason", "exit_code")
+            if key in check
+        }
+        if item["evidence_status"] == "REPORTED" and "report" in check:
+            evidence["report"] = check["report"]
+        item["evidence"] = evidence
+    decision = cast(dict[str, object] | None, criterion.get("review_decision"))
+    if decision is not None:
+        item["review_decision"] = {
+            key: decision[key] for key in ("id", "decision", "reason", "observed_message_id")
+            if key in decision
+        }
+    return item
+
+
+def _compact_task(task: dict[str, object], repeated_description: object) -> dict[str, object]:
+    item = {key: task[key] for key in ("id", "title", "status", "criteria_ids")}
+    item.update({key: task[key] for key in ("increment_id", "depends_on") if task[key]})
+    if task["description"] and task["description"] != repeated_description:
+        item["description"] = task["description"]
+    event = cast(dict[str, object] | None, task.get("latest_event"))
+    if event is not None and task["status"] in ("BLOCKED", "CANCELED") and event["event"] == task["status"]:
+        item["reason"] = event["reason"]
+    elif task["status"] in ("REPORTED", "BLOCKED"):
+        attempt = cast(list[ContinuityAttempt], task["attempt_history"])[-1]
+        item["report"] = attempt["result"]
+    return item
+
+
+def _json_size(value: object) -> int:
+    # The wire encoder escapes non-ASCII; measure escaped JSON, not source text.
+    return len(json.dumps(value, ensure_ascii=True, separators=(",", ":")))
+
+
+def _work_page(rows: list[dict[str, object]], offset: int, budget: int) -> list[dict[str, object]]:
+    page: list[dict[str, object]] = []
+    for row in rows[offset:]:
+        budget -= _json_size(row) + 1
+        if budget < 0:
+            break
+        page.append(row)
+    return page
+
+
+def review_work_page(
+    feature: dict[str, object], view: str, offset: int,
+) -> dict[str, object]:
+    source = f"specs/{feature['directory']}/{'tasks' if view == 'tasks' else 'spec'}.md"
+    rows = cast(list[dict[str, object]], feature[view])
+    if offset > len(rows):
+        raise ContinuityError("INVALID_REQUEST", "work_offset is past the end of the selected review view")
+    if view == "tasks":
+        rows = [_compact_task(row, None) for row in rows]
+    elif view == "criteria":
+        rows = [_compact_criterion(row) for row in rows]
+    page = _work_page(rows, offset, _DETAIL_PAGE_BYTES)
+    if not page and offset < len(rows):
+        # Never trap pagination on a single oversized record, including reconciled Markdown.
+        row = rows[offset]
+        page = [{"id": row["id"], "detail_omitted": True}]
+    end = offset + len(page)
+    return {
+        "feature_id": feature["id"], "work_view": view, "work_total": len(rows),
+        "work_items": page, "work_next_offset": end if end < len(rows) else None, "work_source": source,
+    }
+
+
+def _bound_compact_work(compact: dict[str, object], feature: dict[str, object]) -> None:
+    if _json_size(compact) <= _INLINE_WORK_BYTES - 4096:
+        return
+    work = {key: cast(list[dict[str, object]], feature.pop(key)) for key in WORK_DETAIL_VIEWS}
+    # Reserve room for the reply envelope, omission metadata and adapter context.
+    available = max(0, _INLINE_WORK_BYTES - _json_size(compact) - 4096)
+    omitted: dict[str, dict[str, int]] = {}
+    for index, key in enumerate(sorted(work, key=lambda key: _json_size(work[key]))):
+        rows = work[key]
+        page = _work_page(rows, 0, available // (len(work) - index))
+        feature[key] = page
+        available = max(0, available - _json_size(page))
+        if len(page) < len(rows):
+            omitted[key] = {"total": len(rows), "next_offset": len(page)}
+    if omitted:
+        feature["work_omitted"] = omitted
+
+
 def compact_continuity_result(
     result: dict[str, object], feature_id: object = None,
 ) -> dict[str, object]:
@@ -1207,7 +1319,7 @@ def compact_continuity_result(
 
     current: dict[str, object] = {
         key: feature[key] for key in (
-            "id", "title", "kind", "outcome", "status", "cycle", "directory",
+            "id", "code", "title", "kind", "outcome", "status", "cycle", "directory",
             "increments", "close_readiness",
         )
     }
@@ -1231,51 +1343,17 @@ def compact_continuity_result(
     if acceptance is not None:
         current["acceptance"] = {key: acceptance[key] for key in ("id", "status")}
 
-    criteria: list[dict[str, object]] = []
-    for criterion in cast(list[dict[str, object]], feature["criteria"]):
-        item = {key: criterion[key] for key in ("id", "description", "digest", "check_kind")}
-        if criterion["check_kind"] != "unbound":
-            item["check_target"] = criterion["check_target"]
-        check = cast(dict[str, object] | None, criterion["check"])
-        item["evidence_status"] = criterion["evidence_status"]
-        if check is not None and check["status"] == criterion["evidence_status"]:
-            evidence = {
-                key: check[key]
-                for key in ("evidence_ref", "task_id", "source", "stale_reason", "exit_code")
-                if key in check
-            }
-            if check["status"] == "REPORTED" and "report" in check:
-                evidence["report"] = check["report"]
-            item["evidence"] = evidence
-        decision = cast(dict[str, object] | None, criterion.get("review_decision"))
-        if decision is not None:
-            item["review_decision"] = {
-                key: decision[key] for key in ("id", "decision", "reason", "observed_message_id")
-                if key in decision
-            }
-        criteria.append(item)
+    criteria = [_compact_criterion(criterion) for criterion in cast(list[dict[str, object]], feature["criteria"])]
     current["criteria"] = criteria
 
-    tasks: list[dict[str, object]] = []
-    for task in cast(list[dict[str, object]], feature["tasks"]):
-        item = {key: task[key] for key in ("id", "title", "status", "criteria_ids")}
-        item.update({
-            key: task[key] for key in ("increment_id", "depends_on")
-            if task[key]
-        })
-        if task["description"] and task["description"] != feature["outcome"]:
-            item["description"] = task["description"]
-        event = cast(dict[str, object] | None, task.get("latest_event"))
-        if (
-            event is not None and task["status"] in ("BLOCKED", "CANCELED")
-            and event["event"] == task["status"]
-        ):
-            item["reason"] = event["reason"]
-        elif task["status"] in ("REPORTED", "BLOCKED"):
-            attempt = cast(list[ContinuityAttempt], task["attempt_history"])[-1]
-            item["report"] = attempt["result"]
-        tasks.append(item)
+    tasks = [_compact_task(task, feature["outcome"]) for task in cast(list[dict[str, object]], feature["tasks"])]
     current["tasks"] = tasks
+    current["progress"] = {
+        "tasks_completed": sum(item["status"] == "COMPLETED" for item in tasks),
+        "tasks_total": len(tasks),
+        "criteria_verified": sum(item["evidence_status"] == "VERIFIED" for item in criteria),
+        "criteria_total": len(criteria),
+    }
 
     mandate = cast(dict[str, object] | None, feature.get("mandate"))
     if mandate is not None:
@@ -1303,6 +1381,27 @@ def compact_continuity_result(
             compact["next_task"] = mandate["next_task"]
         elif mandate is None and (task_id := _next_task(feature)) is not None:
             compact["next_task"] = task_id
+    if feature["status"] == "CLOSED":
+        next_action = "No remaining work."
+    elif active is not None:
+        next_action = "Reconcile the interrupted Task before continuing."
+    elif feature["paused"]:
+        next_action = "Resume the paused work when authorized."
+    elif pending_detour is not None:
+        next_action = "Record the detour outcome before continuing."
+    elif "input_snapshot_error" in compact:
+        next_action = "Resolve the input blocker before continuing."
+    elif "next_verification" in compact:
+        next_action = "Verify the next pending criterion without replaying implementation."
+    elif "next_task" in compact:
+        task = next(item for item in tasks if item["id"] == compact["next_task"])
+        next_action = f"Continue with {task['title']}."
+    elif cast(dict[str, object], feature["close_readiness"])["status"] in ("READY", "ACCEPTANCE_REQUIRED", "ACCEPTANCE_STALE"):
+        next_action = "Use /evospec.complete when ready to accept and close."
+    else:
+        next_action = "Review the current blockers and remaining criteria before continuing."
+    compact["next_action"] = next_action
+    _bound_compact_work(compact, current)
     return compact
 
 
@@ -1324,6 +1423,8 @@ def completion_continuity_result(result: dict[str, object]) -> dict[str, object]
     )
     response["feature"] = {
         "id": feature["id"], "cycle": feature["cycle"], "status": feature["status"],
+        "code": feature["code"], "title": feature["title"],
+        "task_count": len(cast(list[object], feature["tasks"])), "criterion_count": len(criteria),
         "basis_digest": _digest(feature),
         "mandate_id": None if mandate is None else mandate["id"],
         "close_readiness": feature["close_readiness"],

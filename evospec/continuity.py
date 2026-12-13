@@ -18,6 +18,7 @@ from .continuity_documents import (
     admitted_project_decisions,
     constitution_decision,
     constitution_publication,
+    constitution_version,
     decisions_write as _write_decisions,
 )
 from .continuity_documents import (
@@ -129,6 +130,7 @@ from .lifecycle import (
     continuity_task_status,
 )
 from .continuity_status import (
+    WORK_DETAIL_VIEWS,
     _acceptance_basis,
     _active_attempt,
     _active_attempt_projection,
@@ -145,6 +147,9 @@ from .continuity_status import (
     _project_status,
     _task_owner,
     compact_continuity_result,
+    feature_directory_code,
+    feature_selection_summary,
+    review_work_page,
 )
 from .persistence import (
     ContinuityPersistence,
@@ -348,12 +353,13 @@ def execute(
             data = {key: value for key, value in data.items() if key != "observed_message_id"}
         elif "observed_message_id" in data:
             raise ContinuityError("INVALID_REQUEST", "only the OpenCode observation route supplies user attribution")
-    native_constitution = operation == "constitution" and data.get("decision_phase") == "apply"
-    if native_constitution and not opencode_observed:
-        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "use the native /evospec.constitution command")
+    constitution_phase = data.get("decision_phase") if operation == "constitution" else None
+    if constitution_phase == "apply" and not opencode_observed:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "Constitution updates require the OpenCode permission-gated tool")
+    if constitution_phase in ("record", "propose"):
+        raise ContinuityError("INVALID_REQUEST", "the legacy Constitution proposal and recording route is retired")
     if (
-        operation in ("constitution", "adopt") and data.get("decision_phase") == "record"
-        or operation == "adopt" and data.get("decision_phase") == "recover_admission"
+        operation == "adopt" and data.get("decision_phase") in ("record", "recover_admission")
     ) and (
         not opencode_observed or not isinstance(data.get("decision_issuance"), str)
         or re.fullmatch(r"[0-9a-f]{64}", cast(str, data["decision_issuance"])) is None
@@ -363,13 +369,14 @@ def execute(
 
     # Keep the legacy guard before any lock path is created; load() checks again.
     store.assert_legacy_absent()
-    if native_constitution or operation == "constitution" and data.get("decision_phase") == "record":
+    if constitution_phase in ("preview", "apply"):
         store.check_constitution_paths()
     if operation == "adopt" and data.get("decision_phase") == "record":
         store.check_adoption_paths()
     if (
         operation in ("status", "list", "review", "input_snapshot", "verify_preflight")
-        or operation in ("adopt", "constitution") and data.get("decision_phase") not in ("record", "apply")
+        or operation == "adopt" and data.get("decision_phase") != "record"
+        or operation == "constitution" and constitution_phase != "apply"
         or operation == "clarify" and data.get("decision_phase") == "propose"
         or operation == "tasks" and set(data) <= {"feature_id"}
         or operation == "use" and not data
@@ -385,6 +392,12 @@ def execute(
                 store, operation, expected_revision, session_id, data, opencode_observed,
                 observed_message_id=observed_message_id,
             )
+    if compact and operation == "use" and not data and "status" not in result:
+        feature = cast(dict[str, object] | None, result.get("selected_feature"))
+        return {
+            "mode": result["mode"], "revision": result["revision"],
+            "feature": feature_selection_summary(feature) if feature and result["selection_scope"] == "session" else None,
+        }
     return compact_continuity_result(result, data.get("feature_id")) if compact else result
 
 
@@ -411,8 +424,12 @@ def _execute_operation(
         )
     if state is None:
         if operation == "list":
-            _keys(data, set())
+            _keys(data, {"feature_selector"})
+            if "feature_selector" in data:
+                raise ContinuityError("FEATURE_REQUIRED", "no matching Feature")
             return {"mode": "COMPOSED", "revision": 0, "features": []}
+        if operation == "use" and not data:
+            return {"mode": "COMPOSED", "revision": 0, "selected_feature": None, "selection_scope": "none"}
         raise ContinuityError(
             "CONTINUITY_NOT_INITIALIZED",
             "use explicit specify, approved Constitution creation, or approved adoption to initialize Composed continuity",
@@ -508,29 +525,46 @@ def _execute_operation(
     if operation in ("status", "tasks") and not data:
         return _project(store, state, session_id)
     if operation == "list":
-        _keys(data, set())
+        _keys(data, {"feature_selector"})
+        if expected_revision is not None:
+            _expect_revision(expected_revision, state["revision"])
         projection = _project(store, state, session_id)
         if "status" in projection:
             return projection
+        features = cast(list[dict[str, object]], projection["features"])
+        if "feature_selector" in data:
+            return {
+                "mode": "COMPOSED", "revision": state["revision"],
+                "selection": feature_selection_summary(_match_feature(features, data["feature_selector"])),
+            }
+        session_selection = state["session_features"].get(session_id)
         return {
             "mode": "COMPOSED", "revision": state["revision"],
             "features": [
-                {key: feature[key] for key in ("id", "title", "status", "paused")}
-                for feature in cast(list[dict[str, object]], projection["features"])
+                {**feature_selection_summary(feature), "selected": feature["id"] == session_selection}
+                for feature in features
             ],
         }
     if operation == "review":
-        _keys(data, {"feature_id"})
-        if expected_revision is not None:
+        _keys(data, {"feature_id", "work_view", "work_offset"})
+        work_view, work_offset = data.get("work_view"), data.get("work_offset", 0)
+        if (
+            ("work_view" in data and work_view not in WORK_DETAIL_VIEWS)
+            or ("work_offset" in data and work_view is None)
+            or type(work_offset) is not int or work_offset < 0
+        ):
+            raise ContinuityError("INVALID_REQUEST", "review work pages require tasks, criteria, or increments and a nonnegative offset")
+        if expected_revision is not None or work_offset:
             _expect_revision(expected_revision, state["revision"])
         feature_id = _selected_feature(state, session_id, data.get("feature_id"))
         projection = _project(store, state, session_id)
         if "status" in projection:
             return projection
         features = cast(list[dict[str, object]], projection["features"])
+        feature = next(item for item in features if item["id"] == feature_id)
         return {
             "mode": "COMPOSED", "revision": state["revision"],
-            "review_feature": next(feature for feature in features if feature["id"] == feature_id),
+            **(review_work_page(feature, work_view, work_offset) if isinstance(work_view, str) else {"review_feature": feature}),
         }
     if operation == "use" and not data:
         return _project(store, state, session_id)
@@ -574,7 +608,9 @@ def _constitution(
         history = _constitution_history(store, state)
         result: dict[str, object] = {"mode": "COMPOSED", "revision": state["revision"]}
         if phase == "consult":
-            return {**result, "constitution": history[-1] if history else None}
+            if not history:
+                return {**result, "constitution": None}
+            return {**result, "constitution": history[-1], "constitution_version": constitution_version(history)}
         if offset > len(history):
             raise ContinuityError("INVALID_REQUEST", "Constitution history offset is past the end")
         return {
@@ -582,33 +618,50 @@ def _constitution(
             "constitution_total": len(history),
             "constitution_next_offset": offset + 1 if offset + 1 < len(history) else None,
         }
-    if phase not in ("propose", "record", "preview", "apply"):
-        raise ContinuityError("INVALID_REQUEST", "consult or read history, or use the native Constitution command")
-    native = phase in ("preview", "apply")
-    fields = {"decision_phase", "terms", "rationale", "supersedes", "decision_issuance"}
-    _keys(data, {"decision_phase", "terms", "supersedes"} if native else (
-        fields if phase == "propose" else fields | {"decision_observation"}
-    ))
+    if phase not in ("preview", "apply"):
+        raise ContinuityError("INVALID_REQUEST", "consult or read history, or use the Constitution tool to update it")
+    fields = {"decision_phase", "terms", "supersedes"}
+    _keys(data, fields | {"decision_observation"} if phase == "apply" else fields)
     _expect_revision(expected_revision, state["revision"])
     store.check_documents(state)
     if _has_legacy_documents(store.root, state):
         raise ContinuityError("UPGRADE_REQUIRED", "upgrade clean JSON-in-Markdown before changing governance")
     history = _constitution_history(store, state)
-    if data.get("supersedes") != (history[-1]["id"] if history else None):
+    head = history[-1] if history else None
+    if data.get("supersedes") != (None if head is None else head["id"]):
         raise ContinuityError("INVALID_DECISION_REFERENCE", "an amendment must supersede the exact current Constitution")
-    terms, rationale = (
-        (constitution_principles(data.get("terms")), None)
-        if native else constitution_terms(data.get("terms"), data.get("rationale"))
-    )
-    if not history:
+    terms = constitution_principles(data.get("terms"))
+    rationale = None
+    if head is None:
         _check_project_path_claim(store, state, PROJECT_CONSTITUTION_PATH, include_historical=True)
-    return _scoped_clarify(
+    else:
+        principles = terms["principles"]
+        terms = head["terms"].copy()
+        terms["principles"] = principles
+        rationale = head.get("rationale")
+        if rationale is not None:
+            terms, rationale = constitution_terms(terms, rationale)
+        if terms == head["terms"]:
+            return {
+                "mode": "COMPOSED", "revision": state["revision"], "constitution": head,
+                "constitution_version": constitution_version(history), "constitution_changed": False,
+            }
+    result = _scoped_clarify(
         store, state, session_id, {
              **{key: value for key, value in data.items() if key not in ("terms", "rationale")},
              "decision_scope": "PROJECT",
-             "decision_phase": {"preview": "propose", "apply": "record"}.get(phase, phase),
-        }, opencode_observed, constitution=(terms, rationale), native_constitution=native,
+             "decision_phase": "propose" if phase == "preview" else "record",
+         }, opencode_observed, constitution=(terms, rationale), constitution_tool=True,
     )
+    if phase == "apply":
+        saved = store.load()
+        assert saved is not None
+        committed = _constitution_history(store, saved)
+        result.update(
+            constitution=committed[-1], constitution_version=constitution_version(committed),
+            constitution_changed=True,
+        )
+    return result
 
 
 def _adopt(
@@ -894,7 +947,7 @@ def _scoped_clarify(
     data: dict[str, object], opencode_observed: bool,
     *, constitution: tuple[ContinuityConstitution, str | None] | None = None,
     adoption_publication: tuple[dict[str, object], bytes] | None = None,
-    native_constitution: bool = False,
+    constitution_tool: bool = False,
 ) -> dict[str, object]:
     phase = data.get("decision_phase")
     if phase not in ("propose", "record"):
@@ -1019,12 +1072,11 @@ def _scoped_clarify(
             "mode": "COMPOSED", "revision": state["revision"],
             "decision_proposal": {**proposal, "binding": binding},
         }
-    if native_constitution:
-        message_id = f"native-constitution:{binding}"
-        source = "OPENCODE_NATIVE_COMMAND"
-    else:
-        message_id = _decision_observation_message(data.get("decision_observation"), binding)
-        source = "OPENCODE_SESSION_CONTEXT" if opencode_observed else "CALLER_SUPPLIED"
+    message_id = _decision_observation_message(data.get("decision_observation"), binding)
+    source = (
+        "OPENCODE_TOOL_PERMISSION" if constitution_tool
+        else "OPENCODE_SESSION_CONTEXT" if opencode_observed else "CALLER_SUPPLIED"
+    )
     if any(
         (item["source"], item["session_id"], item["message_id"]) == (source, session_id, message_id)
         for item in history
@@ -1226,7 +1278,18 @@ def _mutate(
             raise ContinuityError(
                 "FEATURE_REQUIRED", "accept requires an explicit Feature ID",
             )
-    feature_id = _selected_feature(state, session_id, data.get("feature_id"))
+    if operation == "use" and "feature_selector" in data:
+        projection = _project(store, state, session_id)
+        if "status" in projection:
+            return projection
+        matched = _match_feature(cast(list[dict[str, object]], projection["features"]), data["feature_selector"])
+        feature_id = cast(str, matched["id"])
+        if "feature_id" in data and data["feature_id"] != feature_id:
+            raise ContinuityError("STALE_REVISION", "the Feature selection no longer matches")
+    else:
+        feature_id = _selected_feature(state, session_id, data.get("feature_id"))
+    if operation == "resume" and set(data) <= {"feature_id"} and state["features"][feature_id]["status"] == "CLOSED":
+        return _project(store, state, session_id)
     if observed_message_id is not None:
         identity = (session_id, observed_message_id)
         if operation == "review_decision":
@@ -1258,7 +1321,7 @@ def _mutate(
     commit_guard: Callable[[], None] | None = None
 
     if operation == "use":
-        _keys(data, {"feature_id", "scope"})
+        _keys(data, {"feature_id", "feature_selector", "scope"})
         scope = data.get("scope", "session")
         if scope not in ("session", "worktree"):
             raise ContinuityError("INVALID_REQUEST", "selection scope must be session or worktree")
@@ -3462,6 +3525,19 @@ def _amend_feature(
                 amended if item["id"] == criterion_id else item for item in result["criteria"]
             ]
     return result
+
+
+def _match_feature(features: list[dict[str, object]], supplied: object) -> dict[str, object]:
+    label = _text(supplied, "Feature selection", maximum=2048)
+    matches = [
+        feature for feature in features
+        if label in (feature["id"], feature["title"], feature_directory_code(cast(str, feature["directory"])))
+    ]
+    if len(matches) > 1:
+        raise ContinuityError("FEATURE_AMBIGUOUS", "several Features match; choose an unambiguous code, title, or ID")
+    if not matches:
+        raise ContinuityError("FEATURE_REQUIRED", "no matching Feature")
+    return matches[0]
 
 
 def _selected_feature(

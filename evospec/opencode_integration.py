@@ -34,7 +34,7 @@ _REGISTRY = ".evospec/integrations.json"
 SKILL = ".opencode/skills/evospec/SKILL.md"
 IMPLEMENTATION_GUIDE = ".opencode/skills/evospec/IMPLEMENTATION.md"
 COMMANDS = (
-    "evospec.adopt.md",
+    "evospec.constitution.md", "evospec.adopt.md",
     "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md", "evospec.review.md",
     "evospec.implement.md", "evospec.converge.md",
     "evospec.list.md", "evospec.status.md", "evospec.use.md", "evospec.change.md", "evospec.resume.md",
@@ -68,7 +68,7 @@ _RETIRED_RESOURCES = frozenset({
     ".opencode/plugins/evospec/continuation.mjs",
     ".opencode/skills/evospec/LEGACY.md",
     *(f".opencode/commands/evospec.{name}.md" for name in (
-        "init", "start", "continue", "context", "doctor", "tasks", "verify", "pause", "close", "complete", "constitution",
+        "init", "start", "continue", "context", "doctor", "tasks", "verify", "pause", "close", "complete",
     )),
 })
 LEGACY_V1_ONLY_RESOURCES = (
@@ -363,14 +363,11 @@ def _resources() -> dict[str, str]:
     resources[PLUGIN] = resources[PLUGIN].replace(
         AGENT_COMMAND_PLACEHOLDER, json.dumps(_agent_command()),
     ).replace("__EVOSPEC_INTENT_PREFIXES__", json.dumps(intent_prefixes))
-    for command in ("complete", "constitution"):
-        template = files("evospec").joinpath(
-            "resources", "opencode", "commands", f"evospec.{command}.md",
-        ).read_text(encoding="utf-8")
-        description = template.splitlines()[1].removeprefix("description: ")
-        resources[PLUGIN] = resources[PLUGIN].replace(
-            f"__EVOSPEC_{command.upper()}_HELP__", json.dumps(description),
-        )
+    template = files("evospec").joinpath(
+        "resources", "opencode", "commands", "evospec.complete.md",
+    ).read_text(encoding="utf-8")
+    description = template.splitlines()[1].removeprefix("description: ")
+    resources[PLUGIN] = resources[PLUGIN].replace("__EVOSPEC_COMPLETE_HELP__", json.dumps(description))
     return resources
 
 
