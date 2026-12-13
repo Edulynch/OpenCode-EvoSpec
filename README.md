@@ -16,15 +16,25 @@ New session ≠ start from zero.
 
 ## 🎯 Your First Task
 
-After [installing EvoSpec](#fast-install) and connecting your project, open OpenCode. Start a Feature with `/evospec.specify`, then describe what you want in plain language:
+After [installing EvoSpec](#fast-install) and connecting your project, open OpenCode.
+
+**1. 🧭 Set the project direction.** Use `/evospec.constitution` with a request to create the Project Constitution:
+
+> Define the project's purpose, development principles and important constraints.
+
+Review and approve the proposed terms. This initializes a fresh project without creating a Feature. You normally do this once, then revisit it only when the project's rules change.
+
+**2. 🎯 Define what to build.** Use `/evospec.specify` and describe the outcome:
 
 > 📱 **Build:** Create a habit tracker with local storage and a simple daily check-in screen.
 
 > ✨ **Improve:** Add dark mode to the dashboard. Keep it accessible and consistent with the current design.
 
-Already have an agreed Feature? Use `/evospec.resume` instead of creating a new one, then ask:
+**3. 🚀 Start the work.** Use `/evospec.implement` when you are ready to authorize the agreed work. Ask for updates in plain language; use `/evospec.status` whenever you need a clear progress report.
 
-> 🔄 **Resume:** Pick up the agreed work from the previous session. Show me what remains.
+**4. ✅ Review and close.** Review the outcome and its evidence, then explicitly request `/evospec.close` when the agreed Feature is ready.
+
+Already have an agreed Feature? Use `/evospec.resume` when you want to recover existing work instead of defining a new one.
 
 EvoSpec keeps the agreed outcome, decisions and progress with your project. OpenCode and its agents do the work; you stay in control of the scope and permissions.
 
@@ -101,21 +111,38 @@ Describe the goal → Agree on scope → Build → Verify → Resume or close
 
 ## 🧭 OpenCode Commands
 
-Speak naturally; use an explicit command when you need a direct control point.
+Use these commands when you need a direct control point. You do not need to run every command in sequence: describe your intent naturally and let the agent handle the detailed workflow.
 
-| Command | What it does |
+### 🧭 Initialize a project
+
+| Command | When to use it |
 | --- | --- |
-| `/evospec.specify` | Define a Feature and its outcome. |
-| `/evospec.constitution` | Consult or agree on project-wide rules. |
-| `/evospec.status` | See current work, progress and blockers. |
-| `/evospec.implement` | Work within the current agreed scope. |
-| `/evospec.verify` | Run and record a supported criterion check. |
-| `/evospec.pause` / `/evospec.resume` | Pause and recover work explicitly. |
-| `/evospec.close` | Request closure when the agreed outcome is supported. |
+| `/evospec.constitution` | Create and approve the project's guiding rules, or consult and amend existing rules. |
+| `/evospec.adopt` | Bring an existing, not yet initialized project into EvoSpec while preserving its original records. |
 
-🧩 Already using another SDD tool or adopting an existing project? [Adopt without erasing its history →](docs/opencode.md#adopt-an-existing-project)
+Choose adoption first if you need to bring existing project history into a fresh EvoSpec root. Constitution-first is the recommended path for a new project, not a mandatory prerequisite for every Feature. [Project Constitution →](docs/opencode.md#project-constitution) · [Adoption →](docs/opencode.md#adopt-an-existing-project)
 
-[All 14 commands and their behavior →](docs/opencode.md#current-composed-integration)
+### 🎯 Build a Feature
+
+| Order | Command | When to use it |
+| --- | --- | --- |
+| 1 | `/evospec.specify` | Define the outcome, scope and acceptance criteria. |
+| 2 | `/evospec.implement` | Request implementation of the agreed work. |
+| 3 | `/evospec.close` | Explicitly request closure after reviewing the outcome and evidence. |
+
+### 🔄 Manage ongoing work
+
+| Command | When to use it |
+| --- | --- |
+| `/evospec.status` | Check progress, evidence and blockers without changing anything. |
+| `/evospec.use` | Choose which existing Feature to work on. |
+| `/evospec.change` | Request a correction or a change to the agreed scope. |
+| `/evospec.pause` | Record an intentional pause or detour. |
+| `/evospec.resume` | Recover agreed work explicitly and continue within its existing scope. |
+
+🤖 **Let the agent handle the details.** Clarification, planning, Task management and criterion checks are normally part of the agent's workflow. You can request them in natural language; there is no need to memorize additional commands or manually drive each internal step.
+
+[Complete command reference →](docs/opencode.md#current-composed-integration)
 
 <a id="evospec-cli"></a>
 
