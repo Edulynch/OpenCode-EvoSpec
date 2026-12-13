@@ -2,24 +2,17 @@
 
 ## Current distribution and decision
 
-The [v0.6.0 GitHub Release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.6.0)
-is published. The source/package version is `0.7.0`, derived from
-[`.project-version`](../.project-version), and is an unpublished candidate
-for [#107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107). See the
-[CLI guide](standalone-cli.md#uv-distribution) for the v0.7.0 wheel and the
-published v0.6.0 portable archive instructions. Distribution is through
-GitHub Releases only, not PyPI.
+**[v0.7.0 is published](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0).**
+Install the verified Python wheel with uv; see the [CLI guide](standalone-cli.md#uv-distribution).
+Distribution is through GitHub Releases only, not PyPI. The earlier
+[v0.6.0 portable release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.6.0)
+remains unchanged. The unpublished native installer plan is superseded, not passed.
 
-**v0.7.0 publication is not authorized by this work.** Exact-candidate
-qualification and a separate owner publication decision are pending. The
-historical [#69](https://github.com/Edulynch/OpenCode-EvoSpec/issues/69) gate
-snapshot is not the acceptance gate for #107. CI artifacts are not public
-release downloads, and neither source tests nor installed-runtime smoke
-qualify native OpenCode execution. The unpublished native ZIP/installer plan
-and its installer qualification gates are **superseded, not passed**. There is
-no native campaign for this distribution change
-([#113](https://github.com/Edulynch/OpenCode-EvoSpec/issues/113),
-[#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72)).
+The exact release commit is `aac71873fd8d43ce335a997f867417abc32b9548`.
+The [publication receipt in #107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107#issuecomment-7663179118)
+records the completed delivery. Hosted Windows/Linux uv distribution is qualified;
+full native model-driven OpenCode E2E is not. The evidence below applies to the
+tagged release, not every subsequent master commit.
 
 ## GitHub-hosted CI
 
@@ -45,13 +38,25 @@ no native campaign for this distribution change
   or create a tag.
 
 An ordinary CI measurement does not qualify a release. Run full qualification on the exact final
-candidate commit and satisfy the separate [publication gates](#remaining-v070-candidate-gates).
+candidate commit and satisfy the separate [publication gates](#future-release-checklist).
 
 The workflow no longer selects or depends on self-hosted runners. This CI migration does not delete
 or deregister any existing runner. The tracked `ops/actions-runner` tooling is retained because
 runner lifecycle and maintenance remain separate from workflow execution.
 
-## Recorded exact-source CI evidence
+## v0.7.0 release evidence
+
+| Check | Result |
+| --- | --- |
+| [Ordinary CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49044570462) | PASS, 20 seconds |
+| [Manual qualification](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49044770177) | PASS, 121 seconds; all eight applicable jobs |
+| Static analysis | BasedPyright 1.39.10, zero errors and warnings under the configured policy |
+| Hosted package lifecycle | Windows/Linux installed uv smoke PASS, same distribution build |
+| [Tag identity CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49047676458) | PASS, 11 seconds; annotated tag points to approved commit |
+| [Qualified candidate](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49044770177/artifacts/16646128676) | Exact three-file set verified; published without rebuilding |
+| Public asset verification | All three GitHub asset digests match the qualified files; independent public download checks reported PASS |
+
+## Historical exact-source CI evidence
 
 The earlier #69 first-release snapshot recorded `G5=BLOCKED`,
 `G6=NOT_QUALIFIED`, `G7/G8=DEFERRED_PUBLICATION`, and `RELEASE_GO=NO`.
@@ -61,8 +66,7 @@ historical evidence, not the current distribution status.
 
 [PR #92's exact-base CI run 47187386383](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/47187386383)
 is historical candidate-input evidence only. Neither that run nor the
-reference below qualifies v0.7.0; hosted CI must pass on the exact final
-candidate commit.
+reference below qualifies v0.7.0; its exact-release qualification is recorded above.
 
 The frozen [#93](https://github.com/Edulynch/OpenCode-EvoSpec/pull/93)
 snapshot `dbeea3df…` had G1–G3 PASS and a controlled G4 pass. Those historical
@@ -92,7 +96,7 @@ rehashing of individual asset contents. That historical release-candidate
 artifact contained the native distribution set assembled by CI, not the
 separately validated Python artifacts. See [current CI behavior](#github-hosted-ci).
 
-## Expected v0.7.0 release assets (not published)
+## v0.7.0 release assets
 
 - `evospec-0.7.0-py3-none-any.whl`
 - `evospec-0.7.0.tar.gz`
@@ -124,9 +128,9 @@ independently authenticate a publisher. See [uv distribution](standalone-cli.md#
   document upgrade contract, and do not downgrade after adding scoped
   decisions. EvoSpec is a trusted-local methodology, not a sandbox or
   cryptographic human-authentication boundary.
-- **Distribution:** The reference installer results are historical. Qualify
-  the exact Python assets on hosted Windows/Linux x86_64 and keep the runtime
-  separate from the consumer root. Other platforms are not qualified here.
+- **Distribution:** The reference installer results are historical. The
+  v0.7.0 Python assets passed hosted Windows/Linux qualification. Keep the
+  runtime separate from the consumer root; other platforms are not qualified here.
 - **Efficiency:** the exploratory pilot is not a controlled benchmark.
   Additional efficiency work is parked with two completed fixture baselines,
   no candidate, and unresolved termination of the third timed workload.
@@ -135,41 +139,24 @@ independently authenticate a publisher. See [uv distribution](standalone-cli.md#
   [Mission C fixture evidence](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/mission-c-execution-efficiency.md)
   is historical and is not a release gate or measured product improvement.
 
-## Remaining v0.7.0 candidate gates
+## Future release checklist
 
-The candidate work is tracked in [#107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107),
-with broader evaluation in [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68)
-and the open roadmap in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72).
-[T6 #40](https://github.com/Edulynch/OpenCode-EvoSpec/issues/40) is the earlier assessment record, not current GO.
+The following applies to a new release, not outstanding work for v0.7.0:
 
-- [ ] Confirm the supported scope and resolve or obtain explicit owner
-  acceptance of remaining qualification limits.
-- [ ] Reconcile current documentation and changelog with the exact candidate.
-- [ ] Qualify the exact final candidate commit and artifacts in
-  [manual CI qualification](#github-hosted-ci):
-  tests/typecheck, archive safety, Python package identity, license, metadata,
-  resources and entry points; installed wheel and sdist-rebuilt wheel; and
-  the three-file exact-byte candidate round trip. The isolated lifecycle
-  must exercise install, version and doctor, project integration, explicit
-  wheel source change and uninstall while preserving consumer resources and
-  authority. Record the commit, artifact ID and SHA-256 for all three files.
-  Do not transfer PASS across SHAs or substitute an ordinary CI measurement.
-- [ ] Record the exact tested OpenCode version and scope when claiming native
-  compatibility. Any unqualified native/benchmark criteria remain explicitly
-  unresolved and not part of the uv distribution qualification.
-- [ ] Obtain explicit owner release authorization. Only then create the
-  annotated release tag, run the separate exact-tag verification, and publish
-  the exact qualified assets. CI does not create tags or publish.
-
-## Post-publication verification (deferred)
-
-- Verify that the public release uses the approved annotated `v0.7.0` tag
-  pointing to the exact approved candidate commit and that its
-  `.project-version` contains exactly `v0.7.0` (no newline or BOM).
-- Confirm the uploaded release asset list contains exactly the three named
-  files and download each. Independently compute SHA-256 for the downloads:
-  compare the two payload digests with `SHA256SUMS` and all three files with
-  the recorded exact-candidate digests.
+- Confirm supported scope and document the actual qualification limits. Reconcile
+  current documentation and changelog with the candidate.
+- Run [manual CI qualification](#github-hosted-ci) on the exact final commit.
+  Verify source checks, typecheck, package metadata/license/resources/entry points,
+  archive safety, both installed uv lifecycles and the three-file candidate round trip.
+  Record commit, artifact ID and all three SHA-256 digests; do not reuse PASS across
+  different source commits.
+- Obtain explicit owner publication authorization. Create the annotated release
+  tag and require actual exact-tag CI success before publishing the qualified assets.
+- Verify the public tag, asset inventory, and each downloaded file's SHA-256
+  against the qualified candidate and `SHA256SUMS`. Do not rebuild or overwrite
+  published assets just to reproduce the recorded result.
+- Record the OpenCode version and evidence scope only when claiming native
+  compatibility. Full model-driven E2E and benchmarks are separate from distribution.
 
 ## Release Policy
 

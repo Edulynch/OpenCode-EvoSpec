@@ -114,9 +114,9 @@ The utility stops on conflicts instead of overwriting unrelated files. An exact 
 
 ## uv Distribution
 
-**v0.7.0 is an unpublished candidate.** After publication, use the wheel from
-the official [versioned GitHub Release](https://github.com/Edulynch/OpenCode-EvoSpec/releases).
-The complete asset list is in [release readiness](release-readiness.md#expected-v070-release-assets-not-published).
+**v0.7.0 is the published stable uv release.** Use the wheel from
+the official [v0.7.0 GitHub Release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0).
+The complete asset list is in [release readiness](release-readiness.md#v070-release-assets).
 The wheel is the end-user install; the sdist is provided for source builds.
 Do not install by package name alone: EvoSpec is not distributed on PyPI.
 

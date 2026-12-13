@@ -2,181 +2,179 @@
 
 # 🧬 EvoSpec
 
-### Keep AI development aligned with what you actually meant.
+**Your intent. Your decisions. Your project. AI that can pick up where you left off.**
 
-**New session ≠ start from zero.**
+New session ≠ start from zero.
 
+[![Latest release](https://img.shields.io/github/v/release/Edulynch/OpenCode-EvoSpec?style=flat-square)](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) [![CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Edulynch/OpenCode-EvoSpec/actions/workflows/ci.yml) [![Windows and Linux](https://img.shields.io/badge/uv-Windows%20%26%20Linux-2563eb?style=flat-square)](docs/release-readiness.md) [![MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)](LICENSE)
 
-EvoSpec keeps important decisions with the project so AI coding agents can continue without rebuilding context.
-The model reasons. EvoSpec remembers and keeps the work aligned.
-
-<p><a href="#-the-problem">Problem</a> · <a href="#quick-start">Quick Start</a> · <a href="#project-status">Status</a> · <a href="#-documentation">Docs</a></p>
+**[🎯 Try it](#your-first-task) · [⚡ Install](#fast-install) · [🧠 How it works](#how-it-works) · [🧭 Commands](#opencode-commands) · [🛠️ CLI](#evospec-cli) · [📚 Guides](#-documentation)**
 
 </div>
 
-## 💥 The Problem
-AI can move your code quickly while the reason behind it slips out of view.
-New sessions, handoffs, and parallel work can turn a clear goal into disconnected changes.
+<a id="your-first-task"></a>
 
-## 🧠 The Solution
-EvoSpec gives OpenCode a durable, project-aware way to stay anchored to your intent.
-Describe the outcome in plain language, then keep momentum without losing the decisions that matter.
+## 🎯 Your First Task
 
-```text
-Your intent  →  Shared direction  →  Confident building  →  A result you recognize
+After [installing EvoSpec](#fast-install) and connecting your project, open OpenCode. Start a Feature with `/evospec.specify`, then describe what you want in plain language:
+
+> 📱 **Build:** Create a habit tracker with local storage and a simple daily check-in screen.
+
+> ✨ **Improve:** Add dark mode to the dashboard. Keep it accessible and consistent with the current design.
+
+> 🔄 **Resume:** Pick up the agreed work from the previous session. Show me what remains.
+
+EvoSpec keeps the agreed outcome, decisions and progress with your project. OpenCode and its agents do the work; you stay in control of the scope and permissions.
+
+## ⚡ Fast Install
+
+<a id="fast-install"></a>
+
+**Requirements:** [uv](https://docs.astral.sh/uv/getting-started/installation/) and OpenCode V2. EvoSpec uses Python 3.11+ internally; uv can manage the interpreter. The v0.7.0 package lifecycle is qualified on hosted Windows and Linux.
+
+**1. Download and verify.** Get the [v0.7.0 wheel](https://github.com/Edulynch/OpenCode-EvoSpec/releases/download/v0.7.0/evospec-0.7.0-py3-none-any.whl) and [SHA256SUMS](https://github.com/Edulynch/OpenCode-EvoSpec/releases/download/v0.7.0/SHA256SUMS) from the same release. In the download directory, compute the wheel's digest.
+
+**Windows (PowerShell):**
+
+```powershell
+Get-FileHash -Algorithm SHA256 ./evospec-0.7.0-py3-none-any.whl
 ```
 
-## Quick Start
+**Linux:**
 
-The [published v0.6.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.6.0)
-has portable archives for Windows and Linux x86_64. The v0.7.0 `uv` distribution
-candidate is not published.
-
-1. **Install the runtime.**
-
-   [Verify and unpack the published v0.6.0 archive](docs/standalone-cli.md#manual-archive-installation),
-   or [install from a trusted source checkout](docs/standalone-cli.md#install-from-source).
-   Once v0.7.0 is published, use
-   [the verified GitHub Release wheel with uv](docs/standalone-cli.md#uv-distribution).
-
-2. **Connect your project once.**
-
-   After runtime setup, confirm `evospec --version` in the shell you intend
-   to use. If the short command is unavailable or resolves to another runtime,
-   use the intended executable by full path.
-
-   ```text
-   cd <your-project>
-   evospec integrate opencode
-   ```
-
-3. **Open OpenCode and explicitly start Composed work.**
-   Use `/evospec.specify` to create a Feature, with or without a Project
-   Constitution. To agree on project-wide rules first, use
-   [`/evospec.constitution`](docs/opencode.md#project-constitution); its first
-   approved record can initialize the same workflow without a Feature.
-   Status and consultation never initialize or recover.
-   If old `.evospec/state.json` authority is present or the state is mixed or
-   corrupt, stop and preserve it; AC4.R1 defines no migrator.
-
-4. **Describe the work naturally.**
-   > Add a dark mode to the dashboard. Keep it accessible and consistent with the current product.
-
-   A request in plain language does **not** silently accept a Feature or close
-   it. Agreement, current evidence, acceptance, and closure remain distinct;
-   see the [Composed MVP contract](docs/ac0-consolidated-mvp.md).
-
-## 💬 Show Me EvoSpec
-```text
-You:      "Add a dark mode to the dashboard. Keep it accessible and consistent."
-OpenCode: "I'll keep the work centered on that outcome as we investigate, build, and check it."
+```sh
+sha256sum evospec-0.7.0-py3-none-any.whl
 ```
 
-Start with the outcome; EvoSpec helps the conversation stay grounded. Human approval is still required for material agreements, protected test coverage and other gated decisions.
+Compare with the wheel's exact entry in `SHA256SUMS`. Stop if the digest is missing, ambiguous or different.
 
-## ✨ What EvoSpec Helps With
-- Keeping a product goal clear across long-running AI work.
-- Giving handoffs a shared, understandable direction.
-- Making changes easier to explain, review, and trust.
-- Preserving project/work state across restarts.
-- Showing current work, blockers, and progress through Composed status.
+**2. Install as your ordinary user (both platforms):**
 
-## 🧬 How It Works
-```text
-Say what matters  →  Explore with context  →  Build with direction  →  Check the outcome
+```sh
+uv tool install --no-index --python 3.11 ./evospec-0.7.0-py3-none-any.whl
 ```
 
-Core owns deterministic authority, lifecycle, recovery, and publication safety.
-Agents provide attributable reasoning and use Core-owned operations instead of inventing project state.
-
-Read the [EvoSpec Methodology](docs/methodology.md) for the deeper picture.
-
-## Project Status
-
-**Published portable release:** `v0.6.0`. **Unpublished uv candidate:**
-`v0.7.0`, derived from [`.project-version`](.project-version). No PyPI
-distribution is claimed.
-
-Composed is the sole supported workflow. See [release readiness](docs/release-readiness.md)
-for exact-candidate qualification and publication gates. The [roadmap](ROADMAP.md)
-summarizes project state; [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72)
-owns the work queue and priorities.
-
-## ⌨️ Optional Composed Commands
-Natural language is the default. Use one of the installed Composed commands when you want a direct control point:
+✅ Open a fresh terminal and run:
 
 ```text
-/evospec.specify
-/evospec.status
-/evospec.implement
-```
-
-Useful CLI commands include:
-
-```text
-evospec status
+evospec version
 evospec doctor
 ```
 
-Doctor finds the nearest project from a nested directory. To check a specific
-project, use `evospec --project <root> doctor`; outside a project the result is
-runtime-only. For Python criteria, [activate the project's test environment](docs/opencode.md#python-criterion-checks)
-before starting OpenCode.
+The version should be 0.7.0. If the command is missing, use `uv tool update-shell` and open a fresh terminal. If another installation takes precedence, resolve it before integrating; never force an unrelated launcher overwrite. [Installation and troubleshooting →](docs/standalone-cli.md#uv-distribution)
 
-See [OpenCode integration](docs/opencode.md) and the [Standalone CLI guide](docs/standalone-cli.md).
-
-## Update
-
-EvoSpec does not update itself. For a uv-installed release, choose and verify
-the [newer versioned GitHub Release wheel](docs/standalone-cli.md#update-or-uninstall),
-then give that explicit source to `uv tool install`. A plain `uv tool upgrade evospec`
-does not switch a pinned wheel URL. If you use the v0.6.0 ZIP, follow the
-[portable transition instructions](docs/standalone-cli.md#switch-from-v060).
-
-Confirm `evospec --version` selects the intended runtime (or use its full path)
-before explicitly refreshing each project you want to move.
+**3. Connect your project.** From its root:
 
 ```text
-cd <your-project>
+evospec integrate opencode
+```
+
+Open or reload OpenCode in an idle session. Installing the CLI does not change your projects; integration is explicit.
+
+🔄 **Coming from v0.6.0?** [Switch safely from a portable installation →](docs/standalone-cli.md#switch-from-v060)
+
+<a id="how-it-works"></a>
+
+## 🧠 Why EvoSpec?
+
+| | What you get |
+| --- | --- |
+| 🎯 **Clear outcomes** | Keep the work tied to what you actually asked for. |
+| 🧭 **Shared decisions** | Capture the choices and constraints that matter. |
+| 🔄 **Continuity** | Resume after an interruption or handoff with project-owned context. |
+| 🧪 **Evidence** | Keep observed checks connected to the agreed acceptance criteria. |
+| 🪶 **Less ceremony** | Use only the structure your task needs; small changes need not become big specifications. |
+
+## 🔄 How It Works
+
+```text
+Describe the goal → Agree on scope → Build → Verify → Resume or close
+```
+
+🧠 EvoSpec records Features, decisions, Tasks and evidence through its Core and managed project documents. OpenCode provides the reasoning and execution. Agreement, execution permissions, evidence and closure remain distinct.
+
+[Learn the methodology →](docs/methodology.md)
+
+<a id="opencode-commands"></a>
+
+## 🧭 OpenCode Commands
+
+Speak naturally; use an explicit command when you need a direct control point.
+
+| Command | What it does |
+| --- | --- |
+| `/evospec.specify` | Define a Feature and its outcome. |
+| `/evospec.constitution` | Consult or agree on project-wide rules. |
+| `/evospec.status` | See current work, progress and blockers. |
+| `/evospec.implement` | Work within the current agreed scope. |
+| `/evospec.verify` | Run and record a supported criterion check. |
+| `/evospec.pause` / `/evospec.resume` | Pause and recover work explicitly. |
+| `/evospec.close` | Request closure when the agreed outcome is supported. |
+
+🧩 Already using another SDD tool or adopting an existing project? [Adopt without erasing its history →](docs/opencode.md#adopt-an-existing-project)
+
+[All 14 commands and their behavior →](docs/opencode.md#current-composed-integration)
+
+<a id="evospec-cli"></a>
+
+## 🛠️ EvoSpec CLI
+
+| Command | What it does |
+| --- | --- |
+| `evospec --help` | View available commands. |
+| `evospec version` | Show the installed version. |
+| `evospec doctor` | Check runtime and project integration without writing. |
+| `evospec status` | Read current project status. |
+| `evospec integrate opencode` | Connect the current project to OpenCode. |
+| `evospec integrate --refresh` | Refresh its existing integration. |
+| `evospec integrate list` | List explicitly enrolled projects. |
+| `evospec update` | Show runtime update instructions. |
+
+[CLI reference →](docs/standalone-cli.md)
+
+## 🔄 Update
+
+Choose and verify the newer wheel from [GitHub Releases](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest), then install it with `uv tool install --no-index` using the verified local file. EvoSpec's `update` and `upgrade` commands print guidance; they do not replace the runtime. A fixed wheel source does not automatically follow new releases.
+
+Refresh each project explicitly after verifying the new version:
+
+```text
 evospec integrate --refresh
 ```
 
-Use `evospec integrate list` to see your explicitly enrolled project directories.
-To preview a refresh across those directories, use the intended runtime with
-`evospec integrate update --dry-run`. See [project refresh and worktrees](docs/opencode.md#refresh-enrolled-projects).
+[Update and batch refresh guide →](docs/standalone-cli.md#update-or-uninstall) · [Refresh enrolled projects →](docs/opencode.md#refresh-enrolled-projects)
 
-## 🗑️ Remove EvoSpec from a project
-Remove EvoSpec's OpenCode integration from the project without disturbing unrelated setup:
+## 🗑️ Uninstall
+
+To disconnect a project, run from its root:
 
 ```text
-cd <your-project>
 evospec integrate opencode --remove
 ```
 
-This does not remove the runtime or workflow authority. See
-[runtime removal](docs/standalone-cli.md#update-or-uninstall).
-
-## 🧩 Already using another SDD tool?
-Bring EvoSpec into an existing specification-driven workflow without erasing its history.
-Detected existing SDD context is preserved and never silently replaced.
-See [adopt an existing project](docs/opencode.md#adopt-an-existing-project).
-
-## 📚 Documentation
-- [EvoSpec Methodology](docs/methodology.md)
-- [OpenCode integration](docs/opencode.md)
-- [Standalone CLI](docs/standalone-cli.md)
-- [Architecture](docs/architecture.md)
-- [Agent protocol](docs/agent-protocol.md)
-- [Release readiness](docs/release-readiness.md)
-
-## 🛠️ Development
-For contributors working from a source checkout: Python 3.11+ is required.
+Once your projects are disconnected or bound to another working runtime:
 
 ```text
-python -m pip install .
+uv tool uninstall evospec
 ```
 
-Follow the [repository development instructions](AGENTS.md).
+Only owned integration resources are removed by the project command. Specifications, workflow authority and unrelated user files are preserved. [Removal details →](docs/standalone-cli.md#update-or-uninstall)
 
-## ❤️ License
-EvoSpec is available under the [MIT License](LICENSE).
+## 📚 Documentation
+
+| | Start here |
+| --- | --- |
+| ⚡ **Install / update / remove** | [Runtime setup and CLI](docs/standalone-cli.md) |
+| 🎯 **Use EvoSpec** | [OpenCode workflow and commands](docs/opencode.md) · [Methodology](docs/methodology.md) |
+| 🧩 **Architecture** | [Core and persistence](docs/architecture.md) · [Agent protocol](docs/agent-protocol.md) |
+| 🛡️ **Security** | [Report a security issue](SECURITY.md) |
+| 🧑‍💻 **Contribute** | [Repository instructions](AGENTS.md) · [Roadmap](ROADMAP.md) |
+| 📦 **Releases** | [Latest stable release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) · [Changelog](CHANGELOG.md) · [Release evidence](docs/release-readiness.md) |
+
+## ⚖️ Use and Responsibility
+
+EvoSpec is a local specification and continuity framework, not a sandbox or an agent orchestrator. OpenCode and its permissions govern what agents can execute. Review material decisions and relevant evidence before accepting work.
+
+The published uv distribution is qualified on hosted Windows and Linux. Full model-driven OpenCode end-to-end execution is not yet qualified. [Qualification boundaries →](docs/release-readiness.md#product-and-platform-qualification-boundaries)
+
+EvoSpec is provided under the [MIT License](LICENSE), without warranty.
