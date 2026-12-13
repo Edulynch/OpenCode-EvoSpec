@@ -7,6 +7,7 @@ Install the verified Python wheel with uv; see the [CLI guide](standalone-cli.md
 Distribution is through GitHub Releases only, not PyPI. The earlier
 [v0.6.0 portable release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.6.0)
 remains unchanged. The unpublished native installer plan is superseded, not passed.
+There is no native campaign required for this uv distribution.
 
 The exact release commit is `aac71873fd8d43ce335a997f867417abc32b9548`.
 The [publication receipt in #107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107#issuecomment-7663179118)
