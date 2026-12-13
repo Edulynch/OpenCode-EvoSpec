@@ -92,9 +92,9 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn('"clarify"', plugin)
         self.assertIn('"constitution"', plugin)
         self.assertIn('"status"', plugin)
-        self.assertIn('"reconcile", "upgrade_markdown"', plugin)
-        self.assertIn("retire_ids: stringArray", plugin)
-        self.assertIn("reopen_feature_id: string", plugin)
+        self.assertIn('"resume", "reopen", "upgrade_markdown"', plugin)
+        self.assertNotIn("retire_ids: stringArray", plugin)
+        self.assertNotIn("reopen_feature_id: string", plugin)
         self.assertIn("additionalProperties: false", plugin)
         self.assertNotIn("__EVOSPEC_", plugin)
         for retired in (
@@ -128,7 +128,7 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("clear request to handle an exact priority first", implementation_folded)
         self.assertIn("setting `replace_mandate_id`", implementation_folded)
         self.assertIn("target-only request stays narrowed", implementation_folded)
-        self.assertIn("same Feature cycle, Task definitions, and repository inputs", implementation)
+        self.assertIn("same Feature cycle and linked definitions", implementation)
         self.assertNotIn("LEGACY.md", implementation)
         self.assertIn("STE-inspired", implementation)
         constitution = " ".join(resources[".opencode/commands/evospec.constitution.md"].split())
@@ -1546,23 +1546,107 @@ const closedStatus = (await call("status", null, {}, userSession)).view
 const closedSummary = closedStatus.feature
 assert.equal(closedSummary.status, "CLOSED")
 assert.equal(closedSummary.acceptance.status, "CONSUMED")
-assert.equal(closedSummary.previous_check_inputs_changed, true)
+assert.equal(closedSummary.previous_check_inputs_changed, undefined)
 assert.equal(closedSummary.progress.tasks_accepted_at_close, 1)
 assert.equal(closedSummary.progress.criteria_accepted_at_close, 1)
 assert.equal(closedSummary.progress.criteria_checks_passed_at_close, 1)
-assert.equal(closedSummary.progress.criteria_verified, 0)
-assert.equal(closedSummary.tasks[0].status, "REPORTED")
+assert.equal(closedSummary.progress.criteria_verified, 1)
+assert.equal(closedSummary.tasks[0].status, "COMPLETED")
 assert.equal(closedSummary.tasks[0].accepted_at_close, true)
-assert.equal(closedSummary.criteria[0].evidence_status, "STALE")
+assert.equal(closedSummary.criteria[0].evidence_status, "VERIFIED")
 assert.equal(closedSummary.criteria[0].accepted_at_close, "CHECK_PASSED")
-assert.deepEqual(closedSummary.criteria[0].historical_evidence, {
-  historical_passed: true, stale_reason: "input_changed",
-})
 assert.equal(closedStatus.next_verification, undefined)
 assert.equal((await call("resume", null, {}, userSession)).view.feature.status, "CLOSED")
 assert.equal(writes, beforeStatus)
 assert.equal(await record.text(), closedWithoutNotice)
 await Bun.write("receipt.txt", receiptBefore)
+
+const closedDirectory = JSON.parse(closedWithoutNotice).features[a.feature_id].directory
+const closedTasksPath = `specs/${closedDirectory}/tasks.md`
+const originalTasks = await Bun.file(closedTasksPath).text()
+await Bun.write(closedTasksPath, originalTasks.replace("<!-- evospec-generated:start -->",
+  `### \`T-follow-up\` — Follow-up work\n\n- Increment: none\n- Criteria: ${closedSummary.criteria[0].id}\n` +
+  "- Depends on: none\n- Description:\n  Not part of the accepted scope.\n\n<!-- evospec-generated:start -->"))
+await complete()
+assert.match(notices.at(-1).text, /CLOSED · Tasks: 1 · Criteria: 1/)
+assert.match(notices.at(-1).text, /Changed scope is not accepted; reopen explicitly/)
+assert.equal(writes, beforeStatus)
+assert.equal(await record.text(), closedWithoutNotice)
+await Bun.write(closedTasksPath, originalTasks)
+
+const closedSpecPath = `specs/${closedDirectory}/spec.md`
+const originalSpec = await Bun.file(closedSpecPath).text()
+const olderAcceptance = JSON.parse(closedWithoutNotice)
+const oldAcceptance = olderAcceptance.acceptances.find((item) => item.feature_id === a.feature_id)
+delete oldAcceptance.outcome_digest
+const acceptedMandate = olderAcceptance.mandates[a.feature_id]
+assert.equal(acceptedMandate.id, oldAcceptance.mandate_id)
+olderAcceptance.mandate_history = [...(olderAcceptance.mandate_history ?? []), acceptedMandate]
+delete olderAcceptance.mandates[a.feature_id]
+await Bun.write(record, JSON.stringify(olderAcceptance))
+const unchangedOutcome = (await call("status", null, {}, userSession)).view
+assert.equal(unchangedOutcome.feature.historical_outcome_unknown, undefined)
+assert.equal(unchangedOutcome.next_action, "No remaining work.")
+await Bun.write(closedSpecPath, originalSpec.replace("## Outcome\n\nFeature A", "## Outcome\n\nRevised result"))
+const revisedOutcome = (await call("status", null, {}, userSession)).view
+assert.equal(revisedOutcome.feature.outcome, "Revised result")
+assert.equal(revisedOutcome.feature.unaccepted_scope, true)
+await complete()
+assert.match(notices.at(-1).text, /Changed scope is not accepted/)
+
+delete acceptedMandate.outcome_digest
+const unknownOutcomeBytes = JSON.stringify(olderAcceptance)
+await Bun.write(record, unknownOutcomeBytes)
+const unknownOutcome = (await call("status", null, {}, userSession)).view
+assert.equal(unknownOutcome.feature.historical_outcome_unknown, true)
+assert.match(unknownOutcome.next_action, /current Outcome is not confirmed as accepted/)
+await complete()
+assert.match(notices.at(-1).text, /CLOSED · Tasks: 1 · Criteria: 1/)
+assert.match(notices.at(-1).text, /current Outcome is not confirmed as accepted/)
+assert.equal(notices.at(-1).text.includes("Changed scope"), false)
+assert.equal(writes, beforeStatus)
+assert.equal(await record.text(), unknownOutcomeBytes)
+await Bun.write(closedSpecPath, originalSpec)
+
+// A legacy closure stores exact criterion digests, but no accepted Task scope.
+const legacy = JSON.parse(closedWithoutNotice)
+const closure = legacy.closures.find((item) => item.feature_id === a.feature_id)
+delete closure.acceptance_id
+delete closure.basis_revision
+delete closure.mandate_id
+legacy.acceptances = legacy.acceptances.filter((item) => item.feature_id !== a.feature_id)
+const legacyBytes = JSON.stringify(legacy)
+await Bun.write(record, legacyBytes)
+const legacyStatus = (await call("status", null, {}, userSession)).view
+assert.equal(legacyStatus.feature.criteria[0].in_scope_at_close, true)
+assert.equal(legacyStatus.feature.criteria[0].accepted_at_close, undefined)
+assert.equal(legacyStatus.feature.criteria[0].evidence_status, "VERIFIED")
+assert.equal(legacyStatus.feature.progress.criteria_checks_passed_at_close, undefined)
+assert.deepEqual(legacyStatus.feature.historical_closure, { criterion_count: 1, task_count: null })
+assert.match(legacyStatus.next_action, /Historical Task scope is unknown/)
+await complete()
+assert.match(notices.at(-1).text, /CLOSED · Tasks: unknown · Criteria: 1/)
+assert.equal(notices.at(-1).text.includes("Changed scope"), false)
+await Bun.write(closedSpecPath, originalSpec.replace("— Receipt exists",
+  "— Receipt contains the initial values").replace("## Acceptance criteria\n\n",
+  "## Acceptance criteria\n\n- `C-follow-up` — A separate requirement\n"))
+const changedLegacy = (await call("status", null, {}, userSession)).view
+assert.equal(changedLegacy.feature.unaccepted_scope, true)
+assert.equal(changedLegacy.feature.progress.criteria_total, 2)
+assert.equal(changedLegacy.feature.progress.criteria_verified, 0)
+assert.equal(changedLegacy.feature.progress.criteria_accepted_at_close, undefined)
+assert.deepEqual(changedLegacy.feature.historical_closure, { criterion_count: 1, task_count: null })
+assert.deepEqual(changedLegacy.feature.criteria.map((item) => item.in_scope_at_close), [false, false])
+assert.ok(changedLegacy.feature.criteria.every((item) => item.accepted_at_close === undefined))
+const changed = changedLegacy.feature.criteria.find((item) => item.id === closedSummary.criteria[0].id)
+assert.equal(changed.historical_evidence.historical_passed, true)
+await complete()
+assert.match(notices.at(-1).text, /CLOSED · Tasks: unknown · Criteria: 1/)
+assert.match(notices.at(-1).text, /Changed scope is not accepted; reopen explicitly/)
+assert.equal(writes, beforeStatus)
+assert.equal(await record.text(), legacyBytes)
+await Bun.write(closedSpecPath, originalSpec)
+await Bun.write(record, closedWithoutNotice)
 
 // A literal title or ID never overrides the selected Feature; explicit use does.
 await rejectsBeforeWrite(() => complete("This Feature"))
@@ -1724,7 +1808,7 @@ for (const [label, result, revision] of [
 
 
 
-    def test_composed_plugin_binds_verification_to_task_and_core_input_snapshots(self) -> None:
+    def test_composed_plugin_binds_verification_to_the_targeted_core_basis(self) -> None:
         with TemporaryDirectory(
             prefix="evospec-continuity-host-gate-",
             dir=os.environ.get("EVOSPEC_AC0_TEST_TMPDIR") or None,
@@ -1748,16 +1832,14 @@ const permissionRequests = []
 const protocolRequests = []
 const testCommands = []
 const pendingReads = []
-const inputSnapshotsProduced = []
 let coreRevision = 10
-let inputFingerprint = "a".repeat(64)
-let mutateInputsDuringTest = false
+let changeCriterionDuringTest = false
 let driftRevisionDuringTest = false
 let testExitStatus = 0
 let scenarioOperations = []
 let scenarioCursor = 0
 let protocolCallCount = 0
-let onPermission, onSnapshot, preflightError
+let onPermission, onPreflight, preflightError
 let location = process.cwd()
 const preflight = "verify_preflight"
 const featureID = "F-00000000000000000000000000000001"
@@ -1782,19 +1864,14 @@ const state = (revision) => ({
   }],
 })
 const assert = (condition, message) => { if (!condition) throw new Error(message) }
-const beginScenario = (operations, { mutateInputs = false, driftRevision = false, error = null, snapshotHook = null } = {}) => {
+const beginScenario = (operations, { changeCriterion = false, driftRevision = false, error = null, preflightHook = null } = {}) => {
   scenarioOperations = operations
   scenarioCursor = 0
-  mutateInputsDuringTest = mutateInputs
+  changeCriterionDuringTest = changeCriterion
   driftRevisionDuringTest = driftRevision
   preflightError = error
-  onSnapshot = snapshotHook
+  onPreflight = preflightHook
 }
-const snapshot = () => ({
-  policy_id: "continuity-root-input-v1",
-  policy_digest: "b".repeat(64),
-  fingerprint: inputFingerprint,
-})
 const runtime = {
   tool: {
     transform: async (callback) => callback({ add: (definition) => definitions.push(definition) }),
@@ -1823,12 +1900,12 @@ assert(JSON.stringify(tool.input.properties.data.properties.mode.enum) === '["AL
   && tool.input.properties.data.properties.task_ids.type === "array"
   && tool.input.properties.data.properties.increment_ids.type === "array",
 "the packaged implementation schema exposes exact full and Task/Increment-bounded modes")
-assert(tool.input.properties.operation.enum.includes("reconcile")
+assert(!tool.input.properties.operation.enum.includes("reconcile")
   && tool.input.properties.operation.enum.includes("upgrade_markdown"),
-"the typed adapter exposes explicit Markdown reconciliation and legacy upgrade operations")
-assert(tool.input.properties.data.properties.retire_ids.type === "array"
-  && tool.input.properties.data.properties.reopen_feature_id.type === "string",
-"reconciliation inputs expose exact retire and reopen identities")
+"the typed adapter retains legacy upgrade without a separate Markdown admission operation")
+assert(tool.input.properties.data.properties.retire_ids === undefined
+  && tool.input.properties.data.properties.reopen_feature_id === undefined,
+"Markdown does not require caller-supplied retirement and reopen metadata")
 assert(tool.input.properties.data.properties.publication_resolution.pattern
   === "^pubres-v1-[0-9a-f]{64}$"
   && tool.input.properties.data.properties.preserve_current_paths.type === "array"
@@ -1855,19 +1932,17 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
     const revision = operation === "verify" ? coreRevision + 1 : coreRevision
     const continuity = operation === preflight ? {
       mode: "COMPOSED", revision, feature_id: featureID, feature_cycle: 1, task_id: taskID,
-      task_digest: "c".repeat(64), criterion_id: criterionID, criterion_digest: criterion.digest,
-      mandate_id: null, check_kind: criterion.check_kind, check_target: criterion.check_target,
-    } : operation === "input_snapshot"
-      ? { ...state(revision), input_snapshot: snapshot() }
-      : state(revision)
-    if (operation === "verify") coreRevision = revision
-    if (operation === "input_snapshot") inputSnapshotsProduced.push(snapshot())
+       task_digest: "c".repeat(64), criterion_id: criterionID, criterion_digest: criterion.digest,
+       outcome_digest: "d".repeat(64),
+       mandate_id: null, check_kind: criterion.check_kind, check_target: criterion.check_target,
+     } : state(revision)
+     if (operation === "verify") coreRevision = revision
     const reply = operation === preflight && preflightError !== null
       ? { error: { code: "INVALID_REQUEST", detail: preflightError } } : { continuity }
     return {
       stdout: new ReadableStream({ async start(controller) {
         await read
-        if (operation === "input_snapshot") onSnapshot?.()
+         if (operation === preflight) onPreflight?.()
         controller.enqueue(new TextEncoder().encode(JSON.stringify(reply)))
         controller.close()
       } }),
@@ -1877,7 +1952,7 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
   }
   assert(options.cwd === process.cwd(), "the approved consumer check runs in the session root")
   testCommands.push(command)
-  if (mutateInputsDuringTest) inputFingerprint = "c".repeat(64)
+  if (changeCriterionDuringTest) criterion.digest = "e".repeat(64)
   if (driftRevisionDuringTest) coreRevision += 1
   return {
     stdout: new Blob(["focused check output"]).stream(),
@@ -1944,24 +2019,23 @@ try {
 }
 assert(inProjectInterpreterRejected && permissionRequests.length === 0 && testCommands.length === 0,
   "an activated path inside the project may not supply an interpreter")
-beginScenario([preflight, preflight, "input_snapshot", preflight, "input_snapshot", "verify"])
+beginScenario([preflight, preflight, preflight, "verify"])
 const passed = JSON.parse((await tool.execute({
   operation: "verify",
   expected_revision: 10,
   data: { feature_id: featureID, criterion_id: criterionID, task_id: taskID },
 }, context)).content)
 await Promise.all(pendingReads)
-assert(passed.check.result === "CHECK_RECORDED_PASS", "unchanged Core snapshots permit a recorded check")
+assert(passed.check.result === "CHECK_RECORDED_PASS", "an unchanged target permits a recorded check")
 assert(passed.check.stdout === "focused check output" && passed.check.stderr === "",
   "the deterministic check output is captured before its evidence digest is recorded")
 const passReceipt = protocolRequests.find((request) => request.operation === "verify")
 assert(passReceipt.expected_revision === 10
   && passReceipt.data.task_id === taskID
-  && JSON.stringify(passReceipt.data.input_snapshot_before) === JSON.stringify(inputSnapshotsProduced[0])
-  && JSON.stringify(passReceipt.data.input_snapshot_after) === JSON.stringify(inputSnapshotsProduced[1]),
-"Core receipt carries the linked Task and the two Core-produced snapshots")
-assert(inputSnapshotsProduced[0].fingerprint === inputSnapshotsProduced[1].fingerprint,
-"unchanged inputs have matching pre/post snapshots")
+  && passReceipt.data.verification_basis.task_digest === "c".repeat(64)
+  && passReceipt.data.verification_basis.criterion_digest === criterion.digest
+  && passReceipt.data.verification_basis.outcome_digest === "d".repeat(64),
+"Core receipt carries the linked Task and exact targeted basis")
 assert(permissionRequests.length === 1
   && permissionRequests[0].action === "evospec_continuity_verify",
 "criterion execution passes through the host permission API")
@@ -1974,9 +2048,8 @@ assert(permissionResource.repository_root === process.cwd()
 "the permission resource binds the executing repository, linked Task, resolved interpreter and ordered argv")
 assert(testCommands.length === 1, "only the allow-listed criterion command executes")
 
-inputFingerprint = "b".repeat(64)
-beginScenario([preflight, preflight, "input_snapshot", preflight, "input_snapshot"], { mutateInputs: true })
-let inputChangeRejected = false
+beginScenario([preflight, preflight, preflight], { changeCriterion: true })
+let scopeChangeRejected = false
 try {
   await tool.execute({
     operation: "verify",
@@ -1984,39 +2057,23 @@ try {
     data: { feature_id: featureID, criterion_id: criterionID, task_id: taskID },
   }, context)
 } catch (error) {
-  inputChangeRejected = String(error).includes("STALE_INPUT")
+  scopeChangeRejected = String(error).includes("STALE_CRITERION")
 }
 await Promise.all(pendingReads)
-assert(inputChangeRejected, "same-revision input changes refuse the check receipt")
-assert(inputSnapshotsProduced[2].fingerprint !== inputSnapshotsProduced[3].fingerprint,
-"the changed input is observed by the Core post-check snapshot")
+assert(scopeChangeRejected, "same-revision criterion changes refuse the check receipt")
 assert(protocolRequests.filter((request) => request.operation === "verify").length === 1,
 "changed inputs are never sent to Core as a receipt")
 
-inputFingerprint = "d".repeat(64)
-beginScenario([preflight, preflight, "input_snapshot", preflight], { driftRevision: true })
-let staleRejected = false
-try {
-  await tool.execute({
-    operation: "verify",
-    expected_revision: 11,
-    data: { feature_id: featureID, criterion_id: criterionID, task_id: taskID },
-  }, context)
-} catch (error) {
-  staleRejected = String(error).includes("STALE_REVISION")
-}
+beginScenario([preflight, preflight, preflight, "verify"], { driftRevision: true })
+const unchanged = JSON.parse((await tool.execute({
+  operation: "verify",
+  expected_revision: 11,
+  data: { feature_id: featureID, criterion_id: criterionID, task_id: taskID },
+}, context)).content)
 await Promise.all(pendingReads)
-assert(staleRejected, "Core revision drift during the test prevents receipt publication")
-assert(protocolRequests.filter((request) => request.operation === "verify").length === 1,
-"revision drift never creates another receipt")
-
-beginScenario(["reconcile"])
-await tool.execute({
-  operation: "reconcile",
-  expected_revision: coreRevision,
-  data: { feature_id: featureID, retire_ids: [] },
-}, context)
-await Promise.all(pendingReads)
+assert(unchanged.check.result === "CHECK_RECORDED_PASS"
+  && protocolRequests.at(-1).expected_revision === 12 && coreRevision === 13,
+"unrelated revision advances do not invalidate an unchanged target; the write still uses current CAS")
 beginScenario(["upgrade_markdown"])
 await tool.execute({
   operation: "upgrade_markdown",
@@ -2036,10 +2093,10 @@ await tool.execute({
   },
 }, context)
 await Promise.all(pendingReads)
-assert(permissionRequests.length === 6
-  && permissionRequests[5].action === "evospec_continuity_write",
+assert(permissionRequests.length === 5
+  && permissionRequests[4].action === "evospec_continuity_write",
 "explicit publication resolution retains the existing host permission boundary")
-const recoveryPermission = JSON.parse(permissionRequests[5].resources[0])
+const recoveryPermission = JSON.parse(permissionRequests[4].resources[0])
 assert(recoveryPermission.repository_root === process.cwd()
   && recoveryPermission.operation === "resume",
 "publication resolution permission is bound to the executing repository and operation")
@@ -2052,23 +2109,18 @@ assert(recoveryRequest.action === "continuity"
   && JSON.stringify(recoveryRequest.data.preserve_current_paths)
     === JSON.stringify(preserveCurrentPaths),
 "the adapter delegates the exact opaque resolution token and path list to Core")
-assert(permissionRequests.length === 6
-  && permissionRequests.slice(3, 5).every((request) => request.action === "evospec_continuity_write"),
-"reconcile and explicit legacy upgrade both pass through host write permission")
-assert(protocolRequests.slice(-3).map((request) => request.operation).join(",")
-  === "reconcile,upgrade_markdown,resume",
+assert(permissionRequests.slice(3).every((request) => request.action === "evospec_continuity_write"),
+"legacy upgrade and resume both pass through host write permission")
+assert(protocolRequests.slice(-2).map((request) => request.operation).join(",")
+  === "upgrade_markdown,resume",
 "the typed plugin forwards document recovery operations through the provider-neutral protocol")
 assert(testCommands.length === 3, "each authorized scenario runs only its allow-listed command")
 assert(permissionRequests.slice(0, 3).every((request) =>
   request.action === "evospec_continuity_verify"),
 "each verification attempt passes through host permission")
 await Promise.all(pendingReads)
-assert(protocolRequests.map((request) => request.operation).join(",") ===
-  "status,verify_preflight,verify_preflight,verify_preflight,verify_preflight,input_snapshot,verify_preflight,input_snapshot,verify,verify_preflight,verify_preflight,input_snapshot,verify_preflight,input_snapshot,verify_preflight,verify_preflight,input_snapshot,verify_preflight,reconcile,upgrade_markdown,resume",
-"Core snapshots bracket each check after permission, stale cases do not submit receipts, and explicit document writes are routed")
-assert(protocolRequests.filter((request) => request.operation === "input_snapshot")
-  .map((request) => request.expected_revision).join(",") === "10,10,11,11,11",
-"every pre/post snapshot is bound to the exact check revision")
+assert(!protocolRequests.some((request) => request.operation === "input_snapshot"),
+"verification makes no repository snapshot requests")
 beginScenario(["reopen"])
 await tool.execute({
   operation: "reopen",
@@ -2085,7 +2137,7 @@ assert(explicitReopenPermission.action === "evospec_continuity_write"
   && explicitReopenRequest.data.feature_id === featureID,
 "an explicitly targeted reopen retains the existing permission and Core route")
 testExitStatus = 1
-beginScenario([preflight, preflight, "input_snapshot", preflight, "input_snapshot", "verify"])
+beginScenario([preflight, preflight, preflight, "verify"])
 const failed = JSON.parse((await tool.execute({
   operation: "verify",
   expected_revision: coreRevision,
@@ -2158,12 +2210,11 @@ await blockedCheck([preflight], () => {
 process.env.VIRTUAL_ENV = activation
 
 for (const movedOn of [1, 2]) {
-  const operations = [preflight, preflight, "input_snapshot",
-    ...(movedOn === 2 ? [preflight, "input_snapshot"] : [])]
+  const operations = movedOn === 1 ? [preflight, preflight] : [preflight, preflight, preflight]
   const before = { launches: testCommands.length, receipts: protocolRequests.filter(({ operation }) => operation === "verify").length }
-  let snapshots = 0, rejected = false
-  beginScenario(operations, { snapshotHook: () => {
-    if (++snapshots === movedOn) location = resolve(process.cwd(), "..")
+  let preflights = 0, rejected = false
+  beginScenario(operations, { preflightHook: () => {
+    if (++preflights === movedOn + 1) location = resolve(process.cwd(), "..")
   } })
   try {
     await tool.execute({
@@ -2199,7 +2250,7 @@ for (const movedOn of [1, 2]) {
     def test_composed_python_criterion_records_cold_cache_result(self) -> None:
         self._run_composed_plugin_fixture(python_criterion="cold")
 
-    def test_composed_python_criterion_rejects_input_edit_during_check(self) -> None:
+    def test_composed_python_criterion_records_despite_unrelated_edit_during_check(self) -> None:
         self._run_composed_plugin_fixture(python_criterion="drift")
 
     def test_composed_python_criterion_records_stable_failure(self) -> None:
@@ -2568,15 +2619,9 @@ if (pythonCriterion) {
     data: { ...data, criterion_id: feature.criteria[0].id },
   }
   const ledger = Bun.file(".evospec/continuity.json")
-  const before = await ledger.text()
   const hasCache = () => existsSync("__pycache__") || existsSync("tests/__pycache__")
   assert(!hasCache(), "the Python criterion starts in a cold consumer")
-  let first
-  try {
-    first = JSON.parse((await continuityTool.execute(verifyArgs, context())).content)
-  } catch (error) {
-    if (pythonCriterion !== "drift" || !String(error).includes("STALE_INPUT:")) throw error
-  }
+  const first = JSON.parse((await continuityTool.execute(verifyArgs, context())).content)
   const exitCode = pythonCriterion === "fail" ? 1 : 0
   const consumer = resolve(realpathSync(process.env.VIRTUAL_ENV),
     process.platform === "win32" ? "Scripts/python.exe" : "bin/python")
@@ -2594,10 +2639,8 @@ if (pythonCriterion) {
   if (pythonCriterion === "drift") {
     assert((await Bun.file("profile_component.py").text()).includes("# fixture input edited during criterion"),
       "the running Python test actually changes an implementation file")
-    assert(!first && verifies.length === 0 && after === before
-      && durable.revision === reported.revision && durable.checks.length === 0,
-    "STALE_INPUT stops dispatch to Core and leaves the ledger unchanged without a receipt")
-  } else {
+  }
+  {
     const result = exitCode === 0 ? "CHECK_RECORDED_PASS" : "CHECK_RECORDED_FAIL"
     assert(first?.check?.result === result && first.check.exit_code === exitCode && !first.core.error,
       "the first Python criterion execution records its actual result")
@@ -2894,11 +2937,11 @@ assert(current.selected_feature.detours.at(-1).return_task_id === task2.id
   "the external detour returns to its exact Task and retains its observed result")
 assert(current.features.length === 1,
   "the external correction creates no fake Feature or Slice")
-assert(current.selected_feature.tasks.find((task) => task.id === task1.id).status === "REPORTED",
-  "the external file change stales the earlier linked check")
-current = await verify(task1.id, criteria[0], current.revision)
+assert(current.selected_feature.tasks.find((task) => task.id === task1.id).status === "COMPLETED"
+  && current.selected_feature.criteria.find((criterion) => criterion.id === criteria[0].id).check.passed,
+  "the external file change leaves the earlier linked check eligible")
 assert(current.mandate.next_task === task2.id,
-  "rechecking affected evidence returns the exact technical Task to the queue")
+  "the exact technical Task remains next without redundant verification")
 
 const relatedRequest = "Antes cambia el botón de agregar a azul y luego sigue"
 current = await call("pause", current.revision, {
@@ -3169,14 +3212,15 @@ const reviewDecisionRequest = protocolRequests.findLast((request) =>
   request.operation === "review_decision")
 assert(artifactRequest.action === "continuity"
   && JSON.stringify(Object.keys(artifactRequest.data).sort()) === JSON.stringify([
-    "check_kind", "check_target", "criterion_id", "feature_id", "mandate_id", "task_id",
+    "check_kind", "check_target", "criterion_id", "feature_id", "mandate_id", "task_id", "verification_basis",
   ].sort())
   && artifactRequest.data.check_kind === "artifact-present"
-  && artifactRequest.data.check_target === "index.html",
-"the adapter forwards only Core-owned artifact descriptor and exact Feature/Task/mandate identities")
+  && artifactRequest.data.check_target === "index.html"
+  && /^[0-9a-f]{64}$/.test(artifactRequest.data.verification_basis.outcome_digest),
+"the adapter forwards the Core-owned artifact descriptor and targeted verification basis")
 assert(reviewRequest.action === "continuity"
   && JSON.stringify(Object.keys(reviewRequest.data).sort()) === JSON.stringify([
-    "check_kind", "check_target", "criterion_id", "feature_id", "mandate_id", "report", "task_id",
+    "check_kind", "check_target", "criterion_id", "feature_id", "mandate_id", "report", "task_id", "verification_basis",
   ].sort())
   && reviewRequest.data.report === reviewReport
   && reviewRequest.data.check_kind === "review",
@@ -3417,16 +3461,16 @@ const revisedOutcomeB = "Users can review a materially revised separate set of w
 assert(featureBSpec.includes(featureB.outcome), "the fixture contains B's original normative Outcome")
 await Bun.write(featureBSpecPath, featureBSpec.replace(featureB.outcome, revisedOutcomeB))
 const driftedB = await call("status", undefined)
-assert(driftedB.status === "DOCUMENT_RECONCILIATION_REQUIRED"
-  && driftedB.document_changes.semantic.includes(featureBSpecPath),
-  "Outcome-only drift reaches the packaged reconciliation route for B's exact spec")
-const reconciledB = await call("reconcile", driftedB.revision, {
-  feature_id: featureB.id, mandate_id: mandateBID,
+assert(driftedB.selected_feature.outcome === revisedOutcomeB
+  && driftedB.mandate.status === "STALE_SCOPE",
+  "Status shows the current Outcome and the scoped mandate change without writing")
+const reconciledB = await call("use", driftedB.revision, {
+  feature_id: featureB.id,
 })
 assert(reconciledB.selected_feature.id === featureB.id
   && reconciledB.mandate.id === mandateBID
   && reconciledB.mandate.status === "STALE_SCOPE",
-  "the packaged reconcile route requires and retains B's exact mandate after Outcome drift")
+  "authorized selection admits the Markdown without replacing B's mandate")
 let oldBAuthorityRejected = false
 try {
   await call("implement", reconciledB.revision, {
@@ -3505,13 +3549,11 @@ await Promise.all(pendingReads)
 const bVerifyRequest = protocolRequests.findLast((request) =>
   request.operation === "verify" && request.data.feature_id === featureB.id
     && request.data.mandate_id === mandateBID)
-const bReconcileRequest = protocolRequests.findLast((request) =>
-  request.operation === "reconcile" && request.data.feature_id === featureB.id)
 const bReplacementRequest = protocolRequests.findLast((request) =>
   request.operation === "implement" && request.data.replace_mandate_id === mandateBID)
 assert(bVerifyRequest.data.task_id === taskB1.id
   && bVerifyRequest.data.mandate_id === mandateBID
-  && bReconcileRequest.data.mandate_id === mandateBID
+  && /^[0-9a-f]{64}$/.test(bVerifyRequest.data.verification_basis.increment_digest)
   && bReplacementRequest.data.feature_id === featureB.id,
   "the real adapter forwards B's exact Feature, Task, check, mandate, and replacement identities")
 const multiFeatureLedger = JSON.parse(await Bun.file(".evospec/continuity.json").text())
@@ -3547,8 +3589,8 @@ assert(begins.length === 12
   && begins.filter((request) => request.data.task_id === taskB2.id).length === 2,
   "the original Tasks and Feature B retain distinct durable attempt routes")
 const verifyRequests = protocolRequests.filter((request) => request.operation === "verify")
-assert(verifyRequests.length === 22,
-  "each Task's check is recorded only after the latest input change")
+assert(verifyRequests.length === 21,
+  "the fixture records its targeted checks without repeating one for the unrelated correction")
 assert(verifyRequests.every((request) =>
   (request.data.feature_id === featureID && request.data.mandate_id === mandateID)
   || (request.data.feature_id === featureB.id
@@ -3607,11 +3649,11 @@ assert(featureCSpec.includes(criterionC.description), "the fixture contains the 
 await Bun.write(featureCSpecPath,
   featureCSpec.replace(criterionC.description, revisedCriterionDescription))
 const driftedC = await call("status", undefined)
-assert(driftedC.status === "DOCUMENT_RECONCILIATION_REQUIRED"
-  && driftedC.document_changes.semantic.includes(featureCSpecPath),
-"a real criterion edit is observed through Core's canonical reconciliation projection")
-const reconciledC = await call("reconcile", driftedC.revision, {
-  feature_id: featureC.id, mandate_id: mandateCID,
+assert(driftedC.selected_feature.criteria[0].description === revisedCriterionDescription
+  && driftedC.mandate.status === "STALE_SCOPE",
+ "Status shows the revised criterion without accepting it")
+const reconciledC = await call("use", driftedC.revision, {
+  feature_id: featureC.id,
 })
 const staleEvidenceC = reconciledC.selected_feature.criteria[0]
 assert(reconciledC.mandate.status === "STALE_SCOPE"
@@ -4261,8 +4303,6 @@ const priorEvidence = new Map([
     checkRefs: priorTask2.completion_evidence.check_refs,
     check: partialStatus.selected_feature.criteria
       .find((criterion) => criterion.id === criterion2.id).check,
-    inputFingerprint: partialStatus.selected_feature.criteria
-      .find((criterion) => criterion.id === criterion2.id).check.observed_input_scope.fingerprint,
   }],
   [task3.id, {
     attempt: priorTask3.completion_evidence.implementation_attempt.evidence_ref,
@@ -4270,8 +4310,6 @@ const priorEvidence = new Map([
     checkRefs: priorTask3.completion_evidence.check_refs,
     check: partialStatus.selected_feature.criteria
       .find((criterion) => criterion.id === criterion3.id).check,
-    inputFingerprint: partialStatus.selected_feature.criteria
-      .find((criterion) => criterion.id === criterion3.id).check.observed_input_scope.fingerprint,
   }],
 ])
 assert(partialStatus.mandate.id === mandateID
@@ -4291,16 +4329,12 @@ assert(priorTask2Check.status === "VERIFIED" && priorTask3Check.status === "VERI
     prior.attemptRow.feature_id === feature.id
     && prior.attemptRow.feature_cycle === partialStatus.selected_feature.cycle
     && prior.attemptRow.task_digest === prior.check.task_digest
-    && prior.attemptRow.reported_input_scope.fingerprint === prior.inputFingerprint
     && prior.check.feature_id === feature.id
     && prior.check.feature_cycle === partialStatus.selected_feature.cycle
     && prior.check.task_digest === prior.attemptRow.task_digest
     && prior.check.mandate_id === mandateID
-    && prior.check.evidence_status === "VERIFIED")
-  && priorTask2Check.observed_input_scope.fingerprint === priorEvidence.get(task2.id).inputFingerprint
-  && priorTask3Check.observed_input_scope.fingerprint === priorEvidence.get(task3.id).inputFingerprint
-  && priorEvidence.get(task2.id).inputFingerprint === priorEvidence.get(task3.id).inputFingerprint,
-"both original attempts and checks match the same Task/cycle/digest and unchanged Core-observed input snapshot")
+    && prior.check.evidence_status === "VERIFIED"),
+"both original attempts and checks match the exact Task definition and Feature cycle")
 
 const partialLedger = JSON.parse(await Bun.file(".evospec/continuity.json").text())
 const priorAttemptRows = new Map(partialLedger.attempts
@@ -4341,7 +4375,6 @@ for (const [taskID, prior] of priorEvidence) {
     && carried.completion_evidence.implementation_attempt.mandate_id === mandateID
     && carried.completion_evidence.implementation_attempt.reused_from_prior_mandate === true
     && carried.attempt_history[0].task_digest === prior.attemptRow.task_digest
-    && carried.attempt_history[0].reported_input_scope.fingerprint === prior.inputFingerprint
     && JSON.stringify(carried.completion_evidence.check_refs) === JSON.stringify(prior.checkRefs),
   `ALL immediately carries ${taskID}'s unchanged partial attempt and current check refs without replay: ${JSON.stringify({ carried, prior })}`)
 }
@@ -4418,13 +4451,11 @@ for (const [taskID, prior] of priorEvidence) {
     && finalTask.attempt_history[0].feature_id === feature.id
     && finalTask.attempt_history[0].feature_cycle === readyToAccept.selected_feature.cycle
     && finalTask.attempt_history[0].task_digest === prior.attemptRow.task_digest
-    && finalTask.attempt_history[0].reported_input_scope.fingerprint === prior.inputFingerprint
     && JSON.stringify(finalTask.completion_evidence.check_refs) === JSON.stringify(prior.checkRefs)
     && check.status === "VERIFIED"
     && check.evidence_ref === prior.checkRefs[0]
     && check.reused_from_prior_mandate === true
-    && check.task_digest === prior.attemptRow.task_digest
-    && check.observed_input_scope.fingerprint === prior.inputFingerprint,
+    && check.task_digest === prior.attemptRow.task_digest,
   `final acceptance still uses the attributable, current pre-switch evidence for ${taskID}`)
 }
 await Promise.all(pendingReads)

@@ -2,6 +2,12 @@
 
 EvoSpec defines how project intent, decisions, tasks, acceptance, evidence, and continuity are kept understandable across interruptions. It does **not** orchestrate agents, measure or benchmark models, provide a sandbox, scheduler, network service, or Docker/runtime requirement. A host and its agents execute the work; project permission systems authorize actual effects.
 
+People own the current Markdown. Read it before changing work, preserve its
+history and references, and record only the decisions and evidence that matter.
+A check records an observation of agreed scope, not continuous certification of
+unrelated repository contents. A Markdown checkbox is progress, not verification
+or acceptance.
+
 This guide describes the method, not a permission grant or API specification.
 See the [current OpenCode workflow](opencode.md) and [Composed MVP contract](ac0-consolidated-mvp.md).
 

@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from difflib import SequenceMatcher
 from hashlib import sha256
-from html import escape
+from html import escape, unescape
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
@@ -21,14 +22,13 @@ from .domain import (
     ContinuityCriterionDocument,
     ContinuityDecisionDocument,
     ContinuityFeatureDocument,
-    ContinuityInputScope,
     ContinuityIncrementDocument,
     ContinuityPlanDocument,
     ContinuityStateData,
     ContinuityTaskDocument,
     continuity_check_descriptor_valid,
     UNBOUND_CHECK,
-    constitution_principles,
+    constitution_markdown_terms,
     constitution_terms,
 )
 from .lifecycle import (
@@ -66,7 +66,6 @@ class _ContinuityCheckView(TypedDict):
     recorded_revision: int
     exit_code: NotRequired[int]
     output_sha256: NotRequired[str]
-    observed_input_scope: NotRequired[dict[str, str]]
     task_digest: NotRequired[str]
     mandate_id: NotRequired[str]
     feature_id: NotRequired[str]
@@ -75,8 +74,7 @@ class _ContinuityCheckView(TypedDict):
     evidence_status: NotRequired[str]
     source: NotRequired[str]
     evidence_ref: NotRequired[str]
-    input_snapshot_before: NotRequired[dict[str, str]]
-    input_snapshot_after: NotRequired[dict[str, str]]
+    outcome_digest: NotRequired[str]
     artifact_present: NotRequired[bool]
     artifact_sha256: NotRequired[str]
     report: NotRequired[str]
@@ -119,12 +117,13 @@ def feature_document_writes(
 
 def spec_write(
     root: Path, state: ContinuityStateData, feature_id: str,
-    feature: dict[str, object],
+    feature: dict[str, object], aliases: dict[str, str] | None = None,
 ) -> dict[str, tuple[bytes, str | None]]:
     relative = f"specs/{state['features'][feature_id]['directory']}/spec.md"
     rendered = render_document("spec", feature, state, feature_id, feature)
     original = _read_optional(root, relative)
     if original is not None:
+        original = replace_aliases(original.encode("utf-8"), aliases or {}, name="spec").decode("utf-8")
         rendered = _preserve_notes(original, rendered)
         rendered = _preserve_unchanged_sections(original, rendered, "spec")
     return {relative: (rendered.encode("utf-8"), state["documents"].get(relative))}
@@ -146,6 +145,7 @@ def plan_write(
 def tasks_write(
     root: Path, state: ContinuityStateData, feature_id: str,
     tasks: list[ContinuityTaskDocument], feature: dict[str, object],
+    aliases: dict[str, str] | None = None,
 ) -> dict[str, tuple[bytes, str | None]]:
     relative = f"specs/{state['features'][feature_id]['directory']}/tasks.md"
     value: dict[str, object] = {"feature_id": feature_id, "tasks": tasks}
@@ -153,10 +153,10 @@ def tasks_write(
     if original is None:
         rendered = render_document("tasks", value, state, feature_id, feature)
     else:
-        try:
-            current = read_tasks(root, state, feature_id)
-        except ContinuityError:
-            current = []
+        original = replace_aliases(original.encode("utf-8"), aliases or {}, name="tasks").decode("utf-8")
+        current = cast(list[ContinuityTaskDocument], _parse_markdown_or_legacy(
+            original, relative, feature_id, "tasks",
+        )["tasks"])
         new_ids = [item["id"] for item in current]
         requested_ids = [item["id"] for item in tasks]
         if requested_ids[:len(new_ids)] == new_ids:
@@ -167,7 +167,7 @@ def tasks_write(
         else:
             rendered = render_document("tasks", value, state, feature_id, feature)
             rendered = _preserve_notes(original, rendered)
-        generated = _generated_checklist(state, feature_id, feature, tasks)
+        generated = _generated_checklist(state, feature_id, feature, tasks, markdown_progress(original))
         rendered = _replace_generated(rendered, generated)
     return {relative: (rendered.encode("utf-8"), state["documents"].get(relative))}
 
@@ -175,6 +175,7 @@ def tasks_write(
 def decisions_write(
     root: Path, state: ContinuityStateData, feature_id: str,
     decisions: list[dict[str, object]], feature: dict[str, object],
+    aliases: dict[str, str] | None = None,
 ) -> dict[str, tuple[bytes, str | None]]:
     relative = f"specs/{state['features'][feature_id]['directory']}/decisions.md"
     value: dict[str, object] = {"feature_id": feature_id, "decisions": decisions}
@@ -182,10 +183,10 @@ def decisions_write(
     if original is None:
         rendered = render_document("decisions", value, state, feature_id, feature)
     else:
-        try:
-            current = read_decisions(root, state, feature_id)
-        except ContinuityError:
-            current = []
+        original = replace_aliases(original.encode("utf-8"), aliases or {}, name="decisions").decode("utf-8")
+        current = cast(list[ContinuityDecisionDocument], _parse_markdown_or_legacy(
+            original, relative, feature_id, "decisions",
+        )["decisions"])
         current_ids = [item["id"] for item in current]
         requested = cast(list[dict[str, object]], cast(object, decisions))
         if [item["id"] for item in requested[:len(current_ids)]] == current_ids:
@@ -266,7 +267,7 @@ def read_constitution_decision(record: ContinuityDecisionDocument) -> tuple[Cont
         if set(value) == {"terms", "rationale"}:
             terms, rationale = constitution_terms(value["terms"], value["rationale"])
         elif set(value) == {"terms"}:
-            terms, rationale = constitution_principles(value["terms"]), None
+            terms, rationale = constitution_markdown_terms(value["terms"]), None
         else:
             raise ValueError("invalid Constitution decision fields")
         if constitution_decision(terms, rationale) == record["decision"]:
@@ -276,13 +277,27 @@ def read_constitution_decision(record: ContinuityDecisionDocument) -> tuple[Cont
     raise ContinuityError("DOCUMENT_DIVERGED", "an admitted Constitution has malformed terms or rationale")
 
 
-def constitution_publication(identity: str, terms: ContinuityConstitution) -> bytes:
-    def plain(text: str) -> str:
-        return escape(re.sub(r"([\\`*_\[\]~#=\-+])", r"\\\1", text), quote=False)
+def _render_constitution_term(text: str) -> str:
+    return escape(re.sub(r"([\\`*_\[\]~#=\-+])", r"\\\1", text), quote=False)
 
+
+def _read_constitution_term(line: str) -> str:
+    return re.sub(r"\\([\\`*_\[\]~#=\-+])", r"\1", unescape(line))
+
+
+_CONSTITUTION_METADATA = (
+    "<!-- EvoSpec-managed projection.", "<!-- Human-owned Constitution.", "Approved Decision: `",
+)
+
+
+def constitution_publication(
+    identity: str, terms: ContinuityConstitution, previous: bytes | None = None,
+) -> bytes:
+    if previous is not None:
+        return _amend_constitution(previous, identity, terms)
     rows = [
         "# Project Constitution", "",
-        "<!-- EvoSpec-managed projection. Amend through Core; do not edit. -->",
+        "<!-- Human-owned Constitution. EvoSpec records effective changes on continuation. -->",
         f"Approved Decision: `{identity}`. See [Project decisions](decisions.md) for history.",
     ]
     for key in CONSTITUTION_TEXT_FIELDS + CONSTITUTION_LIST_FIELDS:
@@ -290,8 +305,103 @@ def constitution_publication(identity: str, terms: ContinuityConstitution) -> by
         if value is None:
             continue
         rows.extend(("", f"## {key.replace('_', ' ').capitalize()}", ""))
-        rows.extend([plain(value)] if isinstance(value, str) else [f"- {plain(item)}" for item in value])
+        rows.extend(
+            [_render_constitution_term(value)] if isinstance(value, str)
+            else [f"- {_render_constitution_term(item)}" for item in value]
+        )
+    rows.extend(("", _NOTES_START, _NOTES_END))
     return ("\n".join(rows) + "\n").encode("utf-8")
+
+
+def _amend_constitution(previous: bytes, identity: str, terms: ContinuityConstitution) -> bytes:
+    old = read_constitution_markdown(previous)["principles"]
+    text = previous.decode("utf-8")
+    body = _without_block(text, _NOTES_START, _NOTES_END, PROJECT_CONSTITUTION_PATH)
+    notes_start = text.find(_NOTES_START)
+    notes_length = len(text) - len(body)
+    edits: list[tuple[int, int, str]] = []
+    bullets: list[tuple[int, int, str]] = []
+    in_principles = False
+    end = 0
+    for row in body.splitlines(keepends=True):
+        start, end = end, end + len(row)
+        if start == 0:
+            continue
+        if row.startswith(_CONSTITUTION_METADATA):
+            if match := re.match(r"Approved Decision: `(D-[0-9a-f]{32})`", row):
+                edits.append((start + match.start(1), start + match.end(1), identity))
+        elif heading := _SECTION_HEADING.fullmatch(row.splitlines()[0]):
+            in_principles = heading[1].lower() == "principles"
+        elif in_principles and row.strip():
+            bullets.append((start, end, row))
+
+    def bullet(value: str) -> str:
+        return f"- {_render_constitution_term(value)}"
+
+    new = terms["principles"]
+    for tag, i, j, k, stop in SequenceMatcher(None, old, new).get_opcodes():
+        if tag == "equal":
+            continue
+        for offset, (start, end, row) in enumerate(bullets[i:j]):
+            if k + offset < stop:
+                # Replace only the bullet content, leaving its indentation and line ending.
+                edits.append((start + len(row) - len(row.lstrip()), start + len(row.rstrip()), bullet(new[k + offset])))
+            else:
+                edits.append((start, end, ""))
+        extra = new[k + j - i:stop]
+        if extra:
+            start, end, row = bullets[min(j, len(bullets) - 1)]
+            ending = row[len(row.splitlines()[0]):]
+            newline = ending or "\n"
+            indent = row[:len(row) - len(row.lstrip())]
+            lines = newline.join(indent + bullet(value) for value in extra)
+            if j < len(bullets):
+                edits.append((start, start, lines + newline))
+            else:
+                edits.append((end, end, lines + ending if ending else newline + lines))
+
+    # Translate the governed text's offsets back without editing the notes block.
+    for start, end, value in sorted(edits, reverse=True):
+        if notes_length and end > notes_start:
+            if start < notes_start:
+                offset = min(notes_start - start, len(value))
+                value = value[:offset] + text[notes_start:notes_start + notes_length] + value[offset:]
+            else:
+                start += notes_length
+            end += notes_length
+        text = text[:start] + value + text[end:]
+    result = text.encode("utf-8")
+    if read_constitution_markdown(result) != terms:
+        raise ContinuityError("DOCUMENT_DIVERGED", "Constitution amendment would change unrelated terms")
+    return result
+
+
+def read_constitution_markdown(content: bytes) -> ContinuityConstitution:
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ContinuityError("DOCUMENT_DIVERGED", "Constitution is not UTF-8") from error
+    relative = PROJECT_CONSTITUTION_PATH
+    rows = _without_block(text, _NOTES_START, _NOTES_END, relative).splitlines()
+    if not rows or not rows[0].startswith("# ") or not rows[0][2:].strip():
+        raise ContinuityError("DOCUMENT_DIVERGED", "Constitution needs a title")
+    body = [rows[0], *(
+        line for line in rows[1:]
+        if not line.startswith(_CONSTITUTION_METADATA)
+    )]
+    raw: dict[str, object] = {}
+    for heading, lines in _sections(body, relative).items():
+        field = heading.lower().replace(" ", "_")
+        values = [line.strip() for line in lines if line.strip()]
+        if field in raw:
+            raise ContinuityError("DOCUMENT_DIVERGED", "Constitution has duplicate terms")
+        if field in CONSTITUTION_TEXT_FIELDS and len(values) == 1:
+            raw[field] = _read_constitution_term(values[0])
+        elif field in CONSTITUTION_LIST_FIELDS and all(line.startswith("- ") for line in values):
+            raw[field] = [_read_constitution_term(line[2:]) for line in values]
+        else:
+            raise ContinuityError("DOCUMENT_DIVERGED", "Constitution has malformed or unknown terms")
+    return constitution_markdown_terms(raw)
 
 
 class ConstitutionVersion(TypedDict):
@@ -300,13 +410,15 @@ class ConstitutionVersion(TypedDict):
     rationale: NotRequired[str]
     supersedes: str | None
     source: str
-    session_id: str
-    message_id: str
+    session_id: str | None
+    message_id: str | None
     revision: int
+    pending: NotRequired[bool]
 
 
 def admitted_constitutions(
     decisions_bytes: bytes | None, publication_bytes: bytes | None, state: ContinuityStateData,
+    *, preview: bool = False,
 ) -> list[ConstitutionVersion]:
     decisions = admitted_project_decisions(decisions_bytes, state)
     history: list[ConstitutionVersion] = []
@@ -314,7 +426,10 @@ def admitted_constitutions(
         if entry.get("kind") != "CONSTITUTION":
             continue
         terms, rationale = read_constitution_decision(decisions[entry["id"]])
-        if entry["source"] == "OPENCODE_TOOL_PERMISSION":
+        if entry["source"] == "MARKDOWN":
+            if rationale is not None or history and terms == history[-1]["terms"]:
+                raise ContinuityError("DOCUMENT_DIVERGED", "a Markdown version must record changed terms without attribution")
+        elif entry["source"] == "OPENCODE_TOOL_PERMISSION":
             previous = history[-1] if history else None
             previous_terms = {} if previous is None else previous["terms"]
             if (
@@ -334,19 +449,31 @@ def admitted_constitutions(
         if rationale is not None:
             version["rationale"] = rationale
         history.append(version)
-    if not history:
-        raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution publication is missing its admission history")
-    head = history[-1]
-    if (
-        publication_bytes is None or publication_bytes != constitution_publication(head["id"], head["terms"])
-        or sha256(publication_bytes).hexdigest() != state["documents"].get(PROJECT_CONSTITUTION_PATH)
-    ):
-        raise ContinuityError("DOCUMENT_DIVERGED", f"{PROJECT_CONSTITUTION_PATH} must match the exact admitted projection")
+    if publication_bytes is None:
+        if history:
+            raise ContinuityError("DOCUMENT_DIVERGED", f"{PROJECT_CONSTITUTION_PATH} is missing")
+        return history
+    terms = read_constitution_markdown(publication_bytes)
+    head = history[-1] if history else None
+    if head is None or terms != head["terms"]:
+        if not preview:
+            raise ContinuityError("DOCUMENT_DIVERGED", "Constitution terms do not match the recorded version")
+        predecessor = None if head is None else head["id"]
+        identity = "D-" + _continuity_digest([predecessor, terms])[:32]
+        if identity in state["ids"]:
+            raise ContinuityError("IDENTITY_CONFLICT", "Constitution version identity collides with history")
+        history.append({
+            "id": identity, "terms": terms, "supersedes": predecessor, "source": "MARKDOWN",
+            "session_id": None, "message_id": None, "revision": state["revision"], "pending": True,
+        })
+    elif not preview and sha256(publication_bytes).hexdigest() != state["documents"].get(PROJECT_CONSTITUTION_PATH):
+        raise ContinuityError("DOCUMENT_DIVERGED", "Constitution publication bytes do not match the journal")
     return history
 
 
 def constitution_version(history: list[ConstitutionVersion]) -> int:
     """Count committed content changes, without counting historical duplicate terms."""
+    history = [entry for entry in history if not entry.get("pending")]
     return int(bool(history)) + sum(
         (old["terms"], old.get("rationale")) != (new["terms"], new.get("rationale"))
         for old, new in zip(history, history[1:])
@@ -490,7 +617,7 @@ def _validate_decision_list(decisions: list[object], relative: str) -> None:
 
 def parse_all(
     root: Path, state: ContinuityStateData, feature_id: str,
-    input_snapshot: ContinuityInputScope | None = None,
+    *, writes: dict[str, tuple[bytes, str | None]] | None = None,
 ) -> dict[str, object]:
     """Read semantic Markdown, its digest and generated-region discrepancies."""
     relative_paths = {
@@ -498,7 +625,8 @@ def parse_all(
         for name in ("spec", "plan", "tasks", "decisions")
     }
     texts = {
-        name: _read_optional(root, relative)
+        name: writes[relative][0].decode("utf-8")
+        if writes is not None and relative in writes else _read_optional(root, relative)
         for name, relative in relative_paths.items()
     }
     if texts["spec"] is None or texts["tasks"] is None:
@@ -568,18 +696,26 @@ def parse_all(
             name, cast(dict[str, object], semantic_values[name]),
         )
         if name == "tasks" and _DATA_START not in text and _DATA_END not in text:
-            checklist_state = cast(
-                ContinuityStateData,
-                cast(object, {**state, "input_snapshot": input_snapshot}),
-            )
             expected = _generated_checklist(
-                checklist_state, feature_id, cast(dict[str, object], values["spec"]),
-                task_documents,
+                state, feature_id, cast(dict[str, object], values["spec"]),
+                task_documents, markdown_progress(text),
             )
             generated[relative] = _generated_content(text) == expected
     values["bytes_digests"] = bytes_digests
     values["semantic_digests"] = semantic_digests
     values["generated_current"] = generated
+    values["legacy_format"] = any(
+        text is not None and (_DATA_START in text or _DATA_END in text)
+        for text in texts.values()
+    )
+    values["markdown_progress"] = markdown_progress(texts["tasks"] or "")
+    values["notes"] = {
+        name: match[1].strip()
+        for name, text in texts.items()
+        if text is not None and (match := re.search(
+            re.escape(_NOTES_START) + r"(.*?)" + re.escape(_NOTES_END), text, re.S,
+        )) and match[1].strip()
+    }
     return values
 
 
@@ -607,36 +743,60 @@ def parse_document_content(content: bytes, relative: str, name: str, feature_id:
 
 
 def replace_aliases(content: bytes, aliases: dict[str, str], *, name: str) -> bytes:
-    if not aliases:
+    if not aliases or name not in ("spec", "tasks", "decisions"):
         return content
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ContinuityError("INVALID_DOCUMENT", "edited Markdown is not UTF-8") from error
-    if name == "decisions":
-        # An alias in decision prose is not a declaration and must not rewrite history.
-        return re.sub(
-            r"(?m)^### `([^`]+)` — ",
-            lambda match: f"### `{aliases.get(match[1], match[1])}` — ",
-            text,
-        ).encode("utf-8")
-    for alias, identity in aliases.items():
-        text = text.replace(f"`{alias}`", f"`{identity}`")
-    return text.encode("utf-8")
+    section = ""
+    block_end: str | None = None
+    description = False
+    result: list[str] = []
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        stripped = body.strip()
+        if block_end is not None:
+            if block_end == _GENERATED_END and name == "tasks" and re.match(r"^- \[[ xX]\] `[^`]+` \u2014 ", body):
+                line = _replace_identity_token(line, aliases)
+            if block_end in body:
+                block_end = None
+        elif _NOTES_START in body or _GENERATED_START in body:
+            end = _NOTES_END if _NOTES_START in body else _GENERATED_END
+            if end not in body:
+                block_end = end
+        elif (heading := re.fullmatch(r"## ([^\r\n]+?)\s*", body)) is not None:
+            section = heading[1]
+        elif name == "spec" and section in ("Acceptance criteria", "Increments (optional Slices)"):
+            if _BULLET_IDENTITY.fullmatch(body):
+                line = _replace_identity_token(line, aliases)
+        elif (name, section) in (("tasks", "Tasks"), ("decisions", "Decisions")):
+            if _RECORD_IDENTITY.fullmatch(body):
+                line = _replace_identity_token(line, aliases)
+                description = False
+            elif name == "tasks" and stripped == "- Description:":
+                description = True
+            elif name == "tasks" and not description and (field := _TASK_REFERENCE.fullmatch(stripped)):
+                start = body.index(":") + 1
+                value = body[start:]
+                parts = [value] if field[1] == "Increment" else value.split(",")
+                line = body[:start] + ",".join(_replace_reference(part, aliases) for part in parts) + line[len(body):]
+        result.append(line)
+    return "".join(result).encode("utf-8")
 
 
-def refresh_generated_checklist(
-    content: bytes, state: ContinuityStateData, feature_id: str,
-    feature: dict[str, object], tasks: list[ContinuityTaskDocument],
-) -> bytes:
-    try:
-        text = content.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise ContinuityError("INVALID_DOCUMENT", "tasks.md is not UTF-8") from error
-    updated = _replace_generated(
-        text, _generated_checklist(state, feature_id, feature, tasks),
-    )
-    return updated.encode("utf-8")
+def _replace_identity_token(line: str, aliases: dict[str, str]) -> str:
+    return re.sub(r"`([^`]+)`", lambda token: f"`{aliases.get(token[1], token[1])}`", line, count=1)
+
+
+def _replace_reference(part: str, aliases: dict[str, str]) -> str:
+    identity = _unquote(part)
+    if identity not in aliases:
+        return part
+    start = len(part) - len(part.lstrip())
+    token = part.strip()
+    replacement = f"`{aliases[identity]}`" if token.startswith("`") else aliases[identity]
+    return part[:start] + replacement + part[start + len(token):]
 
 
 def index_write(
@@ -648,26 +808,33 @@ def index_write(
     safe_document_path(root, relative)
     path = root / Path(relative)
     before = file_hash(path)
-    if (
-        not allow_external
-        and relative in state["documents"] and before != state["documents"][relative]
-    ):
-        raise ContinuityError("DOCUMENT_DIVERGED", "specs/README.md changed outside Core")
     try:
         original = "" if before is None else path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise ContinuityError("DOCUMENT_DIVERGED", "specs/README.md cannot be read") from error
     if (_INDEX_START in original) != (_INDEX_END in original):
         raise ContinuityError("DOCUMENT_DIVERGED", "specs/README.md has an incomplete EvoSpec index")
-    if original.count(_INDEX_START) > 1 or original.count(_INDEX_END) > 1:
-        raise ContinuityError("DOCUMENT_DIVERGED", "specs/README.md has duplicate EvoSpec index markers")
+    if original.count(_INDEX_START) > 1 or (
+        _INDEX_START in original and original.index(_INDEX_START) > original.index(_INDEX_END)
+    ):
+        raise ContinuityError("DOCUMENT_DIVERGED", "specs/README.md has ambiguous EvoSpec index markers")
+    existing = (
+        original.partition(_INDEX_START)[2].partition(_INDEX_END)[0].splitlines()
+        if _INDEX_START in original else []
+    )
     entries: list[str] = []
     for feature_id, item in sorted(state["features"].items(), key=lambda pair: pair[1]["directory"]):
         folder = item["directory"]
-        title = (
-            new_feature[2] if new_feature is not None and feature_id == new_feature[0]
-            else read_feature(root, state, feature_id)["title"]
-        )
+        marker = f"]({folder}/spec.md) — `{feature_id}` — "
+        matches = [line for line in existing if f"`{feature_id}`" in line]
+        if new_feature is not None and feature_id == new_feature[0]:
+            title = new_feature[2]
+        elif len(matches) == 1 and matches[0].startswith("- [") and marker in matches[0]:
+            title = matches[0][3:].split(marker, 1)[0]
+        elif allow_external and not matches:
+            title = read_feature(root, state, feature_id)["title"]
+        else:
+            raise ContinuityError("DOCUMENT_DIVERGED", "an existing Feature has an ambiguous index row")
         default = " — worktree default" if feature_id == state["default_feature_id"] else ""
         entries.append(
             f"- [{title}]({folder}/spec.md) — `{feature_id}` — {item['status']}{default}"
@@ -950,11 +1117,14 @@ def _parse_markdown_document(
     raise ContinuityError("INVALID_DOCUMENT", f"unsupported canonical document {name}")
 
 
+_SECTION_HEADING = re.compile(r"## ([^\r\n]+?)\s*")
+
+
 def _sections(lines: list[str], relative: str) -> dict[str, list[str]]:
     sections: dict[str, list[str]] = {}
     current: str | None = None
     for line in lines[1:]:
-        match = re.fullmatch(r"## ([^\r\n]+?)\s*", line)
+        match = _SECTION_HEADING.fullmatch(line)
         if match:
             section = match.group(1)
             if section is None:
@@ -1030,6 +1200,11 @@ def _parse_increments(lines: list[str], relative: str) -> list[dict[str, str]]:
     return result
 
 
+_BULLET_IDENTITY = re.compile(r"\s*-\s+`([^`]+)`\s+\u2014\s+(.+?)\s*")
+_RECORD_IDENTITY = re.compile(r"### `([^`]+)` \u2014 (.+?)\s*")
+_TASK_REFERENCE = re.compile(r"- (Increment|Criteria|Depends on):\s*(.*)")
+
+
 def _bullet_groups(
     lines: list[str], relative: str, kind: str,
 ) -> list[tuple[str, str, list[str]]]:
@@ -1039,7 +1214,7 @@ def _bullet_groups(
             if groups:
                 groups[-1][2].append("")
             continue
-        match = re.fullmatch(r"\s*-\s+`([^`]+)`\s+—\s+(.+?)\s*", line)
+        match = _BULLET_IDENTITY.fullmatch(line)
         if match:
             groups.append((match.group(1), match.group(2), []))
         elif groups:
@@ -1069,7 +1244,7 @@ def _parse_tasks(lines: list[str], relative: str) -> list[dict[str, object]]:
                     raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} duplicates Task description")
                 in_description = True
             elif not in_description and stripped.startswith("- "):
-                match = re.fullmatch(r"- (Increment|Criteria|Depends on):\s*(.*)", stripped)
+                match = _TASK_REFERENCE.fullmatch(stripped)
                 if not match or match.group(1) in fields:
                     raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has an unsupported Task field")
                 fields[match.group(1)] = match.group(2)
@@ -1092,7 +1267,7 @@ def _parse_tasks(lines: list[str], relative: str) -> list[dict[str, object]]:
         current = None
         section = []
     for line in lines:
-        match = re.fullmatch(r"### `([^`]+)` — (.+?)\s*", line)
+        match = _RECORD_IDENTITY.fullmatch(line)
         if match:
             finish()
             current = {"id": match.group(1), "title": match.group(2)}
@@ -1120,7 +1295,7 @@ def _parse_decisions(lines: list[str], relative: str) -> list[dict[str, str]]:
         records.append({"id": current_id, "question": question, "decision": decision})
         current_id, question, body = None, None, []
     for line in lines:
-        match = re.fullmatch(r"### `([^`]+)` — (.+?)\s*", line)
+        match = _RECORD_IDENTITY.fullmatch(line)
         if match:
             finish()
             current_id, question = match.groups()
@@ -1238,8 +1413,8 @@ def _read_legacy_document(content: str, relative: str, feature_id: str) -> dict[
 def _generated_checklist(
     state: ContinuityStateData, feature_id: str, feature: dict[str, object],
     tasks: Sequence[ContinuityTaskDocument],
+    checked: set[str] | None = None,
 ) -> str:
-    input_snapshot = cast(ContinuityInputScope | None, state.get("input_snapshot"))
     legacy_mandate = state.get("mandate")
     view_state = cast(ContinuityStateView, cast(object, {
         "checks": tuple(_continuity_check_view(check) for check in state["checks"]),
@@ -1252,11 +1427,6 @@ def _generated_checklist(
         if state.get("mandates") is not None
         else (() if legacy_mandate is None else (legacy_mandate,)),
         "mandate_history": tuple(state.get("mandate_history", ())),
-        "input_snapshot": None if input_snapshot is None else {
-            "policy_id": input_snapshot["policy_id"],
-            "policy_digest": input_snapshot["policy_digest"],
-            "fingerprint": input_snapshot["fingerprint"],
-        },
     }))
     criteria = cast(list[ContinuityCriterionDocument], feature["criteria"])
     increments = cast(list[ContinuityIncrementDocument], feature["increments"])
@@ -1270,6 +1440,7 @@ def _generated_checklist(
         "criteria": tuple(criteria),
         "increments": tuple(increments),
         "id": feature_id,
+        "outcome_digest": _continuity_digest(feature["outcome"]),
         "cycle": state["features"][feature_id]["cycle"],
         "mandate_id": None if mandate is None else cast(str, mandate["id"]),
         "mandate_scope_current": _mandate_scope_current(
@@ -1288,7 +1459,7 @@ def _generated_checklist(
     )
     lines = [
         _GENERATED_START,
-        "## Checklist (derived; checkboxes do not record progress)",
+        "## Checklist (checkboxes record human progress, not verification or acceptance)",
         "",
     ]
     for item in tasks:
@@ -1298,7 +1469,7 @@ def _generated_checklist(
             "depends_on": tuple(item["depends_on"]),
         }
         status = continuity_task_status(view_state, view_feature, view_task, view_tasks)
-        lines.append(f"- [{'x' if status == 'COMPLETED' else ' '}] `{item['id']}` — {status}")
+        lines.append(f"- [{'x' if checked and item['id'] in checked else ' '}] `{item['id']}` — {status}")
     lines.extend((_GENERATED_END, ""))
     return "\n".join(lines)
 
@@ -1438,6 +1609,15 @@ def _generated_content(text: str) -> str | None:
     start = text.index(_GENERATED_START)
     end = text.index(_GENERATED_END) + len(_GENERATED_END)
     return text[start:end].replace("\r\n", "\n").rstrip("\n") + "\n"
+
+
+def markdown_progress(text: str) -> set[str]:
+    checklist = _generated_content(text) or ""
+    legacy = "checkboxes do not record progress" in checklist
+    return {
+        identity for identity, status in re.findall(r"(?m)^- \[[xX]\] `([^`]+)` — ([A-Z_]+)$", checklist)
+        if not legacy or status != "COMPLETED"
+    }
 
 
 def _preserve_notes(original: str, rendered: str) -> str:

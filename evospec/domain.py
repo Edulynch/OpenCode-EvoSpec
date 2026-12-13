@@ -11,7 +11,6 @@ from hashlib import sha256
 from pathlib import PurePosixPath
 from typing import Literal, NewType, NoReturn, NotRequired, TypedDict, cast
 
-from .input_fingerprint import INPUT_POLICY_DIGEST, INPUT_POLICY_ID
 
 RepositoryPathValue = NewType("RepositoryPathValue", str)
 
@@ -175,9 +174,9 @@ class ContinuityDecisionAdmission(TypedDict):
     feature_id: str | None
     supersedes: str | None
     content_digest: str
-    source: Literal["OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "OPENCODE_TOOL_PERMISSION", "CALLER_SUPPLIED"]
-    message_id: str
-    session_id: str
+    source: Literal["OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "OPENCODE_TOOL_PERMISSION", "CALLER_SUPPLIED", "MARKDOWN"]
+    message_id: str | None
+    session_id: str | None
     revision: int
     kind: NotRequired[Literal["CONSTITUTION"]]
     adoption_digest: NotRequired[str]
@@ -222,6 +221,18 @@ def constitution_principles(value: object) -> ContinuityConstitution:
     if type(value) is not dict or set(value) != {"principles"} or not _constitution_list(value["principles"]):
         raise ContinuityError("INVALID_REQUEST", "supply one to five distinct principles, one per line (240 bytes each)")
     return {"principles": cast(list[str], value["principles"])}
+
+
+def constitution_markdown_terms(value: object) -> ContinuityConstitution:
+    if (
+        type(value) is not dict or "principles" not in value
+        or not set(value) <= set(CONSTITUTION_TEXT_FIELDS + CONSTITUTION_LIST_FIELDS)
+        or not all(_constitution_line(value[key], 240) for key in CONSTITUTION_TEXT_FIELDS if key in value)
+        or not all(_constitution_list(value[key]) for key in CONSTITUTION_LIST_FIELDS if key in value)
+        or len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 2048
+    ):
+        raise ContinuityError("DOCUMENT_DIVERGED", "Constitution needs valid concise terms including Principles")
+    return cast(ContinuityConstitution, cast(object, value))
 
 
 def constitution_terms(value: object, rationale: object) -> tuple[ContinuityConstitution, str]:
@@ -303,31 +314,9 @@ class ContinuityExecution(TypedDict):
     status: str
 
 
+# Wire identity retained only for validation of immutable historical records.
 CONTINUITY_INPUT_POLICY_ID = "continuity-root-input-v1"
-_CONTINUITY_INPUT_POLICY = {
-    "version": CONTINUITY_INPUT_POLICY_ID,
-    "base_policy": [INPUT_POLICY_ID, INPUT_POLICY_DIGEST],
-    "coverage": "all regular files and directories, tracked, ignored or untracked",
-    "base_excluded_root_entries": [".git", ".evospec"],
-    "excluded_outputs": [
-        "specs/README.md",
-        "exact paths in the current continuity state.documents map",
-        "Feature directories containing those tracked projections",
-    ],
-    "scope_digest": [
-        "sorted normalized relative file path and content SHA-256",
-        "sorted normalized relative directory path and presence",
-    ],
-    "scan_safety": "base policy bounds, stable double scan and unsafe-entry rejection",
-}
-CONTINUITY_INPUT_POLICY_DIGEST = sha256(
-    json.dumps(
-        _CONTINUITY_INPUT_POLICY,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-).hexdigest()
+CONTINUITY_INPUT_POLICY_DIGEST = "980f0a3c597c41231732410cf6224a4e5d6f0deddf7390e28db06e648bea7e89"
 
 
 class ContinuityInputScope(TypedDict):
@@ -357,6 +346,8 @@ class ContinuityCheck(TypedDict):
     evidence_ref: NotRequired[str]
     input_snapshot_before: NotRequired[ContinuityInputScope]
     input_snapshot_after: NotRequired[ContinuityInputScope]
+    outcome_digest: NotRequired[str]
+    increment_digest: NotRequired[str]
     artifact_present: NotRequired[bool]
     artifact_sha256: NotRequired[str]
     report: NotRequired[str]
@@ -451,7 +442,8 @@ class ContinuityAcceptance(TypedDict):
     observed_message_id: NotRequired[str]
     reason: str
     mandate_id: str | None
-    input_snapshot: ContinuityInputScope
+    input_snapshot: NotRequired[ContinuityInputScope]
+    outcome_digest: NotRequired[str]
     criteria: list[ContinuityAcceptanceCriterion]
     tasks: list[ContinuityAcceptanceTask]
     increment_coverage: NotRequired[list[ContinuityAcceptanceIncrement]]
@@ -536,6 +528,7 @@ def _validate_decision_admissions(
     replaced_decisions: set[str] = set()
     agreement_ids: set[tuple[str, str, str]] = set()
     last_decision_revision = 0
+    last_decision_source = ""
     for entry in cast(list[object], state.get("decision_admissions", [])):
         if type(entry) is not dict or set(entry) - {"kind", "adoption_digest", "adoption_issuance"} != {
             "id", "feature_id", "supersedes", "content_digest",
@@ -550,18 +543,31 @@ def _validate_decision_admissions(
             or not isinstance(entry["content_digest"], str)
             or re.fullmatch(r"[0-9a-f]{64}", entry["content_digest"]) is None
             or entry["source"] not in (
-                "OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "OPENCODE_TOOL_PERMISSION", "CALLER_SUPPLIED",
+                "OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "OPENCODE_TOOL_PERMISSION", "CALLER_SUPPLIED", "MARKDOWN",
             )
-            or not valid_text(entry["message_id"], 256)
-            or not valid_text(entry["session_id"], 1024)
-            or len(entry["session_id"]) > 256
+            or (
+                entry["source"] == "MARKDOWN"
+                and (entry.get("kind") != "CONSTITUTION" or entry["message_id"] is not None or entry["session_id"] is not None)
+            )
+            or (
+                entry["source"] != "MARKDOWN"
+                and (not valid_text(entry["message_id"], 256) or not valid_text(entry["session_id"], 256))
+            )
             or type(entry["revision"]) is not int
-            or not last_decision_revision < entry["revision"] <= revision
+            or not 1 <= entry["revision"] <= revision
+            or entry["revision"] < last_decision_revision
+            or entry["revision"] == last_decision_revision
+            and ((entry["source"] == "MARKDOWN") == (last_decision_source == "MARKDOWN"))
         ):
             invalid("decision admission identity or provenance is invalid")
-        agreement_id = (entry["source"], entry["session_id"], entry["message_id"])
-        if agreement_id in agreement_ids:
-            invalid("decision agreement was consumed more than once")
+        message, session = entry["message_id"], entry["session_id"]
+        if entry["source"] != "MARKDOWN":
+            if not isinstance(message, str) or not isinstance(session, str):
+                invalid("decision admission identity or provenance is invalid")
+            agreement_id = (entry["source"], session, message)
+            if agreement_id in agreement_ids:
+                invalid("decision agreement was consumed more than once")
+            agreement_ids.add(agreement_id)
         if target is not None:
             if (
                 not isinstance(target, str) or target not in known_decisions
@@ -571,7 +577,8 @@ def _validate_decision_admissions(
             replaced_decisions.add(target)
         if entry["source"] == "OPENCODE_NATIVE_COMMAND" and (
             entry.get("kind") != "CONSTITUTION"
-            or re.fullmatch(r"native-constitution:[0-9a-f]{64}", entry["message_id"]) is None
+            or not isinstance(message, str)
+            or re.fullmatch(r"native-constitution:[0-9a-f]{64}", message) is None
         ):
             invalid("native Constitution admission has invalid provenance")
         if entry["source"] == "OPENCODE_TOOL_PERMISSION" and entry.get("kind") != "CONSTITUTION":
@@ -608,8 +615,8 @@ def _validate_decision_admissions(
             ):
                 invalid("Feature decision does not match its historical document identity")
         known_decisions[identity] = owner
-        agreement_ids.add(agreement_id)
         last_decision_revision = entry["revision"]
+        last_decision_source = entry["source"]
     if (PROJECT_DECISIONS_PATH in documents) != any(
         owner is None for owner in known_decisions.values()
     ):
@@ -869,7 +876,8 @@ def validate_continuity_state(
         "exit_code", "output_sha256", "observed_input_scope", "task_digest",
         "mandate_id", "feature_id", "feature_cycle", "purpose",
         "evidence_status", "source", "evidence_ref", "input_snapshot_before",
-        "input_snapshot_after", "artifact_present", "artifact_sha256", "report",
+        "input_snapshot_after", "artifact_present", "artifact_sha256", "report", "outcome_digest",
+        "increment_digest",
     }
     check_mandate_ids: set[str] = set()
     # Each verification mutation advances one state revision and admits one receipt.
@@ -879,7 +887,7 @@ def validate_continuity_state(
         kind = check.get("check_kind") if type(check) is dict else None
         new_fields = {
             "feature_id", "feature_cycle", "purpose", "evidence_status", "source",
-            "evidence_ref", "input_snapshot_before", "input_snapshot_after",
+            "evidence_ref",
         }
         new_record = "evidence_status" in check_fields
         expected_new_fields = new_fields | {"task_digest"} | (
@@ -889,6 +897,11 @@ def validate_continuity_state(
             type(check) is not dict
             or not legacy_check_fields <= check_fields
             or not check_fields <= legacy_check_fields | optional_check_fields
+            or "increment_digest" in check_fields and not (
+                new_record and "outcome_digest" in check_fields
+                and isinstance(check.get("increment_digest"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", cast(str, check["increment_digest"]))
+            )
             or not isinstance(check["criterion_id"], str)
             or _CONTINUITY_ID.fullmatch(check["criterion_id"]) is None
             or check["criterion_id"][0] != "C"
@@ -988,13 +1001,19 @@ def validate_continuity_state(
                     <= features[cast(str, check["feature_id"])]["cycle"]
                     or not valid_text(check.get("purpose"), 2048)
                     or check.get("task_id") is None
-                    or type(check.get("input_snapshot_before")) is not dict
-                    or type(check.get("input_snapshot_after")) is not dict
+                    or "outcome_digest" in check_fields and not (
+                        isinstance(check.get("outcome_digest"), str)
+                        and re.fullmatch(r"[0-9a-f]{64}", cast(str, check["outcome_digest"]))
+                    )
                     or (
-                        "observed_input_scope" in check
+                        {"observed_input_scope", "input_snapshot_before", "input_snapshot_after"} & check_fields
                         and (
-                            check.get("input_snapshot_before") != check.get("observed_input_scope")
-                            or check.get("input_snapshot_after") != check.get("observed_input_scope")
+                            type(check.get("input_snapshot_before")) is not dict
+                            or type(check.get("input_snapshot_after")) is not dict
+                            or "observed_input_scope" in check and (
+                                check.get("input_snapshot_before") != check.get("observed_input_scope")
+                                or check.get("input_snapshot_after") != check.get("observed_input_scope")
+                            )
                         )
                     )
                     or check.get("evidence_ref") != (
@@ -1055,7 +1074,7 @@ def validate_continuity_state(
                 or re.fullmatch(r"[0-9a-f]{64}", scope["fingerprint"]) is None
             ):
                 invalid("criterion check input scope is invalid")
-        if new_record:
+        if new_record and "input_snapshot_before" in check_fields:
             for scope in (
                 check.get("input_snapshot_before"),
                 check.get("input_snapshot_after"),
@@ -1387,7 +1406,8 @@ def validate_continuity_state(
         task_digest: str,
         criterion_id: str,
         criterion_digest: str,
-        input_snapshot: dict[str, object],
+        input_snapshot: object,
+        acceptance_revision: int,
     ) -> bool:
         recorded_revision = check.get("recorded_revision")
         source_id = check.get("mandate_id")
@@ -1402,7 +1422,7 @@ def validate_continuity_state(
             or check.get("criterion_id") != criterion_id
             or check.get("criterion_digest") != criterion_digest
             or check.get("evidence_status") != "VERIFIED"
-            or check.get("observed_input_scope") != input_snapshot
+            or input_snapshot is not None and check.get("observed_input_scope") != input_snapshot
             or type(recorded_revision) is not int
         ):
             return False
@@ -1425,7 +1445,7 @@ def validate_continuity_state(
             and candidate.get("task_id") == task_id
             and candidate.get("criterion_id") == criterion_id
             and type(candidate.get("recorded_revision")) is int
-            and cast(int, candidate["recorded_revision"]) > recorded_revision
+            and recorded_revision < cast(int, candidate["recorded_revision"]) < acceptance_revision
             for candidate in checks
         )
 
@@ -1451,8 +1471,8 @@ def validate_continuity_state(
             or type(reported_revision) is not int
             or attempt.get("status") != "REPORTED"
             or attempt.get("result_status") != "SUCCEEDED"
-            or not isinstance(attempt.get("reported_input_scope"), dict)
-            or attempt.get("reported_input_scope") != acceptance.get("input_snapshot")
+            or "input_snapshot" in acceptance
+            and attempt.get("reported_input_scope") != acceptance["input_snapshot"]
             or attempt.get("reported_by_session_id") != attempt.get("session_id")
             or attempt.get("evidence_ref")
             != (
@@ -1465,6 +1485,8 @@ def validate_continuity_state(
                 and candidate.get("task_id") == task_id
                 and type(candidate.get("attempt")) is int
                 and cast(int, candidate["attempt"]) > cast(int, attempt_number)
+                and type(candidate.get("started_revision")) is int
+                and cast(int, candidate["started_revision"]) < cast(int, acceptance["revision"])
                 for candidate in attempts
             )
         ):
@@ -1483,6 +1505,7 @@ def validate_continuity_state(
                 cast(dict[str, object], event)
                 for event in reversed(task_events)
                 if type(event) is dict and event.get("task_id") == task_id
+                and cast(int, event["recorded_revision"]) < cast(int, acceptance["revision"])
             ),
             None,
         )
@@ -1586,10 +1609,10 @@ def validate_continuity_state(
     for record in acceptances:
         legacy_acceptance_fields = {
             "id", "feature_id", "cycle", "basis_revision", "revision",
-            "session_id", "reason", "mandate_id", "input_snapshot",
+            "session_id", "reason", "mandate_id",
             "criteria", "tasks",
         }
-        acceptance_fields = set(record) - {"observed_message_id"} if type(record) is dict else set()
+        acceptance_fields = set(record) - {"observed_message_id", "input_snapshot", "outcome_digest"} if type(record) is dict else set()
         if (
             type(record) is not dict
             or acceptance_fields not in (
@@ -1623,7 +1646,11 @@ def validate_continuity_state(
                     or record.get("mandate_id") not in mandate_ids
                 )
             )
-            or type(record.get("input_snapshot")) is not dict
+            or ("input_snapshot" in record and type(record["input_snapshot"]) is not dict)
+            or "outcome_digest" in record and not (
+                isinstance(record.get("outcome_digest"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", cast(str, record["outcome_digest"]))
+            )
             or type(record.get("criteria")) is not list
             or type(record.get("tasks")) is not list
             or not record.get("criteria")
@@ -1631,13 +1658,15 @@ def validate_continuity_state(
         ):
             invalid("Feature acceptance history is invalid")
         acceptance = cast(dict[str, object], record)
-        scope = cast(dict[str, object], acceptance["input_snapshot"])
+        scope = cast(dict[str, object] | None, acceptance.get("input_snapshot"))
         if (
-            set(scope) != {"policy_id", "policy_digest", "fingerprint"}
-            or scope.get("policy_id") != CONTINUITY_INPUT_POLICY_ID
-            or scope.get("policy_digest") != CONTINUITY_INPUT_POLICY_DIGEST
-            or not isinstance(scope.get("fingerprint"), str)
-            or re.fullmatch(r"[0-9a-f]{64}", cast(str, scope.get("fingerprint"))) is None
+            scope is not None and (
+                set(scope) != {"policy_id", "policy_digest", "fingerprint"}
+                or scope.get("policy_id") != CONTINUITY_INPUT_POLICY_ID
+                or scope.get("policy_digest") != CONTINUITY_INPUT_POLICY_DIGEST
+                or not isinstance(scope.get("fingerprint"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", cast(str, scope.get("fingerprint"))) is None
+            )
         ):
             invalid("Feature acceptance input snapshot is invalid")
         criterion_ids: set[str] = set()
@@ -1697,8 +1726,9 @@ def validate_continuity_state(
                         cast(str, criterion_item["task_id"]),
                         cast(str, criterion_item["task_digest"]),
                         cast(str, criterion_item["criterion_id"]),
-                        cast(str, criterion_item["criterion_digest"]),
-                        scope,
+                         cast(str, criterion_item["criterion_digest"]),
+                         scope,
+                         cast(int, acceptance["revision"]),
                     )
                 )
             ):
@@ -1814,8 +1844,9 @@ def validate_continuity_state(
                                 cast(str, task_item["task_id"]),
                                 cast(str, task_item["task_digest"]),
                                 cast(str, check["criterion_id"]),
-                                cast(str, check["criterion_digest"]),
-                                scope,
+                                 cast(str, check["criterion_digest"]),
+                                 scope,
+                                 cast(int, acceptance["revision"]),
                             )
                         )
                     ):
@@ -1850,8 +1881,7 @@ def validate_continuity_state(
                     or type(attempt.get("reported_revision")) is not int
                     or attempt.get("started_revision", revision)
                     >= attempt.get("reported_revision", 0)
-                    or not isinstance(attempt.get("reported_input_scope"), dict)
-                    or attempt.get("reported_input_scope") != acceptance["input_snapshot"]
+                    or scope is not None and attempt.get("reported_input_scope") != scope
                     or attempt.get("reported_by_session_id") != attempt.get("session_id")
                     or attempt.get("evidence_ref")
                     != (
@@ -1870,12 +1900,6 @@ def validate_continuity_state(
                     )
                     or not reusable_attempt_proven(
                         attempt, acceptance, task_item, check_refs,
-                    )
-                    or any(
-                        candidate.get("task_id") == task_item["task_id"]
-                        and candidate.get("attempt", 0) > attempt["attempt"]
-                        for candidate in attempts
-                        if type(candidate) is dict
                     )
                 ):
                     invalid("Feature acceptance reuses an attempt without current authoritative attribution")
@@ -2116,7 +2140,13 @@ def validate_continuity_state(
                 or item.get("mandate_id") != acceptance["mandate_id"]
                 or item["feature_id"] != acceptance["feature_id"]
                 or item["cycle"] != acceptance["cycle"]
-                or item["revision"] != acceptance_revision + 1
+                or item["revision"] <= acceptance_revision
+                or any(
+                    other["feature_id"] == item["feature_id"]
+                    and other["cycle"] == item["cycle"]
+                    and acceptance_revision < cast(int, other["revision"]) < item["revision"]
+                    for other in acceptance_by_id.values()
+                )
                 or item["criteria"] != closure_criteria
             ):
                 invalid("Feature closure does not consume its exact acceptance decision")
@@ -2292,17 +2322,39 @@ def validate_continuity_state(
     prior_constitutions = [item for item in prior_admissions if item.get("kind") == "CONSTITUTION"]
     next_constitutions = [item for item in next_admissions if item.get("kind") == "CONSTITUTION"]
     if prior_constitutions != next_constitutions:
+        appended = next_admissions[len(prior_admissions):]
+        manual = [item for item in appended if item.get("source") == "MARKDOWN"]
         if next_constitutions and "adoption_digest" in next_constitutions[-1]:
             governance_paths.add(PROJECT_ADOPTION_PATH)
-        if (
+        if manual and (
+            len(manual) != 1 or not 1 <= len(appended) <= 2
+            or next_admissions[:len(prior_admissions)] != prior_admissions
+            or next_constitutions[:len(prior_constitutions)] != prior_constitutions
+            or any(item.get("revision") != revision + 1 for item in appended)
+            or not governance_paths <= write_digests.keys()
+            or write_bases.get(PROJECT_CONSTITUTION_PATH) is None
+            or read_set_value.get(PROJECT_CONSTITUTION_PATH) != write_bases[PROJECT_CONSTITUTION_PATH]
+            or (
+                next_constitutions[-1].get("source") == "MARKDOWN"
+                and write_digests[PROJECT_CONSTITUTION_PATH] != write_bases[PROJECT_CONSTITUTION_PATH]
+            )
+        ):
+            invalid("a Markdown Constitution admission must journal the exact observed document and history")
+        if not manual and (
             not next_constitutions or next_constitutions[:-1] != prior_constitutions
             or next_admissions[:-1] != prior_admissions
             or next_admissions[-1:] != next_constitutions[-1:]
             or next_constitutions[-1].get("revision") != revision + 1
             or write_digests.keys() != governance_paths
-            or read_set_value != {**document_map, **{path: document_map.get(path) for path in governance_paths}}
             or any(
-                cast(dict[str, object], item)["before"] != document_map.get(cast(dict[str, str], item)["path"])
+                read_set_value.get(path) != document_map.get(path)
+                for path in governance_paths - {PROJECT_CONSTITUTION_PATH}
+            )
+            # Notes may change outside Core; still require the exact observed write basis.
+            or (read_set_value.get(PROJECT_CONSTITUTION_PATH) is None)
+            != (PROJECT_CONSTITUTION_PATH not in document_map)
+            or any(
+                cast(dict[str, object], item)["before"] != read_set_value.get(cast(dict[str, str], item)["path"])
                 for item in writes
             )
         ):
@@ -2313,7 +2365,7 @@ def validate_continuity_state(
             "ids": [*ids, next_constitutions[-1]["id"]],
             "documents": {**document_map, **write_digests},
         }
-        if next_state != expected:
+        if not manual and next_state != expected:
             invalid("a Constitution journal must not change unrelated Composed state")
     elif PROJECT_CONSTITUTION_PATH in write_digests or (
         next_documents.get(PROJECT_CONSTITUTION_PATH)
@@ -2341,15 +2393,19 @@ def _validate_governed_mandate_journal(
     dependencies = {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH}
     if PROJECT_ADOPTION_PATH in documents:
         dependencies.add(PROJECT_ADOPTION_PATH)
-    if dependencies & writes.keys() or any(
-        reads.get(path) != documents[path] or next_state["documents"].get(path) != documents[path]
+    manual_constitution = any(
+        item["revision"] == next_state["revision"] and item["source"] == "MARKDOWN"
+        for item in next_state.get("decision_admissions", [])
+    )
+    if manual_constitution:
+        writes = {path: digest for path, digest in writes.items() if path not in dependencies}
+        bases = {path: digest for path, digest in bases.items() if path not in dependencies}
+    if any(
+        path not in reads or path != PROJECT_CONSTITUTION_PATH and reads[path] != documents[path]
+        or not manual_constitution and next_state["documents"].get(path) != documents[path]
         for path in dependencies
     ):
         invalid("a new governed mandate must retain exact governance read dependencies")
-    if next_state["documents"] != {**documents, **writes}:
-        invalid("a governed mandate cannot change unjournaled documents")
-    if not writes:
-        return
     mandate = new[0]
     owner = mandate["feature_id"]
     feature = state["features"].get(owner)
@@ -2360,6 +2416,16 @@ def _validate_governed_mandate_journal(
         invalid("governed preparation requires one existing open Feature")
     prefix = f"specs/{feature['directory']}"
     spec, tasks = f"{prefix}/spec.md", f"{prefix}/tasks.md"
+    feature_paths = {f"{prefix}/{name}.md" for name in ("spec", "tasks", "plan", "decisions")}
+    edited_paths = {path for path in feature_paths if path in reads and reads[path] != documents.get(path)}
+    allowed_changes = feature_paths | (dependencies if manual_constitution else set())
+    if any(
+        path not in allowed_changes and next_state["documents"].get(path) != documents.get(path)
+        for path in next_state["documents"].keys() | documents.keys()
+    ):
+        invalid("a governed mandate cannot change unrelated documents")
+    if not writes and not edited_paths:
+        return
     allowed = {spec}
     prior_mandates = dict(state.get("mandates", {}))
     legacy_mandate = state.get("mandate")
@@ -2370,26 +2436,44 @@ def _validate_governed_mandate_journal(
         item["feature_id"] == owner and item["kind"] == "T" and item["active"] for item in metadata.values()
     ):
         allowed.add(tasks)
-    if not writes.keys() <= allowed or any(before != documents.get(path) for path, before in bases.items()) or (
-        reads != {**documents, **bases}
-    ):
+    if not writes.keys() <= allowed | edited_paths or any(reads.get(path) != before for path, before in bases.items()):
         invalid("a governed mandate may journal only its exact Feature preparation writes")
     mutable = {
         "revision", "pending", "mandate", "mandates", "mandate_history", "documents",
         "semantic_digests", "identity_metadata", "ids", "task_states",
     }
+    if manual_constitution:
+        mutable.add("decision_admissions")
     if {key: value for key, value in state.items() if key not in mutable} != {
         key: value for key, value in next_state.items() if key not in mutable
     }:
         invalid("a governed preparation journal must not change unrelated Composed state")
     replaced = [prior_mandates[owner]] if owner in prior_mandates else []
     new_tasks = next_state["task_states"].keys() - state["task_states"].keys()
+    if edited_paths:
+        if (
+            next_mandates != {**prior_mandates, owner: mandate}
+            or next_state.get("mandate_history") != [*state.get("mandate_history", []), *replaced]
+            or next_state["task_states"] != {**state["task_states"], **dict.fromkeys(new_tasks, {"attempts": 0})}
+            or any(next_state.get("identity_metadata", {}).get(task_id, {}).get("feature_id") != owner for task_id in new_tasks)
+            or any(
+                item["feature_id"] != owner
+                and next_state.get("identity_metadata", {}).get(identity) != item
+                for identity, item in metadata.items()
+            )
+        ):
+            invalid("Markdown admission cannot change unrelated mandates or Task history")
+        return
+    new_governance_ids = [
+        item["id"] for item in next_state.get("decision_admissions", [])
+        if item["revision"] == next_state["revision"] and item["source"] == "MARKDOWN"
+    ]
     if (
         next_mandates != {**prior_mandates, owner: mandate}
         or next_state.get("mandate_history") != [*state.get("mandate_history", []), *replaced]
         or len(new_tasks) != int(tasks in writes)
         or next_state["task_states"] != {**state["task_states"], **dict.fromkeys(new_tasks, {"attempts": 0})}
-        or next_state["ids"] != [*state["ids"], *new_tasks, mandate["id"]]
+        or next_state["ids"] != [*state["ids"], *new_tasks, mandate["id"], *new_governance_ids]
     ):
         invalid("governed preparation cannot change unrelated mandates or Task history")
     mutable_ids = set(new_tasks)

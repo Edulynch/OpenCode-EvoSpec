@@ -104,7 +104,7 @@ Open or reload OpenCode in an idle session. Installing the CLI does not change y
 Specify → Implement and verify → Complete
 ```
 
-🧠 EvoSpec records Features, decisions, Tasks and evidence through its Core and managed project documents. OpenCode provides the reasoning and execution. Agreement, execution permissions, evidence and closure remain distinct.
+🧠 You own the Constitution and Feature Markdown. EvoSpec preserves continuity and targeted evidence; OpenCode provides reasoning and execution. Checking a box, permission to act, observed verification, and explicit closure are different things.
 
 [Learn the methodology →](docs/methodology.md)
 

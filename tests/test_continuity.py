@@ -23,10 +23,12 @@ import evospec.persistence as persistence
 import evospec.continuity_status as continuity_status
 from evospec.continuity import ContinuityError, execute
 from evospec.continuity_documents import parse_all as parse_all_documents
-from evospec.domain import ContinuityStateData, constitution_terms, validate_continuity_state
-from evospec.input_fingerprint import (
-    InputFingerprintError,
-    repository_input_snapshot,
+from evospec.domain import (
+    CONTINUITY_INPUT_POLICY_DIGEST,
+    CONTINUITY_INPUT_POLICY_ID,
+    ContinuityStateData,
+    constitution_terms,
+    validate_continuity_state,
 )
 from evospec.persistence import (
     ContinuityPersistence,
@@ -231,7 +233,6 @@ class _ContinuityView(TypedDict):
     status: str | None
     selected_feature: _FeatureView | None
     execution: _ExecutionView | None
-    input_snapshot_error: str | None
     selected_feature_id: NotRequired[str | None]
     selection_scope: NotRequired[str]
     features: NotRequired[list[_FeatureView]]
@@ -503,7 +504,6 @@ def _continuity_view(value: object) -> _ContinuityView:
     status = value.get("status")
     selected_feature = value.get("selected_feature")
     execution = value.get("execution")
-    input_snapshot_error = value.get("input_snapshot_error")
     selected_feature_id = value.get("selected_feature_id")
     selection_scope = value.get("selection_scope")
     features = value.get("features")
@@ -517,7 +517,6 @@ def _continuity_view(value: object) -> _ContinuityView:
         raise AssertionError("expected integer continuity revision")
     if (
         not _optional_text(mode) or not _optional_text(status)
-        or not _optional_text(input_snapshot_error)
     ):
         raise AssertionError("expected optional text continuity fields")
     if selected_feature is not None and not _feature_view(selected_feature):
@@ -530,7 +529,6 @@ def _continuity_view(value: object) -> _ContinuityView:
         "status": status,
         "selected_feature": selected_feature,
         "execution": execution,
-        "input_snapshot_error": input_snapshot_error,
     }
     if "selected_feature_id" in value:
         if not _optional_text(selected_feature_id):
@@ -1041,11 +1039,10 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(checked_criterion["evidence_status"], "VERIFIED")
             self.assertNotIn("next_verification", checked)
             _ = (root / "export.txt").write_bytes(b"updated export")
-            stale = run("status", checked, session="later-session")
-            self.assertEqual(stale["next_verification"], next_check)
-            refreshed = run("verify", stale, verify, session="later-session")
+            unchanged = run("status", checked, session="later-session")
+            self.assertNotIn("next_verification", unchanged)
             accepted = run(
-                "accept", refreshed, {**scope, "reason": "Accept the observed export."},
+                "accept", unchanged, {**scope, "reason": "Accept the observed export."},
                 session="later-session",
             )
             acceptance = cast(dict[str, object], cast(dict[str, object], accepted["feature"])["acceptance"])
@@ -1068,17 +1065,14 @@ class ContinuityTests(unittest.TestCase):
             summary = cast(dict[str, object], at_close["feature"])
             task, = cast(list[dict[str, object]], summary["tasks"])
             criterion_at_close, = cast(list[dict[str, object]], summary["criteria"])
-            self.assertEqual((task["status"], task["accepted_at_close"]), ("REPORTED", True))
+            self.assertEqual((task["status"], task["accepted_at_close"]), ("COMPLETED", True))
             self.assertEqual(
                 (criterion_at_close["evidence_status"], criterion_at_close["accepted_at_close"]),
-                ("STALE", "CHECK_PASSED"),
+                ("VERIFIED", "CHECK_PASSED"),
             )
-            self.assertEqual(criterion_at_close["historical_evidence"], {
-                "historical_passed": True, "stale_reason": "input_changed",
-            })
             self.assertEqual(summary["progress"], {
-                "tasks_completed": 0, "tasks_total": 1,
-                "criteria_verified": 0, "criteria_total": 1,
+                "tasks_completed": 1, "tasks_total": 1,
+                "criteria_verified": 1, "criteria_total": 1,
                 "tasks_accepted_at_close": 1, "criteria_accepted_at_close": 1,
                 "criteria_checks_passed_at_close": 1,
             })
@@ -1087,20 +1081,9 @@ class ContinuityTests(unittest.TestCase):
                 bounded = cast(dict[str, object], run("status", closed, session="later-session")["feature"])
             self.assertIn("work_omitted", bounded)
             self.assertEqual(bounded["progress"], summary["progress"])
-            self.assertTrue(bounded["previous_check_inputs_changed"])
+            self.assertNotIn("previous_check_inputs_changed", bounded)
             detail = run("review", closed, {"work_view": "criteria"}, session="later-session")
             self.assertEqual(detail["work_items"], [criterion_at_close])
-
-            # Verify that a projected report does not hide or inherit the old check's result.
-            with patch.object(continuity_status, "continuity_task_reports", return_value={
-                criterion["id"]: {"source": "TASK_REPORT", "task_id": task_id},
-            }):
-                reported_summary = cast(dict[str, object], run("status", closed, session="later-session")["feature"])
-            reported_row, = cast(list[dict[str, object]], reported_summary["criteria"])
-            self.assertEqual(reported_row["evidence_status"], "REPORTED")
-            self.assertEqual(reported_row["evidence"], {"source": "TASK_REPORT", "task_id": task_id})
-            self.assertEqual(reported_row["accepted_at_close"], "CHECK_PASSED")
-            self.assertEqual(reported_row["historical_evidence"], criterion_at_close["historical_evidence"])
 
             # An incomplete or wrong-cycle closure is not a basis for historical counts.
             closure, = cast(list[dict[str, object]], full_feature["closure_history"])
@@ -1113,12 +1096,12 @@ class ContinuityTests(unittest.TestCase):
                     feature_fallback = cast(dict[str, object], fallback["feature"])
                     criterion_fallback, = cast(list[dict[str, object]], feature_fallback["criteria"])
                     self.assertEqual(feature_fallback["status"], "CLOSED")
-                    self.assertTrue(feature_fallback["previous_check_inputs_changed"])
-                    self.assertEqual(criterion_fallback["evidence_status"], "STALE")
+                    self.assertNotIn("previous_check_inputs_changed", feature_fallback)
+                    self.assertEqual(criterion_fallback["evidence_status"], "VERIFIED")
                     self.assertNotIn("accepted_at_close", criterion_fallback)
                     self.assertEqual(feature_fallback["progress"], {
-                        "tasks_completed": 0, "tasks_total": 1,
-                        "criteria_verified": 0, "criteria_total": 1,
+                        "tasks_completed": 1, "tasks_total": 1,
+                        "criteria_verified": 1, "criteria_total": 1,
                     })
             self.assertEqual(_tree_snapshot(root), snapshot)
 
@@ -1289,6 +1272,9 @@ class ContinuityTests(unittest.TestCase):
         with self._temp() as temporary:
             root = Path(temporary)
             legacy = constitution_request()
+            cast(dict[str, object], legacy["terms"])["principles"] = [
+                "Use plain language.", "Keep A & B.", "Remove this rule.",
+            ]
             legacy_terms, rationale = constitution_terms(legacy["terms"], legacy["rationale"])
             store = ContinuityPersistence(root)
             # Seed old bytes without restoring the retired public admission route.
@@ -1306,7 +1292,24 @@ class ContinuityTests(unittest.TestCase):
                     "decision_observation": {"binding": binding, "message_id": "old-msg"},
                 }, True, constitution=(legacy_terms, rationale))
             old_id = initial["recorded_decision_id"]
-            new_principles = ["Verify behavior with unittest."]
+            constitution_path = root / "specs" / "constitution.md"
+            notes = b"<!-- evospec-notes:start -->\r\n## Human context\r\n\r\nKeep `this exact prose`.\r\n<!-- evospec-notes:end -->"
+            original = constitution_path.read_bytes().replace(
+                b"# Project Constitution", b"# Our team charter",
+            ).replace(
+                b"## Principles\n\n- Use plain language.\n- Keep A &amp; B.\n- Remove this rule.",
+                b"## PRINCIPLES  \n\n  - Use plain language.  \n\n" + notes.replace(b"\r\n", b"\n")
+                + b"\n- Keep A &#38; B.  \n- Remove this rule.",
+            ).replace(
+                b"## Purpose\n\nPreserve project records.", b"## Purpose  \n\n\n  Preserve project records.  ",
+            ).replace(
+                b"<!-- evospec-notes:start -->\n<!-- evospec-notes:end -->\n", b"",
+            ).replace(b"\n", b"\r\n")
+            _ = constitution_path.write_bytes(original)
+            new_principles = [
+                "Verify behavior with unittest.", "Use plain language.", "Keep A & B.",
+                "Record the result.", "Share the outcome.",
+            ]
             payload = self.scoped_record_data(root, 1, "new", "tool-message", "constitution",
                                               terms={"principles": new_principles}, supersedes=old_id)
             snapshot = _tree_snapshot(root)
@@ -1314,7 +1317,16 @@ class ContinuityTests(unittest.TestCase):
                 execute(root, "constitution", 1, "new", payload)
             self.assertEqual(forbidden.exception.code, "DECISION_AGREEMENT_REQUIRED")
             self.assertEqual(_tree_snapshot(root), snapshot)
-            recorded = execute(root, "constitution", 1, "new", payload, opencode_observed=True)
+            with self.assertRaises(ContinuityError) as interrupted:
+                execute(root, "constitution", 1, "new", payload, FailReplace(2), opencode_observed=True)
+            self.assertEqual(interrupted.exception.code, "RECOVERY_INCOMPLETE")
+            prepared = json.loads((root / ".evospec" / "continuity.json").read_bytes())["pending"]
+            self.assertEqual(
+                prepared["read_set"]["specs/constitution.md"],
+                sha256(original).hexdigest(),
+            )
+            recorded_id = prepared["next_state"]["decision_admissions"][-1]["id"]
+            self.assertEqual(execute(root, "resume", 1, "new")["revision"], 2)
             old_page = execute(root, "constitution", 2, "reader", {"decision_phase": "history"})
             (old,) = cast(list[dict[str, object]], old_page["constitution_history"])
             self.assertEqual(old["terms"], legacy_terms)
@@ -1322,12 +1334,19 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(old["source"], "OPENCODE_SESSION_CONTEXT")
             current = execute(root, "constitution", None, "reader", {"decision_phase": "consult"})
             head = cast(dict[str, object], current["constitution"])
-            self.assertEqual(head["id"], recorded["recorded_decision_id"])
+            self.assertEqual(head["id"], recorded_id)
             self.assertEqual(head["terms"], {**legacy_terms, "principles": new_principles})
             self.assertEqual(head["supersedes"], old_id)
             self.assertEqual(head["source"], "OPENCODE_TOOL_PERMISSION")
             self.assertEqual(head["rationale"], rationale)
             self.assertEqual(current["constitution_version"], 2)
+            self.assertEqual(constitution_path.read_bytes(), original.replace(
+                b"Approved Decision: `" + cast(str, old_id).encode(), b"Approved Decision: `" + recorded_id.encode(),
+            ).replace(
+                b"  - Use plain language.  ", b"  - Verify behavior with unittest.\r\n  - Use plain language.  ",
+            ).replace(
+                b"- Remove this rule.\r\n", b"- Record the result.\r\n- Share the outcome.\r\n",
+            ))
 
     def test_constitution_reads_legacy_native_admission_without_rewriting_it(self) -> None:
         with self._temp() as temporary:
@@ -1369,7 +1388,6 @@ class ContinuityTests(unittest.TestCase):
             compatible = {"id": old, "status": "COMPATIBLE"}
             before = _tree_snapshot(root)
             rejected_cases: tuple[tuple[str, dict[str, object], str], ...] = (
-                ("plan", {"plan": "Unreviewed"}, "CONSTITUTION_REVIEW_REQUIRED"),
                 ("clarify", {
                     "decision_scope": "PROJECT", "decision_phase": "propose", "supersedes": old,
                     "question": "Replace governance?", "decision": "Override", "constitution_review": compatible,
@@ -1395,24 +1413,23 @@ class ContinuityTests(unittest.TestCase):
                 }, opencode_observed=True)
             self.assertEqual(changed.exception.code, "DECISION_AGREEMENT_REQUIRED")
             self.assertEqual(_tree_snapshot(root), before)
-            spec_path = root / "specs" / features["directory"] / "spec.md"
-            original = spec_path.read_bytes()
+            original = decision_path.read_bytes()
             with self.assertRaises(ContinuityError) as drift:
                 execute(root, "constitution", revision, "s2", new_request, EditOnJournalReplace(
-                    spec_path, "A third-version claim changed a read dependency.\n",
+                    decision_path, "A third-version claim changed a governance dependency.\n",
                 ), opencode_observed=True)
             self.assertEqual(drift.exception.code, "DOCUMENT_DIVERGED")
             pending = _tree_snapshot(root)
             preview = cast(dict[str, object], execute(root, "status", None, "s2")["publication_recovery"])
             dependencies = preview["conflict_paths"]
-            self.assertEqual(dependencies, [spec_path.relative_to(root).as_posix()])
+            self.assertEqual(dependencies, [decision_path.relative_to(root).as_posix()])
             with self.assertRaises(ContinuityError) as rebase:
                 execute(root, "resume", revision, "s2", {
                     "publication_resolution": preview["token"], "preserve_current_paths": dependencies,
                 })
             self.assertEqual(rebase.exception.code, "PENDING_RESOLUTION_UNSAFE")
             self.assertEqual(_tree_snapshot(root), pending)
-            spec_path.write_bytes(original)
+            decision_path.write_bytes(original)
             saved = execute(root, "resume", revision, "s2")
             self.assertEqual(saved["revision"], revision + 1)
             ledger = ContinuityPersistence(root).load()
@@ -1437,7 +1454,7 @@ class ContinuityTests(unittest.TestCase):
                 execute(root, "plan", revision + 1, "s3", {"plan": "A plan", "constitution_review": compatible})
             self.assertEqual(stale.exception.code, "STALE_CONSTITUTION")
 
-    def test_constitution_amendment_stales_exact_acceptance_without_staling_current_inputs(self) -> None:
+    def test_constitution_amendment_does_not_invalidate_unchanged_acceptance(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             terms = _tool_constitution_request()
@@ -1459,17 +1476,17 @@ class ContinuityTests(unittest.TestCase):
             })
             accepted = self.accept_feature(root, self.record_check(root, completed["revision"], task, criterion))
             revision = accepted["revision"]
-            inputs = self.input_snapshot(root, revision)
             acceptance = cast(dict[str, object], _selected_feature(accepted)["acceptance"])
             self.assertEqual(acceptance["status"], "CURRENT")
             amend = self.scoped_record_data(root, revision, "s1", "m2", "constitution", **{
                 "terms": {"principles": ["Keep these terms for the next review."]}, "supersedes": head,
             })
             execute(root, "constitution", revision, "s1", amend, opencode_observed=True)
-            self.assertEqual(self.input_snapshot(root, revision + 1), inputs)
-            with self.assertRaises(ContinuityError) as close:
-                self.call(root, "close", revision + 1, data={"feature_id": feature["id"], "acceptance_id": acceptance["id"]})
-            self.assertEqual(close.exception.code, "ACCEPTANCE_STALE")
+            current = self.call(root, "status", None)
+            self.assertEqual(current["revision"], revision + 1)
+            self.assertEqual(_selected_feature(current)["acceptance"], acceptance)
+            closed = self.close_accepted(root, current)
+            self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
 
     def test_constitution_first_claim_refuses_foreign_bytes_and_an_artifact_claim(self) -> None:
         for path, claim in (("specs/constitution.md", False), ("specs/decisions.md", False), ("specs/constitution.md", True)):
@@ -1487,7 +1504,11 @@ class ContinuityTests(unittest.TestCase):
                     (root / "specs").mkdir()
                     (root / path).write_bytes(b"Foreign governance text\n")
                 before = _tree_snapshot(root)
-                self.assertIsNone(execute(root, "constitution", None, "s1", {"decision_phase": "consult"})["constitution"])
+                if not claim and path == "specs/constitution.md":
+                    with self.assertRaisesRegex(ContinuityError, "Constitution needs a title"):
+                        execute(root, "constitution", None, "s1", {"decision_phase": "consult"})
+                else:
+                    self.assertIsNone(execute(root, "constitution", None, "s1", {"decision_phase": "consult"})["constitution"])
                 with self.assertRaises(ContinuityError) as collision:
                     execute(root, "constitution", revision, "s1", {**_tool_constitution_request(), "decision_phase": "preview"})
                 self.assertEqual(collision.exception.code, "DECISION_PATH_IN_USE" if claim else "DOCUMENT_DIVERGED")
@@ -1531,7 +1552,7 @@ class ContinuityTests(unittest.TestCase):
             changed["documents"]["specs/constitution.md"] = sha256(projected.read_bytes()).hexdigest()
             marker.write_text(json.dumps(changed), encoding="utf-8")
             self.assertEqual(execute(root, "status", None, "s2")["status"], "DOCUMENT_CONFLICT")
-            with self.assertRaisesRegex(ContinuityError, "exact admitted projection"):
+            with self.assertRaisesRegex(ContinuityError, "Constitution needs a title"):
                 execute(root, "constitution", None, "s2", {"decision_phase": "history"})
             del changed["decision_admissions"][0]["kind"]
             marker.write_text(json.dumps(changed), encoding="utf-8")
@@ -1578,9 +1599,12 @@ class ContinuityTests(unittest.TestCase):
                 prepared = marker.read_bytes()
                 paths = ("specs/constitution.md", "specs/decisions.md") if governed else ()
                 admitted_bytes = {path: (root / path).read_bytes() for path in paths}
-                self.assertEqual(json.loads(prepared)["pending"]["read_set"], {
-                    path: sha256(content).hexdigest() for path, content in admitted_bytes.items()
-                })
+                reads = json.loads(prepared)["pending"]["read_set"]
+                self.assertEqual(
+                    {path: reads[path] for path in paths},
+                    {path: sha256(content).hexdigest() for path, content in admitted_bytes.items()},
+                )
+                self.assertIn(f"specs/{feature['directory']}/spec.md", reads)
                 for path, content in admitted_bytes.items():
                     with self.subTest(dependency=path):
                         journal = json.loads(prepared)
@@ -1774,7 +1798,6 @@ class ContinuityTests(unittest.TestCase):
             legacy_records = _selected_feature(legacy)["decisions"]
             self.assertEqual(set(legacy_records[0]), {"id", "question", "decision"})
             self.assertTrue(_criterion_check(_selected_feature(legacy)["criteria"][0])["fresh"])
-            prior_input = self.input_snapshot(root, legacy["revision"], "s1")
             feature_path = root / "specs" / f1["directory"] / "decisions.md"
             old_history = feature_path.read_bytes().split(b"<!-- evospec-notes:start -->")[0]
             project_path = root / "specs" / "decisions.md"
@@ -1794,7 +1817,6 @@ class ContinuityTests(unittest.TestCase):
             p1 = cast(list[dict[str, object]], project["current_decisions"])[0]
             self.assertEqual((p1["source"], p1["message_id"], p1["revision"]),
                              ("CALLER_SUPPLIED", "m1", revision))
-            self.assertEqual(prior_input, self.input_snapshot(root, revision, "s2"))
             self.assertEqual(_selected_feature(_continuity_view(project)), _selected_feature(legacy))
 
             local_decision = "F1-only agreement refers to `D-note`"
@@ -1806,7 +1828,7 @@ class ContinuityTests(unittest.TestCase):
             feature_path.write_bytes(feature_bytes.replace(b"F1-only agreement", b"Unagreed change"))
             before = _tree_snapshot(root)
             with self.assertRaises(ContinuityError) as raised:
-                execute(root, "reconcile", cast(int, first["revision"]), "s1", {"feature_id": f1["id"]})
+                execute(root, "use", cast(int, first["revision"]), "s1", {"feature_id": f1["id"]})
             self.assertEqual(raised.exception.code, "DECISION_HISTORY_IMMUTABLE")
             self.assertEqual(_tree_snapshot(root), before)
             feature_path.write_bytes(feature_bytes.replace(
@@ -1814,7 +1836,7 @@ class ContinuityTests(unittest.TestCase):
                 b"### `D-note` \xe2\x80\x94 Legacy observation\n\nNot a scoped decision.\n\n<!-- evospec-notes:start -->",
             ))
             reconciled = self.call(
-                root, "reconcile", cast(int, first["revision"]), "s1", {"feature_id": f1["id"]},
+                root, "use", cast(int, first["revision"]), "s1", {"feature_id": f1["id"]},
             )
             second = self.call(
                 root, "specify", reconciled["revision"], "s2", spec_request("Second Feature"),
@@ -2095,7 +2117,7 @@ class ContinuityTests(unittest.TestCase):
             project.unlink()
             before = _tree_snapshot(root)
             with self.assertRaisesRegex(ContinuityError, "specs/decisions.md changed"):
-                execute(root, "reconcile", revision, "s1", {"feature_id": feature["id"]})
+                execute(root, "use", revision, "s1", {"feature_id": feature["id"]})
             self.assertEqual(_tree_snapshot(root), before)
             project.write_bytes(admitted)
             plan.write_bytes(original_plan)
@@ -2227,7 +2249,7 @@ class ContinuityTests(unittest.TestCase):
             initial = self.call(root, "specify", 0, data=spec_request())
             _rewrite_as_legacy_fixture(root)
             before = _tree_snapshot(root)
-            for scope in ("PROJECT", "FEATURE"):
+            for scope in ("FEATURE",):
                 payload = self.scoped_record_data(
                     root, initial["revision"], "s1", "m1",
                     decision_scope=scope, question="Which?", decision="Preview only",
@@ -2299,33 +2321,6 @@ class ContinuityTests(unittest.TestCase):
             execute(root, operation, revision, session, payload, operations),
         )
 
-    def input_snapshot(
-        self, root: Path, revision: int,
-        session: str = "ses_ac0_primary_123",
-    ) -> dict[str, object]:
-        result = execute(root, "input_snapshot", revision, session)
-        if not _record(result):
-            self.fail("expected a Core input snapshot response")
-        snapshot = result.get("input_snapshot")
-        if not _record(snapshot):
-            self.fail("expected a Core input snapshot")
-        policy_id = snapshot.get("policy_id")
-        policy_digest = snapshot.get("policy_digest")
-        fingerprint = snapshot.get("fingerprint")
-        if not _text(policy_id):
-            self.fail("expected a Core input snapshot policy ID")
-        if not _text(policy_digest):
-            self.fail("expected a Core input snapshot policy digest")
-        if not _text(fingerprint):
-            self.fail("expected a Core input snapshot fingerprint")
-        if set(snapshot) != {"policy_id", "policy_digest", "fingerprint"}:
-            self.fail("expected the exact Core input snapshot fields")
-        return {
-            "policy_id": policy_id,
-            "policy_digest": policy_digest,
-            "fingerprint": fingerprint,
-        }
-
     def _specify_without_state_lock(
         self, root: Path, request: dict[str, object] | None = None,
     ) -> _ContinuityView:
@@ -2340,9 +2335,6 @@ class ContinuityTests(unittest.TestCase):
         session: str = "ses_ac0_primary_123", feature_id: str | None = None,
         exit_code: int = 0,
     ) -> _ContinuityView:
-        before = self.input_snapshot(root, revision, session)
-        after = self.input_snapshot(root, revision, session)
-        self.assertEqual(before, after)
         data: dict[str, object] = {
             "criterion_id": criterion["id"],
             "check_kind": criterion["check_kind"],
@@ -2350,8 +2342,6 @@ class ContinuityTests(unittest.TestCase):
             "exit_code": exit_code,
             "output_sha256": sha256(b"passing check").hexdigest(),
             "task_id": task["id"],
-            "input_snapshot_before": before,
-            "input_snapshot_after": after,
         }
         if feature_id is not None:
             data["feature_id"] = feature_id
@@ -2360,6 +2350,130 @@ class ContinuityTests(unittest.TestCase):
         return self.call(
             root, "verify", revision, session=session, data=data,
         )
+
+    def test_other_feature_and_integration_edits_preserve_exact_acceptance(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            original = self.call(root, "specify", 0, data={
+                **spec_request("Stable acceptance"), "increments": [],
+                "tasks": [{"title": "Implement behavior", "criteria": [0]}],
+            })
+            feature = _selected_feature(original)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            reported = self.report_success(root, original, task)
+            verified = self.record_check(root, reported["revision"], task, criterion)
+            accepted = self.accept_feature(root, verified)
+            other = self.call(
+                root, "specify", accepted["revision"], session="other-session",
+                data=spec_request("Other Feature"),
+            )
+            (root / "unrelated.txt").write_bytes(b"changed after acceptance")
+            other_feature = _selected_feature(other)
+            spec = root / "specs" / other_feature["directory"] / "spec.md"
+            spec.write_bytes(spec.read_bytes().replace(b"# Other Feature", b"# Other edited Feature"))
+
+            current = self.call(root, "status", None)
+            self.assertEqual(current["revision"], other["revision"])
+            self.assertEqual(_criterion_check(_selected_feature(current)["criteria"][0]).get("status"), "VERIFIED")
+            closed = self.close_accepted(root, current)
+            self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+            self.assertTrue(spec.read_bytes().startswith(b"# Other edited Feature"))
+
+    def test_constitution_markdown_preview_and_admission_are_distinct(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data=spec_request("Human governance"))
+            constitution = root / "specs" / "constitution.md"
+            content = b"# Project Constitution\n\n## Principles\n\n- Preserve user decisions.\n"
+            constitution.write_bytes(content)
+
+            def consult() -> dict[str, object]:
+                return execute(root, "constitution", None, "observer", {"decision_phase": "consult"})
+
+            before = _tree_snapshot(root)
+            preview = consult()
+            self.assertEqual(preview["constitution_version"], 0)
+            self.assertEqual(preview["revision"], created["revision"])
+            self.assertEqual(_tree_snapshot(root), before)
+            admitted = self.call(root, "plan", created["revision"], data={"plan": "One bounded change."})
+            self.assertEqual(consult()["constitution_version"], 1)
+            self.assertEqual(constitution.read_bytes(), content)
+            constitution.write_bytes(content.replace(b"Preserve user decisions.", b"Preserve historical evidence."))
+            self.assertEqual(consult()["constitution_version"], 1)
+            updated = self.call(root, "plan", admitted["revision"], data={"plan": "Refine the same plan."})
+            recorded = consult()
+            self.assertEqual(recorded["constitution_version"], 2)
+            version = recorded["constitution"]
+            if not _record(version):
+                self.fail("expected an admitted Constitution")
+            self.assertEqual(version["source"], "MARKDOWN")
+            self.assertIsNone(version["session_id"])
+            self.assertIsNone(version["message_id"])
+            unchanged = self.call(root, "plan", updated["revision"], data={"plan": "No further governance change."})
+            self.assertEqual(consult()["constitution_version"], 2)
+            manual = b"# Human charter\n\n## Principles\n\n- Preserve it by hand."
+            _ = constitution.write_bytes(manual)
+            current = cast(dict[str, object], consult()["constitution"])
+            proposal = self.scoped_record_data(
+                root, unchanged["revision"], "tool", "amend-pending", "constitution",
+                supersedes=current["id"], terms={"principles": ["Preserve it by hand.", "Keep a receipt."]},
+            )
+            result = execute(root, "constitution", unchanged["revision"], "tool", proposal, opencode_observed=True)
+            self.assertEqual(result["constitution_version"], 4)
+            self.assertEqual(constitution.read_bytes(), manual + b"\n- Keep a receipt.")
+            page = execute(root, "constitution", None, "observer", {"decision_phase": "history"})
+            self.assertEqual(page["constitution_total"], 4)
+            pending_page = execute(root, "constitution", cast(int, result["revision"]), "observer", {
+                "decision_phase": "history", "decision_offset": 2,
+            })
+            (prior,) = cast(list[dict[str, object]], pending_page["constitution_history"])
+            self.assertEqual((prior["id"], prior["source"], prior["terms"]), (
+                current["id"], "MARKDOWN", {"principles": ["Preserve it by hand."]},
+            ))
+            revision = cast(int, result["revision"])
+            removal = self.scoped_record_data(
+                root, revision, "tool", "remove-one", "constitution",
+                supersedes=result["recorded_decision_id"], terms={"principles": ["Keep a receipt."]},
+            )
+            removed = execute(root, "constitution", revision, "tool", removal, opencode_observed=True)
+            self.assertEqual(removed["constitution_version"], 5)
+            self.assertEqual(constitution.read_bytes(), b"# Human charter\n\n## Principles\n\n- Keep a receipt.")
+
+    def test_markdown_progress_and_new_task_are_not_completion(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data={
+                **spec_request("Manual progress"), "increments": [],
+                "tasks": [{"title": "Original", "criteria": [0]}],
+            })
+            feature = _selected_feature(created)
+            original = feature["tasks"][0]["id"]
+            criterion = feature["criteria"][0]["id"]
+            path = root / "specs" / feature["directory"] / "tasks.md"
+            text = path.read_bytes().decode("utf-8").replace(
+                "<!-- evospec-generated:start -->",
+                f"### `T-follow-up` — Follow-up\n\n- Increment: `none`\n- Criteria: `{criterion}`\n"
+                f"- Depends on: `{original}`\n- Description:\n  Review the agreed outcome.\n\n"
+                "<!-- evospec-generated:start -->",
+            ).replace(f"- [ ] `{original}`", f"- [x] `{original}`")
+            path.write_bytes(text.encode("utf-8"))
+            before = _tree_snapshot(root)
+            preview = execute(root, "status", None, "ses_ac0_primary_123", compact=True)
+            preview_feature = preview["feature"]
+            if not _record(preview_feature) or not _record_views(preview_feature.get("tasks")):
+                self.fail("expected two read-only preview Tasks")
+            first, new = cast(list[dict[str, object]], preview_feature["tasks"])
+            self.assertEqual(new["id"], "T-follow-up")
+            self.assertIs(first["markdown_checked"], True)
+            self.assertEqual(first["status"], "READY")
+            self.assertEqual(_tree_snapshot(root), before)
+
+            result = self.call(root, "plan", created["revision"], data={"plan": "Review the current work."})
+            tasks = _selected_feature(result)["tasks"]
+            self.assertEqual(tasks[0]["id"], original)
+            self.assertRegex(tasks[1]["id"], r"^T-[0-9a-f]{32}$")
+            self.assertEqual(tasks[1]["depends_on"], [original])
+            self.assertIn(f"- [x] `{original}`".encode("utf-8"), path.read_bytes())
 
     def report_success(
         self, root: Path, result: _ContinuityView, task: _TaskView, *,
@@ -2414,7 +2528,7 @@ class ContinuityTests(unittest.TestCase):
         )
 
     def _criterion_only_replacement(
-        self, root: Path, *, remove_attempt_input_scope: bool = False,
+        self, root: Path, *, remove_attempt_attribution: bool = False,
         change_input: bool = False,
     ) -> tuple[_ContinuityView, dict[str, object], str, _TaskView, _CriterionView]:
         input_path = root / "src" / "implementation-input.txt"
@@ -2446,8 +2560,9 @@ class ContinuityTests(unittest.TestCase):
         state_path = root / ".evospec" / "continuity.json"
         state = json.loads(state_path.read_text(encoding="utf-8"))
         original_attempt = dict(state["attempts"][-1])
-        if remove_attempt_input_scope:
-            state["attempts"][-1].pop("reported_input_scope")
+        if remove_attempt_attribution:
+            for key in ("feature_id", "feature_cycle", "task_digest"):
+                state["attempts"][-1].pop(key)
             state_path.write_text(
                 json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
                 encoding="utf-8",
@@ -2463,10 +2578,7 @@ class ContinuityTests(unittest.TestCase):
             encoding="utf-8",
         )
         proposed = self.call(root, "status", None)
-        reconciled = self.call(root, "reconcile", proposed["revision"], data={
-            "feature_id": feature["id"], "mandate_id": old_mandate_id,
-        })
-        replacement = self.call(root, "implement", reconciled["revision"], data={
+        replacement = self.call(root, "implement", proposed["revision"], data={
             "feature_id": feature["id"], "phase": "start", "mode": "ALL",
             "replace_mandate_id": old_mandate_id,
         })
@@ -2496,7 +2608,7 @@ class ContinuityTests(unittest.TestCase):
                 {path.name for path in folder.iterdir()},
                 {"spec.md", "plan.md", "tasks.md"},
             )
-            self.assertIn("checkboxes do not record progress", (folder / "tasks.md").read_text(encoding="utf-8"))
+            self.assertIn("checkboxes record human progress", (folder / "tasks.md").read_text(encoding="utf-8"))
             self.assertFalse((root / ".evospec" / "state.json").exists())
 
             before = {
@@ -2520,7 +2632,7 @@ class ContinuityTests(unittest.TestCase):
                 return_value=str(lock_scope),
             ):
                 before = (_tree_snapshot(root), _tree_snapshot(lock_scope))
-                for operation in ("status", "input_snapshot", "tasks", "use"):
+                for operation in ("status", "verify_preflight", "tasks"):
                     with self.subTest(operation=operation):
                         with self.assertRaises(ContinuityError) as raised:
                             self.call(root, operation, None)
@@ -2547,7 +2659,6 @@ class ContinuityTests(unittest.TestCase):
 
                 for operation, data in (
                     ("status", None),
-                    ("input_snapshot", None),
                     ("tasks", None),
                     ("tasks", {"feature_id": feature["id"]}),
                     ("use", None),
@@ -2581,7 +2692,7 @@ class ContinuityTests(unittest.TestCase):
                         result = self.call(root, operation, None)
                         self.assertEqual(result["status"], "RECOVERY_REQUIRED")
                 with self.assertRaises(ContinuityError) as raised:
-                    self.call(root, "input_snapshot", None)
+                    self.call(root, "verify_preflight", None)
                 self.assertEqual(raised.exception.code, "RECOVERY_REQUIRED")
 
                 self.assertEqual(
@@ -2605,7 +2716,7 @@ class ContinuityTests(unittest.TestCase):
                         marker.write_bytes(b"legacy marker")
                         before = (_tree_snapshot(root), _tree_snapshot(lock_scope))
 
-                        for operation in ("status", "input_snapshot", "tasks", "use"):
+                        for operation in ("status", "verify_preflight", "tasks", "use"):
                             with self.subTest(operation=operation):
                                 with self.assertRaises(ContinuityError) as raised:
                                     self.call(root, operation, None)
@@ -2812,7 +2923,7 @@ class ContinuityTests(unittest.TestCase):
                 for path in root.rglob("*") if path.is_file()
             }
             self.assertEqual(before_status, after_status)
-            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+            self.assertIsNone(proposed["status"])
             changes = _document_changes(proposed)
             self.assertEqual(
                 set(changes["semantic"]),
@@ -2822,11 +2933,10 @@ class ContinuityTests(unittest.TestCase):
                 },
             )
             self.assertEqual(changes["identity_ref_conflicts"], [])
-            self.assertEqual(_features(proposed), [])
+            self.assertEqual(_selected_feature(proposed)["id"], feature["id"])
 
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
+            reconciled = self.call(root, "use", proposed["revision"], data={
                 "feature_id": feature["id"],
-                "retire_ids": [old_task["id"]],
             })
             adopted = _selected_feature(reconciled)
             new_task = adopted["tasks"][0]
@@ -2877,7 +2987,7 @@ class ContinuityTests(unittest.TestCase):
 
             proposed = self.call(root, "status", None)
 
-            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+            self.assertIsNone(proposed["status"])
             self.assertEqual(proposed["revision"], initial["revision"])
             self.assertEqual(
                 _document_changes(proposed)["semantic"],
@@ -2888,9 +2998,7 @@ class ContinuityTests(unittest.TestCase):
                 for path in root.rglob("*") if path.is_file()
             })
 
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": feature["id"],
-            })
+            reconciled = self.call(root, "use", proposed["revision"], data={"feature_id": feature["id"]})
 
             self.assertEqual(_selected_feature(reconciled)["plan"], "Build the first path, then add the filter.")
             self.assertEqual(plan_path.read_text(encoding="utf-8"), authored)
@@ -2938,7 +3046,7 @@ class ContinuityTests(unittest.TestCase):
             )
             readme.write_text(text, encoding="utf-8")
             reconcile_operations = TrackReplacements()
-            reconciled = self.call(root, "reconcile", first["revision"], data={
+            reconciled = self.call(root, "use", first["revision"], data={
                 "feature_id": first_feature["id"],
             }, operations=reconcile_operations)
             self.assertNotIn(readme.resolve(), {
@@ -3076,10 +3184,11 @@ class ContinuityTests(unittest.TestCase):
             definition = (
                 "### `T-filter` — Implement record filtering\n"
                 "- Increment: `none`\n"
-                "- Criteria: `C-filter`\n"
+                "  - Criteria: C-filter\n"
                 "- Depends on: none\n"
                 "- Description:\n"
-                "  Filter the loaded records before rendering them.\n\n"
+                "  Filter the loaded records before rendering them.\n"
+                "  - Criteria: `C-filter` is prose here.\n\n"
             )
             generated = "<!-- evospec-generated:start -->"
             before_generated, after_generated = tasks.split(generated, 1)
@@ -3097,7 +3206,7 @@ class ContinuityTests(unittest.TestCase):
             proposed = self.call(root, "status", None)
 
             self.assertEqual(proposed["revision"], revision_before_status)
-            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+            self.assertIsNone(proposed["status"])
             self.assertEqual(
                 set(_document_changes(proposed)["semantic"]),
                 {
@@ -3110,9 +3219,19 @@ class ContinuityTests(unittest.TestCase):
                 for path in root.rglob("*") if path.is_file()
             })
 
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": old_feature_id,
+            replace_aliases = continuity._replace_document_aliases
+            with patch.object(continuity, "_replace_document_aliases", side_effect=(
+                lambda content, aliases, *, name: content if name == "tasks"
+                else replace_aliases(content, aliases, name=name)
+            )):
+                with self.assertRaisesRegex(ContinuityError, "dangling"):
+                    self.call(root, "use", proposed["revision"], data={"feature_id": old_feature_id})
+            self.assertEqual(before_status, {
+                path.relative_to(root): path.read_bytes()
+                for path in root.rglob("*") if path.is_file()
             })
+
+            reconciled = self.call(root, "use", proposed["revision"], data={"feature_id": old_feature_id})
             adopted = _selected_feature(reconciled)
             current_criteria = adopted["criteria"]
             current_tasks = adopted["tasks"]
@@ -3134,6 +3253,8 @@ class ContinuityTests(unittest.TestCase):
             self.assertRegex(new_criterion["id"], r"^C-[0-9a-f]{32}$")
             self.assertRegex(new_task["id"], r"^T-[0-9a-f]{32}$")
             self.assertEqual(new_task["criteria_ids"], [new_criterion["id"]])
+            self.assertIn(f"- Criteria: {new_criterion['id']}", tasks_path.read_text(encoding="utf-8"))
+            self.assertIn("- Criteria: `C-filter` is prose here.", new_task["description"])
             self.assertEqual(new_task["status"], "READY")
             self.assertTrue(_criterion_check(current_criteria[0])["fresh"])
             self.assertIsNone(current_criteria[2].get("check"))
@@ -3205,7 +3326,7 @@ class ContinuityTests(unittest.TestCase):
                 [f"specs/{feature['directory']}/spec.md"],
             )
             self.assertEqual(_document_changes(note_status)["generated"], [])
-            noted = self.call(root, "reconcile", note_status["revision"], data={
+            noted = self.call(root, "use", note_status["revision"], data={
                 "feature_id": feature["id"],
             })
             self.assertIn(
@@ -3229,20 +3350,16 @@ class ContinuityTests(unittest.TestCase):
                 for path in root.rglob("*") if path.is_file()
             })
             self.assertEqual(_document_changes(checkbox_status)["semantic"], [])
-            self.assertEqual(_document_changes(checkbox_status)["format_notes"], [])
-            self.assertEqual(
-                _document_changes(checkbox_status)["generated"],
-                [f"specs/{feature['directory']}/tasks.md"],
-            )
+            self.assertEqual(_document_changes(checkbox_status)["generated"], [])
             self.assertEqual(
                 _selected_feature(checkbox_status)["tasks"][0]["status"],
                 "READY",
             )
-            refreshed = self.call(root, "reconcile", checkbox_status["revision"], data={
+            refreshed = self.call(root, "use", checkbox_status["revision"], data={
                 "feature_id": feature["id"],
             })
             self.assertEqual(_selected_feature(refreshed)["tasks"][0]["status"], "READY")
-            self.assertIn(f"- [ ] `{task_id}`", tasks_path.read_text(encoding="utf-8"))
+            self.assertIn(f"- [x] `{task_id}`", tasks_path.read_text(encoding="utf-8"))
             self.assertEqual(
                 _document_changes(self.call(root, "status", None))["generated"],
                 [],
@@ -3310,15 +3427,16 @@ class ContinuityTests(unittest.TestCase):
                     for path in root.rglob("*") if path.is_file()
                 })
                 with self.assertRaises(ContinuityError) as raised:
-                    self.call(root, "reconcile", initial["revision"], data={
+                    self.call(root, "plan", initial["revision"], data={
                         "feature_id": feature["id"],
+                        "plan": "Continue only after valid definitions.",
                     })
                 self.assertIn(
                     raised.exception.code,
                     ("IDENTITY_CONFLICT", "DOCUMENT_DIVERGED"),
                 )
 
-    def test_closed_feature_reconcile_requires_exact_explicit_reopen(self) -> None:
+    def test_closed_history_survives_editorial_and_new_scope_edits(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             initial = self.call(root, "specify", 0, data={
@@ -3335,8 +3453,58 @@ class ContinuityTests(unittest.TestCase):
             )
             accepted = self.accept_feature(root, verified)
             closed = self.close_accepted(root, accepted)
+            ledger = root / ".evospec" / "continuity.json"
+            old_state = json.loads(ledger.read_bytes())
+            old_scope = {
+                "policy_id": CONTINUITY_INPUT_POLICY_ID,
+                "policy_digest": CONTINUITY_INPUT_POLICY_DIGEST,
+                "fingerprint": "a" * 64,
+            }
+            old_state["checks"][0].pop("outcome_digest")
+            old_state["checks"][0].update(
+                observed_input_scope=old_scope,
+                input_snapshot_before=old_scope,
+                input_snapshot_after=old_scope,
+            )
+            old_state["attempts"][0]["reported_input_scope"] = old_scope
+            old_state["acceptances"][0].pop("outcome_digest")
+            old_state["acceptances"][0]["input_snapshot"] = old_scope
+            ledger.write_text(json.dumps(old_state), encoding="utf-8")
+            archived = _selected_feature(self.call(root, "status", None))
             folder = root / "specs" / feature["directory"]
             spec_path = folder / "spec.md"
+            spec_path.write_bytes(spec_path.read_bytes().replace(b"# Explicit reopen", b"# Editorial title"))
+            editorial = execute(root, "status", None, "ses_ac0_primary_123", compact=True)
+            editorial_feature = cast(dict[str, object], editorial["feature"])
+            self.assertEqual(editorial_feature["title"], "Editorial title")
+            self.assertEqual(editorial_feature["status"], "CLOSED")
+            self.assertNotIn("unaccepted_scope", editorial_feature)
+            editorial_spec = spec_path.read_bytes()
+            _ = spec_path.write_bytes(editorial_spec.replace(
+                b"Deliver the complete user-visible outcome.", b"Deliver a revised Outcome.",
+            ))
+            outcome_view = execute(root, "status", None, "ses_ac0_primary_123", compact=True)
+            outcome_feature = cast(dict[str, object], outcome_view["feature"])
+            self.assertEqual(outcome_feature["outcome"], "Deliver a revised Outcome.")
+            self.assertIs(outcome_feature["historical_outcome_unknown"], True)
+            self.assertIn("current Outcome is not confirmed as accepted", cast(str, outcome_view["next_action"]))
+            self.assertEqual(outcome_view["revision"], closed["revision"])
+            _ = spec_path.write_bytes(editorial_spec)
+            tasks_path = folder / "tasks.md"
+            new_task = (
+                f"### `T-follow-up` — New work\n\n- Increment: `none`\n"
+                f"- Criteria: `{criterion['id']}`\n- Depends on: `none`\n"
+                "- Description:\n  Follow-up not covered by the old acceptance.\n\n"
+            )
+            tasks_path.write_bytes(tasks_path.read_bytes().replace(
+                b"<!-- evospec-generated:start -->",
+                new_task.encode("utf-8") + b"<!-- evospec-generated:start -->",
+            ))
+            addition = execute(root, "status", None, "ses_ac0_primary_123", compact=True)
+            full_addition = _selected_feature(self.call(root, "status", None))
+            self.assertTrue(cast(dict[str, object], addition["feature"])["unaccepted_scope"])
+            self.assertEqual(full_addition["acceptance_history"], archived["acceptance_history"])
+            self.assertEqual(full_addition["closure_history"], archived["closure_history"])
             spec_path.write_text(
                 spec_path.read_text(encoding="utf-8").replace(
                     "The focused regression suite passes.",
@@ -3345,36 +3513,22 @@ class ContinuityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             proposed = self.call(root, "status", None)
-            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+            self.assertEqual(_selected_feature(proposed)["status"], "CLOSED")
+            self.assertEqual(proposed["revision"], closed["revision"])
             before = {
                 path.relative_to(root): path.read_bytes()
                 for path in root.rglob("*") if path.is_file()
             }
-            for reopen_feature_id in ("F-" + "0" * 32, None):
-                data: dict[str, object] = {"feature_id": feature["id"]}
-                if reopen_feature_id is not None:
-                    data["reopen_feature_id"] = reopen_feature_id
-                with self.assertRaises(ContinuityError) as raised:
-                    self.call(root, "reconcile", closed["revision"], data=data)
-                self.assertEqual(raised.exception.code, "REOPEN_INTENT_REQUIRED")
-                self.assertEqual(before, {
-                    path.relative_to(root): path.read_bytes()
-                    for path in root.rglob("*") if path.is_file()
-                })
             with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "reconcile", closed["revision"], data={
-                    "feature_id": feature["id"],
-                    "reopen_feature_id": feature["id"],
-                })
-            self.assertEqual(raised.exception.code, "INVALID_REQUEST")
+                self.call(root, "plan", closed["revision"], data={"feature_id": feature["id"], "plan": "New work"})
+            self.assertEqual(raised.exception.code, "REOPEN_INTENT_REQUIRED")
             self.assertEqual(before, {
                 path.relative_to(root): path.read_bytes()
                 for path in root.rglob("*") if path.is_file()
             })
-            reopened = self.call(root, "reconcile", closed["revision"], data={
+            reopened = self.call(root, "reopen", closed["revision"], data={
                 "feature_id": feature["id"],
-                "reopen_feature_id": feature["id"],
-                "reopen_reason": "The revised semantic document needs a new cycle.",
+                "reason": "The revised semantic document needs a new cycle.",
             })
             current = _selected_feature(reopened)
             self.assertEqual(current["status"], "OPEN")
@@ -3382,6 +3536,8 @@ class ContinuityTests(unittest.TestCase):
                 (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
             )
             self.assertEqual(reopened_state["features"][feature["id"]]["cycle"], 2)
+            for key in ("attempts", "checks", "acceptances", "closures"):
+                self.assertEqual(reopened_state[key], old_state[key])
             self.assertEqual(len(current["closure_history"]), 1)
             self.assertEqual(len(current["reopen_history"]), 1)
             self.assertEqual(
@@ -3672,7 +3828,7 @@ class ContinuityTests(unittest.TestCase):
             operations = EditOnJournalReplace(selected_spec, raced_content)
             before_revision = second["revision"]
             with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "reconcile", before_revision, data={
+                self.call(root, "use", before_revision, data={
                     "feature_id": first_feature["id"],
                 }, operations=operations)
             self.assertEqual(raised.exception.code, "DOCUMENT_DIVERGED")
@@ -3762,17 +3918,17 @@ class ContinuityTests(unittest.TestCase):
                 )
 
                 proposed = self.call(root, "status", None)
-                self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
-                reconciled = self.call(root, "reconcile", proposed["revision"], data={
+                self.assertIsNone(proposed["status"])
+                reconciled = self.call(root, "use", proposed["revision"], data={
                     "feature_id": selected["id"],
                 })
                 self.assertEqual(reconciled["revision"], proposed["revision"] + 1)
                 self.assertEqual(
-                    reconciled["status"], "DOCUMENT_RECONCILIATION_REQUIRED",
-                    "a remaining semantic drift intentionally withholds every Feature projection",
+                    reconciled["status"], None,
+                    "unrelated valid Markdown must not withhold usable Feature projections",
                 )
-                self.assertIsNone(reconciled["selected_feature"])
-                self.assertEqual(_features(reconciled), [])
+                self.assertEqual(_selected_feature(reconciled)["id"], selected["id"])
+                self.assertEqual(len(_features(reconciled)), 2)
                 selected_after_first = selected_spec.read_text(encoding="utf-8")
                 self.assertIn("# Selected Feature with a human title", selected_after_first)
                 self.assertIn("Adopt only this selected Feature's human outcome.", selected_after_first)
@@ -3817,17 +3973,12 @@ class ContinuityTests(unittest.TestCase):
                 )
                 after_status = self.call(root, "status", None)
                 self.assertEqual(
-                    after_status["status"], "DOCUMENT_RECONCILIATION_REQUIRED",
+                    after_status["status"], None,
                 )
                 self.assertEqual(
                     _document_changes(after_status)["semantic"],
                     [f"specs/{unrelated['directory']}/spec.md"],
                 )
-                with self.assertRaises(ContinuityError) as raised:
-                    self.call(root, "plan", reconciled["revision"], data={
-                        "plan": "ordinary writes remain blocked",
-                    })
-                self.assertEqual(raised.exception.code, "DOCUMENT_DIVERGED")
                 self.assertEqual(unrelated_spec.read_bytes(), unrelated_bytes)
                 self.assertEqual(
                     next(
@@ -3840,7 +3991,7 @@ class ContinuityTests(unittest.TestCase):
 
                 second_proposed = self.call(root, "status", None)
                 second_reconciled = self.call(
-                    root, "reconcile", second_proposed["revision"], data={
+                    root, "use", second_proposed["revision"], data={
                         "feature_id": unrelated["id"],
                     },
                 )
@@ -3944,7 +4095,7 @@ class ContinuityTests(unittest.TestCase):
                 }
                 status = self.call(root, "status", None)
                 if drift_kind == "semantic":
-                    self.assertEqual(status["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+                    self.assertIsNone(status["status"])
                 else:
                     self.assertIn(
                         f"specs/{feature['directory']}/spec.md",
@@ -3953,7 +4104,7 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(_execution(status)["task_id"], task["id"])
 
                 with self.assertRaises(ContinuityError) as raised:
-                    self.call(root, "reconcile", status["revision"], data={
+                    self.call(root, "use", status["revision"], data={
                         "feature_id": feature["id"],
                     })
                 self.assertEqual(raised.exception.code, "EXECUTION_BUSY")
@@ -4029,13 +4180,7 @@ class ContinuityTests(unittest.TestCase):
                     path.relative_to(root): path.read_bytes()
                     for path in root.rglob("*.md")
                 })
-                with self.assertRaises(ContinuityError) as raised:
-                    self.call(root, "plan", resolved["revision"], data={
-                        "plan": "ordinary writes stay blocked until reconcile",
-                    })
-                self.assertEqual(raised.exception.code, "DOCUMENT_DIVERGED")
-
-                reconciled = self.call(root, "reconcile", resolved["revision"], data={
+                reconciled = self.call(root, "use", resolved["revision"], data={
                     "feature_id": feature["id"],
                 })
                 adopted = _selected_feature(reconciled)
@@ -4053,6 +4198,34 @@ class ContinuityTests(unittest.TestCase):
                     )
                     self.assertEqual(state_after_continue["attempts"][-1]["attempt"], 2)
                     self.assertEqual(_execution(continued)["task_id"], task["id"])
+
+    def test_checkpoint_reconciliation_ignores_unrelated_malformed_tasks(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            a = self.call(root, "specify", 0, "a", spec_request("Checkpoint owner"))
+            feature_a = _selected_feature(a)
+            task_id = feature_a["tasks"][0]["id"]
+            b = self.call(root, "specify", a["revision"], "b", spec_request("Unrelated Feature"))
+            feature_b = _selected_feature(b)
+            started = self.call(root, "implement", b["revision"], "a", {
+                "phase": "begin", "task_id": task_id,
+            })
+            malformed = root / "specs" / feature_b["directory"] / "tasks.md"
+            malformed.write_bytes(b"Not a valid Task document.\n")
+            request = {"task_id": task_id, "reconcile": "COMPLETE", "evidence_ref": "observed A"}
+            before = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "resume", started["revision"], "b", {**request, "feature_id": feature_b["id"]})
+            self.assertEqual(raised.exception.code, "TASK_MISMATCH")
+            self.assertEqual(_tree_snapshot(root), before)
+            _ = self.call(root, "resume", started["revision"], "b", request)
+            saved = ContinuityPersistence(root).load()
+            assert saved is not None
+            self.assertEqual(saved["revision"], started["revision"] + 1)
+            self.assertIsNone(saved["execution"])
+            self.assertEqual(saved["attempts"][-1]["status"], "RECONCILED_COMPLETE")
+            self.assertEqual(saved["attempts"][-1]["task_id"], task_id)
+            self.assertEqual(malformed.read_bytes(), b"Not a valid Task document.\n")
 
     def test_checkpoint_drift_reconcile_preserves_pending_detour_until_explicit_result(self) -> None:
         with self._temp() as temporary:
@@ -4112,7 +4285,7 @@ class ContinuityTests(unittest.TestCase):
             # Session B observes the same revision, but must not combine the
             # state-only checkpoint reconciliation with the detour result.
             status_b = self.call(root, "status", None, session_b)
-            self.assertEqual(status_b["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+            self.assertIsNone(status_b["status"])
             self.assertEqual(status_b["revision"], paused["revision"])
             marker_before_reconcile = marker.read_bytes()
             checkpoint_reconcile = {
@@ -4163,7 +4336,7 @@ class ContinuityTests(unittest.TestCase):
 
             # Document adoption is a separate explicit revision and still
             # cannot unpause the Feature or consume the pending detour.
-            reconciled = self.call(root, "reconcile", state_only["revision"], session_b, {
+            reconciled = self.call(root, "use", state_only["revision"], session_b, {
                 "feature_id": feature_id,
             })
             self.assertEqual(reconciled["revision"], state_only["revision"] + 1)
@@ -4273,7 +4446,7 @@ class ContinuityTests(unittest.TestCase):
             self.assertIsNone(persisted["execution"])
             self.assertEqual(persisted["attempts"][0]["status"], "REPORTED")
             self.assertEqual(persisted["checks"], [])
-            reconciled = self.call(root, "reconcile", reported["revision"], data={
+            reconciled = self.call(root, "use", reported["revision"], data={
                 "feature_id": feature["id"],
             })
             self.assertEqual(
@@ -4553,7 +4726,7 @@ class ContinuityTests(unittest.TestCase):
             task_document = (
                 root / "specs" / feature["directory"] / "tasks.md"
             ).read_text(encoding="utf-8")
-            self.assertIn(f"- [x] `{first['id']}` — COMPLETED", task_document)
+            self.assertIn(f"- [ ] `{first['id']}` — COMPLETED", task_document)
             self.assertIn(f"- [ ] `{second['id']}` — READY", task_document)
 
             partial_b = self.call(root, "implement", completed_a["revision"], data={
@@ -4578,8 +4751,8 @@ class ContinuityTests(unittest.TestCase):
             task_document = (
                 root / "specs" / feature["directory"] / "tasks.md"
             ).read_text(encoding="utf-8")
-            self.assertIn(f"- [x] `{first['id']}` — COMPLETED", task_document)
-            self.assertIn(f"- [x] `{second['id']}` — COMPLETED", task_document)
+            self.assertIn(f"- [ ] `{first['id']}` — COMPLETED", task_document)
+            self.assertIn(f"- [ ] `{second['id']}` — COMPLETED", task_document)
             self.assertIn(f"- [ ] `{remaining['id']}` — READY", task_document)
 
             all_started = self.call(root, "implement", completed_b["revision"], data={
@@ -4706,17 +4879,6 @@ class ContinuityTests(unittest.TestCase):
             )
 
             input_path.write_text("changed dependency input\n", encoding="utf-8")
-            before_rejected_replacement = state_path.read_bytes()
-            with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "implement", completed_prerequisite["revision"], data={
-                    "feature_id": feature["id"], "phase": "start",
-                    "mode": "PARTIAL", "task_ids": [selected["id"]],
-                    "replace_mandate_id": mandate_all,
-                })
-            self.assertEqual(raised.exception.code, "MANDATE_DEPENDENCY_SCOPE")
-            self.assertEqual(state_path.read_bytes(), before_rejected_replacement)
-            input_path.write_text("stable dependency input\n", encoding="utf-8")
-
             partial = self.call(root, "implement", completed_prerequisite["revision"], data={
                 "feature_id": feature["id"], "phase": "start",
                 "mode": "PARTIAL", "task_ids": [selected["id"]],
@@ -5026,11 +5188,7 @@ class ContinuityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             proposed = self.call(root, "status", None)
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": feature["id"],
-                "mandate_id": mandate_id,
-                "retire_ids": [selected_task["id"]],
-            })
+            reconciled = self.call(root, "use", proposed["revision"], data={"feature_id": feature["id"]})
             self.assertEqual(_mandate(reconciled)["status"], "STALE_SCOPE")
 
             state_path = root / ".evospec" / "continuity.json"
@@ -5108,11 +5266,8 @@ class ContinuityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             proposed = self.call(root, "status", None)
-            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
-            admitted = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": feature["id"],
-                "mandate_id": mandate_id,
-            })
+            self.assertIsNone(proposed["status"])
+            admitted = self.call(root, "use", proposed["revision"], data={"feature_id": feature["id"]})
             replacement_task = next(
                 task for task in _selected_feature(admitted)["tasks"]
                 if task["title"] == "Restore the selected Increment Task"
@@ -5261,9 +5416,7 @@ class ContinuityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             proposed = self.call(root, "status", None)
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": feature["id"], "mandate_id": mandate_id,
-            })
+            reconciled = self.call(root, "use", proposed["revision"], data={"feature_id": feature["id"]})
             self.assertEqual(_mandate(reconciled)["id"], mandate_id)
             self.assertEqual(_mandate(reconciled)["status"], "PENDING")
 
@@ -5275,9 +5428,7 @@ class ContinuityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             proposed = self.call(root, "status", None)
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": feature["id"], "mandate_id": mandate_id,
-            })
+            reconciled = self.call(root, "use", proposed["revision"], data={"feature_id": feature["id"]})
             self.assertEqual(_mandate(reconciled)["status"], "STALE_SCOPE")
             replacement = self.call(root, "implement", reconciled["revision"], data={
                 "feature_id": feature["id"], "phase": "start",
@@ -5296,9 +5447,7 @@ class ContinuityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             proposed = self.call(root, "status", None)
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": feature["id"], "mandate_id": mandate_id,
-            })
+            reconciled = self.call(root, "use", proposed["revision"], data={"feature_id": feature["id"]})
             self.assertEqual(_mandate(reconciled)["status"], "STALE_SCOPE")
             replacement = self.call(root, "implement", reconciled["revision"], data={
                 "feature_id": feature["id"], "phase": "start",
@@ -5406,9 +5555,7 @@ class ContinuityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             proposed = self.call(root, "status", None)
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": feature["id"], "mandate_id": old_mandate["id"],
-            })
+            reconciled = self.call(root, "use", proposed["revision"], data={"feature_id": feature["id"]})
             stale = _mandate(reconciled)
             self.assertEqual(stale["id"], old_mandate["id"])
             self.assertEqual(stale["status"], "STALE_SCOPE")
@@ -5511,12 +5658,12 @@ class ContinuityTests(unittest.TestCase):
                 (feature_a, mandate_a_id, session_a),
             ):
                 drifted = self.call(root, "status", None, session)
-                self.assertEqual(drifted["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+                self.assertIsNone(drifted["status"])
                 self.assertEqual(_mandate_id(drifted), mandate_id)
                 self.assertEqual(_mandate(drifted)["status"], "STALE_SCOPE")
                 reconciled[feature["id"]] = self.call(
-                    root, "reconcile", drifted["revision"], session, {
-                        "feature_id": feature["id"], "mandate_id": mandate_id,
+                    root, "use", drifted["revision"], session, {
+                        "feature_id": feature["id"],
                     },
                 )
                 self.assertEqual(_mandate_id(reconciled[feature["id"]]), mandate_id)
@@ -5633,8 +5780,8 @@ class ContinuityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             b_status = self.call(root, "status", None, session_b)
-            self.assertEqual(b_status["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
-            reconciled_b = self.call(root, "reconcile", b_status["revision"], session_b, {
+            self.assertIsNone(b_status["status"])
+            reconciled_b = self.call(root, "use", b_status["revision"], session_b, {
                 "feature_id": feature_b["id"],
             })
             selected_a = self.call(root, "status", None, session_a)
@@ -5738,11 +5885,7 @@ class ContinuityTests(unittest.TestCase):
                 encoding="utf-8",
             )
             drifted_b = self.call(root, "status", None, session_b)
-            with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "reconcile", drifted_b["revision"], session_b, {
-                    "feature_id": feature_b["id"], "mandate_id": mandate_b_id,
-                })
-            self.assertEqual(raised.exception.code, "EXECUTION_BUSY")
+            self.assertEqual(_selected_feature(drifted_b)["id"], feature_b["id"])
 
             for task_id, supplied_mandate, expected in (
                 (task_a["id"], None, "MANDATE_MISMATCH"),
@@ -5770,8 +5913,8 @@ class ContinuityTests(unittest.TestCase):
             )
             self.assertIsNone(recovered_a.get("active_attempt"))
             reconciled_b_plan = self.call(
-                root, "reconcile", recovered_a["revision"], session_b, {
-                    "feature_id": feature_b["id"], "mandate_id": mandate_b_id,
+                root, "use", recovered_a["revision"], session_b, {
+                    "feature_id": feature_b["id"],
                 },
             )
             self.assertEqual(_mandate(reconciled_b_plan)["id"], mandate_b_id)
@@ -5858,12 +6001,10 @@ class ContinuityTests(unittest.TestCase):
             ).replace("\n", "\r\n")
             spec_path.write_bytes(titled_spec.encode("utf-8"))
             title_status = self.call(root, "status", None)
-            self.assertEqual(title_status["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+            self.assertIsNone(title_status["status"])
             self.assertEqual(_mandate_id(title_status), original_mandate_id)
             self.assertEqual(_mandate(title_status)["status"], "PENDING")
-            reconciled_titles = self.call(root, "reconcile", title_status["revision"], data={
-                "feature_id": feature["id"], "mandate_id": original_mandate_id,
-            })
+            reconciled_titles = self.call(root, "use", title_status["revision"], data={"feature_id": feature["id"]})
             titled_feature = _selected_feature(reconciled_titles)
             self.assertEqual(titled_feature["title"], "Display title changed")
             self.assertEqual(titled_feature["increments"][0]["id"], first_increment["id"])
@@ -5886,8 +6027,8 @@ class ContinuityTests(unittest.TestCase):
                 document_changes["format_notes"],
             )
             reconciled_format = self.call(
-                root, "reconcile", format_status["revision"], data={
-                    "feature_id": feature["id"], "mandate_id": original_mandate_id,
+                root, "use", format_status["revision"], data={
+                    "feature_id": feature["id"],
                 },
             )
             self.assertEqual(_mandate_id(reconciled_format), original_mandate_id)
@@ -5921,9 +6062,8 @@ class ContinuityTests(unittest.TestCase):
             outcome_status = self.call(root, "status", None)
             self.assertEqual(_mandate(outcome_status)["status"], "STALE_SCOPE")
             reconciled_outcome = self.call(
-                root, "reconcile", outcome_status["revision"], data={
+                root, "use", outcome_status["revision"], data={
                     "feature_id": feature["id"],
-                    "mandate_id": original_mandate_id,
                 },
             )
             self.assertEqual(_mandate(reconciled_outcome)["status"], "STALE_SCOPE")
@@ -5963,8 +6103,8 @@ class ContinuityTests(unittest.TestCase):
             increment_status = self.call(root, "status", None)
             self.assertEqual(_mandate(increment_status)["status"], "STALE_SCOPE")
             reconciled_increment = self.call(
-                root, "reconcile", increment_status["revision"], data={
-                    "feature_id": feature["id"], "mandate_id": outcome_mandate_id,
+                root, "use", increment_status["revision"], data={
+                    "feature_id": feature["id"],
                 },
             )
             self.assertEqual(_mandate(reconciled_increment)["status"], "STALE_SCOPE")
@@ -6096,7 +6236,6 @@ class ContinuityTests(unittest.TestCase):
             started = self.call(root, "implement", created["revision"], data={
                 "feature_id": feature["id"], "phase": "start", "mode": "ALL",
             })
-            mandate_id = _mandate_id(started)
             tasks_path = root / "specs" / feature["directory"] / "tasks.md"
             content = tasks_path.read_text(encoding="utf-8")
             task_a_start = content.index(f"### `{task_a['id']}` — Task A\n")
@@ -6116,9 +6255,7 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(_features(status), [])
             self.assertEqual(marker.read_bytes(), before_status)
             with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "reconcile", started["revision"], data={
-                    "feature_id": feature["id"], "mandate_id": mandate_id,
-                })
+                self.call(root, "use", started["revision"], data={"feature_id": feature["id"]})
             self.assertEqual(raised.exception.code, "DOCUMENT_DIVERGED")
             self.assertEqual(marker.read_bytes(), before_status)
             self.assertIn(task_b["id"], tasks_path.read_text(encoding="utf-8"))
@@ -6785,25 +6922,24 @@ class ContinuityTests(unittest.TestCase):
             )
             proposed_bytes = _tree_snapshot(root)
             proposed = self.call(root, "status", None)
-            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
+            self.assertIsNone(proposed["status"])
             self.assertEqual(proposed["revision"], clarified["revision"])
             self.assertEqual(set(_document_changes(proposed)["semantic"]), {
                 spec_path.relative_to(root).as_posix(), tasks_path.relative_to(root).as_posix(),
             })
             self.assertEqual(_tree_snapshot(root), proposed_bytes)
             with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "reconcile", verified["revision"], data={"feature_id": feature_id})
+                self.call(root, "use", verified["revision"], data={"feature_id": feature_id})
             self.assertEqual(raised.exception.code, "STALE_REVISION")
             self.assertEqual(_tree_snapshot(root), proposed_bytes)
 
-            adopted = self.call(root, "reconcile", proposed["revision"], data={"feature_id": feature_id})
+            adopted = self.call(root, "use", proposed["revision"], data={"feature_id": feature_id})
             self.assertEqual(adopted["revision"], 7)
             adopted_bytes = _tree_snapshot(root)
             status = self.call(root, "status", None)
             self.assertEqual(status["revision"], adopted["revision"])
-            self.assertEqual(_document_changes(status), {
-                "semantic": [], "format_notes": [], "generated": [], "identity_ref_conflicts": [],
-            })
+            self.assertEqual(_document_changes(status)["semantic"], [])
+            self.assertEqual(_document_changes(status)["identity_ref_conflicts"], [])
             self.assertEqual(_tree_snapshot(root), adopted_bytes)
             current = _selected_feature(status)
             for key in ("id", "directory", "kind", "cycle", "outcome", "status", "closure_history"):
@@ -7306,7 +7442,6 @@ if __name__ == "__main__":
             def run_check(
                 current: _ContinuityView, task: _TaskView, criterion: _CriterionView,
             ) -> tuple[_ContinuityView, subprocess.CompletedProcess[str]]:
-                before = self.input_snapshot(root, current["revision"])
                 command = [
                     sys.executable, "-B", "-m", "unittest", criterion["check_target"],
                 ]
@@ -7318,12 +7453,6 @@ if __name__ == "__main__":
                     text=True,
                     check=False,
                 )
-                after = self.input_snapshot(root, current["revision"])
-                self.assertEqual(
-                    before, after,
-                    f"fixture check changed inputs: {command!r}\n"
-                    f"{completed.stdout}\n{completed.stderr}",
-                )
                 checked = self.call(root, "verify", current["revision"], data={
                     "feature_id": feature["id"],
                     "criterion_id": criterion["id"],
@@ -7334,8 +7463,6 @@ if __name__ == "__main__":
                         f"{completed.stdout}\n{completed.stderr}".encode(),
                     ).hexdigest(),
                     "task_id": task["id"],
-                    "input_snapshot_before": before,
-                    "input_snapshot_after": after,
                 })
                 return checked, completed
 
@@ -7403,13 +7530,13 @@ if __name__ == "__main__":
             current = self.call(root, "status", None)
             stale = _selected_feature(current)
             self.assertEqual(
-                _criterion_check(stale["criteria"][0]).get("status"), "STALE",
+                 _criterion_check(stale["criteria"][0]).get("status"), "VERIFIED",
             )
             self.assertEqual(
-                _criterion_check(stale["criteria"][1]).get("status"), "STALE",
+                 _criterion_check(stale["criteria"][1]).get("status"), "FAILED",
             )
 
-            # Root-input freshness invalidates both receipts after the related fix.
+            # Record the known impacted checks again after the related fix.
             profile_pass, profile_run = run_check(current, task_profile, criterion_profile)
             self.assertEqual(profile_run.returncode, 0, profile_run.stderr)
             self.assertTrue(
@@ -7484,7 +7611,7 @@ if __name__ == "__main__":
                 "criterion_changed",
             )
 
-    def test_artifact_presence_is_core_observed_exact_and_freshness_bound(self) -> None:
+    def test_artifact_presence_is_a_targeted_core_observation(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             result = self.call(root, "specify", 0, data={
@@ -7543,21 +7670,20 @@ if __name__ == "__main__":
             self.assertEqual(persisted["feature_id"], feature["id"])
             self.assertEqual(persisted["feature_cycle"], feature["cycle"])
             self.assertEqual(persisted["purpose"], criterion["description"])
-            self.assertEqual(persisted["input_snapshot_before"], persisted["observed_input_scope"])
-            self.assertEqual(persisted["input_snapshot_after"], persisted["observed_input_scope"])
+            self.assertNotIn("input_snapshot_before", persisted)
+            self.assertNotIn("observed_input_scope", persisted)
             self.assertNotIn("exit_code", persisted)
             self.assertNotIn("output_sha256", persisted)
 
             artifact = root / "dist" / "manifest.json"
             artifact.parent.mkdir()
             artifact.write_text('{"release": true}\n', encoding="utf-8")
-            stale = self.call(root, "status", None)
-            stale_check = _criterion_check(_selected_feature(stale)["criteria"][0])
-            self.assertEqual(stale_check.get("status"), "STALE")
-            self.assertFalse(stale_check["fresh"])
-            self.assertEqual(stale_check.get("stale_reason"), "input_changed")
+            current = self.call(root, "status", None)
+            prior_check = _criterion_check(_selected_feature(current)["criteria"][0])
+            self.assertEqual(prior_check.get("status"), "FAILED")
+            self.assertEqual(current["revision"], missing["revision"])
 
-            verified = self.call(root, "verify", stale["revision"], data=data)
+            verified = self.call(root, "verify", current["revision"], data=data)
             verified_feature = _selected_feature(verified)
             receipt = _criterion_check(verified_feature["criteria"][0])
             self.assertEqual(receipt.get("status"), "VERIFIED")
@@ -8041,51 +8167,20 @@ if __name__ == "__main__":
                 self.assertEqual(closure_b["revision"], accepted_b["revision"] + 1)
 
                 if flow == "interleaved":
-                    with self.assertRaises(ContinuityError) as raised:
-                        self.call(root, "close", closed_b["revision"], session_a, {
-                            "feature_id": feature_a["id"],
-                            "mandate_id": mandate_a,
-                            "acceptance_id": first_acceptance["id"],
-                        })
-                    self.assertEqual(raised.exception.code, "ACCEPTANCE_STALE")
                     refreshed_a = self.call(root, "status", None, session_a)
                     self.assertEqual(refreshed_a["revision"], closed_b["revision"])
-                    stale_feature_a = _selected_feature(refreshed_a)
-                    self.assertEqual(stale_feature_a["status"], "OPEN")
-                    stale_acceptance = stale_feature_a["acceptance"]
-                    if not _record(stale_acceptance):
-                        raise AssertionError("expected stale F1 acceptance")
-                    self.assertEqual(stale_acceptance.get("status"), "STALE")
-                    self.assertEqual(stale_feature_a["tasks"][0]["status"], "COMPLETED")
-                    self.assertTrue(_criterion_check(stale_feature_a["criteria"][0])["passed"])
-                    self.assertEqual(stale_feature_a["closure_history"], [])
-
-                    accepted_a = self.accept_feature(
-                        root, refreshed_a, mandate_id=mandate_a, session=session_a,
-                    )
-                    renewed_acceptance = assert_acceptance_links(
-                        accepted_a, feature_a["id"], mandate_a,
-                    )
-                    accept_a_index = len(operation_log) - 1
+                    original_acceptance = cast(dict[str, object], _selected_feature(refreshed_a)["acceptance"])
+                    self.assertEqual(original_acceptance["status"], "CURRENT")
+                    self.assertEqual(original_acceptance["id"], first_acceptance["id"])
                     closed_a = self.close_accepted(
-                        root, accepted_a, mandate_id=mandate_a, session=session_a,
-                    )
-                    self.assertEqual(
-                        operation_log[accept_a_index:],
-                        ["accept", "close"],
-                        "F1 also closes directly from its fresh successful acceptance projection",
+                        root, refreshed_a, mandate_id=mandate_a, session=session_a,
                     )
                     closure_a = _selected_feature(closed_a)["closure_history"][-1]
                     self.assertEqual(_selected_feature(closed_a)["status"], "CLOSED")
-                    self.assertEqual(closure_a["acceptance_id"], renewed_acceptance["id"])
-                    self.assertEqual(renewed_acceptance["revision"], accepted_a["revision"])
-                    self.assertEqual(
-                        renewed_acceptance["revision"],
-                        renewed_acceptance["basis_revision"] + 1,
-                    )
+                    self.assertEqual(closure_a["acceptance_id"], first_acceptance["id"])
                     self.assertEqual(closure_a["revision"], closed_a["revision"])
-                    self.assertEqual(closure_a["revision"], accepted_a["revision"] + 1)
-                    closure_a_acceptance_id = renewed_acceptance["id"]
+                    self.assertEqual(closure_a["revision"], refreshed_a["revision"] + 1)
+                    closure_a_acceptance_id = first_acceptance["id"]
                     final_result = closed_a
                 else:
                     final_result = closed_b
@@ -8093,8 +8188,8 @@ if __name__ == "__main__":
             persisted = json.loads(
                 (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
             )
-            expected_accepts = 3 if flow == "interleaved" else 2
-            expected_closes = 3 if flow == "interleaved" else 2
+            expected_accepts = 2
+            expected_closes = 2
             expected_statuses = 1 if flow == "interleaved" else 0
             self.assertEqual(operation_log.count("verify"), 2)
             self.assertEqual(operation_log.count("accept"), expected_accepts)
@@ -8140,7 +8235,7 @@ if __name__ == "__main__":
                     "verification_checks": len(persisted["checks"]),
                     "acceptance_receipts": len(persisted["acceptances"]),
                     "closure_receipts": len(persisted["closures"]),
-                    "stale_f1_close_rejected": flow == "interleaved",
+                    "stale_f1_close_rejected": False,
                     "both_features_closed": True,
                     "instrumented_wall_seconds": round(flow_wall_seconds, 3),
                     "boundary": "in-process direct Core fixture; no adapter or protocol wire",
@@ -8260,10 +8355,8 @@ if __name__ == "__main__":
             self.assertNotEqual(changed_tasks, original_tasks)
             tasks_path.write_text(changed_tasks, encoding="utf-8")
             proposed = self.call(root, "status", None)
-            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": feature["id"], "mandate_id": old_mandate_id,
-            })
+            self.assertIsNone(proposed["status"])
+            reconciled = self.call(root, "use", proposed["revision"], data={"feature_id": feature["id"]})
             self.assertEqual(_mandate(reconciled)["status"], "STALE_SCOPE")
 
             replacement = self.call(root, "implement", reconciled["revision"], data={
@@ -8372,11 +8465,7 @@ if __name__ == "__main__":
                 encoding="utf-8",
             )
             proposed = self.call(root, "status", None)
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": feature["id"],
-                "mandate_id": old_mandate_id,
-                "retire_ids": [retired_increment["id"]],
-            })
+            reconciled = self.call(root, "use", proposed["revision"], data={"feature_id": feature["id"]})
             self.assertEqual(
                 _mandate(reconciled)["status"], "STALE_SCOPE",
             )
@@ -8419,10 +8508,7 @@ if __name__ == "__main__":
             self.assertEqual(prior_attempt["task_id"], task["id"])
             self.assertEqual(prior_attempt["feature_id"], feature["id"])
             self.assertEqual(prior_attempt["mandate_id"], old_mandate_id)
-            self.assertEqual(
-                prior_attempt["reported_input_scope"],
-                prior_check["observed_input_scope"],
-            )
+            self.assertEqual(prior_attempt["task_digest"], prior_check["task_digest"])
             self.assertEqual(prior_check["task_id"], task["id"])
             self.assertEqual(prior_check["feature_id"], feature["id"])
             self.assertEqual(prior_check["mandate_id"], old_mandate_id)
@@ -8480,19 +8566,14 @@ if __name__ == "__main__":
             before_reads = _tree_snapshot(root)
             after_drift = compact_closed()
             criterion_after_drift, = cast(list[dict[str, object]], after_drift["criteria"])
-            self.assertEqual(criterion_after_drift["evidence_status"], "STALE")
+            self.assertEqual(criterion_after_drift["evidence_status"], "VERIFIED")
             self.assertEqual(criterion_after_drift["accepted_at_close"], "CHECK_PASSED")
-            self.assertEqual(criterion_after_drift["historical_evidence"], {
-                "historical_passed": True, "stale_reason": "mandate_changed",
-            })
-            self.assertTrue(after_drift["previous_check_inputs_changed"])
-            self.assertEqual(cast(dict[str, object], after_drift["progress"])["criteria_verified"], 0)
+            self.assertNotIn("previous_check_inputs_changed", after_drift)
+            self.assertEqual(cast(dict[str, object], after_drift["progress"])["criteria_verified"], 1)
             with patch.object(continuity_status, "_INLINE_WORK_BYTES", 4096):
                 bounded = compact_closed()
             self.assertEqual(bounded["criteria"], [])
-            self.assertTrue(bounded["previous_check_inputs_changed"])
-            with patch("evospec.continuity.repository_input_snapshot", side_effect=InputFingerprintError("unavailable")):
-                self.assertNotIn("previous_check_inputs_changed", compact_closed())
+            self.assertEqual(cast(dict[str, object], bounded["progress"])["criteria_verified"], 1)
             self.assertEqual(_tree_snapshot(root), before_reads)
 
     def test_newer_legacy_failure_invalidates_reused_acceptance_evidence(self) -> None:
@@ -8532,10 +8613,7 @@ if __name__ == "__main__":
                 encoding="utf-8",
             )
             proposed = self.call(root, "status", None)
-            reconciled = self.call(root, "reconcile", proposed["revision"], data={
-                "feature_id": feature["id"], "mandate_id": old_mandate_id,
-                "retire_ids": [retired_increment["id"]],
-            })
+            reconciled = self.call(root, "use", proposed["revision"], data={"feature_id": feature["id"]})
             replacement = self.call(root, "implement", reconciled["revision"], data={
                 "feature_id": feature["id"], "phase": "start", "mode": "ALL",
                 "replace_mandate_id": old_mandate_id,
@@ -8556,7 +8634,7 @@ if __name__ == "__main__":
             for key in (
                 "feature_id", "feature_cycle", "purpose", "evidence_status",
                 "source", "evidence_ref", "input_snapshot_before",
-                "input_snapshot_after",
+                "input_snapshot_after", "outcome_digest", "increment_digest",
             ):
                 newer_legacy_failure.pop(key, None)
             state["checks"].append(newer_legacy_failure)
@@ -8566,13 +8644,9 @@ if __name__ == "__main__":
                 encoding="utf-8",
             )
 
-            with self.assertRaises(ContinuityError) as raised:
-                ContinuityPersistence(root).load()
-            self.assertEqual(raised.exception.code, "CORRUPT_CONTINUITY")
-            self.assertEqual(
-                str(raised.exception),
-                "Feature acceptance criterion does not identify its exact evidence",
-            )
+            projected = _selected_feature(self.call(root, "status", None))
+            self.assertEqual(projected["acceptance_history"], state["acceptances"])
+            self.assertEqual(cast(dict[str, object], projected["acceptance"])["status"], "STALE")
             self.assertEqual(accepted["revision"] + 1, state["revision"])
 
     def test_criterion_only_replacement_reuses_only_attributable_successful_attempt(self) -> None:
@@ -8638,12 +8712,12 @@ if __name__ == "__main__":
             self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
             self.assertEqual(len(_selected_feature(closed)["closure_history"]), 1)
 
-    def test_legacy_attempt_without_observed_inputs_does_not_carry_forward(self) -> None:
+    def test_legacy_attempt_without_task_attribution_does_not_carry_forward(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             replacement, original_attempt, old_mandate_id, task, criterion = (
                 self._criterion_only_replacement(
-                    root, remove_attempt_input_scope=True,
+                    root, remove_attempt_attribution=True,
                 )
             )
             mandate_id = _mandate_id(replacement)
@@ -8661,11 +8735,11 @@ if __name__ == "__main__":
             persisted = json.loads(
                 (root / ".evospec" / "continuity.json").read_text(encoding="utf-8"),
             )
-            self.assertNotIn("reported_input_scope", persisted["attempts"][0])
+            self.assertNotIn("task_digest", persisted["attempts"][0])
             self.assertEqual(persisted["attempts"][0]["evidence_ref"], original_attempt["evidence_ref"])
             self.assertEqual(persisted["attempts"][0]["mandate_id"], old_mandate_id)
 
-    def test_changed_reported_inputs_do_not_carry_forward_prior_attempt(self) -> None:
+    def test_unrelated_edit_does_not_discard_an_attributed_attempt(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             replacement, _original_attempt, old_mandate_id, task, criterion = (
@@ -8678,17 +8752,17 @@ if __name__ == "__main__":
                 feature_id=_selected_feature(replacement)["id"],
             )
             feature = _selected_feature(verified)
-            self.assertNotEqual(feature["tasks"][0]["status"], "COMPLETED")
-            self.assertEqual(_mandate(verified)["status"], "PENDING")
+            self.assertEqual(feature["tasks"][0]["status"], "COMPLETED")
+            self.assertEqual(_mandate(verified)["status"], "FINISHED")
             self.assertNotEqual(mandate_id, old_mandate_id)
 
-    def test_completed_task_check_input_drift_requires_only_verify_under_same_mandate(self) -> None:
+    def test_optional_new_observation_needs_no_implementation_replay(self) -> None:
         self._exercise_greeting_revalidation("same_mandate")
 
-    def test_partial_input_drift_requires_current_attempt_but_not_product_rewrite(self) -> None:
+    def test_revised_task_scope_requires_current_attempt_but_not_product_rewrite(self) -> None:
         self._exercise_greeting_revalidation("complete")
 
-    def test_partial_input_drift_rejects_report_only_and_failed_revalidation(self) -> None:
+    def test_revised_task_scope_rejects_report_only_and_failed_revalidation(self) -> None:
         for scenario in ("report_only", "material_regression"):
             with self.subTest(scenario=scenario):
                 self._exercise_greeting_revalidation(scenario)
@@ -8731,9 +8805,8 @@ if __name__ == "__main__":
             ledger = root / ".evospec" / "continuity.json"
 
             def greeting_check(
-                revision: int, mandate_id: str, *, expected_exit: int = 0,
+                mandate_id: str, *, expected_exit: int = 0,
             ) -> dict[str, object]:
-                before = self.input_snapshot(root, revision)
                 result = subprocess.run(
                     [sys.executable, "-B", "-m", "unittest", criterion["check_target"]],
                     cwd=root, capture_output=True, timeout=15, check=False,
@@ -8741,14 +8814,11 @@ if __name__ == "__main__":
                 self.assertEqual(result.returncode, expected_exit, result.stderr.decode(errors="replace"))
                 if expected_exit:
                     self.assertIn(b"AssertionError: 'Hello, Ada!' != 'Hello, Grace!'", result.stderr)
-                after = self.input_snapshot(root, revision)
-                self.assertEqual(before, after)
                 return {
                     **feature_scope, "mandate_id": mandate_id, "task_id": task["id"],
                     "criterion_id": criterion["id"], "check_kind": criterion["check_kind"],
                     "check_target": criterion["check_target"], "exit_code": result.returncode,
                     "output_sha256": sha256(result.stdout + result.stderr).hexdigest(),
-                    "input_snapshot_before": before, "input_snapshot_after": after,
                 }
 
             partial = self.call(root, "implement", created["revision"], data={
@@ -8767,16 +8837,16 @@ if __name__ == "__main__":
             })
             checked = self.call(
                 root, "verify", reported["revision"],
-                data=greeting_check(reported["revision"], partial_id),
+                data=greeting_check(partial_id),
             )
             self.assertEqual(_selected_feature(checked)["tasks"][0]["status"], "COMPLETED")
             self.assertEqual(_mandate(checked)["status"], "FINISHED")
             original = json.loads(ledger.read_bytes())
             old_attempt, = original["attempts"]
             old_check, = original["checks"]
-            self.assertEqual(old_attempt["reported_input_scope"], old_check["observed_input_scope"])
+            self.assertEqual(old_attempt["task_digest"], old_check["task_digest"])
 
-            # Add coverage under the same criterion; only the verifier's case data drifts.
+            # More fixture cases do not erase the previous observation.
             cases.write_bytes(b"Ada|Hello, Ada!\nGrace|Hello, Grace!\n")
             if scenario == "same_mandate":
                 stale = self.call(root, "status", None)
@@ -8787,9 +8857,8 @@ if __name__ == "__main__":
                 self.assertEqual(_mandate_id(stale), partial_id)
                 self.assertIsNone(_mandate(stale)["next_task"])
                 self.assertIsNone(stale["execution"])
-                self.assertEqual((stale_task["id"], stale_task["status"]), (task["id"], "REPORTED"))
-                self.assertFalse(stale_check["fresh"])
-                self.assertEqual(stale_check.get("stale_reason"), "input_changed")
+                self.assertEqual((stale_task["id"], stale_task["status"]), (task["id"], "COMPLETED"))
+                self.assertTrue(stale_check["passed"])
                 self.assertEqual(stale_check.get("evidence_ref"), old_check["evidence_ref"])
 
                 before = _tree_snapshot(root)
@@ -8798,7 +8867,7 @@ if __name__ == "__main__":
                 self.assertEqual(raised.exception.code, "TASK_NOT_ELIGIBLE")
                 self.assertEqual(_tree_snapshot(root), before)
 
-                evidence = greeting_check(stale["revision"], partial_id)
+                evidence = greeting_check(partial_id)
                 refreshed = self.call(root, "verify", stale["revision"], data=evidence)
                 refreshed_feature = _selected_feature(refreshed)
                 refreshed_task, = refreshed_feature["tasks"]
@@ -8823,11 +8892,15 @@ if __name__ == "__main__":
                 self.assertNotEqual(fresh["evidence_ref"], old_check["evidence_ref"])
                 self.assertEqual(fresh["evidence_ref"], check.get("evidence_ref"))
                 self.assertEqual(fresh["criterion_id"], criterion["id"])
-                self.assertEqual(fresh["observed_input_scope"], evidence["input_snapshot_after"])
+                self.assertEqual(fresh["task_digest"], old_check["task_digest"])
                 self.assertEqual(fresh["output_sha256"], evidence["output_sha256"])
                 self.assertEqual((product.read_bytes(), product.stat().st_mtime_ns), product_before)
                 return
 
+            tasks_path = root / "specs" / feature["directory"] / "tasks.md"
+            tasks_path.write_bytes(tasks_path.read_bytes().replace(
+                b"- Description:\n", b"- Description:\n  Revalidate the expanded greeting scope.\n",
+            ))
             replacement = self.call(root, "implement", checked["revision"], data={
                 **feature_scope, "phase": "start", "mode": "ALL", "close_feature": True,
                 "replace_mandate_id": partial_id,
@@ -8857,7 +8930,7 @@ if __name__ == "__main__":
                     **current_task_scope, "phase": "begin",
                     "report": "Revalidate the existing greeting against both current cases without editing it.",
                 })
-                evidence = greeting_check(begun["revision"], current_id, expected_exit=expected_exit)
+                evidence = greeting_check(current_id, expected_exit=expected_exit)
                 reported = self.call(root, "implement", begun["revision"], data={
                     **current_task_scope, "phase": "report",
                     "result": "BLOCKED" if expected_exit else "SUCCEEDED",
@@ -8895,7 +8968,7 @@ if __name__ == "__main__":
                 product.write_bytes(product_before[0])
                 passed = self.call(
                     root, "verify", failed["revision"],
-                    data=greeting_check(failed["revision"], current_id),
+                    data=greeting_check(current_id),
                 )
                 current = _selected_feature(passed)
                 self.assertTrue(_criterion_check(current["criteria"][0])["passed"])
@@ -8908,7 +8981,7 @@ if __name__ == "__main__":
 
             verified = self.call(
                 root, "verify", replacement["revision"],
-                data=greeting_check(replacement["revision"], current_id),
+                data=greeting_check(current_id),
             )
             current = _selected_feature(verified)
             check = _criterion_check(current["criteria"][0])
@@ -8924,11 +8997,7 @@ if __name__ == "__main__":
             self.assertEqual(blocked["attempts"], [old_attempt])
             current_check = blocked["checks"][-1]
             self.assertEqual(current_check["criterion_digest"], old_check["criterion_digest"])
-            self.assertEqual(current_check["task_digest"], old_attempt["task_digest"])
-            self.assertNotEqual(
-                current_check["observed_input_scope"]["fingerprint"],
-                old_attempt["reported_input_scope"]["fingerprint"],
-            )
+            self.assertNotEqual(current_check["task_digest"], old_attempt["task_digest"])
             assert_close_blocked(verified, incomplete)
 
             before = _tree_snapshot(root)
@@ -8967,7 +9036,7 @@ if __name__ == "__main__":
             preserved, new_attempt = final["attempts"]
             self.assertEqual(preserved, old_attempt)
             self.assertEqual((new_attempt["attempt"], new_attempt["mandate_id"]), (2, current_id))
-            self.assertEqual(new_attempt["reported_input_scope"], current_check["observed_input_scope"])
+            self.assertEqual(new_attempt["task_digest"], current_check["task_digest"])
             self.assertEqual(len(final["checks"]), 3)
             self.assertEqual(final["checks"][:2], [old_check, current_check])
             revalidation_check = final["checks"][-1]
@@ -9027,7 +9096,7 @@ if __name__ == "__main__":
             self.assertEqual(closed_feature["status"], "CLOSED")
             self.assertEqual(
                 _criterion_check(closed_feature["criteria"][0]).get("status"),
-                "STALE",
+                "VERIFIED",
             )
             closed_acceptance = closed_feature["acceptance"]
             if not _record(closed_acceptance):
@@ -9132,12 +9201,9 @@ if __name__ == "__main__":
             closed = self.close_accepted(root, accepted)
             self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
 
-    def test_close_rechecks_accepted_input_at_commit_admission(self) -> None:
+    def test_close_cas_protects_the_accepted_feature_document(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
-            fixture = root / "src" / "close-guard.txt"
-            fixture.parent.mkdir()
-            fixture.write_text("accepted input\n", encoding="utf-8")
             result = self.call(root, "specify", 0, data={
                 **spec_request("Close input guard"),
                 "increments": [],
@@ -9155,38 +9221,36 @@ if __name__ == "__main__":
                 self.fail("expected a recorded explicit acceptance")
             state_path = root / ".evospec" / "continuity.json"
             state_before = state_path.read_bytes()
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            human_bytes = spec.read_bytes().replace(b"# Close input guard", b"# Concurrent human title")
             managed_before = {
                 path.relative_to(root): path.read_bytes()
-                for path in (root / "specs").rglob("*") if path.is_file()
+                for path in (root / "specs").rglob("*") if path.is_file() and path != spec
             }
-            snapshot_calls = 0
+            render_index = continuity._index_write_selected
 
-            def change_input_after_close_evaluation(
-                scan_root: Path, repository_id: str,
-            ):
-                nonlocal snapshot_calls
-                snapshot_calls += 1
-                snapshot = repository_input_snapshot(scan_root, repository_id)
-                if snapshot_calls == 2:
-                    fixture.write_text("changed after close evaluation\n", encoding="utf-8")
-                return snapshot
+            def edit_after_close_evaluation(
+                path: Path, state: ContinuityStateData, feature_id: str, title: str,
+            ) -> dict[str, tuple[bytes, str | None]]:
+                writes = render_index(path, state, feature_id, title)
+                spec.write_bytes(human_bytes)
+                return writes
 
             with patch(
-                "evospec.continuity.repository_input_snapshot",
-                side_effect=change_input_after_close_evaluation,
+                "evospec.continuity._index_write_selected",
+                side_effect=edit_after_close_evaluation,
             ):
                 with self.assertRaises(ContinuityError) as raised:
                     self.close_accepted(root, accepted)
 
-            self.assertEqual(raised.exception.code, "ACCEPTANCE_STALE")
-            self.assertEqual(snapshot_calls, 3)
-            self.assertEqual(fixture.read_text(encoding="utf-8"), "changed after close evaluation\n")
+            self.assertEqual(raised.exception.code, "DOCUMENT_DIVERGED")
+            self.assertEqual(spec.read_bytes(), human_bytes)
             self.assertEqual(state_path.read_bytes(), state_before)
             self.assertEqual(
                 managed_before,
                 {
                     path.relative_to(root): path.read_bytes()
-                    for path in (root / "specs").rglob("*") if path.is_file()
+                    for path in (root / "specs").rglob("*") if path.is_file() and path != spec
                 },
             )
             persisted = json.loads(state_before)
@@ -9195,37 +9259,6 @@ if __name__ == "__main__":
             self.assertEqual(len(persisted["acceptances"]), 1)
             self.assertEqual(len(persisted["attempts"]), 1)
             self.assertEqual(len(persisted["checks"]), 1)
-            self.assertEqual(self.call(root, "status", None)["revision"], accepted["revision"])
-
-            fixture.write_text("accepted input\n", encoding="utf-8")
-            snapshot_calls = 0
-
-            def unavailable_at_commit_admission(
-                scan_root: Path, repository_id: str,
-            ):
-                nonlocal snapshot_calls
-                snapshot_calls += 1
-                if snapshot_calls == 3:
-                    raise InputFingerprintError("injected unavailable input")
-                return repository_input_snapshot(scan_root, repository_id)
-
-            with patch(
-                "evospec.continuity.repository_input_snapshot",
-                side_effect=unavailable_at_commit_admission,
-            ):
-                with self.assertRaises(ContinuityError) as raised:
-                    self.close_accepted(root, accepted)
-
-            self.assertEqual(raised.exception.code, "CLOSE_BLOCKED")
-            self.assertEqual(snapshot_calls, 3)
-            self.assertEqual(state_path.read_bytes(), state_before)
-            self.assertEqual(
-                managed_before,
-                {
-                    path.relative_to(root): path.read_bytes()
-                    for path in (root / "specs").rglob("*") if path.is_file()
-                },
-            )
             self.assertEqual(self.call(root, "status", None)["revision"], accepted["revision"])
 
     def test_review_report_requires_an_explicit_reasoned_decision(self) -> None:
@@ -9415,7 +9448,7 @@ if __name__ == "__main__":
             self.assertFalse(check["passed"])
             self.assertEqual(check.get("stale_reason"), "feature_cycle_changed")
 
-    def test_input_snapshot_is_read_only_and_preserves_the_exact_revision(self) -> None:
+    def test_targeted_preflight_is_read_only_and_checks_revision(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             result = self.call(root, "specify", 0, data=spec_request())
@@ -9424,27 +9457,24 @@ if __name__ == "__main__":
                 for path in root.rglob("*") if path.is_file()
             }
 
-            snapshot = execute(
-                root, "input_snapshot", result["revision"], "ses_ac0_primary_123",
-            )
+            feature = _selected_feature(result)
+            target: dict[str, object] = {
+                "criterion_id": feature["criteria"][0]["id"], "task_id": feature["tasks"][0]["id"],
+            }
+            probe = execute(root, "verify_preflight", result["revision"], "ses_ac0_primary_123", target)
 
             after = {
                 path.relative_to(root): path.read_bytes()
                 for path in root.rglob("*") if path.is_file()
             }
-            self.assertEqual(snapshot["revision"], result["revision"])
-            input_snapshot = snapshot.get("input_snapshot")
-            if not _record(input_snapshot):
-                self.fail("expected a Core input snapshot")
-            self.assertEqual(
-                set(input_snapshot),
-                {"policy_id", "policy_digest", "fingerprint"},
-            )
+            self.assertEqual(probe["revision"], result["revision"])
+            self.assertEqual(probe["task_id"], target["task_id"])
+            self.assertEqual(probe["criterion_id"], target["criterion_id"])
             self.assertEqual(before, after)
 
             changed = self.call(root, "plan", result["revision"], data={"plan": "Updated plan"})
             with self.assertRaises(ContinuityError) as raised:
-                self.input_snapshot(root, result["revision"])
+                execute(root, "verify_preflight", result["revision"], "ses_ac0_primary_123", target)
             self.assertEqual(raised.exception.code, "STALE_REVISION")
             self.assertEqual(changed["revision"], result["revision"] + 1)
 
@@ -9462,7 +9492,14 @@ if __name__ == "__main__":
             result = self.record_check(root, result["revision"], task, criterion)
             state_path = root / ".evospec" / "continuity.json"
             state = json.loads(state_path.read_text(encoding="utf-8"))
-            state["checks"][0].pop("observed_input_scope")
+            state["checks"][0] = {
+                key: value for key, value in state["checks"][0].items()
+                if key in (
+                    "criterion_id", "criterion_digest", "check_kind", "check_target",
+                    "reported_by_session_id", "task_id", "task_digest", "recorded_revision",
+                    "exit_code", "output_sha256",
+                )
+            }
             state_path.write_text(
                 json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
                 encoding="utf-8",
@@ -9477,11 +9514,11 @@ if __name__ == "__main__":
             self.assertEqual(check.get("stale_reason"), "legacy_receipt")
             self.assertEqual(feature["tasks"][0]["status"], "REPORTED")
 
-    def test_unavailable_input_snapshot_keeps_history_but_fails_freshness_closed(self) -> None:
+    def test_malformed_current_markdown_does_not_erase_past_checks(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             result = self.call(root, "specify", 0, data={
-                **spec_request("Unavailable snapshot"),
+                **spec_request("Malformed Markdown"),
                 "increments": [],
                 "tasks": [{"title": "Implement behavior", "criteria": [0]}],
             })
@@ -9490,24 +9527,18 @@ if __name__ == "__main__":
             result = self.report_success(root, result, task)
             result = self.record_check(root, result["revision"], task, criterion)
 
-            with patch(
-                "evospec.continuity.repository_input_snapshot",
-                side_effect=InputFingerprintError("fixture input scan failure"),
-            ):
-                current = self.call(root, "status", None)
-            feature = _selected_feature(current)
-            check = _criterion_check(feature["criteria"][0])
-            self.assertFalse(check["fresh"])
-            self.assertFalse(check["passed"])
-            self.assertTrue(check.get("historical_passed"))
-            self.assertEqual(check.get("stale_reason"), "input_snapshot_unavailable")
-            input_snapshot_error = current["input_snapshot_error"]
-            if input_snapshot_error is None:
-                self.fail("expected the input snapshot scan error")
-            self.assertIn("fixture input scan failure", input_snapshot_error)
-            self.assertEqual(feature["tasks"][0]["status"], "REPORTED")
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            spec.write_bytes(b"Malformed current definition")
+            before = _tree_snapshot(root)
+            current = self.call(root, "status", None)
+            self.assertEqual(current["status"], "DOCUMENT_CONFLICT")
+            self.assertEqual(current["revision"], result["revision"])
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "plan", result["revision"], data={"plan": "Continue"})
+            self.assertEqual(raised.exception.code, "DOCUMENT_DIVERGED")
+            self.assertEqual(_tree_snapshot(root), before)
 
-    def test_verify_rejects_different_before_and_after_input_snapshots(self) -> None:
+    def test_verify_rejects_a_same_revision_edit_to_the_targeted_basis(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             result = self.call(root, "specify", 0, data={
@@ -9517,12 +9548,14 @@ if __name__ == "__main__":
             })
             feature = _selected_feature(result)
             task, criterion = feature["tasks"][0], feature["criteria"][0]
-            implementation = root / "implementation.py"
-            implementation.write_text("value = 1\n", encoding="utf-8")
             result = self.report_success(root, result, task)
-            before = self.input_snapshot(root, result["revision"])
-            implementation.write_text("value = 2\n", encoding="utf-8")
-            after = self.input_snapshot(root, result["revision"])
+            prior = execute(root, "verify_preflight", result["revision"], "ses_ac0_primary_123", {
+                "criterion_id": criterion["id"], "task_id": task["id"],
+            })
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            spec.write_bytes(spec.read_bytes().replace(
+                criterion["description"].encode(), b"Check the revised criterion.",
+            ))
             state_path = root / ".evospec" / "continuity.json"
             state_before = state_path.read_bytes()
 
@@ -9534,14 +9567,15 @@ if __name__ == "__main__":
                     "exit_code": 0,
                     "output_sha256": sha256(b"passing check").hexdigest(),
                     "task_id": task["id"],
-                    "input_snapshot_before": before,
-                    "input_snapshot_after": after,
+                    "verification_basis": {
+                        key: prior[key] for key in ("feature_cycle", "task_digest", "criterion_digest", "outcome_digest")
+                    },
                 })
 
-            self.assertEqual(raised.exception.code, "STALE_INPUT")
+            self.assertEqual(raised.exception.code, "STALE_CRITERION")
             self.assertEqual(state_path.read_bytes(), state_before)
 
-    def test_implementation_input_change_invalidates_a_passing_check(self) -> None:
+    def test_new_feature_outcome_requires_relevant_verification(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             result = self.call(root, "specify", 0, data={
@@ -9551,13 +9585,12 @@ if __name__ == "__main__":
             })
             feature = _selected_feature(result)
             task, criterion = feature["tasks"][0], feature["criteria"][0]
-            implementation = root / "src" / "implementation.py"
-            implementation.parent.mkdir()
-            implementation.write_text("value = 1\n", encoding="utf-8")
-
             result = self.report_success(root, result, task)
             result = self.record_check(root, result["revision"], task, criterion)
-            implementation.write_text("value = 2\n", encoding="utf-8")
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            spec.write_bytes(spec.read_bytes().replace(
+                feature["outcome"].encode(), b"A different functional outcome.",
+            ))
 
             current = self.call(root, "status", None)
             feature = _selected_feature(current)
@@ -9583,7 +9616,88 @@ if __name__ == "__main__":
                 self.accept_feature(root, current)
             self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
 
-    def test_test_bytes_change_invalidates_a_passing_check_under_the_same_descriptor(self) -> None:
+    def test_legacy_unmandated_records_cannot_authorize_new_outcome(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            result = self.call(root, "specify", 0, data={
+                **spec_request("Legacy outcome evidence"),
+                "increments": [], "tasks": [{"title": "Implement outcome", "criteria": [0]}],
+            })
+            feature = _selected_feature(result)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            result = self.report_success(root, result, task)
+            result = self.record_check(root, result["revision"], task, criterion)
+            accepted = self.accept_feature(root, result)
+            ledger = root / ".evospec" / "continuity.json"
+            legacy = json.loads(ledger.read_bytes())
+            legacy["acceptances"][0].pop("outcome_digest")
+            ledger.write_text(json.dumps(legacy), encoding="utf-8")
+            current = self.call(root, "status", None)
+            stale = cast(dict[str, object], _selected_feature(current)["acceptance"])
+            self.assertEqual(stale["status"], "STALE")
+            with self.assertRaises(ContinuityError) as raised:
+                self.close_accepted(root, accepted)
+            self.assertEqual(raised.exception.code, "ACCEPTANCE_STALE")
+
+            legacy["checks"][0].pop("outcome_digest")
+            ledger.write_text(json.dumps(legacy), encoding="utf-8")
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            spec.write_bytes(spec.read_bytes().replace(feature["outcome"].encode(), b"A revised outcome."))
+            current = self.call(root, "status", None)
+            projected = _selected_feature(current)
+            check = _criterion_check(projected["criteria"][0])
+            self.assertFalse(check["passed"])
+            self.assertFalse(check["fresh"])
+            self.assertEqual(projected["acceptance_history"], legacy["acceptances"])
+            with self.assertRaises(ContinuityError) as raised:
+                self.accept_feature(root, current)
+            self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
+            self.assertEqual(json.loads(ledger.read_bytes()), legacy)
+
+    def test_linked_increment_outcome_requires_new_targeted_verification(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            result = self.call(root, "specify", 0, data={
+                **spec_request("Linked Increment outcome"),
+                "increments": [{"title": "Filtering", "outcome": "Show active records."}],
+                "tasks": [{"title": "Implement filtering", "increment_index": 0, "criteria": [0]}],
+            })
+            feature = _selected_feature(result)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            result = self.report_success(root, result, task)
+            result = self.record_check(root, result["revision"], task, criterion)
+            accepted = self.accept_feature(root, result)
+            target: dict[str, object] = {"criterion_id": criterion["id"], "task_id": task["id"]}
+            before = execute(root, "verify_preflight", accepted["revision"], "s1", target)
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            spec.write_bytes(spec.read_bytes().replace(b"Show active records.", b"Show archived records."))
+            after = execute(root, "verify_preflight", accepted["revision"], "s1", target)
+            self.assertNotEqual(before["increment_digest"], after["increment_digest"])
+            self.assertEqual(before["task_digest"], after["task_digest"])
+            with self.assertRaises(ContinuityError) as raised:
+                self.call(root, "verify", accepted["revision"], data={
+                    **target, "check_kind": criterion["check_kind"], "check_target": criterion["check_target"],
+                    "exit_code": 0, "output_sha256": "a" * 64,
+                    "verification_basis": {key: before[key] for key in (
+                        "feature_cycle", "outcome_digest", "task_digest", "criterion_digest", "increment_digest",
+                    )},
+                })
+            self.assertEqual(raised.exception.code, "STALE_CRITERION")
+            current = self.call(root, "status", None)
+            self.assertFalse(_criterion_check(_selected_feature(current)["criteria"][0])["passed"])
+            with self.assertRaises(ContinuityError) as raised:
+                self.accept_feature(root, current)
+            self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
+            checked = self.record_check(root, current["revision"], task, criterion)
+            closed = self.close_accepted(root, self.accept_feature(root, checked))
+            saved = ContinuityPersistence(root).load()
+            assert saved is not None
+            self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+            self.assertEqual([item.get("increment_digest") for item in saved["checks"]], [
+                before["increment_digest"], after["increment_digest"],
+            ])
+
+    def test_earlier_receipt_stays_attributable_until_a_new_observation(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             result = self.call(root, "specify", 0, data={
@@ -9604,8 +9718,11 @@ if __name__ == "__main__":
             current = self.call(root, "status", None)
             feature = _selected_feature(current)
             check = _criterion_check(feature["criteria"][0])
-            self.assertFalse(check["fresh"])
-            self.assertFalse(check["passed"])
+            self.assertTrue(check["passed"])
+            self.assertEqual(feature["tasks"][0]["status"], "COMPLETED")
+            failed = self.record_check(root, current["revision"], task, criterion, exit_code=1)
+            feature = _selected_feature(failed)
+            self.assertEqual(_criterion_check(feature["criteria"][0]).get("status"), "FAILED")
             self.assertEqual(feature["tasks"][0]["status"], "REPORTED")
 
     def test_new_task_does_not_inherit_an_existing_criterion_check(self) -> None:
@@ -9708,9 +9825,7 @@ if __name__ == "__main__":
                 self.call(root, "resume", started["revision"])
             self.assertEqual(raised.exception.code, "DOCUMENT_DIVERGED")
             with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "reconcile", started["revision"], data={
-                    "feature_id": _selected_feature(created)["id"],
-                })
+                self.call(root, "use", started["revision"], data={"feature_id": _selected_feature(created)["id"]})
             self.assertEqual(raised.exception.code, "RECOVERY_REQUIRED")
 
             recovered = self.call(root, "resume", started["revision"], data={
@@ -9846,8 +9961,8 @@ if __name__ == "__main__":
             before_bad_attempt = marker.read_bytes()
 
             with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "reconcile", paused["revision"], data={
-                    "feature_id": feature["id"],
+                self.call(root, "plan", paused["revision"], data={
+                    "feature_id": feature["id"], "plan": "Do not bypass pending recovery.",
                 })
             self.assertEqual(raised.exception.code, "RECOVERY_REQUIRED")
             with self.assertRaises(ContinuityError) as raised:
@@ -9929,19 +10044,13 @@ if __name__ == "__main__":
                 "INCOMPLETE recovery does not auto-pass or complete the Task",
             )
 
-            reconciled = self.call(root, "reconcile", recovered["revision"], data={
-                "feature_id": feature["id"],
-            })
-            self.assertEqual(
-                _selected_feature(reconciled)["tasks"][0]["status"], "READY",
-            )
-            self.assertNotIn(
-                f"specs/{feature['directory']}/decisions.md",
-                _document_changes(reconciled)["format_notes"],
-            )
-            continued = self.call(root, "implement", reconciled["revision"], data={
+            continued = self.call(root, "implement", recovered["revision"], data={
                 "task_id": task["id"], "phase": "begin",
             })
+            self.assertNotIn(
+                f"specs/{feature['directory']}/decisions.md",
+                _document_changes(continued)["format_notes"],
+            )
             self.assertEqual(
                 _execution(continued)["task_id"], task["id"],
             )

@@ -237,9 +237,9 @@ class AgentProtocolTests(unittest.TestCase):
             )
             self.assertEqual(tuple(root.rglob("*")), before)
 
-    def test_composed_protocol_routes_read_then_revision_bound_markdown_reconcile(self) -> None:
+    def test_composed_protocol_previews_then_admits_markdown_on_continuation(self) -> None:
         with TemporaryDirectory(
-            prefix="evospec-continuity-reconcile-protocol-",
+            prefix="evospec-continuity-markdown-protocol-",
             dir=os.environ.get("EVOSPEC_AC0_TEST_TMPDIR") or None,
         ) as temporary:
             root = Path(temporary)
@@ -282,26 +282,28 @@ class AgentProtocolTests(unittest.TestCase):
                 "continuity", operation="status",
                 session_id="ses_protocol_markdown_123",
             )))["continuity"]
-            self.assertEqual(proposed["status"], "DOCUMENT_RECONCILIATION_REQUIRED")
-            self.assertEqual(proposed["features"], [])
+            self.assertEqual(proposed["revision"], continuity["revision"])
+            updated_outcome = "Return matching records after applying the human-edited filter."
+            self.assertEqual(proposed["selected_feature"]["outcome"], updated_outcome)
             self.assertEqual(before_status, {
                 path.relative_to(root): path.read_bytes()
                 for path in root.rglob("*") if path.is_file()
             })
 
             adopted = json.loads(execute(root, request(
-                "continuity", operation="reconcile",
+                "continuity", operation="plan",
                 expected_revision=proposed["revision"],
                 session_id="ses_protocol_markdown_123",
-                data={"feature_id": feature["id"]},
+                data={"feature_id": feature["id"], "plan": "Confirm the updated behavior."},
             )))
             self.assertNotIn("error", adopted)
             result = adopted["continuity"]
             self.assertEqual(result["revision"], proposed["revision"] + 1)
             self.assertEqual(
                 result["selected_feature"]["outcome"],
-                "Return matching records after applying the human-edited filter.",
+                updated_outcome,
             )
+            self.assertEqual(spec_path.read_bytes(), before_status[spec_path.relative_to(root)])
 
     def test_composed_continuity_uses_the_provider_neutral_protocol_without_legacy_init(self) -> None:
         with TemporaryDirectory(

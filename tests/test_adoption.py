@@ -425,9 +425,9 @@ class AdoptionTests(unittest.TestCase):
             self.assertEqual(recovered["features"], [])
             self.assertEqual(execute(root, "adopt", 0, "session", approved, opencode_observed=True)["status"], "ALREADY_ADOPTED")
 
-    def test_governed_mandate_and_reconciliation_recovery_require_admitted_archive(self) -> None:
+    def test_governed_mandate_and_markdown_recovery_require_admitted_archive(self) -> None:
         governance_paths = (PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH)
-        for operation in ("implement", "reconcile"):
+        for operation in ("implement", "plan"):
             with self.subTest(operation=operation), TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 _write(root, "README.md", b"Historical source.\n")
@@ -450,6 +450,7 @@ class AdoptionTests(unittest.TestCase):
                     )
                     self.assertNotEqual(content, revised)
                     spec.write_bytes(revised)
+                    payload["plan"] = "Confirm only the affected behavior."
                     failure = "RECOVERY_INCOMPLETE"
                 archive = root / PROJECT_ADOPTION_PATH
                 original = archive.read_bytes()
@@ -471,7 +472,7 @@ class AdoptionTests(unittest.TestCase):
                 self.assert_error("CORRUPT_CONTINUITY", root, "resume", 2, {})
                 self.assertEqual(_tree_snapshot(root), before)
                 marker.write_bytes(encoded)
-                if operation == "reconcile":
+                if operation == "plan":
                     # An old-format journal must prove all three dependencies from admitted state.
                     del journal["pending"]["read_set"]
                     marker.write_text(json.dumps(journal), encoding="utf-8")
@@ -485,7 +486,7 @@ class AdoptionTests(unittest.TestCase):
                     self.assert_error("CORRUPT_CONTINUITY", root, "resume", 2, {})
                     self.assertEqual(_tree_snapshot(root), before)
                     marker.write_bytes(old_format)
-                for relative in governance_paths if operation == "reconcile" else (PROJECT_ADOPTION_PATH,):
+                for relative in governance_paths if operation == "plan" else (PROJECT_ADOPTION_PATH,):
                     protected = root / relative
                     admitted = protected.read_bytes()
                     for present in (False, True):

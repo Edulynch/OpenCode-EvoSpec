@@ -25,7 +25,7 @@ fourteen Composed slash commands:
 | `/evospec.use` | `use` | Read or explicitly change Feature selection. |
 | `/evospec.change` | `change` | Record a correction or Feature change. |
 | `/evospec.status` | `status` | Read the Composed projection. |
-| `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Recover, explicitly reconcile Markdown, or explicitly upgrade clean older Composed JSON-in-Markdown. |
+| `/evospec.resume` | `resume`, `upgrade_markdown` | Continue or recover work, or explicitly upgrade clean older Composed JSON-in-Markdown. |
 
 Start with `specify → implement → complete`. Constitution is optional; so are
 `clarify`, `plan`, `review`, and `converge`. Review can be used before or after
@@ -176,12 +176,12 @@ the adapter uses the absolute Python already bound to the EvoSpec integration,
 outside the project. It does not search `PATH` for Python. If tests need third-party
 dependencies, activate a trusted virtual environment **outside the project root**
 before starting OpenCode. An invalid inherited activation is not silently ignored.
-Verification fingerprints ignored and untracked files and rejects symlinked inputs;
-adding `.venv` to `.gitignore` does not exclude it.
 
 The permission request identifies the interpreter, its executable digest, and
 the exact ordered arguments. The check runs in the project root. A changed
 interpreter or activation after approval stops the check or receipt.
+Checks are observations of the exact linked Task and criterion. Unrelated
+files and integration refreshes do not invalidate earlier receipts.
 
 ### Native command results
 
@@ -222,7 +222,7 @@ publish them.
    archive preserves exact source bytes, not current Feature or evidence
    authority. For interrupted publication, inspect status and use supported
    recovery with the exact revision and journal inputs. Retain conflicting
-   bytes separately. Governed mandate and reconciliation journals retain the
+    bytes separately. Governed continuity journals retain the
    archive digest as a read dependency. An older adoption journal without a
    read set can recover only when recorded digests prove the archive,
    Constitution and project decisions unchanged. A lost completed reply may
@@ -251,7 +251,16 @@ write permission. No flags, IDs or second confirmation are needed for a clear
 request. Unrelated principles and existing structured terms are preserved.
 The first committed Constitution is v1; only an effective committed change
 advances its version. Approved initial adoption can separately publish its agreed
-Constitution. Do not edit the managed documents to amend them.
+Constitution. You can also edit `specs/constitution.md` directly. Consultation
+shows current valid terms without writing; a later authorized change records
+the amendment once, without claiming to know who edited the file.
+
+Edit Feature Markdown directly too. Current valid definitions appear in reads
+and are admitted with an authorized continuation. Keep existing references
+and use readable typed aliases for new linked items. Checking a Markdown box
+records human progress, not an agent report, passing check or acceptance.
+Changes do not reopen a closed Feature; new functional scope must be addressed
+explicitly before it can be accepted.
 
 Consult current terms before materially affected work. Report conflicts before
 effects and use explicit amendment, replan/revalidation, or hold. The

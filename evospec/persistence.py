@@ -420,6 +420,58 @@ class ContinuityPersistence:
             raise ContinuityError("LIMIT_EXCEEDED", f"{relative} exceeds the document size limit")
         return content
 
+    def artifact_hash(self, relative: str) -> str | None:
+        """Observe only the explicitly bound artifact, without traversing siblings."""
+        if not continuity_check_descriptor_valid("artifact-present", relative):
+            raise ContinuityError("UNSAFE_ARTIFACT", "artifact target is not repository-relative")
+        parts = relative.split("/")
+        path = self.__root
+        try:
+            for part in parts[:-1]:
+                path /= part
+                info = path.lstat()
+                if not S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise ContinuityError("UNSAFE_ARTIFACT", "artifact path is not an unaliased regular file")
+            path /= parts[-1]
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise ContinuityError("UNSAFE_ARTIFACT", "artifact path cannot be inspected") from error
+        if (
+            not S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_ino or info.st_size > 1024 ** 3
+            or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ContinuityError("UNSAFE_ARTIFACT", "artifact is aliased or exceeds the byte limit")
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+            with os.fdopen(fd, "rb") as handle:
+                opened = os.fstat(handle.fileno())
+                if not S_ISREG(opened.st_mode) or opened.st_nlink != 1 or not os.path.samestat(info, opened):
+                    raise ContinuityError("UNSAFE_ARTIFACT", "artifact identity changed before reading")
+                digest = sha256()
+                remaining = info.st_size
+                while remaining:
+                    chunk = handle.read(min(remaining, 1024 ** 2))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    digest.update(chunk)
+                current = path.lstat()
+                after = os.fstat(handle.fileno())
+                if (
+                    remaining or not os.path.samestat(current, after) or current.st_nlink != 1
+                    or after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns
+                    or after.st_ctime_ns != opened.st_ctime_ns
+                    or info.st_mode != current.st_mode or path.resolve() != path
+                    or getattr(current, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+                ):
+                    raise ContinuityError("UNSAFE_ARTIFACT", "artifact changed during observation")
+                return digest.hexdigest()
+        except OSError as error:
+            raise ContinuityError("UNSAFE_ARTIFACT", "artifact could not be observed safely") from error
+
     def pending_resolution_preview(
         self, state: ContinuityStateData,
     ) -> dict[str, object] | None:
@@ -780,6 +832,8 @@ class ContinuityPersistence:
         prefix = f"specs/{state['features'][feature_id]['directory']}"
         spec_path, tasks_path = f"{prefix}/spec.md", f"{prefix}/tasks.md"
         intended = {item["path"]: item["content"].encode("utf-8") for item in writes}
+        if not {spec_path, tasks_path} & intended.keys():
+            return
         spec_bytes = intended[spec_path] if spec_path in intended else self.read_document_bytes(spec_path)
         invalid = ContinuityError("CORRUPT_CONTINUITY", "governed preparation must preserve the agreed Feature and Task scope")
         if spec_bytes is None:
@@ -791,6 +845,18 @@ class ContinuityPersistence:
         ):
             raise invalid
         criteria = cast(list[dict[str, object]], raw_criteria)
+        admitted_edit = any(
+            item["path"].startswith(prefix + "/") and item["before"] != state["documents"].get(item["path"])
+            for item in writes
+        )
+        if admitted_edit:
+            criterion_digests = {item["id"]: _continuity_digest(item) for item in criteria}
+            if (
+                mandate.get("outcome_digest") != _continuity_digest(spec.get("outcome"))
+                or any(criterion_digests.get(item["id"]) != item["digest"] for item in mandate["criteria"])
+            ):
+                raise invalid
+            return
         old_metadata, new_metadata = state.get("identity_metadata", {}), final.get("identity_metadata", {})
         if spec_path in intended:
             prior_criteria: list[dict[str, object]] = []

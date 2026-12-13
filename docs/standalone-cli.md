@@ -49,13 +49,10 @@ dedicated static-heading or personal-task browser objective CLI path.
 
 ### Install from source
 
-Install from a trusted source checkout with Python 3.11 or newer. Keep the
-interpreter environment outside the consumer repository root: verification
-fingerprints ignored and untracked files as well as tracked inputs. A local
-virtual environment is not excluded by `.gitignore`, and symlinked inputs
-are rejected. This also applies to the separate [consumer test environment](opencode.md#python-criterion-checks)
-activated before starting OpenCode. See [release readiness](release-readiness.md)
-for the distribution boundary:
+Install from a trusted source checkout with Python 3.11 or newer. If the
+consumer project needs a separate test environment, see [Python criterion
+checks](opencode.md#python-criterion-checks). See [release
+readiness](release-readiness.md) for the distribution boundary:
 
 ```sh
 git clone https://github.com/Edulynch/OpenCode-EvoSpec.git

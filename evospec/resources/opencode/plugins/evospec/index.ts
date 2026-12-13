@@ -233,33 +233,9 @@ async function preflightSpecify(runtime, context, root, expectedRevision) {
   }
 }
 
-function canonicalContinuityInputSnapshot(snapshot) {
-  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot) ||
-      Object.keys(snapshot).sort().join(",") !== "fingerprint,policy_digest,policy_id" ||
-      typeof snapshot.policy_id !== "string" || !snapshot.policy_id.trim() ||
-      !/^[0-9a-f]{64}$/.test(snapshot.policy_digest || "") ||
-      !/^[0-9a-f]{64}$/.test(snapshot.fingerprint || "")) {
-    throw new Error("Core did not return a complete canonical continuity input snapshot")
-  }
-  return snapshot
-}
-
-async function continuityInputSnapshot(runtime, expectedRevision, sessionID, context, root) {
-  const current = continuityValue(await rawExecuteRequest(
-    runtime,
-    continuityRequest("input_snapshot", expectedRevision, sessionID),
-    context,
-    root,
-  ))
-  if (current.revision !== expectedRevision) {
-    throw new Error("STALE_REVISION: Core authority changed while continuity inputs were being fingerprinted")
-  }
-  return canonicalContinuityInputSnapshot(current.input_snapshot)
-}
-
 function continuityWrites(operation, data) {
   if (["specify", "clarify", "plan", "change", "converge", "pause", "resume",
-    "reopen", "review_decision", "reconcile", "upgrade_markdown"].includes(operation)) return true
+    "reopen", "review_decision", "upgrade_markdown"].includes(operation)) return true
   if (operation === "use") return Object.keys(data).length > 0
   if (operation === "tasks") return data.task_title !== undefined || data.task_event !== undefined
   if (operation === "implement") return ["start", "begin", "report"].includes(data.phase)
@@ -801,7 +777,8 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
         (snapshot.feature && (!/^[0-9a-f]{64}$/.test(snapshot.feature.basis_digest) ||
           !decisionIdentity(snapshot.feature.title) ||
           ![snapshot.feature.task_count, snapshot.feature.criterion_count].every((count) =>
-            Number.isSafeInteger(count) && count >= 0)))) {
+            (snapshot.feature.status === "CLOSED" && count === null) ||
+            (Number.isSafeInteger(count) && count >= 0))))) {
       throw decisionAgreementRequired("inspect current continuity before completing a Feature")
     }
     return snapshot
@@ -814,8 +791,14 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
   }
   const reportClosed = (closed) => {
     const label = `${closed.code ? `${closed.code} · ` : ""}${closed.title}`
+    const scope = closed.unaccepted_scope === true
+      ? ". Counts describe the prior closure. Changed scope is not accepted; reopen explicitly to address it."
+      : ""
+    const outcome = closed.historical_outcome_unknown === true
+      ? `${scope ? " " : ". "}Historical Outcome is unknown; the current Outcome is not confirmed as accepted.`
+      : ""
     return scheduleCommandNotice(runtime, sessionID, "EvoSpec completion result",
-      `✅ ${label} — CLOSED · Tasks: ${closed.task_count} · Criteria: ${closed.criterion_count}`,
+      `✅ ${label} — CLOSED · Tasks: ${closed.task_count ?? "unknown"} · Criteria: ${closed.criterion_count ?? "unknown"}${scope}${outcome}`,
       "Inspect /evospec.status; do not replay completion.")
   }
   if (feature.status === "CLOSED") return reportClosed(feature)
@@ -1189,12 +1172,22 @@ async function executeContinuity(runtime, args, context) {
       !Number.isSafeInteger(requested.feature_cycle) || requested.feature_cycle < 1 ||
       !/^[0-9a-f]{64}$/.test(requested.task_digest) ||
       !/^[0-9a-f]{64}$/.test(requested.criterion_digest) ||
+      !/^[0-9a-f]{64}$/.test(requested.outcome_digest) ||
+      (Object.hasOwn(requested, "increment_digest") &&
+        !/^[0-9a-f]{64}$/.test(requested.increment_digest)) ||
       typeof requested.check_target !== "string") {
     throw new Error("STALE_REVISION: Core did not confirm the exact verification scope")
   }
   const { revision, check_kind, check_target, feature_id } = requested
   const target = { ...ids, feature_id }
   const evidence = { ...target, check_kind, check_target }
+  const verification_basis = {
+    feature_cycle: requested.feature_cycle,
+    task_digest: requested.task_digest,
+    criterion_digest: requested.criterion_digest,
+    outcome_digest: requested.outcome_digest,
+    ...(Object.hasOwn(requested, "increment_digest") ? { increment_digest: requested.increment_digest } : {}),
+  }
   const executable = ["python-unittest", "node-test"].includes(check_kind)
   const command = executable
     ? criterionCommand(check_kind, check_target, canonicalRoot)
@@ -1249,7 +1242,7 @@ async function executeContinuity(runtime, args, context) {
     return withFeatureContext(await rawExecuteRequest(
       runtime,
       continuityRequest("verify", revision, requester.sessionID, {
-        ...evidence, ...(check_kind === "review" ? { report: data.report } : {}),
+        ...evidence, verification_basis, ...(check_kind === "review" ? { report: data.report } : {}),
       }),
       context,
       root,
@@ -1257,9 +1250,6 @@ async function executeContinuity(runtime, args, context) {
       "compact",
     ), operation, data, root, requester.sessionID)
   }
-  const inputSnapshotBefore = await continuityInputSnapshot(
-    runtime, revision, requester.sessionID, context, root,
-  )
   await assertLocation(requester)
   const result = await spawnCommand(command, canonicalRoot, context, undefined,
     check_kind === "python-unittest" ? isolatedProcessEnvironment() : undefined)
@@ -1271,28 +1261,19 @@ async function executeContinuity(runtime, args, context) {
     throw new Error("CHECK_NOT_RECORDED: unittest ran no tests; inspect the exact bound module")
   }
   await assertLocation(requester)
-  const checked = await readVerification(revision, requester.sessionID, target)
-  if (!isDeepStrictEqual(checked, requested)) {
-    throw new Error("STALE_REVISION: Core authority changed while the continuity check was running")
-  }
-  const inputSnapshotAfter = await continuityInputSnapshot(
-    runtime, revision, requester.sessionID, context, root,
-  )
-  if (inputSnapshotBefore.policy_id !== inputSnapshotAfter.policy_id ||
-      inputSnapshotBefore.policy_digest !== inputSnapshotAfter.policy_digest ||
-      inputSnapshotBefore.fingerprint !== inputSnapshotAfter.fingerprint) {
-    throw new Error("STALE_INPUT: repository inputs changed while the continuity check was running")
+  const checked = await readVerification(null, requester.sessionID, target)
+  if (!Number.isSafeInteger(checked.revision) || checked.revision < revision ||
+      !isDeepStrictEqual({ ...checked, revision }, requested)) {
+    throw new Error("STALE_CRITERION: the bound verification changed while the check was running")
   }
   const outputDigest = createHash("sha256").update(`${result.output}\n${result.error}`).digest("hex")
   await assertLocation(requester)
   const recorded = await rawExecuteRequest(
     runtime,
-    continuityRequest("verify", revision, requester.sessionID, {
-      ...evidence,
+    continuityRequest("verify", checked.revision, requester.sessionID, {
+      ...evidence, verification_basis,
       exit_code: result.exitStatus,
       output_sha256: outputDigest,
-      input_snapshot_before: inputSnapshotBefore,
-      input_snapshot_after: inputSnapshotAfter,
     }),
     context,
     root,
@@ -1366,8 +1347,6 @@ const continuityData = object({
   feature_id: string,
   feature_selector: string,
   scope: { type: "string", enum: ["session", "worktree"] },
-  retire_ids: stringArray,
-  reopen_feature_id: string,
   question: string,
   decision: string,
   decision_scope: { type: "string", enum: ["PROJECT", "FEATURE"] },
@@ -1428,7 +1407,7 @@ const tools = [
     "evospec_continuity",
     "Read or mutate document-backed Composed continuity for this OpenCode worktree. The host supplies session identity; mutations and checks require host permission. A permission result is not Feature acceptance.",
     object({
-      operation: { type: "string", enum: ["adopt", "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change", "status", "list", "review", "converge", "verify", "review_decision", "pause", "resume", "reopen", "reconcile", "upgrade_markdown"] },
+      operation: { type: "string", enum: ["adopt", "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change", "status", "list", "review", "converge", "verify", "review_decision", "pause", "resume", "reopen", "upgrade_markdown"] },
       expected_revision: { type: ["integer", "null"], minimum: 0 },
       data: continuityData,
     }, ["operation"]),

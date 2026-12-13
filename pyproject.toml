@@ -47,7 +47,7 @@ reportUnusedVariable = "error"
 reportUnnecessaryCast = "error"
 reportInvalidCast = "error"
 reportMissingTypeArgument = "error"
-strict = ["evospec/discovery.py", "evospec/input_fingerprint.py", "evospec/version.py"]
+strict = ["evospec/discovery.py", "evospec/version.py"]
 executionEnvironments = [
     { root = "evospec", extraPaths = ["."], reportMissingParameterType = "error", reportUnknownParameterType = "error" },
 ]

@@ -40,15 +40,15 @@ The fourteen Composed commands map to the same Core operations:
 | `/evospec.use` | `use` | Read or change session/worktree Feature selection. |
 | `/evospec.change` | `change` | Record a correction or amend a Feature. |
 | `/evospec.status` | `status` | Read the Composed projection. |
-| `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Resume/recover or explicitly adopt/upgrade Markdown. |
+| `/evospec.resume` | `resume`, `upgrade_markdown` | Resume/recover or explicitly upgrade clean legacy Markdown. |
 
 Empty `status`, `tasks`, and `use` calls are read-only. Selecting a Feature with
 `use` is a mutation. A selection is session-local by default; change the
 worktree default only when explicitly requested. Pass the user's exact code,
 title or ID as `feature_selector`; ask one concise question on ambiguity.
 Codes are unique directory prefixes, not list positions. Never choose the newest
-Feature. One unresolved Task checkpoint blocks another Task start, mandate
-start, or semantic document reconciliation across the worktree.
+Feature. One unresolved Task checkpoint blocks another Task start or mandate
+start across the worktree.
 
 ## Project adoption
 
@@ -57,7 +57,7 @@ start, or semantic document reconciliation across the worktree.
 and no selected sources. It probes fixed structure and local Git identity
 only; Spec Kit layout gives candidate mappings, not approval. A custom or
 unknown framework remains original evidence. Ask for source-scope clarification
-only when access or a material boundary is unresolved. Do not use `reconcile`,
+only when access or a material boundary is unresolved. Do not use
 `upgrade_markdown`, `specify`, or an automatic conversion to adopt.
 
 Select only authorized, attributable records. Supply `data.adoption.sources`
@@ -154,7 +154,9 @@ Creation can initialize continuity without a Feature. Separately,
 [approved initial adoption](#project-adoption) can publish its agreed Constitution.
 `specs/constitution.md` shows current terms, and `specs/decisions.md`
 retains all admitted versions, including old structured terms and rationale.
-Do not edit either file to amend governance.
+People may edit `specs/constitution.md`. Consultation shows current valid terms
+without recording a new version. An authorized mutation records an effective
+change once without attributing it to an observed person or message.
 
 Consult the head before relevant scope research, specification, clarification,
 planning, changes, or implementation. Assess the exact intended effect
@@ -165,15 +167,11 @@ checkpointed, explain its disposition before requesting approval; preserve the
 checkpoint and report/reconcile already-performed effects through the existing
 route. Do not silently replace, cancel, renew, or widen a mandate.
 
-Core checks the current governance bytes, head, revision, and
-`constitution_review: { id, status: "COMPATIBLE" | "CONFLICT" }` on `specify`,
-`clarify`, `plan`, `change`, `reconcile`, Task addition, and implementation
-`start`/`begin` when governance is present. It rejects missing and stale
-reviews and declared conflicts. A review is the agent's assessment, not human
-approval; Core does not infer semantic compatibility or protect OS effects.
-An amendment advances the global revision: refresh any pending close and
-obtain a fresh exact-revision acceptance where still intended. It does not
-itself revoke a host permission or unrelated mandate. Recheck the existing
+An optional `constitution_review: { id, status: "COMPATIBLE" | "CONFLICT" }`
+binds the agent's assessment to the current terms. Core rejects stale
+assessments and declared conflicts. The assessment is not human approval.
+An amendment does not itself revoke host permission, an unrelated mandate or
+acceptance. Recheck the existing
 scope and evidence; reuse receipts only where Core still projects them current
 and they cover the revised work. Rerun only checks made stale or no longer
 sufficient. The same boundary is available to a later intake integration; it
@@ -312,14 +310,14 @@ do not begin or report completed Tasks again. A target-only request stays
 narrowed, and `--all` never widens it. Before switching, refresh only linked
 checks that Core reports stale or missing; carry prior attempts and check refs
 forward only when Core still projects them as attributable and current for the
-same Feature cycle, Task definitions, and repository inputs. If the exact
+same Feature cycle and linked definitions. If the exact
 transition is not legal from the current Core projection, stop at its blocker.
 
 For a successful Task report or verification-only recovery, use Core's
 `next_verification` pair with `feature.id`, `feature.mandate.id` and the current
 revision. Route to the existing permissioned `verify`, even when `next_task`
-is absent. If inputs changed and Core still offers that verification, refresh
-the stale receipt. Do not reopen, begin or report the Task again, replace the
+is absent. Record only the requested verification. Do not reopen, begin or
+report the Task again, replace the
 mandate, or redo implementation. Stop on denial, a failed check, unknown
 effects, or an unresolved blocker; a pending review requires a separate choice.
 
@@ -327,8 +325,8 @@ Separately, if a previously completed Task is now `READY` and Core allows it
 under the current mandate, `begin` a new checkpointed attempt before running
 real, sufficient validation; leave the product unchanged if no edit is needed.
 This is not the `REOPENED` path. `report` the observed result, then use
-`verify` to record evidence bound to the current Task, criterion and mandate,
-with matching current Core input snapshots. Neither `READY` nor `PASS` grants
+`verify` to record evidence bound to the current Task, criterion and mandate.
+Neither `READY` nor `PASS` grants
 completion; do not infer `FIRST_MANDATE_CONTINUATION`. Use separate explicit
 `accept` and `close` only when required coverage and authority hold. If scope
 is incompatible, evidence is insufficient, or Core offers no eligible path,
@@ -336,7 +334,7 @@ report the blocker and stop.
 
 Display-title, notes, formatting and technical plan-only changes do not stale a
 mandate. A changed Feature Outcome, criterion definition or Increment Outcome
-does. Explicitly reconcile human Markdown first, then replace only by naming
+does. Continue against the current Markdown and replace only by naming
 that Feature's exact stale mandate ID; prior attempt/check attribution remains
 in history. A mandate without a normative Outcome binding is stale for
 new effects: recover only its exact checkpoint with the exact Feature,
@@ -382,11 +380,10 @@ criteria or behavior, subject to the [method's materiality rules](https://github
    and its criterion with typed aliases; make create/edit depend on the
    original Add Task and responsive validation depend on create/edit. Leave
    the original Task and its definitions in place.
-3. Read `status` to inspect drift, then use `reconcile` at its exact revision
-   with the exact Feature ID and current mandate ID when present. Stay in the
-   same root and session; stop on stale or conflicting context, and resolve
-   any in-flight checkpoint before adoption. Inspect the resolved links and
-   retained evidence under the skill's projection rule. Stop the example there: eligibility
+3. Read `status` to inspect the edited definitions and links without writing.
+   Continue through the next authorized operation at the current revision,
+   in the same root and session. Stop on a real identity or reference conflict
+   or if the existing checkpoint must be resolved. Eligibility
    in this unmandated projection is not readiness under a mandate or
    permission to start work.
 
@@ -401,13 +398,16 @@ dependency.
 
 ## Markdown, publication and recovery
 
-Task definitions and dependencies remain in canonical Markdown and are adopted
-only by explicit revision-bound `reconcile`. Preserve stable IDs and valid
-acyclic relations; use typed aliases for new IDs, provide exact retirements for
-removals, and never reuse IDs. Reconciliation under a mandate names the exact
-Feature and cannot run while any Task checkpoint is unresolved. Semantic edits
-to a closed Feature require explicit reopening with that exact Feature ID.
-Generated checkboxes are projections, not progress.
+People own the Constitution and Feature Markdown. Read the current valid
+definitions without writing. The next authorized operation on that Feature
+admits relevant edits and preserves prose. Keep stable IDs and valid acyclic
+relations; use readable typed aliases for new linked items. Core assigns
+identities and tracks removals. Checkboxes mark human progress, not agent
+reports, observed verification or explicit acceptance.
+
+Preserve closed history. Editorial edits do not reopen work; new or changed
+functional scope is not covered by a prior acceptance. Reopen explicitly only
+when authorized to work on that changed scope.
 
 For pending publication, read status first. `publication_recovery` supplies an
 opaque current token, the full exact `conflict_paths`, and previews for at most
@@ -424,30 +424,18 @@ preservation that would lose queued IDs, links or decisions. If Core rejects
 the content, preserve the journal, merge queued canonical information into
 ordinary Markdown, then refresh status and ask again only if the user's choice
 is still needed. After recovery, apply the skill's projection rule before the
-next operation. Preserving bytes or
-reconciling definitions is not acceptance, verification, Task completion or
+next operation. Preserving bytes or admitting definitions is not acceptance,
+verification, Task completion or
 closure.
 
 If recovery finds `specs/decisions.md` or `specs/constitution.md` missing or
 changed, preserve conflicting bytes separately. Restore the exact queued or
 previously admitted bytes (or the prior absence on a first publication) before
-`resume`. Do not use `preserve_current_paths` or Markdown edits to adopt
-governance.
+`resume`. This recovery rule applies to an interrupted publication, not ordinary
+human amendments outside a pending journal.
 If a pending operation only reads an admitted Feature decision document,
 restore its exact admitted bytes before `resume`; do not preserve a replacement
 through the pending operation.
-
-For an explicit request to adopt human Markdown edits, first read status and
-report its semantic, formatting/notes, generated-checklist and
-identity/reference conflict categories. Then reconcile only at the current
-revision and exact Feature ID. Existing UUIDs remain fixed; use typed aliases
-for new criterion, Increment, Task or decision IDs, resolve all new links in
-that edit, and provide the exact `retire_ids` set for removals. IDs are never
-reused. Semantic edits to a closed Feature require `reopen_feature_id` equal to
-that exact Feature ID. Core may withhold Feature projections while semantic or
-identity conflicts remain. If the requested adoption is unclear, stop rather
-than inferring an ID or choice. Preserving bytes and reconciling definitions
-do not accept a Feature, verify a criterion, pass a Task or close work.
 
 Run `upgrade_markdown` only when explicitly requested to upgrade clean
 JSON-in-Markdown continuity. It refuses dirty or mixed sources and never
@@ -456,10 +444,9 @@ migrates legacy `state.json`.
 ## Verification and Feature decisions
 
 For internal `verify`, use the current Feature, criterion and a Task linked to
-that criterion; include the active mandate when present. Do not supply input
-snapshots or a claimed executable result. The adapter obtains Core snapshots
-before and after the supported check; Core admits a fresh receipt only if
-snapshots, criterion, Task, mandate, cycle and repository inputs still match.
+that criterion; include the active mandate when present. Do not supply a
+claimed executable result. The adapter runs the supported check with host
+permission and confirms the exact linked workflow basis before recording it.
 `artifact-present` proves only that the exact target is a regular file.
 `review` criteria record a nonblank report as `REPORTED`, not a functional pass.
 For a subjective choice use the read-only `review` operation and display one
@@ -470,12 +457,8 @@ binds the displayed report to the current Core revision and takes the choice
 and any reason from the reply, not the caller. Descriptive `build`,
 `integration` and `functional` checks are not executable evidence routes.
 
-The `continuity-root-input-v1` freshness scope includes regular files and
-directory entries throughout the repository, including ignored and untracked
-inputs; it excludes root `.git`/`.evospec`, `specs/README.md`, managed
-documents, and their managed Feature-folder entries. The scanner is bounded
-and rejects unsafe or unstable inputs. This is trusted-local freshness
-evidence, not an OS sandbox or proof that test code has no hidden dependency.
+Receipts record specific observations, not continuous certification of the
+repository. An unrelated edit or integration update does not require a new check.
 
 Use the current Core projection to report evidence as passing, failing,
 reported, stale or pending, plus any pending review decision, close
@@ -498,10 +481,10 @@ supported recovery before retrying; if Core confirms closure, report it and stop
   separately for `close`. Both requests use the same bound Feature and cycle.
   A denied or interrupted close may leave an accepted but open Feature.
 
-These are distinct permissioned writes. Core checks compare-and-swap,
-evidence, input freshness and acceptance adjacency. `ACCEPTANCE_STALE` is not
-consent to renew; refresh status and rerun only evidence Core reports missing
-or stale before reconsidering. Never infer closure from completed work,
+These are distinct permissioned writes. Core checks the current revision,
+Feature cycle, linked evidence and exact acceptance. Unrelated work does not
+invalidate acceptance. `ACCEPTANCE_STALE` is not consent to renew; read status
+and address only evidence made stale by changed scope. Never infer closure from completed work,
 passing checks, a mandate or host permission. Only a closed Feature can be
 reopened; reopening starts a new cycle and retains history, while old-cycle
 evidence is no longer current.

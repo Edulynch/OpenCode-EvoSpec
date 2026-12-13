@@ -24,14 +24,13 @@ request has this shape:
 
 The Composed operation set is `adopt`, `constitution`, `specify`, `clarify`, `plan`, `tasks`,
 `implement`, `use`, `change`, `status`, `list`, `review`, `converge`, `verify`, `review_decision`, `accept`,
-`pause`, `resume`, `close`, `reopen`, `reconcile`, and `upgrade_markdown`.
-The provider-neutral protocol also supports the revision-bound, read-only
-`input_snapshot` and `verify_preflight` operations used internally by the adapter.
-The latter resolves the exact Feature, Task, criterion, and mandate using the
-same scope checks as receipt admission, before host permission or execution.
-Neither is a user-facing OpenCode tool or slash command. Successful responses
-carry `continuity`; their shape depends on the operation (full projection,
-scoped decision proposal/receipt/page, or input snapshot). Errors carry a
+`pause`, `resume`, `close`, `reopen`, and `upgrade_markdown`.
+The adapter's read-only `verify_preflight` resolves the exact Feature, Task,
+criterion, and mandate before host permission or execution. After a supported
+check, the adapter confirms the same targeted basis and submits the exit code
+and output digest against the current Core revision. There is no repository
+snapshot operation. Successful responses carry `continuity`; their shape
+depends on the operation. Errors carry a
 structured `error`. Use exact IDs and the revision read from Core for every
 mutation; stale revisions are rejected, not rebound or automatically retried.
 The OpenCode bridge selects compact work replies at launch with
@@ -66,7 +65,9 @@ Constitution consultation/history/preview and non-recording adoption phases
 are reads. They do not initialize state or write through recovery. Explicit
 `specify`, the first approved Constitution record, or approved adoption can
 initialize fresh Composed state. Missing, corrupt, mixed, diverged, cross-root or
-ambiguous authority fails closed. A legacy `.evospec/state.json` marker is not
+ambiguous authority fails closed. Valid human Markdown appears in reads and is
+admitted by the next authorized mutation of that scope. It does not create
+attempts, verify criteria, or imply acceptance. A legacy `.evospec/state.json` marker is not
 read or converted. Preserve that tree; if historical inspection is needed,
 make a copy manually and use a compatible older version only against the copy.
 There is no migrator. Explicit `upgrade_markdown` applies only to clean older
@@ -218,15 +219,11 @@ protocol with the exact target and revision. OpenCode does not give the
 command a user message ID or tool call source; the handler invents neither.
 A native dispatch is not authentication of the human behind a client.
 
-Before `specify`, `clarify`, `plan`, `change`, `reconcile`, Task addition, and
-implementation `start`/`begin`, pass
-`data.constitution_review: {"id":"<current Constitution Decision ID>","status":"COMPATIBLE"}`
-when a Constitution exists. Core rejects missing or stale review, declared
-`CONFLICT`, or divergent authority before the effect. This is a binding to
-current governance and the agent's assessment, not an automated judgment of
-prose or additional permission. Report semantic gaps and use existing hold or
-revalidation routes. Amendments do not rewrite open work or prior receipts;
-the normal global-revision and exact mandate/evidence guards still apply.
+Consult current terms for affected work. An optional `data.constitution_review`
+with the current Constitution version ID and `COMPATIBLE` or `CONFLICT` binds
+the agent's assessment to that version. Core rejects stale assessments and
+declared conflicts; it neither judges prose nor grants permission. Manual
+amendments are versioned on authorized mutation without editor attribution.
 This review is not an intake operation. Project adoption has its own
 [approval and recovery contract](#adoption-operation).
 
