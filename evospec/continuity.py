@@ -104,7 +104,7 @@ from .domain import (
     ContinuityStateData,
     ContinuityTaskDocument,
     continuity_check_descriptor_valid,
-    constitution_principles,
+    constitution_update,
     constitution_terms,
 )
 from .lifecycle import (
@@ -124,9 +124,11 @@ from .continuity_status import (
     _active_attempt_projection,
     _constitution_history,
     _continuity_feature_view,
+    _completed_scope_changed,
     _continuity_state_view,
     _continuity_task_view,
     _current_mandates,
+    _decision_history,
     _feature_mandate,
     _file_digest,
     _implementation_projection,
@@ -154,7 +156,7 @@ _MAX_DECISIONS = 1000
 _COMMANDS = frozenset((
     "adopt", "constitution", "specify", "clarify", "plan", "tasks", "implement", "use", "change",
     "status", "list", "review", "converge", "verify_preflight", "verify", "review_decision", "accept",
-    "pause", "resume", "close", "reopen",
+    "resume", "close",
     "upgrade_markdown",
 ))
 
@@ -260,41 +262,40 @@ def execute(
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
     observed_message_id = None
     if operation in ("review_decision", "accept", "close"):
+        provenance_key = "tool_message_id" if operation == "review_decision" and "tool_message_id" in data else "observed_message_id"
         if opencode_observed:
             if not isinstance(data.get("feature_id"), str) or not data["feature_id"]:
                 raise ContinuityError("FEATURE_REQUIRED", "an observed decision requires its exact Feature ID")
-            observed_message_id = _text(data.get("observed_message_id"), "observed message identity", maximum=256)
-            data = {key: value for key, value in data.items() if key != "observed_message_id"}
-        elif "observed_message_id" in data:
+            observed_message_id = _text(data.get(provenance_key), "host message identity", maximum=256)
+            data = {key: value for key, value in data.items() if key != provenance_key}
+        elif provenance_key in data:
             raise ContinuityError("INVALID_REQUEST", "only the OpenCode observation route supplies user attribution")
     constitution_phase = data.get("decision_phase") if operation == "constitution" else None
     if constitution_phase == "apply" and not opencode_observed:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "Constitution updates require the OpenCode permission-gated tool")
     if constitution_phase in ("record", "propose"):
         raise ContinuityError("INVALID_REQUEST", "the legacy Constitution proposal and recording route is retired")
-    if (
-        operation == "adopt" and data.get("decision_phase") in ("record", "recover_admission")
-    ) and (
-        not opencode_observed or not isinstance(data.get("decision_issuance"), str)
-        or re.fullmatch(r"[0-9a-f]{64}", cast(str, data["decision_issuance"])) is None
-    ):
-        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "governance recording requires an observed, issued decision")
+    if operation == "adopt" and data.get("decision_phase") == "apply" and not opencode_observed:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "adoption requires the permission-gated host tool")
     store = ContinuityPersistence(root, operations)
 
     # Keep the legacy guard before any lock path is created; load() checks again.
     store.assert_legacy_absent()
     if constitution_phase in ("preview", "apply"):
         store.check_constitution_paths()
-    if operation == "adopt" and data.get("decision_phase") == "record":
+    if operation == "adopt" and data.get("decision_phase") == "apply":
         store.check_adoption_paths()
     if (
         operation in ("status", "list", "review", "verify_preflight")
-        or operation == "adopt" and data.get("decision_phase") != "record"
+        or operation == "adopt" and data.get("decision_phase") != "apply"
         or operation == "constitution" and constitution_phase != "apply"
-        or operation == "clarify" and data.get("decision_phase") == "propose"
+        or operation == "clarify" and data.get("decision_phase") == "preview"
         or operation == "tasks" and set(data) <= {"feature_id"}
         or operation == "use" and not data
-        or operation == "implement" and data.get("phase", "queue") == "queue" and "task_id" not in data
+        or operation == "implement" and (
+            data.get("phase") == "preflight"
+            or data.get("phase", "queue") == "queue" and "task_id" not in data
+        )
     ):
         result = store.read_consistent(
             lambda: _execute_operation(
@@ -441,6 +442,34 @@ def _execute_operation(
         }
     if operation == "use" and not data:
         return _project(store, state, session_id)
+    if operation == "implement" and data.get("phase") == "preflight":
+        _keys(data, {"phase", "feature_id"})
+        _expect_revision(expected_revision, state["revision"])
+        feature_id = data.get("feature_id")
+        if not isinstance(feature_id, str) or feature_id not in state["features"]:
+            raise ContinuityError("FEATURE_REQUIRED", "implement start requires an exact existing Feature ID")
+        parsed = _parse_all_documents(root, state, feature_id)
+        mandate = _feature_mandate(state, feature_id)
+        return {
+            "mode": "COMPOSED", "revision": state["revision"], "feature_id": feature_id,
+            "basis": _digest(parsed["bytes_digests"]),
+            "mandate": None if mandate is None else {
+                "id": mandate["id"], "mode": mandate["mode"],
+                "task_ids": mandate.get("task_ids", []), "increment_ids": mandate.get("increment_ids", []),
+                "status": _implementation_projection(
+                    state, mandate, cast(ContinuityFeatureDocument, parsed["spec"]),
+                    cast(list[ContinuityTaskDocument], parsed["tasks"]),
+                )["status"],
+            },
+        }
+    if operation == "implement" and data.get("phase", "queue") == "queue" and "task_id" not in data:
+        _keys(data, {"phase", "feature_id", "mandate_id"})
+        if expected_revision is not None:
+            _expect_revision(expected_revision, state["revision"])
+        feature_id = _selected_feature(state, session_id, data.get("feature_id"))
+        if "mandate_id" in data:
+            _require_mandate_id(state, feature_id, data)
+        return _project(store, state, session_id)
     if operation == "status":
         _keys(data, {"decision_view", "decision_offset"})
         view, offset = data.get("decision_view"), data.get("decision_offset", 0)
@@ -451,16 +480,19 @@ def _execute_operation(
         return _project(store, state, session_id, decision_view=view, decision_offset=offset)
     _expect_revision(expected_revision, state["revision"])
     gap_decision = operation == "clarify" and _is_gap_decision(data)
-    if gap_decision and data.get("decision_phase") == "record" and not opencode_observed:
-        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a gap rule requires the observed decision route")
+    if gap_decision and data.get("decision_phase") != "preview" and not opencode_observed:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a gap rule requires the permission-gated host tool")
+    constitution_assessed = "constitution_review" in data
     if (
         operation in ("specify", "clarify", "plan", "change", "converge")
         or operation == "implement" and data.get("phase") in ("start", "begin")
         or operation == "tasks" and "task_title" in data
     ):
         data = _check_constitution_review(store, state, data, gap_decision=gap_decision)
-    if operation == "clarify" and {"decision_scope", "decision_phase"} & data.keys():
-        return _scoped_clarify(store, state, session_id, data, opencode_observed)
+    if operation == "clarify":
+        return _scoped_clarify(
+            store, state, session_id, data, opencode_observed, constitution_assessed=constitution_assessed,
+        )
     return _mutate(store, state, operation, session_id, data, observed_message_id=observed_message_id)
 
 
@@ -501,14 +533,11 @@ def _constitution(
     head = history[-1] if history else None
     if data.get("supersedes") != (None if head is None else head["id"]):
         raise ContinuityError("INVALID_DECISION_REFERENCE", "an amendment must supersede the exact current Constitution")
-    terms = constitution_principles(data.get("terms"))
+    terms = constitution_update(data.get("terms"), None if head is None else head["terms"])
     rationale = None
     if head is None:
         _check_project_path_claim(store, state, PROJECT_CONSTITUTION_PATH, include_historical=True)
     else:
-        principles = terms["principles"]
-        terms = head["terms"].copy()
-        terms["principles"] = principles
         rationale = head.get("rationale")
         if rationale is not None:
             terms, rationale = constitution_terms(terms, rationale)
@@ -521,7 +550,6 @@ def _constitution(
         store, state, session_id, {
              **{key: value for key, value in data.items() if key not in ("terms", "rationale")},
              "decision_scope": "PROJECT",
-             "decision_phase": "propose" if phase == "preview" else "record",
          }, opencode_observed, constitution=(terms, rationale), constitution_tool=True,
         constitution_head=None if head is None else head["id"],
     )
@@ -610,23 +638,17 @@ def _adopt(
             "next_offset": offset + 1 if offset + 1 < len(records) else None,
         }}
 
-    if phase not in ("propose", "record", "recover_admission"):
-        raise ContinuityError("INVALID_REQUEST", "adopt requires discover, source, propose, record, history, or impact")
-    allowed = {"decision_phase", "decision_issuance", "adoption", "terms", "rationale"}
-    _keys(data, allowed if phase == "propose" else allowed | {"decision_observation"})
-    revision = state["revision"] if phase == "propose" else 0
-    _expect_revision(expected_revision, revision)
-    if phase == "recover_admission" and admitted is None:
-        raise ContinuityError("ADOPTION_NOT_ADMITTED", "no completed adoption admission can be recovered")
-    if admitted is not None and phase in ("record", "recover_admission"):
-        return _recover_adoption_admission(store, state, session_id, data, admitted)
+    if phase not in ("preview", "apply"):
+        raise ContinuityError("INVALID_REQUEST", "adopt requires discover, source, preview, apply, history, or impact")
+    allowed = {"decision_phase", "adoption", "terms", "rationale"}
+    _keys(data, allowed if phase == "preview" else allowed | {"decision_observation"})
+    _expect_revision(expected_revision, state["revision"])
+    if admitted is not None or store.load() is not None:
+        raise ContinuityError("ADOPTION_EXISTING_AUTHORITY", "adoption does not replace a ledger; inspect adoption history or amend current governance")
     store.check_adoption_paths()
     store.check_documents(state)
-    if admitted is None:
-        if store.load() is not None:
-            raise ContinuityError("ADOPTION_EXISTING_AUTHORITY", "adoption initializes only a fresh Composed ledger; do not replace current governance or work")
-        for relative in (PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH):
-            _check_project_path_claim(store, state, relative, include_historical=True)
+    for relative in (PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH):
+        _check_project_path_claim(store, state, relative, include_historical=True)
     selection = adoption.fields(data.get("adoption"), {"sources", "snapshot_id", "mappings", "gaps", "limitations"})
     terms, rationale = constitution_terms(data.get("terms"), data.get("rationale"))
     snapshot, originals = adoption.observe(store.root, store.repository_id, selection["sources"])
@@ -635,10 +657,6 @@ def _adopt(
     history = adoption.material(snapshot, originals, selection, terms, rationale)
     archive = adoption.encode({**history, "originals": originals})
     material = _adoption_proposal_material(history, sha256(archive).hexdigest())
-    if admitted is not None:
-        if material["archive_sha256"] != admitted["adoption_digest"]:
-            raise ContinuityError("ADOPTION_ALREADY_RECORDED", "the historical import is immutable; use AC7 for an explicit current governance amendment")
-        return {**result, "status": "ALREADY_ADOPTED", "recorded_decision_id": admitted["id"]}
     return _scoped_clarify(
         store, state, session_id, {
             **{key: value for key, value in data.items() if key not in ("terms", "rationale", "adoption")},
@@ -652,53 +670,6 @@ def _adoption_proposal_material(history: dict[str, object], digest: str) -> dict
     if len(adoption.encode(preview)) > 8192:
         raise ContinuityError("LIMIT_EXCEEDED", "narrow adoption proposal metadata to 8 KiB without shortening original evidence")
     return {"history": preview, "archive_sha256": digest, "authority_before": "UNINITIALIZED"}
-
-
-def _recover_adoption_admission(
-    store: ContinuityPersistence, state: ContinuityStateData, session_id: str,
-    data: dict[str, object], admitted: ContinuityDecisionAdmission,
-) -> dict[str, object]:
-    """Confirm only the exact admission at its completed revision, without re-reading original sources."""
-    _expect_revision(admitted["revision"], state["revision"])
-    store.check_documents(state)
-    history, originals = adoption.read_archive(_adoption_archive(store, admitted))
-    selection = adoption.fields(data.get("adoption"), {"sources", "snapshot_id", "mappings", "gaps", "limitations"})
-    terms, rationale = constitution_terms(data.get("terms"), data.get("rationale"))
-    snapshot = cast(dict[str, object], history["snapshot"])
-    sources = [row["selector"] for row in cast(list[dict[str, object]], snapshot["sources"])]
-    if (
-        selection["snapshot_id"] != snapshot["id"]
-        or adoption.selectors(selection["sources"]) != sources
-        or adoption.material(snapshot, originals, selection, terms, rationale) != history
-    ):
-        raise ContinuityError("ADOPTION_ALREADY_RECORDED", "the request does not match the completed adoption")
-    digest = admitted.get("adoption_digest")
-    issuance = admitted.get("adoption_issuance")
-    if digest is None or issuance is None:
-        raise ContinuityError("CORRUPT_CONTINUITY", "adoption history requires the first observed Constitution admission")
-    material = _adoption_proposal_material(history, digest)
-    proposal = _constitution_proposal(0, None, None, terms, rationale, material)
-    binding = _decision_binding(proposal, state, session_id, data.get("decision_issuance"))
-    observation = data.get("decision_observation")
-    if (
-        data.get("decision_phase") == "recover_admission"
-        and type(observation) is dict and set(observation) == {"message_id"}
-    ):
-        message_id = _text(observation["message_id"], "decision message identity", maximum=256)
-    else:
-        message_id = _decision_observation_message(observation, binding)
-    if (
-        admitted["session_id"] != session_id or admitted["message_id"] != message_id
-        or issuance != data.get("decision_issuance")
-    ):
-        raise ContinuityError("DECISION_AGREEMENT_REPLAY", "only the original adoption admission can be recovered")
-    result: dict[str, object] = {
-        "mode": "COMPOSED", "revision": state["revision"], "status": "ALREADY_ADOPTED",
-        "recorded_decision_id": admitted["id"],
-    }
-    if data.get("decision_phase") == "recover_admission":
-        result["decision_proposal"] = {**proposal, "binding": binding}
-    return result
 
 
 def _adoption_archive(store: ContinuityPersistence, admission: ContinuityDecisionAdmission) -> bytes:
@@ -723,7 +694,9 @@ def _adoption_impact(
         question = f"Adoption gap {gap['id']}"
         decision = next((
             item["id"] for item in reversed(admissions)
-            if item["id"] not in superseded and item["source"] == "OPENCODE_SESSION_CONTEXT"
+            if item["id"] not in superseded and item["source"] in (
+                "OPENCODE_SESSION_CONTEXT", "OPENCODE_TOOL_PERMISSION",
+            )
             and item["id"] in records and records[item["id"]]["question"] == question
         ), None)
         result.append({
@@ -738,8 +711,7 @@ def _adoption_impact(
 def _is_gap_decision(data: dict[str, object]) -> bool:
     question = data.get("question")
     return (
-        data.get("decision_phase") in ("propose", "record")
-        and data.get("decision_scope") == "PROJECT" and "feature_id" not in data
+        data.get("decision_scope") == "PROJECT" and "feature_id" not in data
         and isinstance(question, str) and re.fullmatch(r"Adoption gap GAP-[0-9a-f]{64}", question) is not None
     )
 
@@ -789,6 +761,11 @@ def _constitution_proposal(
     return {
         "decision_scope": "PROJECT", "feature_id": None, "supersedes": supersedes,
         "basis_revision": revision, "kind": "CONSTITUTION", "terms": terms,
+        "target_paths": [
+            ".evospec/continuity.json",
+            *(adoption.TARGETS[1:] if adoption_material is not None else
+              (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH)),
+        ],
         **({"rationale": rationale} if rationale is not None else {}),
         "active_task_id": active_task_id,
         **({"adoption": adoption_material} if adoption_material is not None else {}),
@@ -796,11 +773,10 @@ def _constitution_proposal(
 
 
 def _decision_binding(
-    proposal: dict[str, object], state: ContinuityStateData, session_id: str, issuance: object,
+    proposal: dict[str, object], state: ContinuityStateData, session_id: str,
 ) -> str:
     return _digest({
         **proposal, "repository_id": state["repository_id"], "session_id": session_id,
-        **({"decision_issuance": issuance} if issuance is not None else {}),
     })
 
 
@@ -823,22 +799,16 @@ def _scoped_clarify(
     adoption_publication: tuple[dict[str, object], bytes] | None = None,
     constitution_tool: bool = False,
     constitution_head: str | None = None,
+    constitution_assessed: bool = False,
 ) -> dict[str, object]:
-    phase = data.get("decision_phase")
-    if phase not in ("propose", "record"):
-        raise ContinuityError("INVALID_REQUEST", "scoped clarify requires decision_phase propose or record")
-    fields = {"decision_phase", "decision_scope", "feature_id", "question", "decision", "supersedes",
-              "decision_issuance"}
+    phase = data.get("decision_phase", "apply")
+    if phase not in ("preview", "apply"):
+        raise ContinuityError("INVALID_REQUEST", "clarify requires decision_phase preview or apply")
+    fields = {"decision_phase", "decision_scope", "feature_id", "question", "decision", "supersedes"}
     if _is_gap_decision(data):
         fields.add("adoption_paths")
-    _keys(data, fields if phase == "propose" else fields | {"decision_observation"})
-    issuance = data.get("decision_issuance")
-    if "decision_issuance" in data and (
-        not isinstance(issuance, str) or not re.fullmatch(r"[0-9a-f]{64}", issuance)
-        or (phase == "record" and not opencode_observed)
-    ):
-        raise ContinuityError("INVALID_REQUEST", "issued decision recording requires the OpenCode observation route")
-    scope = data.get("decision_scope")
+    _keys(data, fields | {"decision_observation"} if phase == "apply" and opencode_observed else fields)
+    scope = data.get("decision_scope", "FEATURE")
     feature: ContinuityFeatureDocument | None = None
     feature_id: str | None = None
     candidate = _copy_state(state)
@@ -854,13 +824,12 @@ def _scoped_clarify(
             raise ContinuityError("FEATURE_REQUIRED", "feature_id must be an exact Feature ID")
         feature_id = _selected_feature(state, session_id, requested_feature)
         entry = state["features"][feature_id]
-        if entry["status"] == "CLOSED":
-            raise ContinuityError("REOPEN_INTENT_REQUIRED", "scoped clarify cannot change a closed Feature")
         relative = f"specs/{entry['directory']}/decisions.md"
-        if phase == "propose":
-            drafted = _parse_all_documents(store.root, state, feature_id)
-        else:
-            drafted, writes, read_set, aliases = _admit_feature_documents(store, state, candidate, feature_id)
+        drafted, writes, read_set, aliases = _admit_feature_documents(
+            store, state, candidate, feature_id, legacy_preview=phase == "preview",
+        )
+        if not constitution_assessed:
+            read_set.pop(PROJECT_CONSTITUTION_PATH, None)
         feature = cast(ContinuityFeatureDocument, drafted["spec"])
     else:
         raise ContinuityError("INVALID_REQUEST", "decision_scope must be PROJECT (no feature_id) or FEATURE")
@@ -932,8 +901,6 @@ def _scoped_clarify(
             previous = next((old["id"] for old in decisions if old["question"] == question and old["id"] not in replaced), None)
             if supersedes != previous:
                 raise ContinuityError("INVALID_DECISION_REFERENCE", "supersede the exact active future rule for this gap")
-            if phase == "record" and (not opencode_observed or issuance is None):
-                raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a future rule for a historical gap requires an observed, issued scoped decision")
     else:
         question, decision = CONSTITUTION_QUESTION, constitution_decision(*constitution)
     proposal: dict[str, object] = {
@@ -942,7 +909,14 @@ def _scoped_clarify(
         "basis_revision": state["revision"],
     }
     if constitution is None:
-        proposal.update(question=question, decision=decision)
+        affected = set(writes)
+        if feature is not None and _completed_scope_changed(
+            store.root, state, feature, cast(list[ContinuityTaskDocument], drafted["tasks"]),
+        ):
+            index = store.read_document_bytes("specs/README.md")
+            read_set["specs/README.md"] = None if index is None else sha256(index).hexdigest()
+            affected.add("specs/README.md")
+        proposal.update(question=question, decision=decision, target_paths=[".evospec/continuity.json", *sorted(affected | {relative})])
         if gap_paths is not None:
             proposal["adoption_paths"] = gap_paths
     else:
@@ -951,18 +925,22 @@ def _scoped_clarify(
             state["revision"], supersedes, None if execution is None else execution["task_id"],
             *constitution, None if adoption_publication is None else adoption_publication[0],
         )
-    binding = _decision_binding(proposal, state, session_id, issuance)
-    if phase == "propose":
+        if PROJECT_CONSTITUTION_PATH not in state["documents"] and "specs/README.md" in state["documents"]:
+            proposal["target_paths"] = [*cast(list[str], proposal["target_paths"]), "specs/README.md"]
+    # Include the actual decision document as well as the revision in the
+    # adapter's preflight fence; direct Markdown edits do not bump revision.
+    binding = _decision_binding({
+        **proposal, "documents": read_set,
+        "decision_document": sha256(content).hexdigest() if content is not None else None,
+    }, state, session_id)
+    if phase == "preview":
         return {
             "mode": "COMPOSED", "revision": state["revision"],
             "decision_proposal": {**proposal, "binding": binding},
         }
-    message_id = _decision_observation_message(data.get("decision_observation"), binding)
-    source = (
-        "OPENCODE_TOOL_PERMISSION" if constitution_tool
-        else "OPENCODE_SESSION_CONTEXT" if opencode_observed else "CALLER_SUPPLIED"
-    )
-    if any(
+    message_id = _decision_observation_message(data.get("decision_observation"), binding) if opencode_observed else None
+    source = "OPENCODE_TOOL_PERMISSION" if opencode_observed else "CALLER_SUPPLIED"
+    if message_id is not None and any(
         (item["source"], item["session_id"], item["message_id"]) == (source, session_id, message_id)
         for item in history
     ):
@@ -991,7 +969,6 @@ def _scoped_clarify(
     if adoption_publication is not None:
         adoption_bytes = adoption_publication[1]
         admission["adoption_digest"] = sha256(adoption_bytes).hexdigest()
-        admission["adoption_issuance"] = cast(str, issuance)
     candidate.setdefault("decision_admissions", []).append(admission)
     if feature_id is not None and feature is not None:
         writes.update(_render_decision_write(store.root, candidate, feature_id, [*decisions, record], feature, aliases))
@@ -1027,6 +1004,8 @@ def _scoped_clarify(
         )
     return _publish_mutation(
         store, state, candidate, writes, session_id, decision_id=record["id"], read_set=read_set,
+        stage_governance=False,
+        approved_paths=set(cast(list[str], proposal["target_paths"])) - {".evospec/continuity.json"},
     )
 
 
@@ -1100,13 +1079,6 @@ def _mutate(
         return _upgrade_markdown(store, state, session_id, data)
     if (operation == "tasks" and set(data) <= {"feature_id"}) or (operation == "use" and not data):
         return _project(store, state, session_id)
-
-    if operation == "reopen":
-        feature_id = data.get("feature_id")
-        if not isinstance(feature_id, str) or not feature_id.strip():
-            raise ContinuityError(
-                "FEATURE_REQUIRED", "reopen requires an explicit Feature ID",
-            )
 
     if operation == "specify":
         _keys(data, {"title", "outcome", "criteria", "increments", "tasks", "plan"})
@@ -1191,7 +1163,7 @@ def _mutate(
         identity = (session_id, observed_message_id)
         if operation == "review_decision":
             used = any(
-                (record["session_id"], record.get("observed_message_id")) == identity
+                (record["session_id"], record.get("tool_message_id", record.get("observed_message_id"))) == identity
                 for record in state.get("review_decisions", [])
             )
         else:
@@ -1206,6 +1178,20 @@ def _mutate(
         if used:
             raise ContinuityError("DECISION_AGREEMENT_REPLAY", "the user request already admitted a decision")
     candidate = _copy_state(state)
+    if operation == "use":
+        _keys(data, {"feature_id", "feature_selector", "scope"})
+        scope = data.get("scope", "session")
+        if scope == "session":
+            if candidate["session_features"].get(session_id) == feature_id:
+                return _project(store, state, session_id)
+            candidate["session_features"][session_id] = feature_id
+            return _publish_state_only(store, state, candidate, session_id)
+        if scope != "worktree":
+            raise ContinuityError("INVALID_REQUEST", "selection scope must be session or worktree")
+        if candidate["default_feature_id"] == feature_id:
+            return _project(store, state, session_id)
+        candidate["default_feature_id"] = feature_id
+        return _publish_mutation(store, state, candidate, _index_write(root, candidate), session_id, stage_governance=False)
     recovering_attempt = (
         operation == "implement" and data.get("phase") == "report"
         or operation == "resume" and data.get("reconcile") in ("COMPLETE", "INCOMPLETE")
@@ -1237,56 +1223,25 @@ def _mutate(
         for key, value in data.items()
     }
     commit_guard: Callable[[], None] | None = None
+    outcome_changed = False
 
-    if operation == "use":
-        _keys(data, {"feature_id", "feature_selector", "scope"})
-        scope = data.get("scope", "session")
-        if scope not in ("session", "worktree"):
-            raise ContinuityError("INVALID_REQUEST", "selection scope must be session or worktree")
-        if scope == "worktree":
-            if candidate["default_feature_id"] != feature_id:
-                candidate["default_feature_id"] = feature_id
-                writes.update(_index_write(root, candidate))
-        else:
-            candidate["session_features"][session_id] = feature_id
-        spec_path = f"specs/{state['features'][feature_id]['directory']}/spec.md"
-        if spec_path in writes and "specs/README.md" not in writes:
-            writes.update(_index_write_selected(root, candidate, feature_id, feature["title"]))
-
-    elif (
-        candidate["features"][feature_id]["status"] == "CLOSED"
-        and operation not in ("reopen", "close")
-        and not (
-            operation == "implement"
-            and data.get("phase", "queue") == "queue"
-            and data.get("task_id") is None
-        )
-    ):
-        raise ContinuityError(
-            "REOPEN_INTENT_REQUIRED",
-            "reopen a closed Feature explicitly with a reason before semantic changes; "
-            "closure history is retained",
-        )
-
-    elif operation == "clarify":
-        _keys(data, {"feature_id", "question", "decision"})
-        question = _text(data.get("question"), "question", maximum=2048)
-        answer = _text(data.get("decision"), "decision", maximum=2048)
-        if len(decisions) >= _MAX_DECISIONS:
-            raise ContinuityError("LIMIT_EXCEEDED", "decision history limit is exceeded")
-        decisions.append({"id": _new_id("D", candidate, {item["id"] for item in decisions}), "question": question, "decision": answer})
-        writes.update(_render_decision_write(root, candidate, feature_id, decisions, feature, aliases))
-
-    elif operation == "plan":
-        _keys(data, {"feature_id", "plan", "criterion_bindings"})
+    if operation == "plan":
+        _keys(data, {"feature_id", "plan", "criterion_bindings", "increments", "tasks"})
+        if {"increments", "tasks", "criterion_bindings"} & data.keys() and candidate["execution"] is not None and _execution_feature(candidate) == feature_id:
+            raise ContinuityError("EXECUTION_BUSY", "reconcile this Feature's checkpoint before changing its work")
+        if "increments" in data or "tasks" in data:
+            _organize_work(candidate, feature, tasks, data)
         if "criterion_bindings" in data:
-            if candidate["execution"] is not None:
-                raise ContinuityError("EXECUTION_BUSY", "reconcile the current Task before binding verification")
             _bind_criteria(feature["criteria"], data["criterion_bindings"], state)
+        if "criterion_bindings" in data or "increments" in data:
             writes.update(_render_spec_write(root, candidate, feature_id, feature, aliases))
-        if "plan" in data or "criterion_bindings" not in data:
-            plan = _text(data.get("plan"), "plan", maximum=16_384, multiline=True)
+        if "tasks" in data and tasks:
+            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+        if "plan" in data:
+            plan = _text(data["plan"], "plan", maximum=16_384, multiline=True, allow_empty=True)
             writes.update(_render_plan_write(root, candidate, feature_id, feature, plan))
+        if not writes:
+            raise ContinuityError("INVALID_REQUEST", "supply plan, increments, tasks, criterion_bindings, or edit the managed Markdown")
 
     elif operation in ("tasks", "converge"):
         if operation == "converge":
@@ -1297,118 +1252,46 @@ def _mutate(
                 raise ContinuityError("EXECUTION_BUSY", "resume or reconcile existing work before adding a correction")
         _keys(data, {
             "feature_id", "task_title", "task_description", "increment_id",
-            "criteria_ids", "depends_on", "mandate_id", "task_event",
-            "task_id", "reason", "evidence_ref",
+            "criteria_ids", "depends_on", "mandate_id",
         })
-        if "task_title" not in data and "task_event" not in data:
+        if "task_title" not in data:
             if operation == "converge":
                 raise ContinuityError("INVALID_REQUEST", "convergence needs a bounded correction Task")
             return _project(store, state, session_id)
-        mandate = _validate_mandate_request(
+        mandate = None if operation == "converge" and "mandate_id" not in data else _validate_mandate_request(
             candidate, feature_id, data, feature, tasks,
         )
-        if "task_event" in data:
-            if candidate["execution"] is not None:
-                raise ContinuityError(
-                    "EXECUTION_BUSY", "reconcile the checkpointed Task before changing Task status",
-                )
-            if mandate is None:
-                raise ContinuityError(
-                    "MANDATE_REQUIRED", "Task lifecycle events require an active implementation mandate",
-                )
-            task = _by_id(tasks, data.get("task_id"), "T", "task_id")
-            if not _mandate_allows_task(mandate, task):
-                raise ContinuityError(
-                    "MANDATE_SCOPE", "Task is outside the active implementation mandate",
-                )
-            event_kind = data.get("task_event")
-            if event_kind not in ("BLOCKED", "CANCELED", "REOPENED"):
-                raise ContinuityError(
-                    "INVALID_REQUEST", "task_event must be BLOCKED, CANCELED, or REOPENED",
-                )
-            reason = _text(data.get("reason"), "reason", maximum=2048)
-            evidence_ref = _text(data.get("evidence_ref"), "evidence_ref", maximum=2048)
-            task_view = _continuity_task_view(task)
-            task_status = continuity_task_status(
-                _continuity_state_view(state),
-                _continuity_feature_view(feature, state, tasks), task_view,
-                tuple(_continuity_task_view(item) for item in tasks),
-            )
-            previous_event = next((
-                item for item in reversed(candidate.get("task_events", []))
-                if item["task_id"] == task["id"]
-            ), None)
-            if event_kind == "REOPENED":
-                if task_status not in ("BLOCKED", "CANCELED", "REPORTED", "COMPLETED"):
-                    raise ContinuityError(
-                        "TASK_NOT_REOPENABLE",
-                        "only a blocked, canceled, reported, or completed Task can be reopened",
-                    )
-            elif task_status in ("BLOCKED", "CANCELED") or (
-                previous_event is not None
-                and previous_event["event"] == "REOPENED"
-                and candidate["task_states"][task["id"]]["attempts"]
-                <= previous_event["attempt_count"]
-            ):
-                raise ContinuityError(
-                    "TASK_TRANSITION_INVALID",
-                    "resolve or reopen this Task before recording another blocked/canceled result",
-                )
-            candidate.setdefault("task_events", []).append({
-                "task_id": task["id"], "event": event_kind,
-                "reason": reason, "evidence_ref": evidence_ref,
-                "session_id": session_id,
-                "recorded_revision": state["revision"] + 1,
-                "attempt_count": candidate["task_states"][task["id"]]["attempts"],
-            })
-            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
-        else:
-            title = _text(data.get("task_title"), "task_title", maximum=2048)
-            description = _text(data.get("task_description", ""), "task_description", maximum=4096, multiline=True, allow_empty=True)
-            criteria_ids = _id_list(data.get("criteria_ids"), "criteria_ids", "C", _criterion_ids(feature))
-            if not criteria_ids:
-                raise ContinuityError("INVALID_REQUEST", "a Task must be linked to at least one current criterion")
-            increment_id = data.get("increment_id")
-            increments = feature["increments"]
-            if increment_id is not None and increment_id not in {item["id"] for item in increments}:
-                raise ContinuityError("INVALID_REQUEST", "increment_id is not part of the selected Feature")
-            assert increment_id is None or isinstance(increment_id, str)
-            depends_on = _id_list(data.get("depends_on", []), "depends_on", "T", {item["id"] for item in tasks})
-            if len(tasks) >= _MAX_TASKS:
-                raise ContinuityError("LIMIT_EXCEEDED", "Feature Task limit is exceeded")
-            new_task: ContinuityTaskDocument = {
-                "id": _new_id("T", candidate), "title": title, "description": description,
-                "increment_id": increment_id, "criteria_ids": criteria_ids,
-                "depends_on": depends_on,
-            }
-            if mandate is not None and not _mandate_allows_task(mandate, new_task):
-                raise ContinuityError(
-                    "MANDATE_SCOPE",
-                    "new Task must use only criteria and Increments bound to the active mandate",
-                )
-            if mandate is not None and any(
-                not _mandate_allows_task(
-                    mandate, _by_id(tasks, dependency, "T", "depends_on"),
-                )
-                for dependency in depends_on
-            ):
-                raise ContinuityError(
-                    "MANDATE_SCOPE",
-                    "new Task dependencies must remain inside the active mandate",
-                )
-            tasks.append(new_task)
-            _record_mandate_task(mandate, new_task)
-            candidate["task_states"][new_task["id"]] = {"attempts": 0}
-            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+        if candidate["execution"] is not None and _execution_feature(candidate) == feature_id:
+            raise ContinuityError("EXECUTION_BUSY", "reconcile this Feature's checkpoint before adding work")
+        before = len(tasks)
+        _organize_work(candidate, feature, tasks, {"tasks": [{
+            "title": data["task_title"], "description": data.get("task_description", ""),
+            "criteria_ids": data.get("criteria_ids"), "depends_on": data.get("depends_on", []),
+            "increment_id": data.get("increment_id"),
+        }]})
+        new_task = tasks[before]
+        if mandate is not None and (
+            not _mandate_allows_task(mandate, new_task)
+            or any(not _mandate_allows_task(mandate, _by_id(tasks, dependency, "T", "depends_on"))
+                   for dependency in new_task["depends_on"])
+        ):
+            raise ContinuityError("MANDATE_SCOPE", "new work and dependencies must stay within the active mandate")
+        _record_mandate_task(mandate, new_task)
+        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
 
     elif operation == "implement":
         _keys(data, {
             "feature_id", "task_id", "phase", "report", "result", "mandate_id",
             "mode", "close_feature", "replace_mandate_id", "task_ids",
-            "increment_ids", "criterion_bindings",
+            "increment_ids", "criterion_bindings", "implementation_basis",
         })
         task_id = data.get("task_id")
         phase = data.get("phase", "queue")
+        if "implementation_basis" in data:
+            if phase != "start":
+                raise ContinuityError("INVALID_REQUEST", "implementation basis is only for start")
+            if data["implementation_basis"] != _digest(parsed["bytes_digests"]):
+                raise ContinuityError("STALE_REVISION", "implementation documents changed since preflight")
         if "criterion_bindings" in data and phase != "start":
             raise ContinuityError("INVALID_REQUEST", "bind verification during plan or implement start")
         if phase == "start":
@@ -1421,13 +1304,28 @@ def _mutate(
                     "INVALID_REQUEST", "implement start does not accept task_id",
                 )
             current_mandate = _feature_mandate(candidate, feature_id)
+            if candidate["features"][feature_id]["status"] == "CLOSED":
+                if writes:
+                    return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set)
+                return _project(store, state, session_id)
+            if current_mandate is None and not writes and not (
+                {"mode", "task_ids", "increment_ids", "criterion_bindings", "replace_mandate_id", "close_feature"} & data.keys()
+            ):
+                task_views = tuple(_continuity_task_view(task) for task in tasks)
+                if not continuity_close_blockers(
+                    _continuity_state_view(state), feature_id, {"status": "OPEN"},
+                    _continuity_feature_view(feature, state, tasks), task_views,
+                ):
+                    return _project(store, state, session_id)
+            continue_partial = (
+                current_mandate is not None and current_mandate["mode"] == "PARTIAL"
+                and _implementation_projection(state, current_mandate, feature, tasks)["status"]
+                != "FINISHED"
+            )
             mode = data.get(
                 "mode",
                 "PARTIAL" if (
-                    current_mandate is not None
-                    and current_mandate["mode"] == "PARTIAL"
-                    and "task_ids" not in data
-                    and "increment_ids" not in data
+                    "task_ids" in data or "increment_ids" in data or continue_partial
                 ) else "ALL",
             )
             if mode not in ("ALL", "PARTIAL"):
@@ -1437,6 +1335,24 @@ def _mutate(
             close_feature = data.get("close_feature", False)
             if type(close_feature) is not bool:
                 raise ContinuityError("INVALID_REQUEST", "close_feature must be a boolean")
+            external_dependencies: set[str] = set()
+
+            def require_completed_dependencies() -> None:
+                if not external_dependencies:
+                    return
+                dependency_state = _continuity_state_view(candidate)
+                dependency_feature = _continuity_feature_view(feature, candidate, tasks)
+                dependency_tasks = tuple(_continuity_task_view(item) for item in tasks)
+                for task in dependency_tasks:
+                    if task["id"] in external_dependencies and continuity_task_status(
+                        dependency_state, dependency_feature, task, dependency_tasks,
+                    ) != "COMPLETED":
+                        raise ContinuityError(
+                            "MANDATE_DEPENDENCY_SCOPE",
+                            f"unfinished prerequisite Task {task['id']} is outside the selected scope; "
+                            "complete it first or explicitly include it",
+                        )
+
             if mode == "ALL":
                 if "task_ids" in data or "increment_ids" in data:
                     raise ContinuityError(
@@ -1526,30 +1442,11 @@ def _mutate(
                     for task in selected_tasks
                     for dependency in task["depends_on"]
                 ]
-                dependency_state = _continuity_state_view(candidate)
-                dependency_feature = _continuity_feature_view(
-                    feature, candidate, tasks,
-                )
-                dependency_task_views = tuple(
-                    _continuity_task_view(item) for item in tasks
-                )
                 while pending_dependencies:
                     dependency = pending_dependencies.pop()
                     if dependency not in selected_task_ids:
-                        dependency_task = task_by_id[dependency]
-                        if continuity_task_status(
-                            dependency_state,
-                            dependency_feature,
-                            _continuity_task_view(dependency_task),
-                            dependency_task_views,
-                        ) == "COMPLETED":
-                            continue
-                        raise ContinuityError(
-                            "MANDATE_DEPENDENCY_SCOPE",
-                            "partial bounds must include every transitive Task dependency "
-                            "unless it is already COMPLETED",
-                        )
-                    if dependency not in covered_dependencies:
+                        external_dependencies.add(dependency)
+                    elif dependency not in covered_dependencies:
                         covered_dependencies.add(dependency)
                         pending_dependencies.extend(
                             task_by_id[dependency]["depends_on"]
@@ -1606,13 +1503,17 @@ def _mutate(
                             "MANDATE_MISMATCH",
                             "replacement must name the current mandate for this Feature",
                         )
+                    require_completed_dependencies()
                     if writes:
                         return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set)
                     return _project(store, state, session_id)
-                if replace_id != current_mandate["id"]:
+                if replace_id not in (None, current_mandate["id"]):
                     raise ContinuityError(
-                        "MANDATE_ACTIVE",
-                        "an active mandate can be replaced only by naming its exact ID after it is finished or stale",
+                        "MANDATE_MISMATCH", "the supplied replacement is not the current implementation scope",
+                    )
+                if continue_partial and mode == "ALL" and replace_id is None:
+                    raise ContinuityError(
+                        "MANDATE_ACTIVE", "explicitly replace the unfinished partial scope before widening work",
                     )
                 if current_mandate["feature_id"] != feature_id:
                     raise ContinuityError(
@@ -1622,16 +1523,6 @@ def _mutate(
                     raise ContinuityError(
                         "MANDATE_ACTIVE",
                         "resolve the pending detour before replacing its implementation mandate",
-                    )
-                old_status = _implementation_projection(
-                    state, current_mandate, feature, tasks,
-                )["status"]
-                if old_status not in (
-                    "FINISHED", "STALE_SCOPE", "PENDING", "REPORTED",
-                ):
-                    raise ContinuityError(
-                        "MANDATE_ACTIVE",
-                        "replace only at a no-execution, unpaused boundary with no latest failure",
                     )
             elif replace_id is not None:
                 raise ContinuityError(
@@ -1667,12 +1558,8 @@ def _mutate(
                 candidate.setdefault("mandate_history", []).append(current_mandate)
             current_mandates[feature_id] = new_mandate
             candidate["mandates"] = current_mandates
+            require_completed_dependencies()
             return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set)
-        if phase == "queue" and task_id is None:
-            _validate_mandate_request(
-                candidate, feature_id, data, feature, tasks,
-            )
-            return _project(store, state, session_id)
         task = _by_id(tasks, task_id, "T", "task_id")
         execution = candidate["execution"]
         mandate = _validate_mandate_request(
@@ -1688,6 +1575,8 @@ def _mutate(
                 "MANDATE_SCOPE", "Task is outside the active implementation mandate",
             )
         if phase == "begin":
+            if candidate["features"][feature_id]["status"] == "CLOSED":
+                raise ContinuityError("FEATURE_COMPLETED", "admit the requested change before starting new work")
             execution = candidate["execution"]
             if execution is not None:
                 raise ContinuityError(
@@ -1753,7 +1642,7 @@ def _mutate(
                 entry["reported_by_session_id"] = session_id
             writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
         else:
-            raise ContinuityError("INVALID_REQUEST", "implement phase must be queue, begin, or report")
+            raise ContinuityError("INVALID_REQUEST", "implement phase must be start, queue, begin, or report")
 
     elif operation == "verify":
         criterion, task, mandate = _verification_target(candidate, feature, tasks, data, receipt=True)
@@ -1925,11 +1814,13 @@ def _mutate(
             "session_id": session_id,
         }
         if observed_message_id is not None:
-            review["observed_message_id"] = observed_message_id
+            review["tool_message_id"] = observed_message_id
         candidate.setdefault("review_decisions", []).append(review)
         writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
 
     elif operation == "accept":
+        if candidate["features"][feature_id]["status"] == "CLOSED":
+            raise ContinuityError("FEATURE_COMPLETED", "admit changed work before accepting it")
         mandate = _validate_mandate_request(
             candidate, feature_id, data, feature, tasks,
         )
@@ -1977,60 +1868,6 @@ def _mutate(
             acceptance["observed_message_id"] = observed_message_id
         candidate.setdefault("acceptances", []).append(acceptance)
         return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set)
-
-    elif operation == "pause":
-        _keys(data, {
-            "feature_id", "reason", "detour_kind", "detour_title",
-            "return_task_id", "mandate_id",
-        })
-        mandate = _validate_mandate_request(
-            candidate, feature_id, data, feature, tasks,
-        )
-        if mandate is not None and candidate["execution"] is not None:
-            raise ContinuityError(
-                "EXECUTION_BUSY", "reconcile the checkpointed Task before pausing or detouring",
-            )
-        reason = _text(data.get("reason"), "reason", maximum=2048)
-        detour_kind = data.get("detour_kind")
-        if detour_kind is not None:
-            if detour_kind not in ("RELATED", "EXTERNAL"):
-                raise ContinuityError("INVALID_REQUEST", "detour_kind must be RELATED or EXTERNAL")
-            if any(item["result"] is None for item in candidate["detours"]):
-                raise ContinuityError(
-                    "DETOUR_OUTCOME_REQUIRED",
-                    "record the pending detour result before starting another detour",
-                )
-            detour_title = _text(data.get("detour_title"), "detour_title", maximum=2048)
-            return_task = _by_id(
-                tasks, data.get("return_task_id"), "T", "return_task_id",
-            )
-            if mandate is not None and not _mandate_allows_task(mandate, return_task):
-                raise ContinuityError(
-                    "MANDATE_SCOPE", "detour return Task is outside the active mandate",
-                )
-            return_task_id = return_task["id"]
-            detour_id = _new_id("D", candidate, {item["id"] for item in decisions})
-            detour: ContinuityDetour = {
-                "id": detour_id, "feature_id": feature_id,
-                "kind": detour_kind, "title": detour_title,
-                "return_task_id": return_task_id, "result": None,
-                "reported_by_session_id": None,
-                "created_revision": state["revision"] + 1,
-                "resolved_revision": None,
-            }
-            candidate["detours"].append(detour)
-            decisions.append({
-                "id": detour_id,
-                "question": (
-                    f"[EvoSpec detour {detour_id}] {detour_kind}; "
-                    f"return to {return_task_id}"
-                ),
-                "decision": f"{detour_title}: {reason}",
-            })
-            writes.update(_render_decision_write(root, candidate, feature_id, decisions, feature, aliases))
-        candidate["paused_features"] = sorted(set(candidate["paused_features"]) | {feature_id})
-        candidate["pause_reasons"][feature_id] = reason
-        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
 
     elif operation == "resume":
         _keys(data, {
@@ -2203,51 +2040,27 @@ def _mutate(
         writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
         writes.update(_index_write_selected(root, candidate, feature_id, feature["title"]))
 
-    elif operation == "reopen":
-        _keys(data, {"feature_id", "reason"})
-        feature_state = candidate["features"][feature_id]
-        if feature_state["status"] != "CLOSED":
-            raise ContinuityError(
-                "FEATURE_NOT_CLOSED", "only a closed Feature can be explicitly reopened",
-            )
-        previous = next(
-            (
-                item for item in reversed(candidate["closures"])
-                if item["feature_id"] == feature_id
-                and item["cycle"] == feature_state["cycle"]
-            ),
-            None,
-        )
-        if previous is None:
-            raise ContinuityError(
-                "CORRUPT_CONTINUITY", "closed Feature has no current closure receipt",
-            )
-        candidate["reopens"].append({
-            "feature_id": feature_id,
-            "cycle": feature_state["cycle"] + 1,
-            "previous_closure_id": previous["id"],
-            "session_id": session_id,
-            "reason": _text(data.get("reason"), "reason", maximum=2048),
-            "revision": state["revision"] + 1,
-        })
-        feature_state["cycle"] += 1
-        feature_state["status"] = "OPEN"
-        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
-        writes.update(_index_write_selected(root, candidate, feature_id, feature["title"]))
-
     elif operation == "change":
         _keys(data, {
             "feature_id", "outcome", "criteria", "task_title", "task_description",
             "increment_id", "criteria_ids", "mandate_id",
         })
-        mandate = _validate_mandate_request(
-            candidate, feature_id, data, feature, tasks,
-        )
+        if "mandate_id" in data:
+            _require_mandate_id(candidate, feature_id, data)
+        if candidate["execution"] is not None and _execution_feature(candidate) == feature_id:
+            raise ContinuityError("EXECUTION_BUSY", "reconcile this Feature's checkpoint before changing its work")
         changed = _amend_feature(feature, data, candidate)
-        if mandate is not None and not _mandate_scope_matches(mandate, changed):
-            raise ContinuityError(
-                "MANDATE_STALE_SCOPE",
-                "criterion definitions cannot change under this mandate; reconcile explicitly, then start a new mandate",
+        outcome_changed = changed["outcome"] != feature["outcome"]
+        if "task_title" not in data:
+            if {"task_description", "criteria_ids", "increment_id"} & data.keys():
+                raise ContinuityError("INVALID_REQUEST", "Task details require task_title")
+            if changed != feature:
+                writes.update(_render_spec_write(root, candidate, feature_id, changed, aliases))
+            if not writes:
+                return _project(store, state, session_id)
+            return _publish_mutation(
+                store, state, candidate, writes, session_id, read_set=read_set, refresh_index=True,
+                changed_outcome_feature=feature_id if outcome_changed else None,
             )
         task_title = _text(data.get("task_title"), "task_title", maximum=2048)
         task_description = _text(data.get("task_description", ""), "task_description", maximum=4096, multiline=True, allow_empty=True)
@@ -2266,14 +2079,9 @@ def _mutate(
             "description": task_description, "increment_id": increment_id,
             "criteria_ids": criteria_ids, "depends_on": [],
         }
-        if mandate is not None and not _mandate_allows_task(mandate, task):
-            raise ContinuityError(
-                "MANDATE_SCOPE", "new Task must use only criteria and Increments bound to the active mandate",
-            )
         if len(tasks) >= _MAX_TASKS:
             raise ContinuityError("LIMIT_EXCEEDED", "Feature Task limit is exceeded")
         tasks.append(task)
-        _record_mandate_task(mandate, task)
         candidate["task_states"][task["id"]] = {"attempts": 0}
         writes.update(_render_spec_write(root, candidate, feature_id, changed, aliases))
         writes.update(_render_task_write(root, candidate, feature_id, tasks, changed, aliases))
@@ -2284,7 +2092,8 @@ def _mutate(
 
     return _publish_mutation(
         store, state, candidate, writes, session_id,
-        commit_guard=commit_guard, read_set=read_set,
+        commit_guard=commit_guard, read_set=read_set, refresh_index=operation in ("plan", "change"),
+        changed_outcome_feature=feature_id if outcome_changed else None,
     )
 
 
@@ -2294,16 +2103,53 @@ def _publish_mutation(
     session_id: str, *, commit_guard: Callable[[], None] | None = None,
     decision_id: str | None = None,
     read_set: dict[str, str | None] | None = None,
+    refresh_index: bool = False,
+    stage_governance: bool = True,
+    approved_paths: set[str] | None = None,
+    changed_outcome_feature: str | None = None,
 ) -> dict[str, object]:
     candidate["revision"] = state["revision"] + 1
     if read_set is None:
         read_set = dict(_governance_read_digests(state))
-    if PROJECT_CONSTITUTION_PATH not in writes:
+    if stage_governance and PROJECT_CONSTITUTION_PATH not in writes:
         _stage_constitution(store, state, candidate, writes, read_set)
+    if (
+        PROJECT_CONSTITUTION_PATH in writes and PROJECT_CONSTITUTION_PATH not in state["documents"]
+        and "specs/README.md" in state["documents"] and "specs/README.md" not in writes
+    ):
+        writes.update(_index_write(store.root, candidate, include_constitution=True))
+        read_set["specs/README.md"] = state["documents"]["specs/README.md"]
     changed_directories = {path.split("/")[1] for path in writes if path.count("/") == 2}
     for feature_id, entry in candidate["features"].items():
         if entry["directory"] in changed_directories:
-            _ = _parse_all_documents(store.root, candidate, feature_id, writes=writes)
+            parsed = _parse_all_documents(store.root, candidate, feature_id, writes=writes)
+            prior = state["features"].get(feature_id)
+            if prior is None:
+                continue
+            feature = cast(ContinuityFeatureDocument, parsed["spec"])
+            tasks = cast(list[ContinuityTaskDocument], parsed["tasks"])
+            if prior["status"] == "CLOSED" and (
+                feature_id == changed_outcome_feature or _completed_scope_changed(store.root, state, feature, tasks)
+            ):
+                previous = next(
+                    item for item in reversed(state["closures"])
+                    if item["feature_id"] == feature_id and item["cycle"] == prior["cycle"]
+                )
+                entry["status"] = "OPEN"
+                entry["cycle"] += 1
+                candidate["reopens"].append({
+                    "feature_id": feature_id, "cycle": entry["cycle"], "previous_closure_id": previous["id"],
+                    "session_id": session_id, "reason": "Admitted changes to the completed Feature's work.",
+                    "revision": candidate["revision"], "evolution": True,
+                })
+                writes.update(_index_write_selected(store.root, candidate, feature_id, feature["title"]))
+            elif refresh_index and f"specs/{entry['directory']}/spec.md" in writes and "specs/README.md" not in writes:
+                updated = _index_write_selected(store.root, candidate, feature_id, feature["title"])
+                content, before = updated["specs/README.md"]
+                if sha256(content).hexdigest() != before:
+                    writes.update(updated)
+    if approved_paths is not None and writes.keys() != approved_paths:
+        raise ContinuityError("STALE_REVISION", "decision publication does not match the preflight targets")
     _refresh_document_metadata(candidate, writes)
     store.commit(
         state, candidate, writes, read_set=read_set,
@@ -2748,7 +2594,7 @@ def _verification_target(
     if "feature_id" in data and data["feature_id"] != feature_id:
         raise ContinuityError("FEATURE_MISMATCH", "evidence Feature differs from the selected Feature")
     if state["features"][feature_id]["status"] != "OPEN":
-        raise ContinuityError("REOPEN_INTENT_REQUIRED", "reopen the Feature before verifying")
+        raise ContinuityError("FEATURE_COMPLETED", "no new workflow verification is needed for completed work; use Test for a separate observation")
     if state["execution"] is not None:
         raise ContinuityError("EXECUTION_BUSY", "reconcile the in-flight Task before verifying")
     if feature_id in state["paused_features"]:
@@ -2860,14 +2706,23 @@ def _resolve_pending_publication(
 
 def _admit_feature_documents(
     store: ContinuityPersistence, state: ContinuityStateData,
-    candidate: ContinuityStateData, feature_id: str,
+    candidate: ContinuityStateData, feature_id: str, *, legacy_preview: bool = False,
 ) -> tuple[
     dict[str, object], dict[str, tuple[bytes, str | None]], dict[str, str | None], dict[str, str],
 ]:
     """Stage the selected human Markdown in the same transaction as its continuation."""
     parsed = _parse_all_documents(store.root, state, feature_id)
     if parsed["legacy_format"]:
-        raise ContinuityError("UPGRADE_REQUIRED", "use upgrade_markdown for clean JSON-in-Markdown")
+        if not legacy_preview:
+            raise ContinuityError("UPGRADE_REQUIRED", "use upgrade_markdown for clean JSON-in-Markdown")
+        observed = cast(dict[str, str | None], parsed["bytes_digests"])
+        for relative, digest in observed.items():
+            if state["documents"].get(relative) != digest:
+                raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} differs from its admitted legacy bytes")
+        if cast(ContinuityFeatureDocument, parsed["spec"])["id"] != feature_id:
+            raise ContinuityError("IDENTITY_CONFLICT", "legacy specification changed its Feature identity")
+        _ = _decision_history(store.root, state, {feature_id: parsed}, feature_id)
+        return parsed, {}, {**_governance_read_digests(state), **observed}, {}
     identity_metadata = candidate.get("identity_metadata", {})
     if feature_id not in identity_metadata:
         raise ContinuityError(
@@ -3262,15 +3117,89 @@ def _amend_feature(
                 raise ContinuityError("LIMIT_EXCEEDED", "Feature criterion limit is exceeded")
             result["criteria"].append(amended)
         else:
-            existing = current.get(criterion_id)
+            existing = current.get(criterion_id) if isinstance(criterion_id, str) else None
             if existing is None:
                 raise ContinuityError("INVALID_REQUEST", "criterion id is not in the selected Feature")
-            amended = _new_criterion({**raw, "id": None}, state, allocated)
-            amended["id"] = criterion_id
-            result["criteria"] = [
-                amended if item["id"] == criterion_id else item for item in result["criteria"]
-            ]
+            if "description" in raw:
+                existing["description"] = _text(raw["description"], "criterion description", maximum=2048)
+            if {"check_kind", "check_target"} & raw.keys():
+                existing["check_kind"], existing["check_target"] = _criterion_check(
+                    raw.get("check_kind", existing["check_kind"]), raw.get("check_target", existing["check_target"]), state,
+                )
     return result
+
+
+def _organize_work(
+    state: ContinuityStateData, feature: ContinuityFeatureDocument,
+    tasks: list[ContinuityTaskDocument], data: dict[str, object],
+) -> None:
+    """Apply a bounded planning delta without replacing an existing work list."""
+    increments = feature["increments"]
+    attempted = {entry["task_id"] for entry in state["attempts"]}
+    attempted.update(task_id for entry in state["checks"] if (task_id := entry.get("task_id")) is not None)
+    edited: set[str] = set()
+    for raw in _plan_items(data.get("increments", []), "increments", {"id", "title", "outcome"}, _MAX_INCREMENTS):
+        identity = raw.get("id")
+        if identity is None:
+            increment: ContinuityIncrementDocument = {
+                "id": _new_id("S", state), "title": "", "outcome": "",
+            }
+            increments.append(increment)
+        else:
+            increment = _by_id(increments, identity, "S", "increment id")
+        if increment["id"] in edited:
+            raise ContinuityError("INVALID_REQUEST", "plan can update an Increment only once")
+        edited.add(increment["id"])
+        if "outcome" in raw and any(task["id"] in attempted and task["increment_id"] == increment["id"] for task in tasks):
+            raise ContinuityError("INVALID_REQUEST", "plan cannot redefine an Increment with evidence; use an explicit change")
+        increment["title"] = _text(raw.get("title", increment["title"]), "Increment title", maximum=2048)
+        increment["outcome"] = _text(raw.get("outcome", increment["outcome"]), "Increment outcome", maximum=4096, multiline=True)
+    increment_ids = {item["id"] for item in increments}
+    for raw in _plan_items(data.get("tasks", []), "tasks", {
+        "id", "title", "description", "increment_id", "increment_index", "criteria_ids", "depends_on",
+    }, _MAX_TASKS):
+        identity = raw.get("id")
+        if identity is None:
+            task: ContinuityTaskDocument = {
+                "id": _new_id("T", state), "title": "", "description": "",
+                "increment_id": None, "criteria_ids": [], "depends_on": [],
+            }
+            tasks.append(task)
+            state["task_states"][task["id"]] = {"attempts": 0}
+        else:
+            task = _by_id(tasks, identity, "T", "task id")
+        if task["id"] in attempted or task["id"] in edited:
+            raise ContinuityError("INVALID_REQUEST", "plan can refine each pending Task once; preserve Tasks with attempts or evidence")
+        edited.add(task["id"])
+        task["title"] = _text(raw.get("title", task["title"]), "Task title", maximum=2048)
+        task["description"] = _text(
+            raw.get("description", task["description"]), "Task description", maximum=4096, multiline=True, allow_empty=True,
+        )
+        increment_id = raw.get("increment_id", task["increment_id"])
+        if "increment_index" in raw:
+            index = raw["increment_index"]
+            if "increment_id" in raw or type(index) is not int or not 0 <= index < len(increments):
+                raise ContinuityError("INVALID_REQUEST", "use one existing increment_id or a valid zero-based increment_index")
+            increment_id = increments[index]["id"]
+        if increment_id is not None and (not isinstance(increment_id, str) or increment_id not in increment_ids):
+            raise ContinuityError("INVALID_REQUEST", "Task Increment must belong to this Feature")
+        task["increment_id"] = increment_id
+        task["criteria_ids"] = _id_list(
+            raw.get("criteria_ids", task["criteria_ids"]), "criteria_ids", "C", _criterion_ids(feature),
+        )
+        if not task["criteria_ids"]:
+            raise ContinuityError("INVALID_REQUEST", "link each Task to at least one current criterion in criteria_ids")
+        task["depends_on"] = _id_list(
+            raw.get("depends_on", task["depends_on"]), "depends_on", "T", {item["id"] for item in tasks if item is not task},
+        )
+    if len(increments) > _MAX_INCREMENTS or len(tasks) > _MAX_TASKS:
+        raise ContinuityError("LIMIT_EXCEEDED", "plan exceeds the Feature work limit")
+
+
+def _plan_items(value: object, name: str, allowed: set[str], limit: int) -> list[dict[str, object]]:
+    if type(value) is not list or len(value) > limit or any(type(item) is not dict or set(item) - allowed for item in value):
+        raise ContinuityError("INVALID_REQUEST", f"plan {name} must be an array of up to {limit} objects with supported fields")
+    return cast(list[dict[str, object]], value)
 
 
 def _match_feature(features: list[dict[str, object]], supplied: object) -> dict[str, object]:
@@ -3310,7 +3239,7 @@ def _criterion_ids(feature: ContinuityFeatureDocument) -> set[str]:
     return {item["id"] for item in feature["criteria"]}
 
 
-_Record = TypeVar("_Record", ContinuityTaskDocument, ContinuityCriterionDocument)
+_Record = TypeVar("_Record", ContinuityTaskDocument, ContinuityCriterionDocument, ContinuityIncrementDocument)
 
 
 def _by_id(

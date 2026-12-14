@@ -24,7 +24,9 @@ request has this shape:
 
 The Composed operation set is `adopt`, `constitution`, `specify`, `clarify`, `plan`, `tasks`,
 `implement`, `use`, `change`, `status`, `list`, `review`, `converge`, `verify`, `review_decision`, `accept`,
-`pause`, `resume`, `close`, `reopen`, and `upgrade_markdown`.
+`resume`, `close`, and `upgrade_markdown`. `resume` is internal recovery for a
+pending publication, checkpoint or previously persisted pause/detour; there
+are no new pause, detour, manual Task-status or reopen writes.
 The adapter's read-only `verify_preflight` resolves the exact Feature, Task,
 criterion, and mandate before host permission or execution. After a supported
 check, the adapter confirms the same targeted basis and submits the exit code
@@ -79,6 +81,17 @@ selection only in the compact adapter view. For a selection change, the adapter
 resolves an exact `feature_selector` with `list` before permission, binds the
 resolved Feature ID and revision, and rechecks the same selector before writing.
 Codes are unique managed directory prefixes; ambiguous matches fail closed.
+Selection never admits Feature edits, changes the active Task checkpoint, or
+creates an execution slot. A bounded `change` on a completed Feature retains
+its identity and starts a new cycle only when normative work changes. Exact
+current evidence can carry forward while prior acceptance/closure is preserved.
+
+`plan` accepts optional `plan`, `criterion_bindings`, `increments`, and `tasks`
+for an exact Feature. Pass the existing `id` to refine a pending definition;
+omit it to append. Task rows take exact `criteria_ids` and `depends_on`, an
+existing `increment_id` or zero-based `increment_index` into the resulting
+Increment list. Omitted fields and work rows are preserved. Core validates
+references and dependency cycles. See the [operation examples](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md#operation-examples).
 
 The OpenCode command-to-operation mapping and installation boundary are in the
 [OpenCode guide](opencode.md); state, persistence and recovery guarantees are
@@ -95,8 +108,7 @@ Set `data.decision_phase` and pass the fields below as `data.adoption`.
 | --- | --- | --- |
 | `discover` | Optional `sources` list; omit to probe only fixed structure and local Git HEAD. | `null` or exact current revision |
 | `source` | `sources`, `snapshot_id`, `source_id`, `offset` (byte offset). | Exact inventory revision |
-| `propose` | `sources`, `snapshot_id`, `mappings`, `gaps`, `limitations`; also supply AC7 `data.terms` and `data.rationale`. | `0` for initial adoption; current revision to identify an already adopted snapshot |
-| `record` | Exact draft and terms, with adapter-observed decision attribution. | Original basis `0` |
+| `apply` | `sources`, `snapshot_id`, `mappings`, `gaps`, `limitations`; also supply `data.terms` and `data.rationale`. The adapter calls the read-only `preview` internally. | `0`, fresh continuity only |
 | `history` | Optional `view: "summary"`, `"sources"`, `"mappings"`, `"gaps"` or `"source"`, and `offset`; `"source"` additionally requires `source_id`. | Exact current revision |
 | `impact` | `paths`: exact repository-relative relevance paths. | Exact current revision |
 
@@ -143,14 +155,10 @@ caller must disclose relevant paths and consult impact. A current, separately
 approved project decision uses the exact `decision_question` from impact
 and nonempty `adoption_paths` belonging to that gap. Replacing a future rule
 requires its exact active `supersedes` ID, never a different question or
-gap. The proposal binds the disclosed paths and transition without granting
-execution or changing the historical status. `record` is not a raw caller
-approval route; OpenCode observation and permission requirements are the same
-as for AC7. The adapter's internal read-only `recover_admission` matches the
-original draft, observed issuance and reply, session, and still-current
-admission. It never records or requests write permission. In all other cases
-use status or history to recover context; provider-neutral archive reads work
-without a host.
+gap. The permissioned preflight binds the disclosed paths and transition
+without granting execution or changing historical status. Adopt and historical
+gap writes cannot be applied by ordinary protocol callers. After a lost reply,
+consult status or history; provider-neutral archive reads work without a host.
 
 ### Project Constitution
 
@@ -171,7 +179,7 @@ Use the returned `constitution_next_offset` and the same revision for
 subsequent pages; each page includes `constitution_total`. History is not
 part of ordinary current status or the generic decision pages.
 
-OpenCode's model-facing tool accepts only typed principles for a standalone
+OpenCode's model-facing tool accepts typed principles or Technology Stack for a standalone
 update. The user supplies natural-language intent, never this payload:
 
 ```json
@@ -187,16 +195,19 @@ update. The user supplies natural-language intent, never this payload:
 }
 ```
 
-Principles allow one to five distinct lines (240 UTF-8 bytes each). Use the
+Each populated section allows one to five distinct lines (240 UTF-8 bytes each).
+`terms.technology_stack: []` removes the optional section. Use the
 exact consulted revision and `supersedes` head for amendments. Core preserves
-existing non-principle terms and rationale. The adapter first calls read-only
+omitted terms and existing rationale. The adapter first calls read-only
 `preview`, asserts the applicable write permission, and rechecks the exact
 proposal, requester and location. It then sends `apply` through the trusted
 local boundary with `decision_observation` (`binding`, actual tool `message_id`).
 The admission's `OPENCODE_TOOL_PERMISSION` source does not attest to a human
 signature or to an ASK dialog. Ordinary protocol callers cannot apply it; the
-old standalone `propose`/`record` route is retired. Historical reads and the
-initial adoption contract are unchanged.
+old `propose`/`record` route is retired. Clarify and Adopt use the same
+permissioned boundary. For ordinary provider-neutral Clarify, send `question`,
+`decision`, and the applicable `decision_scope` and `feature_id`. Core records
+`CALLER_SUPPLIED` without a host message or binding.
 
 The receipt returns the current Constitution, its version, and
 `constitution_changed`; an effective commit also returns `recorded_decision_id`
@@ -205,10 +216,9 @@ without requesting a write. Denial and failure do not advance a version; an
 unconfirmed outcome requires consultation before another effect. The subprocess
 flag is not authentication against code running as the same OS user.
 
-The OpenCode adapter uses the observed route for `review_decision` after
-binding a user message to the exact current report and checking again around
-host permission. Core retains the optional message identity and guards replay.
-Existing receipts with or without that field remain readable.
+The OpenCode adapter binds `review_decision` to the exact current report
+through host permission and records the real `tool_message_id`, not a claimed
+user message. Older receipts remain readable.
 
 **OpenCode completion.** The native `/evospec.complete` handler alone sends `accept` and `close` on
 behalf of OpenCode; the model-facing tool exposes neither. The argument-free
@@ -224,8 +234,8 @@ with the current Constitution version ID and `COMPATIBLE` or `CONFLICT` binds
 the agent's assessment to that version. Core rejects stale assessments and
 declared conflicts; it neither judges prose nor grants permission. Manual
 amendments are versioned on authorized mutation without editor attribution.
-This review is not an intake operation. Project adoption has its own
-[approval and recovery contract](#adoption-operation).
+This review is not an intake operation. See [Adoption](#adoption-operation)
+for source and recovery constraints.
 
 See [methodology](methodology.md) for current workflow rules.
 [State-era Semantic Locks](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/semantic-locks.md)

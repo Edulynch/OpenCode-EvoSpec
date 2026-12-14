@@ -1,6 +1,6 @@
 ---
-description: Resolve material ambiguities in the agreed Feature.
+description: Resolve a material project or Feature decision without expanding scope.
 ---
-<!-- EvoSpec-managed: opencode-v2 -->
-Resolve only material ambiguities. Use scoped clarification for a durable
-decision; do not extend Feature scope. User input: $ARGUMENTS
+/evospec.clarify — Record explicit decisions with `decision_scope`, `question` and `decision`.
+
+$ARGUMENTS

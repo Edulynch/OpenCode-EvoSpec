@@ -18,7 +18,7 @@ New session ≠ start from zero.
 
 For the **unpublished v0.8.0 candidate**, follow the [isolated source trial](docs/opencode.md#try-the-source-candidate). The published wheel below still uses the [v0.7.0 workflow](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.7.0).
 
-🧭 **Optional project direction.** Run `/evospec.constitution` to see the current version, or describe what to add or change in plain language. For an existing project, `/evospec.adopt` brings forward history without replacing originals.
+🧭 **Optional project direction.** Run `/evospec.constitution` to see the current version and agreed Technology Stack, or describe what to change. For an existing project, `/evospec.adopt` brings forward history without replacing originals.
 
 🎯 **Specify.** Describe the behavior with `/evospec.specify`; checks, plan, and Tasks can wait:
 
@@ -30,12 +30,16 @@ For the **unpublished v0.8.0 candidate**, follow the [isolated source trial](doc
 
 ✅ **Complete.** Run `/evospec.complete` for the selected Feature when its evidence is ready. Chat text alone does not complete work.
 
-Already have an agreed Feature? Use `/evospec.resume` instead of creating a new one:
+Already have an agreed Feature? Use `/evospec.implement` to continue it instead of creating a new one:
 
 > 🔄 **Resume:** Pick up the agreed work from the previous session. Show me what remains.
 
-If the implementation was already reported, resume can verify the pending
+If the implementation was already reported, Implement can verify the pending
 check without repeating the work.
+
+Want to exercise existing behavior without changing it? Use `/evospec.test`
+or ask in chat. For changed requirements, evolve the same Feature with
+`/evospec.change`; prior completion stays in history.
 
 EvoSpec keeps the agreed outcome, decisions and progress with your project. OpenCode and its agents do the work; you stay in control of the scope and permissions.
 
@@ -118,10 +122,10 @@ Speak naturally or use a command when you want a direct control point. You do no
 | --- | --- |
 | 🧭 Set up a project | `constitution` or `adopt` |
 | 🎯 Define, build and finish | `specify` → `implement` → `complete` |
-| 🔍 Optional controls | `clarify`, `plan`, `review`, `converge` |
-| 🔄 Manage ongoing work | `list`, `status`, `use`, `change`, `resume` |
+| 🔍 Optional controls | `clarify`, `plan`, `review`, `test`, `converge` |
+| 🔄 Manage ongoing work | `list`, `status`, `use`, `change` |
 
-Prefix each with `/evospec.` in OpenCode. Ask to pause in plain language.
+Prefix each with `/evospec.` in OpenCode. Complete is always an explicit command.
 
 [All 14 commands and their behavior →](docs/opencode.md#current-composed-integration)
 

@@ -1,9 +1,7 @@
 ---
-description: Inventory an existing project and propose adoption into EvoSpec without changing its original records
+description: Adopt existing project history without changing its sources.
 ---
 
-<!-- EvoSpec-managed: opencode-v2 -->
-Start read-only with `operation: "adopt"`, `decision_phase: "discover"`. Follow
-the EvoSpec guide and preserve the originals.
+/evospec.adopt — Start with `adopt` and `decision_phase: "discover"`; follow the skill.
 
 $ARGUMENTS

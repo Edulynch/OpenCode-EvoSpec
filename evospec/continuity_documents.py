@@ -13,6 +13,7 @@ from typing import NotRequired, TypedDict, cast
 
 from .domain import (
     CONSTITUTION_LIST_FIELDS,
+    CONSTITUTION_STACK,
     CONSTITUTION_TEXT_FIELDS,
     PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
@@ -29,6 +30,7 @@ from .domain import (
     continuity_check_descriptor_valid,
     UNBOUND_CHECK,
     constitution_markdown_terms,
+    continuity_evidence_cycle_floor,
     constitution_terms,
 )
 from .lifecycle import (
@@ -157,13 +159,9 @@ def tasks_write(
         current = cast(list[ContinuityTaskDocument], _parse_markdown_or_legacy(
             original, relative, feature_id, "tasks",
         )["tasks"])
-        new_ids = [item["id"] for item in current]
-        requested_ids = [item["id"] for item in tasks]
-        if requested_ids[:len(new_ids)] == new_ids:
-            additions = tasks[len(new_ids):]
+        if tasks[:len(current)] == current:
+            additions = tasks[len(current):]
             rendered = _append_task_definitions(original, additions)
-        elif current == tasks:
-            rendered = original
         else:
             rendered = render_document("tasks", value, state, feature_id, feature)
             rendered = _preserve_notes(original, rendered)
@@ -300,11 +298,12 @@ def constitution_publication(
         "<!-- Human-owned Constitution. EvoSpec records effective changes on continuation. -->",
         f"Approved Decision: `{identity}`. See [Project decisions](decisions.md) for history.",
     ]
-    for key in CONSTITUTION_TEXT_FIELDS + CONSTITUTION_LIST_FIELDS:
+    for key in (*CONSTITUTION_TEXT_FIELDS, *CONSTITUTION_LIST_FIELDS, CONSTITUTION_STACK):
         value = terms.get(key)
         if value is None:
             continue
-        rows.extend(("", f"## {key.replace('_', ' ').capitalize()}", ""))
+        heading = "Technology Stack" if key == CONSTITUTION_STACK else key.replace("_", " ").capitalize()
+        rows.extend(("", f"## {heading}", ""))
         rows.extend(
             [_render_constitution_term(value)] if isinstance(value, str)
             else [f"- {_render_constitution_term(item)}" for item in value]
@@ -314,7 +313,8 @@ def constitution_publication(
 
 
 def _amend_constitution(previous: bytes, identity: str, terms: ContinuityConstitution) -> bytes:
-    old = read_constitution_markdown(previous)["principles"]
+    old_terms = read_constitution_markdown(previous)
+    old = old_terms["principles"]
     text = previous.decode("utf-8")
     body = _without_block(text, _NOTES_START, _NOTES_END, PROJECT_CONSTITUTION_PATH)
     notes_start = text.find(_NOTES_START)
@@ -370,6 +370,30 @@ def _amend_constitution(previous: bytes, identity: str, terms: ContinuityConstit
                 start += notes_length
             end += notes_length
         text = text[:start] + value + text[end:]
+    if old_terms.get(CONSTITUTION_STACK) != terms.get(CONSTITUTION_STACK):
+        # Find the section again after the Principles edits; leave notes byte-for-byte.
+        body = _without_block(text, _NOTES_START, _NOTES_END, PROJECT_CONSTITUTION_PATH)
+        match = re.search(r"(?im)^## Technology Stack[ \t]*\r?$", body)
+        newline = "\r\n" if "\r\n" in text else "\n"
+        items = terms.get(CONSTITUTION_STACK)
+        section = newline.join(("## Technology Stack", "", *(bullet(item) for item in items), "", "")) if items else ""
+        if match:
+            following = re.search(r"(?m)^## ", body[match.end():])
+            end = match.end() + following.start() if following else len(body)
+            notes_start = text.find(_NOTES_START)
+            notes_length = len(text) - len(body)
+            start = match.start()
+            if 0 <= notes_start <= start:
+                start += notes_length
+                end += notes_length
+            elif 0 <= notes_start < end:
+                section += text[notes_start:notes_start + notes_length]
+                end += notes_length
+            text = text[:start] + section + text[end:]
+        elif section:
+            notes_start = text.find(_NOTES_START)
+            offset = len(text) if notes_start < 0 else notes_start
+            text = text[:offset].rstrip("\r\n") + newline * 2 + section + text[offset:]
     result = text.encode("utf-8")
     if read_constitution_markdown(result) != terms:
         raise ContinuityError("DOCUMENT_DIVERGED", "Constitution amendment would change unrelated terms")
@@ -397,7 +421,7 @@ def read_constitution_markdown(content: bytes) -> ContinuityConstitution:
             raise ContinuityError("DOCUMENT_DIVERGED", "Constitution has duplicate terms")
         if field in CONSTITUTION_TEXT_FIELDS and len(values) == 1:
             raw[field] = _read_constitution_term(values[0])
-        elif field in CONSTITUTION_LIST_FIELDS and all(line.startswith("- ") for line in values):
+        elif field in (*CONSTITUTION_LIST_FIELDS, CONSTITUTION_STACK) and all(line.startswith("- ") for line in values):
             raw[field] = [_read_constitution_term(line[2:]) for line in values]
         else:
             raise ContinuityError("DOCUMENT_DIVERGED", "Constitution has malformed or unknown terms")
@@ -429,15 +453,18 @@ def admitted_constitutions(
         if entry["source"] == "MARKDOWN":
             if rationale is not None or history and terms == history[-1]["terms"]:
                 raise ContinuityError("DOCUMENT_DIVERGED", "a Markdown version must record changed terms without attribution")
-        elif entry["source"] == "OPENCODE_TOOL_PERMISSION":
+        elif entry["source"] == "OPENCODE_TOOL_PERMISSION" and "adoption_digest" not in entry:
             previous = history[-1] if history else None
             previous_terms = {} if previous is None else previous["terms"]
             if (
-                terms != {**previous_terms, "principles": terms["principles"]}
+                any(
+                    terms.get(key) != previous_terms.get(key)
+                    for key in (*CONSTITUTION_TEXT_FIELDS, "invariants", "boundaries", "success_conditions")
+                )
                 or terms == previous_terms
                 or rationale != (None if previous is None else previous.get("rationale"))
             ):
-                raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution tool admission must change only its principles")
+                raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution tool admission must change only Principles or Technology Stack")
         elif (rationale is None) != (entry["source"] == "OPENCODE_NATIVE_COMMAND"):
             raise ContinuityError("DOCUMENT_DIVERGED", "Constitution terms do not match their admission route")
         version: ConstitutionVersion = {
@@ -799,10 +826,30 @@ def _replace_reference(part: str, aliases: dict[str, str]) -> str:
     return part[:start] + replacement + part[start + len(token):]
 
 
+def index_title_hint(root: Path, directory: str, feature_id: str) -> str | None:
+    """Get a previous title candidate, not evidence of admitted Feature content."""
+    try:
+        text = _read_optional(root, "specs/README.md")
+    except ContinuityError:
+        return None
+    if text is None or text.count(_INDEX_START) != 1 or text.count(_INDEX_END) != 1:
+        return None
+    _, _, tail = text.partition(_INDEX_START)
+    block, end, _ = tail.partition(_INDEX_END)
+    if not end:
+        return None
+    marker = f"]({directory}/spec.md) — `{feature_id}` — "
+    rows = [line for line in block.splitlines() if f"`{feature_id}`" in line]
+    if len(rows) != 1 or not rows[0].startswith("- [") or marker not in rows[0]:
+        return None
+    return rows[0][3:].split(marker, 1)[0]
+
+
 def index_write(
     root: Path, state: ContinuityStateData,
     *, new_feature: tuple[str, str, str] | None = None,
     allow_external: bool = False,
+    include_constitution: bool = False,
 ) -> dict[str, tuple[bytes, str | None]]:
     relative = "specs/README.md"
     safe_document_path(root, relative)
@@ -842,6 +889,8 @@ def index_write(
     newline = "\r\n" if "\r\n" in original else "\n"
     block = newline.join((
         _INDEX_START, "## EvoSpec Feature specifications", "",
+        *(("[Project Constitution and Technology Stack](constitution.md)", "")
+          if include_constitution or PROJECT_CONSTITUTION_PATH in state["documents"] else ()),
         *entries, _INDEX_END,
     ))
     if _INDEX_START in original:
@@ -1442,6 +1491,7 @@ def _generated_checklist(
         "id": feature_id,
         "outcome_digest": _continuity_digest(feature["outcome"]),
         "cycle": state["features"][feature_id]["cycle"],
+        "evidence_cycle_floor": continuity_evidence_cycle_floor(state["reopens"], feature_id),
         "mandate_id": None if mandate is None else cast(str, mandate["id"]),
         "mandate_scope_current": _mandate_scope_current(
             mandate, feature, tasks,

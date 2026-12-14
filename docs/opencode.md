@@ -13,22 +13,22 @@ fourteen Composed slash commands:
 | Command | Operation | Use |
 | --- | --- | --- |
 | `/evospec.constitution` | `constitution` | Consult, create or amend in plain language. |
-| `/evospec.adopt` | `adopt` | Inventory an existing project, propose exact historical adoption, or retrieve adopted history on demand. |
+| `/evospec.adopt` | `adopt` | Discover an existing project's sources, adopt bounded history, or consult it. |
 | `/evospec.specify` | `specify` | Initialize Composed continuity on a fresh root or add a Feature. |
 | `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
-| `/evospec.plan` | `plan`, `tasks` | Record an optional approach or bind a check to an observable criterion. |
+| `/evospec.plan` | `plan` | Organize pending Increments and Tasks, refine the approach, or bind a check. |
 | `/evospec.review` | `review` | Assess requirements, work, and evidence without changing them. |
 | `/evospec.implement` | `implement`, `verify` | Prepare what's missing, implement agreed work, and check it. |
+| `/evospec.test` | Project tools | Exercise implemented behavior with isolated data; no workflow or product edits. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct gaps in the agreed scope and recheck without completing. |
 | `/evospec.complete` | `accept`, `close` | Assess and complete only with current evidence and applicable authority. |
 | `/evospec.list` | `list` | List all Features and their states without selecting any. |
 | `/evospec.use` | `use` | Read or explicitly change Feature selection. |
 | `/evospec.change` | `change` | Record a correction or Feature change. |
 | `/evospec.status` | `status` | Read the Composed projection. |
-| `/evospec.resume` | `resume`, `upgrade_markdown` | Continue or recover work, or explicitly upgrade clean older Composed JSON-in-Markdown. |
 
 Start with `specify → implement → complete`. Constitution is optional; so are
-`clarify`, `plan`, `review`, and `converge`. Review can be used before or after
+`clarify`, `plan`, `review`, `test`, and `converge`. Review can be used before or after
 implementation; use an explicit convergence or change request to act on findings.
 Specify observable behavior without choosing tests or file layout. Plan or
 implementation can bind an unbound criterion without changing its meaning.
@@ -129,7 +129,7 @@ an activated virtual environment. In the trial session:
 For an empty Python project, a suitable check is `tests.test_calculator`
 with real unittest cases for below, above, and inside the interval. No manual
 plan or Task is needed. Confirm the check ran, the Feature is `CLOSED`, and
-`/evospec.resume` later reports closure rather than reopening it. If
+`/evospec.implement` later reports unchanged completion rather than replaying work. If
 implementation is already reported and verified evidence is still pending,
 resume can verify under the same mandate without another implementation
 attempt. This is a candidate trial, not a published release or a native
@@ -213,10 +213,9 @@ publish them.
 2. **Map and review.** Separate source claims, observations, gaps and proposed
    current terms. Retain exact locators, conflicting evidence, exclusions
    and unobserved sources; a checked item in a former task file is not an
-   EvoSpec attempt. Review the complete Core proposal, including sources and
-   mappings, gaps, target paths and Constitution. Resolve any material terms
-   the original request did not decide. [Observed intent](#scoped-decisions)
-   and ordinary host permission are separate gates.
+    EvoSpec attempt. Resolve material terms the original request did not decide.
+    The adapter preflights the exact snapshot, scope, and terms with Core,
+    requests ordinary host permission, then checks that the same basis holds.
 3. **Recover and consult.** The journal publishes the approved Constitution,
    project decision and `specs/adoption-history.json` together. The immutable
    archive preserves exact source bytes, not current Feature or evidence
@@ -225,10 +224,8 @@ publish them.
     bytes separately. Governed continuity journals retain the
    archive digest as a read dependency. An older adoption journal without a
    read set can recover only when recorded digests prove the archive,
-   Constitution and project decisions unchanged. A lost completed reply may
-   be recovered read-only only for the same observed exchange and committed
-   revision; never blindly
-   replay. Ordinary status exposes a Decision ID and archive digest. Request
+    Constitution and project decisions unchanged. After a lost completed reply,
+    inspect status or adoption history instead of replaying the write. Request
    revision-bound history and a source page only as needed; offline exports
    can decode original bytes and verify their recorded digests.
 
@@ -255,12 +252,19 @@ Constitution. You can also edit `specs/constitution.md` directly. Consultation
 shows current valid terms without writing; a later authorized change records
 the amendment once, without claiming to know who edited the file.
 
+Use the optional **Technology Stack** section of `specs/constitution.md` for
+agreed choices. Ask to see or change it just like Constitution principles.
+The Feature index links to it. A package or tool detected in the repository
+is an observed fact, not an agreed choice. No Stack setup or Feature 000 is required.
+
 Edit Feature Markdown directly too. Current valid definitions appear in reads
 and are admitted with an authorized continuation. Keep existing references
 and use readable typed aliases for new linked items. Checking a Markdown box
 records human progress, not an agent report, passing check or acceptance.
-Changes do not reopen a closed Feature; new functional scope must be addressed
-explicitly before it can be accepted.
+Editorial edits do not reopen work. Admit new functional scope with `change`,
+`plan`, or an authorized implementation of the edited Feature. The same Feature
+retains its prior completions; only the revised work needs new evidence where
+the former evidence no longer applies.
 
 Consult current terms before materially affected work. Report conflicts before
 effects and use explicit amendment, replan/revalidation, or hold. The
@@ -272,11 +276,10 @@ execution or that a permission prompt was displayed.
 ### Scoped decisions
 
 An unambiguous user request conveys intent within what it actually states.
-When material terms remain undecided, review the latest full proposal in chat
-and reply naturally, for example “I agree”; no code or JSON is needed. A
-changed, incomplete or ambiguous reply is not agreement. Host write permission
-is independent. A receipt records observed session context, not a human signature
-or permission to implement. Executors use Read for the installed
+If a material choice is unresolved, the agent asks for that choice. There is
+no required phrase, proposal token, or separate confirmation for clear intent.
+Host write permission is independent. The recorded tool origin is not
+authentication or permission to implement. Executors use Read for the installed
 `IMPLEMENTATION.md` companion, not Skill discovery or user-pasted content.
 
 To complete, run `/evospec.complete` yourself, without arguments. It acts only
@@ -288,8 +291,8 @@ select it. The command binds the current Feature ID and cycle before permission.
 `/evospec.list` shows Feature codes, titles, states and this session's selection;
 `/evospec.use 001` selects by unique directory code, not list position. Empty
 `use` only reports selection. Status shows named work, progress, criteria and
-current evidence, blockers, and next action. Resume reports CLOSED without
-reopening or continues only the authorized remaining work.
+current evidence, blockers, and next action. Selection does not restart or
+cancel running work.
 When a large Feature's inline work is partial, reported totals still cover
 the whole Feature. Ask for the remaining Task, criterion, or Increment
 details to use bounded, read-only review pages.
@@ -313,11 +316,21 @@ not initialize or resume work. Follow the packaged skill's
 For a previously completed Task projected `REPORTED` with an `input_changed`
 stale receipt, under the same compatible mandate and no unresolved checkpoint,
 refresh the exact linked criterion with `verify` if Core allows it. A `READY`
-revalidation can require a new checkpointed attempt; explicit reopening is a
-separate Task lifecycle event. Reconcile an unknown checkpoint with evidence
-before any repeat. Never infer cancellation or broaden authority from a
+Task may need a new checkpointed attempt if its implementation basis changed.
+Reconcile an unknown
+checkpoint with evidence before any repeat. Never infer cancellation or broaden authority from a
 report. The packaged [implementation guidance](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md)
 is the operational reference; acceptance and closure remain distinct.
+
+### Test implemented behavior
+
+Use Test with a target, with the selected Feature, or with no selection: the
+agent discovers relevant implemented behavior before running existing suitable
+project checks with isolated data. Findings may refer to other Features,
+undocumented behavior, pending work or missing implementation. Results are
+`PASS`, `FAIL`, `NOT_IMPLEMENTED`, `OUT_OF_SCOPE`, or `NOT_TESTED`. A result is
+not a fix, an EvoSpec verification receipt or acceptance. See the
+[Test procedure](../evospec/resources/opencode/skills/evospec/SKILL.md#test-implemented-behavior).
 
 For removal, `evospec integrate opencode --remove` removes only the owned
 project integration, not the installed runtime or consumer authority. See
@@ -329,8 +342,8 @@ The [original owner checklist at the recorded source revision](https://github.co
 is the checklist referenced by the Composed MVP contract. In a separately
 authorized isolated fixture, use the host's already selected model and record
 the exact host version and commit. Exercise default and narrowed work,
-unknown-checkpoint reconciliation before retry, and resumption at the exact
-return Task after a detour. Record only directly observed host permission
+unknown-checkpoint reconciliation before retry, and selection across a running
+checkpoint. Record only directly observed host permission
 behavior. The historical host pin and automated fixtures are not current
 native qualification; see [release readiness](release-readiness.md).
 
@@ -368,7 +381,7 @@ runtime separately, including the [v0.6.0 transition](standalone-cli.md#switch-f
 `evospec doctor` is read-only. It reports the manifest, registration, and resource states. `CURRENT` means the V2 resources match the manifest. `MISSING` or `STALE` means an owned V2 resource needs refresh. `CONFLICT` or `UNREADABLE` means manual review is required; doctor does not repair files or choose a recovery action.
 
 Use `/evospec.status` for current Core state. An exact pending checkpoint or
-publication recovery uses the supported `/evospec.resume` procedure; `doctor`
+publication recovery uses the internal `resume` procedure documented in the skill; `doctor`
 does not choose it for you. Installation is not initialization. Use the
 current Composed commands above, never a State-era fallback.
 

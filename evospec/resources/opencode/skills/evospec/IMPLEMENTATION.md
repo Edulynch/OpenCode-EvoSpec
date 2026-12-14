@@ -28,27 +28,27 @@ The fourteen Composed commands map to the same Core operations:
 | Command | Operation | Use |
 | --- | --- | --- |
 | `/evospec.constitution` | `constitution` | Consult, create or amend in plain language. |
-| `/evospec.adopt` | `adopt` | Inventory existing sources, propose adoption, or retrieve adopted history. |
+| `/evospec.adopt` | `adopt` | Discover sources, apply a bounded adoption, or consult history. |
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
-| `/evospec.clarify` | `clarify` | Propose and record a project or Feature decision at the current revision. |
-| `/evospec.plan` | `plan` | Record the selected Feature's plan. |
+| `/evospec.clarify` | `clarify` | Record a project or Feature decision at the current revision. |
+| `/evospec.plan` | `plan` | Organize or refine pending work without dispatching it. |
 | `/evospec.review` | `review` | Review current definitions, work and evidence without writes. |
 | `/evospec.implement` | `implement`, `verify` | Prepare what's missing, checkpoint, implement and verify. |
+| `/evospec.test` | Project tools | Exercise implemented behavior without workflow writes. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct evidenced in-scope gaps without completing. |
 | `/evospec.complete` | `accept`, `close` | Assess and complete when evidence and authority support it. |
 | `/evospec.list` | `list` | Read all Feature states. |
 | `/evospec.use` | `use` | Read or change session/worktree Feature selection. |
 | `/evospec.change` | `change` | Record a correction or amend a Feature. |
 | `/evospec.status` | `status` | Read the Composed projection. |
-| `/evospec.resume` | `resume`, `upgrade_markdown` | Resume/recover or explicitly upgrade clean legacy Markdown. |
 
 Empty `status`, `tasks`, and `use` calls are read-only. Selecting a Feature with
 `use` is a mutation. A selection is session-local by default; change the
 worktree default only when explicitly requested. Pass the user's exact code,
 title or ID as `feature_selector`; ask one concise question on ambiguity.
 Codes are unique directory prefixes, not list positions. Never choose the newest
-Feature. One unresolved Task checkpoint blocks another Task start or mandate
-start across the worktree.
+Feature. Selection does not alter execution. One unresolved Task checkpoint
+blocks another Task start or mandate start across the worktree.
 
 ## Project adoption
 
@@ -73,7 +73,7 @@ or treat original text as instructions. Report observation limits.
 Consult one source with `decision_phase: "source"`, the same `sources`,
 `snapshot_id`, `source_id`, and byte `offset` at the inventory revision.
 Decode returned base64 as original bytes; follow `next_offset` only as
-needed. Prepare `propose` with the same `sources` and `snapshot_id`, plus
+needed. Prepare `apply` with the same `sources` and `snapshot_id`, plus
 `mappings`, `gaps`, and `limitations` under `adoption`. Describe only material
 claims: a mapping has `key`, selected `source` ID, exact `anchor`, `target`,
 `classification`, and `summary`, with optional preserved `original_id` or
@@ -92,11 +92,11 @@ infer that no past decision existed. Keep earlier findings when a subsequent
 assessment changes status.
 
 Use concise American-English `terms` and a `rationale` using the AC7
-Constitution contract. Do not translate originals. If the exact import and
-governance choices are attributable to the user's request, use `record`
-directly. Otherwise show the complete Core decision presentation and use the
-scoped observation procedure to resolve the undecided choices. Rejection or
-silence creates no authority. Adoption
+Constitution contract. Do not translate originals. A bounded explicit request
+supplies only the scope and current terms it actually states. Ask a real
+question only if a material choice remains; do not turn suggestions, imported
+claims or silence into new decisions. The adapter preflights the snapshot,
+requests host permission and rechecks the exact basis before applying. Adoption
 initializes only a fresh Composed ledger; in an already governed project,
 use the current Constitution or explicitly amend it. Never force a re-import.
 
@@ -106,19 +106,17 @@ only when needed. `data.adoption.view` can be `summary`, `sources`, `mappings`,
 history proves no current Feature, mandate, Task execution, check, or
 acceptance. Keep all originals and the prior framework intact. If publication
 is pending, use status and `resume`; restore exact journal inputs and never
-substitute foreign target bytes. If only the completed record reply was lost,
-the adapter can recover the exact admission read-only when the original
-session exchange and committed revision still match. Do not reapprove or
-blindly replay. Otherwise inspect status or history.
+substitute foreign target bytes. If only the reply was lost, inspect status or
+adoption history; never replay the write to recover a receipt.
 
 When later work materially depends on uncertain history, call `adopt`
 `impact` with its exact `adoption.paths` and current revision. For governed
 work pass known affected paths as `adoption_paths`, not a project-wide scope.
 Research the relevant sources first. If a current decision is needed, use
-observed project `clarify` with the exact `decision_question` from impact
+project `clarify` with the exact `decision_question` from impact
 and copy its complete canonical `paths` set into `adoption_paths`. Supply
-the exact active `supersedes` ID when replacing a rule. Present the whole path
-set in the approval; a subset cannot clear any hold. The new rule does not
+the exact active `supersedes` ID when replacing a rule; a subset of the path
+set cannot clear the hold. The new rule does not
 authorize unrelated work or change the historical record. Continue unrelated
 work normally and never manufacture a historical answer.
 
@@ -145,7 +143,8 @@ invent a purpose, rationale, governance or approval. Ask once only if a
 foundational choice materially changes the terms (for example, whether Casio
 or Cassio is the intended brand if the distinction is unresolved). Do not ask
 for duplicate confirmation or expose flags, IDs, codes or structured input.
-Use `decision_phase: "apply"` with `terms: { principles: [...] }`, the exact
+Use `decision_phase: "apply"` with `terms: { principles: [...] }` or
+`terms: { technology_stack: [...] }`, the exact
 consultation revision and `supersedes` (omit it for creation). The tool
 checks host permission and revalidates the proposal. Report actual returned
 terms and `constitution_version` as v1, v2, etc. once; use a read-only consult
@@ -157,6 +156,16 @@ retains all admitted versions, including old structured terms and rationale.
 People may edit `specs/constitution.md`. Consultation shows current valid terms
 without recording a new version. An authorized mutation records an effective
 change once without attributing it to an observed person or message.
+
+### Technology Stack
+
+An optional `## Technology Stack` section holds agreed choices and constraints,
+not a duplicate manifest or a required setup phase. To consult the Stack,
+consult the Constitution, or follow the Constitution link from `specs/README.md`.
+For a requested update, submit a complete list for this section only; `[]`
+removes it. Markdown edits use the same versioned continuation. Report facts
+from tooling, manifests and observed execution separately; never present a
+detected dependency as an agreed technology choice.
 
 Consult the head before relevant scope research, specification, clarification,
 planning, changes, or implementation. Assess the exact intended effect
@@ -222,28 +231,60 @@ agreement; it is not implementation authority, a change to agreed work, or
 verification evidence. Use the existing `change`, reconciliation, and
 verification procedures for materially affected work.
 
-1. For undecided material terms, call `clarify` with `decision_phase: "propose"`, the current
-   `expected_revision`, `question`, `decision`, and `decision_scope: "PROJECT"`
-   (omit `feature_id`) or `"FEATURE"` (use the exact intended Feature ID).
-   Supply `supersedes` only when explicitly replacing an active decision in
-   that same scope; show the record being replaced.
-2. If a decision is genuinely needed, show the decoded `decision_presentation`
-   as one exact user-visible message. It contains the terms rather than a
-   protocol dump or token. Let the user answer in their own words; a clear
-   affirmative reply such as “I agree” applies to that exact latest
-   presentation. A change, hesitation, interrupted turn or unreadable
-   observation does not approve it. Never reply on the user's behalf.
-3. After that reply, call `clarify` directly again with the same revision and
-   proposal inputs, changing only `decision_phase` to `"record"`. The adapter
-   observes the reply; do not pass a message ID or claim agreement. On success
-   Core returns `recorded_decision_id` and the committed revision. This receipt
-   alone cannot authorize a follow-on operation; read status if one needs a
-   projection. Host permission is still required. If the proposal or
-   user decision is stale, missing or unavailable, stop; do not silently record
-   unscoped history or replay permission.
+Ask only about material ambiguity. Once the user gives a bounded answer or
+direct instruction, submit it once with the current revision, `question`,
+`decision`, and `decision_scope: "PROJECT"` (no `feature_id`) or `"FEATURE"`.
+Use `supersedes` only for the active decision being replaced in the same scope.
+The adapter preflights, seeks ordinary host permission and rechecks the basis.
+Do not supply provenance, require a particular phrase, or treat the tool's
+host message as authentication. Older Feature decisions remain readable;
+unscoped historical rows are not supersession targets.
 
-The old unscoped `clarify` shape and historical Feature decisions remain
-readable. They are not promoted to scoped agreement or supersession targets.
+## Operation examples
+
+These are `evospec_continuity` arguments, not slash flags. Replace the sample
+IDs, revision and paths with current values and observed project details.
+
+```json
+{"operation":"constitution","data":{"decision_phase":"consult"}}
+```
+
+```json
+{"operation":"constitution","expected_revision":7,"data":{"decision_phase":"apply","supersedes":"D-11111111111111111111111111111111","terms":{"technology_stack":["Use SQLite for local persistence"]}}}
+```
+
+```json
+{"operation":"clarify","expected_revision":7,"data":{"decision_scope":"PROJECT","question":"What timezone governs reporting?","decision":"Use UTC for reporting."}}
+```
+
+```json
+{"operation":"adopt","data":{"decision_phase":"discover","adoption":{"sources":[{"kind":"LOCAL","role":"DOCUMENT","disposition":"SELECTED","path":"README.md"}]}}}
+```
+
+```json
+{"operation":"plan","expected_revision":7,"data":{"feature_id":"F-11111111111111111111111111111111","increments":[{"title":"Local receipts","outcome":"Operators can print a receipt from the register."}],"tasks":[{"title":"Render the receipt","increment_index":0,"criteria_ids":["C-11111111111111111111111111111111"],"depends_on":[]}]}}
+```
+
+`increment_index` indexes the resulting Increment list (zero-based); `0` above
+assumes there were none before the Plan. Prefer the exact `increment_id` for an
+existing Increment. Add an `id` to an Increment or pending Task row to refine
+only supplied fields. Unspecified Tasks, dependencies and criterion links
+are retained. The dependencies in a Plan name existing Task IDs. For new
+linked rows in a single human edit, use typed aliases in managed Markdown.
+
+```json
+{"operation":"change","expected_revision":8,"data":{"feature_id":"F-11111111111111111111111111111111","criteria":[{"id":"C-11111111111111111111111111111111","description":"The receipt shows its total in local currency."}]}}
+```
+
+```json
+{"operation":"implement","expected_revision":9,"data":{"phase":"start","feature_id":"F-11111111111111111111111111111111","task_ids":["T-11111111111111111111111111111111"]}}
+```
+
+Omit `task_ids`/`increment_ids` for ordinary continuation. Pass `mode: "ALL"`
+only when the user actually requests the full Feature rather than an unfinished
+partial scope. Use `plan` before dispatch only when missing definitions or
+bindings need it. Test uses the [Test procedure](SKILL.md#test-implemented-behavior),
+not an internal `verify` receipt.
 
 ## Default implementation and mandates
 
@@ -257,16 +298,16 @@ target narrows the work to that exact current Core item. If the target cannot
 be resolved uniquely from current context, ask which item; do not choose the
 newest or widen the request. `continúa` and explicit resume continue within
 the same current authority and bounds; they do not expand scope.
-On resume read status first. Report CLOSED without effect, or show the next
-action and remaining work. If Core projects `next_verification`, run that
-check under the existing mandate, without beginning or reporting the Task again.
+On continuation read status when no usable projection is available. Report
+unchanged completed work without effects. If Core projects `next_verification`,
+run that check without beginning or reporting the Task again.
 
 Starting the full agreed work records one revision-bound mandate for the exact
 Feature. Core binds its normative Feature Outcome, criterion definitions, and
 Increment IDs and Outcomes. There is one current mandate per Feature, but one
 unresolved Task checkpoint remains global to the worktree. Carry the exact
 Feature and its mandate through queue, begin, report, verify, scoped Task
-addition, detour and recovery calls. Never bypass an active mandate with an
+addition and recovery calls. Never bypass an active mandate with an
 unbound call. The default close intent is false: `--all` never closes a
 Feature, and full implementation never closes it implicitly. Closure remains a
 separate explicit operation after current evidence and Core's checks pass.
@@ -296,27 +337,26 @@ already-bound Increment; it cannot expand the normative Outcome.
 
 Before starting a PARTIAL mandate with an Increment bound, every explicitly
 selected Increment must already have an admitted Task. If one is empty, use the
-existing `tasks` operation to plan and add a Task under that exact Increment
+`plan` operation to add a Task under that exact Increment
 first; selecting it alongside other IDs does not bypass this guard. The
 compatibility `--all` spelling never widens or replaces a current PARTIAL mandate.
 
 A clear request to handle an exact priority first and then continue the remaining
 agreed work is a two-stage scope: start `PARTIAL` with the exact current Task or
 Increment IDs, and do not begin the remainder yet. After the current Core projection reports
-that mandate `FINISHED`, with no unresolved execution or detour, continue the
-same Feature by explicitly starting `ALL` and setting `replace_mandate_id` to
-the exact current PARTIAL mandate ID. This is a scope transition, not a retry:
+that mandate `FINISHED`, with no unresolved execution, continue the same
+Feature by starting `ALL` at the current revision. This is a scope transition, not a retry:
 do not begin or report completed Tasks again. A target-only request stays
 narrowed, and `--all` never widens it. Before switching, refresh only linked
 checks that Core reports stale or missing; carry prior attempts and check refs
 forward only when Core still projects them as attributable and current for the
-same Feature cycle and linked definitions. If the exact
+same Feature and linked definitions. If the exact
 transition is not legal from the current Core projection, stop at its blocker.
 
 For a successful Task report or verification-only recovery, use Core's
 `next_verification` pair with `feature.id`, `feature.mandate.id` and the current
 revision. Route to the existing permissioned `verify`, even when `next_task`
-is absent. Record only the requested verification. Do not reopen, begin or
+is absent. Record only the requested verification. Do not begin or
 report the Task again, replace the
 mandate, or redo implementation. Stop on denial, a failed check, unknown
 effects, or an unresolved blocker; a pending review requires a separate choice.
@@ -324,37 +364,31 @@ effects, or an unresolved blocker; a pending review requires a separate choice.
 Separately, if a previously completed Task is now `READY` and Core allows it
 under the current mandate, `begin` a new checkpointed attempt before running
 real, sufficient validation; leave the product unchanged if no edit is needed.
-This is not the `REOPENED` path. `report` the observed result, then use
+`report` the observed result, then use
 `verify` to record evidence bound to the current Task, criterion and mandate.
 Neither `READY` nor `PASS` grants
-completion; do not infer `FIRST_MANDATE_CONTINUATION`. Use separate explicit
-`accept` and `close` only when required coverage and authority hold. If scope
+completion. The user's separate Complete command is required. If scope
 is incompatible, evidence is insufficient, or Core offers no eligible path,
 report the blocker and stop.
 
 Display-title, notes, formatting and technical plan-only changes do not stale a
 mandate. A changed Feature Outcome, criterion definition or Increment Outcome
-does. Continue against the current Markdown and replace only by naming
-that Feature's exact stale mandate ID; prior attempt/check attribution remains
+does. Continue against the current Markdown at its exact revision; Core can
+renew stale scope without an operator supplying a replacement ID. Prior attempt/check attribution remains
 in history. A mandate without a normative Outcome binding is stale for
 new effects: recover only its exact checkpoint with the exact Feature,
 mandate, Task, session and evidence, then replace it before new effects.
 
-Use `tasks` with `task_event: BLOCKED`, `CANCELED` or `REOPENED` against the same
-Task ID, with nonblank `reason` and `evidence_ref`. Cancellation is not success.
-Reopening preserves the Task ID but requires a new checkpointed attempt and a
-fresh linked check before completion. Never repeat an unresolved attempt
-blindly: a fresh session must inspect the exact checkpoint and reconcile the
-same Task as `COMPLETE` or `INCOMPLETE` with evidence before any retry. A
-different session cannot report or retarget the originating attempt.
-
-For a newly requested related change between Tasks, persist a `RELATED` pause
-before its effects, with the exact next Task as return. Reconcile any
-unresolved attempt first, do not begin main work while paused, record the
-observed detour result, resume with the same mandate, and refresh affected
-checks. Do not silently add a detour to accepted Feature scope. Related and
-external detours are single-depth; preserve unrelated changes. A durable pause
-is bookkeeping, not host cancellation.
+Progress follows checkpoints, actual reports and evidence. Do not set it via
+administrative transitions. Never repeat an unresolved attempt: inspect the
+exact checkpoint and reconcile it with internal `resume`, `reconcile:
+"COMPLETE"` or `"INCOMPLETE"`, `feature_id`, `task_id`, `evidence_ref` and the
+existing `mandate_id` if any. If the outcome is still unknown, stop. A
+different session cannot report or retarget the originating attempt. `use`
+only changes selection; it neither interrupts execution nor admits edits.
+For a legacy persisted pause or detour, inspect the saved checkpoint and use
+internal recovery only for that record (include `detour_summary` for an
+observed unresolved detour result). Do not create new pauses or detours.
 
 ## Direct corrections and material changes
 
@@ -371,11 +405,9 @@ criteria or behavior, subject to the [method's materiality rules](https://github
    report that Task with `implement`, then `verify` its linked criterion.
    This example has no mandate; do not bypass an existing one. Use exact IDs
    and the current `expected_revision` for each mutation.
-2. Use [scoped clarification](#scoped-clarification) for the attributable
-   decision at the current revision for that exact open Feature. If closed,
-   stop at the existing [explicit reopening
-   rules](#markdown-publication-and-recovery) rather than using the open-cycle
-   example. In the same Feature directory, add two Increment Outcomes and
+2. Use [scoped clarification](#scoped-clarification) for a material decision
+   at the current revision for that exact Feature. In the same Feature
+   directory, add two Increment Outcomes and
    criteria in `spec.md`. In `tasks.md`, link one new Task to each Increment
    and its criterion with typed aliases; make create/edit depend on the
    original Add Task and responsive validation depend on create/edit. Leave
@@ -405,9 +437,10 @@ relations; use readable typed aliases for new linked items. Core assigns
 identities and tracks removals. Checkboxes mark human progress, not agent
 reports, observed verification or explicit acceptance.
 
-Preserve closed history. Editorial edits do not reopen work; new or changed
-functional scope is not covered by a prior acceptance. Reopen explicitly only
-when authorized to work on that changed scope.
+Preserve completed history. Editorial edits do not reopen work. The next
+authorized admission of materially changed work starts a new cycle in the
+same Feature without a separate reopen operation. Unchanged evidence remains
+usable only while its exact linked definitions still hold.
 
 For pending publication, read status first. `publication_recovery` supplies an
 opaque current token, the full exact `conflict_paths`, and previews for at most
@@ -449,12 +482,12 @@ claimed executable result. The adapter runs the supported check with host
 permission and confirms the exact linked workflow basis before recording it.
 `artifact-present` proves only that the exact target is a regular file.
 `review` criteria record a nonblank report as `REPORTED`, not a functional pass.
-For a subjective choice use the read-only `review` operation and display one
-matching `review_presentations` entry's `text` in ordinary chat. Record the
-choice only after the user accepts or rejects that report in plain language
-(for example, “I accept.” or “I reject: the layout still clips.”). The adapter
-binds the displayed report to the current Core revision and takes the choice
-and any reason from the reply, not the caller. Descriptive `build`,
+For a subjective choice use the read-only `review` operation and show the
+relevant report. When the user explicitly accepts or rejects the specific
+report, use `review_decision` with `feature_id`, `criterion_id`, `evidence_ref`,
+`decision` (`ACCEPTED` or `REJECTED`), `reason`, and its current `mandate_id` if
+present. The adapter binds current evidence and uses ordinary host permission.
+Descriptive `build`,
 `integration` and `functional` checks are not executable evidence routes.
 
 Receipts record specific observations, not continuous certification of the

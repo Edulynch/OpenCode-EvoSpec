@@ -7,6 +7,8 @@ from collections.abc import Mapping, Sequence
 from hashlib import sha256
 from typing import NotRequired, TypedDict
 
+from .domain import continuity_attempt_success_attributed
+
 class _ContinuityCriterion(TypedDict):
     id: str
     description: NotRequired[str]
@@ -45,6 +47,7 @@ class ContinuityFeatureView(TypedDict):
     increments: NotRequired[Sequence[_ContinuityIncrement]]
     id: NotRequired[str]
     cycle: NotRequired[int]
+    evidence_cycle_floor: NotRequired[int]
     mandate_id: NotRequired[str | None]
     mandate_scope_current: NotRequired[bool]
     outcome_digest: NotRequired[str]
@@ -191,6 +194,16 @@ def continuity_receipt_outcomes_current(
     return current is not None and current == observed
 
 
+def _cycle_matches(feature: ContinuityFeatureView, observed: object) -> bool:
+    cycle = feature.get("cycle")
+    if cycle is None:
+        return True
+    return (
+        cycle == 1 if observed is None else
+        type(observed) is int and feature.get("evidence_cycle_floor", cycle) <= observed <= cycle
+    )
+
+
 def continuity_current_checks(
     state: ContinuityStateView, feature: ContinuityFeatureView,
     *,
@@ -212,9 +225,7 @@ def continuity_current_checks(
     ambiguous_latest: set[str] = set()
     reused_check_refs: set[str] = set()
     feature_id = feature.get("id")
-    feature_cycle = feature.get("cycle")
     current_mandate = feature.get("mandate_id")
-    mandate_scope_current = feature.get("mandate_scope_current", True)
 
     def current_receipt(
         receipt: _ContinuityCheck, criterion_id: str, receipt_task_id: object,
@@ -254,13 +265,8 @@ def continuity_current_checks(
         if isinstance(feature_id, str):
             if receipt.get("feature_id", feature_id) != feature_id:
                 return False
-        if type(feature_cycle) is int:
-            receipt_cycle = receipt.get("feature_cycle")
-            if receipt_cycle is None:
-                if feature_cycle != 1:
-                    return False
-            elif receipt_cycle != feature_cycle:
-                return False
+        if not _cycle_matches(feature, receipt.get("feature_cycle")):
+            return False
         if isinstance(current_mandate, str) or current_mandate is None and "mandate_id" in feature:
             if receipt.get("mandate_id") != current_mandate:
                 task = tasks_by_id.get(receipt_task_id)
@@ -272,8 +278,6 @@ def continuity_current_checks(
                 if isinstance(evidence_ref, str):
                     reused_check_refs.add(evidence_ref)
                 return True
-            if not mandate_scope_current:
-                return False
         return True
 
     for receipt in state["checks"]:
@@ -299,6 +303,7 @@ def continuity_current_checks(
                 "descriptor": receipt.get("check_target"),
             }
             if receipt.get("evidence_ref") in reused_check_refs:
+                projection["mandate_id"] = receipt.get("mandate_id")
                 projection["reused_from_prior_mandate"] = True
             recorded_revision = receipt.get("recorded_revision")
             if type(recorded_revision) is not int:
@@ -332,9 +337,7 @@ def continuity_task_reports(
     }
     by_task = {item["id"]: item for item in tasks}
     feature_id = feature.get("id")
-    feature_cycle = feature.get("cycle")
     mandate_id = feature.get("mandate_id")
-    mandate_scope_current = feature.get("mandate_scope_current", True)
     latest: dict[str, dict[str, object]] = {}
     latest_revision: dict[str, int] = {}
     for attempt in state["attempts"]:
@@ -358,12 +361,10 @@ def continuity_task_reports(
         if (
             isinstance(feature_id, str)
             and attempt.get("feature_id", feature_id) != feature_id
-            or type(feature_cycle) is int
-            and attempt.get("feature_cycle", feature_cycle) != feature_cycle
+            or not _cycle_matches(feature, attempt.get("feature_cycle"))
             or "mandate_id" in feature
             and attempt.get("mandate_id") != mandate_id
             and not reused
-            or not mandate_scope_current
             or "task_digest" in attempt
             and _continuity_digest(by_task[task_id]) != attempt["task_digest"]
         ):
@@ -425,27 +426,20 @@ def _continuity_reusable_attempt(
     attempt_mandate_id = attempt.get("mandate_id")
     started_revision = attempt.get("started_revision")
     reported_revision = attempt.get("reported_revision")
-    session_id = attempt.get("session_id")
     if (
         not isinstance(feature_id, str)
         or type(cycle) is not int
         or not isinstance(current_mandate_id, str)
-        or attempt.get("status") != "REPORTED"
-        or attempt.get("result_status") != "SUCCEEDED"
+        or not continuity_attempt_success_attributed(attempt)
         or not isinstance(attempt.get("result"), str)
         or not isinstance(attempt.get("evidence_ref"), str)
-        or not isinstance(attempt_mandate_id, str)
         or attempt_mandate_id == current_mandate_id
         or attempt.get("feature_id") != feature_id
-        or attempt.get("feature_cycle") != cycle
+        or not _cycle_matches(feature, attempt.get("feature_cycle"))
         or attempt.get("task_digest") != _continuity_digest(task)
         or type(started_revision) is not int
         or type(reported_revision) is not int
         or not started_revision < reported_revision
-        or attempt.get("reported_by_session_id") != session_id
-        or attempt.get("evidence_ref")
-        != f"session:{session_id}:task:{task['id']}:attempt:{attempt['attempt']}"
-        or not feature.get("mandate_scope_current", True)
     ):
         return False
     latest_attempt = next(
@@ -458,20 +452,9 @@ def _continuity_reusable_attempt(
     if latest_attempt is None or latest_attempt.get("attempt") != attempt.get("attempt"):
         return False
 
-    chain = _continuity_mandate_chain(
-        state, feature_id, attempt_mandate_id, current_mandate_id,
-    )
-    if (
-        chain is None
-        or started_revision <= chain[0]["recorded_revision"]
-        or chain[-1]["source_revision"] < reported_revision
-        or not _continuity_mandate_covers_task(chain[0], task)
-        or not _continuity_partial_task_matches(
-            chain[0], task, _continuity_digest(task),
-        )
-        or not _continuity_task_scope_unchanged(
-            chain, feature, task, require_criterion_digests=False,
-        )
+    if not _continuity_evidence_scope_unchanged(
+        state, feature, task, feature_id, attempt_mandate_id, current_mandate_id,
+        started_revision, reported_revision, require_criterion_digests=False,
     ):
         return False
 
@@ -496,7 +479,7 @@ def _continuity_reusable_attempt(
 def _continuity_mandate_chain(
     state: ContinuityStateView,
     feature_id: str,
-    prior_mandate_id: str,
+    prior_mandate_id: str | None,
     current_mandate_id: str,
 ) -> list[_ContinuityMandate] | None:
     history = [
@@ -512,9 +495,9 @@ def _continuity_mandate_chain(
         if item.get("id") == current_mandate_id
         and item.get("feature_id") == feature_id
     ]
-    if len(prior_indexes) != 1 or len(current) != 1:
+    if len(current) != 1 or (prior_mandate_id is not None and len(prior_indexes) != 1):
         return None
-    chain = [*history[prior_indexes[0]:], current[0]]
+    chain = [*history[prior_indexes[0] if prior_mandate_id is not None else 0:], current[0]]
     outcome_digest = chain[0].get("outcome_digest")
     previous_recorded_revision = -1
     for mandate in chain:
@@ -533,6 +516,36 @@ def _continuity_mandate_chain(
             return None
         previous_recorded_revision = recorded_revision
     return chain
+
+
+def _continuity_evidence_scope_unchanged(
+    state: ContinuityStateView, feature: ContinuityFeatureView, task: ContinuityTaskView,
+    feature_id: str, prior_mandate_id: str | None, current_mandate_id: str,
+    started_revision: int, reported_revision: int, *, require_criterion_digests: bool,
+) -> bool:
+    chain = _continuity_mandate_chain(state, feature_id, prior_mandate_id, current_mandate_id)
+    if chain is None or reported_revision > chain[-1]["source_revision"]:
+        return False
+    source, current = chain[0], chain[-1]
+    if prior_mandate_id is None:
+        # Pre-mandate evidence can satisfy a prerequisite, not authorize or accept work in scope.
+        if (
+            current["mode"] != "PARTIAL"
+            or task["id"] in current.get("task_ids", ())
+            or task["increment_id"] in current.get("increment_ids", ())
+            or reported_revision > source["source_revision"]
+        ):
+            return False
+    elif (
+        started_revision <= source["recorded_revision"]
+        or not _continuity_mandate_covers_task(source, task)
+        or not _continuity_partial_task_matches(source, task, _continuity_digest(task))
+    ):
+        return False
+    return _continuity_task_scope_unchanged(
+        chain, feature, task, require_criterion_digests=require_criterion_digests,
+        require_source_references=prior_mandate_id is not None,
+    )
 
 
 def _continuity_mandate_reference(
@@ -591,6 +604,7 @@ def _continuity_task_scope_unchanged(
     task: ContinuityTaskView,
     *,
     require_criterion_digests: bool,
+    require_source_references: bool,
 ) -> bool:
     for criterion_id in task["criteria_ids"]:
         criterion = next(
@@ -606,9 +620,7 @@ def _continuity_task_scope_unchanged(
         source_reference = _continuity_mandate_reference(
             chain[0], "criteria", criterion_id,
         )
-        if source_reference is None or (
-            require_criterion_digests and source_reference.get("digest") != digest
-        ):
+        if require_source_references and source_reference is None:
             return False
         if require_criterion_digests and any(
             (reference := _continuity_mandate_reference(
@@ -635,7 +647,7 @@ def _continuity_task_scope_unchanged(
         source_reference = _continuity_mandate_reference(
             chain[0], "increments", increment_id,
         )
-        if source_reference is None or source_reference.get("digest") != digest:
+        if require_source_references and source_reference is None:
             return False
         if any(
             (reference := _continuity_mandate_reference(
@@ -656,7 +668,7 @@ def _continuity_reusable_check(
     receipt: _ContinuityCheck,
 ) -> bool:
     feature_id = feature.get("id")
-    cycle = feature.get("cycle")
+    cycle = receipt.get("feature_cycle")
     current_mandate_id = feature.get("mandate_id")
     source_mandate_id = receipt.get("mandate_id")
     recorded_revision = receipt.get("recorded_revision")
@@ -664,10 +676,9 @@ def _continuity_reusable_check(
         not isinstance(feature_id, str)
         or type(cycle) is not int
         or not isinstance(current_mandate_id, str)
-        or not isinstance(source_mandate_id, str)
         or source_mandate_id == current_mandate_id
         or receipt.get("feature_id") != feature_id
-        or receipt.get("feature_cycle") != cycle
+        or not _cycle_matches(feature, cycle)
         or receipt.get("task_id") != task["id"]
         or receipt.get("task_digest") != _continuity_digest(task)
         or receipt.get("criterion_id") != criterion["id"]
@@ -675,9 +686,15 @@ def _continuity_reusable_check(
         or receipt.get("check_kind") != criterion.get("check_kind")
         or receipt.get("check_target") != criterion.get("check_target")
         or receipt.get("purpose") != criterion.get("description")
-        or receipt.get("evidence_status") != "VERIFIED"
-        or receipt.get("source") not in (
-            "CALLER_FORWARDED_UNATTESTED", "CORE_OBSERVED",
+        or not (
+            receipt.get("evidence_status") == "VERIFIED"
+            and receipt.get("source") in ("CALLER_FORWARDED_UNATTESTED", "CORE_OBSERVED")
+            or receipt.get("evidence_status") == "REPORTED"
+            and (review := _review_decision_current(
+                state, feature, criterion["id"],
+                {**receipt, "status": "REPORTED", "mandate_id": source_mandate_id},
+            )) is not None
+            and review["decision"] == "ACCEPTED"
         )
         or type(recorded_revision) is not int
         or receipt.get("evidence_ref")
@@ -685,23 +702,11 @@ def _continuity_reusable_check(
             f"continuity:{feature_id}:{cycle}:{criterion['id']}:"
             f"{recorded_revision}"
         )
-        or not feature.get("mandate_scope_current", True)
     ):
         return False
-    chain = _continuity_mandate_chain(
-        state, feature_id, source_mandate_id, current_mandate_id,
-    )
-    if (
-        chain is None
-        or recorded_revision <= chain[0]["recorded_revision"]
-        or chain[-1]["source_revision"] < recorded_revision
-        or not _continuity_mandate_covers_task(chain[0], task)
-        or not _continuity_partial_task_matches(
-            chain[0], task, _continuity_digest(task),
-        )
-        or not _continuity_task_scope_unchanged(
-            chain, feature, task, require_criterion_digests=True,
-        )
+    if not _continuity_evidence_scope_unchanged(
+        state, feature, task, feature_id, source_mandate_id, current_mandate_id,
+        recorded_revision, recorded_revision, require_criterion_digests=True,
     ):
         return False
     return not any(
@@ -741,12 +746,11 @@ def continuity_task_status(
         return "READY"
     last = attempts[-1]
     feature_id = feature.get("id")
-    feature_cycle = feature.get("cycle")
     if (
         isinstance(feature_id, str)
         and last.get("feature_id", feature_id) != feature_id
-        or type(feature_cycle) is int
-        and last.get("feature_cycle", feature_cycle) != feature_cycle
+        or not _cycle_matches(feature, last.get("feature_cycle"))
+        or "task_digest" in last and last["task_digest"] != _continuity_digest(task)
         or "mandate_id" in feature
         and last.get("mandate_id") != feature.get("mandate_id")
         and not _continuity_reusable_attempt(state, feature, task, last)
@@ -874,10 +878,7 @@ def continuity_objective_coverage(
             status = "FINISHED"
         elif "REPORTED" in statuses:
             status = "REPORTED"
-        elif any(
-            task_statuses[task_id] == "READY" and not task_eligibility[task_id]
-            for task_id in task_ids
-        ):
+        elif "READY" in statuses and not any(task_eligibility[task_id] for task_id in task_ids):
             status = "INELIGIBLE"
         else:
             status = "PENDING"
@@ -923,11 +924,11 @@ def _review_decision_current(
             )
             and (
                 type(feature_cycle) is not int
-                or decision["feature_cycle"] == feature_cycle
+                or decision["feature_cycle"] == check.get("feature_cycle", feature_cycle)
             )
             and (
                 "mandate_id" not in feature
-                or decision["mandate_id"] == feature.get("mandate_id")
+                or decision["mandate_id"] == check.get("mandate_id", feature.get("mandate_id"))
             )
         ):
             return decision

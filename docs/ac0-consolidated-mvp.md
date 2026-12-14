@@ -52,11 +52,14 @@ manually and use a compatible old version only on that copy; no migrator is
 provided. The explicit `upgrade_markdown` operation remains only for clean
 older Composed JSON-in-Markdown documents and never converts `.evospec/state.json`.
 
-## Product mini-spec: M1–M7
+## Historical mini-spec: M1–M7
 
 These names and order preserve the seven acceptance areas in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72).
 They are not seven executed increments, and the deterministic evidence below
 does not establish that every user journey has passed in a live OpenCode host.
+The following M1–M7, AC1 and AC2 evidence describes the original workflow;
+pause/detour, manual Task transitions and explicit reopen are historical, not
+instructions for the current candidate.
 
 ### M1 — Command and natural-language entry; read purity
 
@@ -343,7 +346,7 @@ claimed here.
 
 ## Cross-cutting mode, document, and persistence contract
 
-- `specify` is the only initializer for a fresh root. The presence of legacy
+- Explicit `specify`, Constitution creation or initial adoption initializes a fresh root. The presence of legacy
   `.evospec/state.json`, including a corrupt or symlink marker, blocks
   initialization without reading, rewriting, recovering, or deleting the
   legacy tree. There is no State fallback, migration, mode switch, or mixed
@@ -363,7 +366,7 @@ claimed here.
   fields and small stable-ID markers, not a fenced full-JSON authority block.
   Existing JSON-in-Markdown documents are legacy input accepted only by the
   explicit, permissioned `upgrade_markdown` transition.
-- A Feature requires at least one criterion and Task and may have up to 100
+- A Feature starts with at least one criterion; Tasks and up to 100
   ordered optional Increments. Tasks link to current criteria and may link to
   an Increment and earlier Tasks as dependencies. Selection is session-local
   with a worktree default; it does not create an independent execution slot.
@@ -373,8 +376,8 @@ claimed here.
 - A revision-bound authorized operation admits valid edits in its scope.
   Existing IDs stay fixed. New declarations can use readable typed aliases
   such as `C-new-filter` or `T-filter-task`; Core assigns stable IDs and tracks
-  removals. Closed history stays closed unless the user explicitly reopens
-  the Feature to address changed functional scope.
+  removals. Changed functional scope can start a new cycle in the same Feature
+  on authorized admission; prior closures and still-applicable evidence remain.
 - A clean older Composed JSON-in-Markdown fixture can transition only on
   explicit `upgrade_markdown`. It refuses dirty or mixed document formats and
   never migrates legacy `.evospec/state.json`. It preserves attempts, checkpoints,
@@ -429,19 +432,19 @@ The packaged OpenCode V2 integration exposes the dedicated
 
 | Command | Core operation | Use |
 | --- | --- | --- |
-| `/evospec.constitution` | `constitution` | Consult current terms without writing; show history only on request. For explicit creation or amendment, check affected work with `status` and propose the change. Record only after the host observes a separate, exact confirmation and independently permits the write. |
-| `/evospec.adopt` | `adopt` | Start with read-only discovery. Propose exact historical adoption; record only after the host observes a separate, exact confirmation and independently permits the write. Retrieve adopted history on demand. Preserve originals and the prior framework; no implicit cutover or cleanup. |
+| `/evospec.constitution` | `constitution` | Consult or update agreed terms or optional Technology Stack through the permissioned tool. |
+| `/evospec.adopt` | `adopt` | Discover then adopt a bounded source snapshot without changing originals. Consult history as needed. |
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
 | `/evospec.clarify` | `clarify` | Record a question and its decision. |
-| `/evospec.plan` | `plan` | Record the selected Feature's plan. |
+| `/evospec.plan` | `plan` | Refine the approach and organize pending Increments and Tasks. |
 | `/evospec.review` | `review` | Read the current definitions and evidence. |
 | `/evospec.implement` | `implement` | Default to all agreed eligible work; a natural target narrows scope. Checkpoint before effects, report afterward, and re-query scoped Tasks dynamically. |
+| `/evospec.test` | Project tools | Exercise implemented behavior with isolated data without admitting evidence or accepting work. |
 | `/evospec.use` | `use` | Read selection (empty request) or explicitly change session/worktree Feature selection. |
 | `/evospec.change` | `change` | Amend a Feature or create a correction. |
 | `/evospec.status` | `status` | Read the Composed projection; there is no legacy fallback. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct relevant gaps without completing. |
 | `/evospec.list` | `list` | List Features without selecting one. |
-| `/evospec.resume` | `resume`, `upgrade_markdown` | Resume or recover; explicitly upgrade clean older Composed JSON-in-Markdown when needed. |
 | `/evospec.complete` | `accept`, `close` | Explicitly complete the session-selected Feature when the evidence is ready. |
 
 All operations use the same provider-neutral request envelope:
@@ -483,9 +486,8 @@ certify or sandbox the repository.
   limited to 512 KiB.
 - The model allows up to 1,000 Features, 1,000 Tasks per Feature, 200 criteria
   per Feature, and 100 Increments per Feature. `clarify` rejects an append when
-  the existing decision list already has 1,000 entries; `pause`/`resume` detour
-  entries also use that list but have no separate count cap. Each Feature needs
-  at least one criterion and one Task.
+  the existing decision list already has 1,000 entries. Each Feature needs at
+  least one criterion; Tasks may be deferred until needed.
 - Text limits are UTF-8 byte limits: Feature title 2,048; outcome 8,192;
   criterion description 2,048; plan 16,384; Task title 2,048 and description
   4,096; clarification question/decision 2,048; Task checkpoint 2,048 and

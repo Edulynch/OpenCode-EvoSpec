@@ -345,31 +345,14 @@ class AgentProtocolTests(unittest.TestCase):
             feature = continuity["selected_feature"]
             feature_id = feature["id"]
             task_id = feature["tasks"][0]["id"]
-            pause_reason = "Pause for a separately tracked dependency."
-            detour_title = "Resolve the external dependency"
-            paused_response = json.loads(execute(root, request(
-                "continuity", operation="pause",
+            begun = json.loads(execute(root, request(
+                "continuity", operation="implement",
                 expected_revision=continuity["revision"],
                 session_id="ses_protocol_continuity_123",
-                data={
-                    "reason": pause_reason,
-                    "detour_kind": "EXTERNAL",
-                    "detour_title": detour_title,
-                    "return_task_id": task_id,
-                },
-            )))
-            self.assertNotIn("error", paused_response)
-            paused = paused_response["continuity"]
-            self.assertEqual(paused["revision"], continuity["revision"] + 1)
-            paused_feature = paused["selected_feature"]
-            self.assertTrue(paused_feature["paused"])
-            self.assertEqual(paused_feature["pause_reason"], pause_reason)
-            detour = paused_feature["detours"][0]
-            self.assertEqual(
-                (detour["feature_id"], detour["kind"], detour["title"],
-                 detour["return_task_id"], detour["result"]),
-                (feature_id, "EXTERNAL", detour_title, task_id, None),
-            )
+                data={"phase": "begin", "task_id": task_id},
+            )))["continuity"]
+            self.assertEqual(begun["revision"], continuity["revision"] + 1)
+            self.assertEqual(begun["execution"]["task_id"], task_id)
 
             recovery_session = "ses_protocol_continuity_recovery_456"
             before_status = {
@@ -386,25 +369,31 @@ class AgentProtocolTests(unittest.TestCase):
             self.assertEqual(before_status, after_status)
             self.assertEqual(recovered["selection_scope"], "worktree")
             self.assertEqual(recovered["selected_feature_id"], feature_id)
-            self.assertTrue(recovered["selected_feature"]["paused"])
-            self.assertEqual(recovered["selected_feature"]["pause_reason"], pause_reason)
-
-            detour_summary = "The external dependency is resolved; resume the original Task."
+            self.assertEqual(recovered["execution"], begun["execution"])
+            duplicate = json.loads(execute(root, request(
+                "continuity", operation="implement", expected_revision=begun["revision"],
+                session_id=recovery_session, data={"phase": "begin", "task_id": task_id},
+            )))
+            self.assertEqual(duplicate["error"]["code"], "EXECUTION_BUSY")
+            for retired in ("pause", "reopen"):
+                reply = json.loads(execute(root, request(
+                    "continuity", operation=retired, expected_revision=begun["revision"],
+                    session_id=recovery_session, data={"feature_id": feature_id},
+                )))
+                self.assertEqual(reply["error"]["code"], "INVALID_OPERATION")
             resumed_response = json.loads(execute(root, request(
                 "continuity", operation="resume",
-                expected_revision=paused["revision"],
+                expected_revision=begun["revision"],
                 session_id=recovery_session,
-                data={"feature_id": feature_id, "detour_summary": detour_summary},
+                data={
+                    "feature_id": feature_id, "task_id": task_id,
+                    "reconcile": "INCOMPLETE", "evidence_ref": "Repository inspection: no effects were present.",
+                },
             )))
             self.assertNotIn("error", resumed_response)
             resumed = resumed_response["continuity"]
-            self.assertEqual(resumed["revision"], paused["revision"] + 1)
-            self.assertFalse(resumed["selected_feature"]["paused"])
-            self.assertIsNone(resumed["selected_feature"]["pause_reason"])
-            resumed_detour = resumed["selected_feature"]["detours"][0]
-            self.assertEqual(resumed_detour["result"], detour_summary)
-            self.assertEqual(resumed_detour["reported_by_session_id"], recovery_session)
-            self.assertEqual(resumed_detour["resolved_revision"], resumed["revision"])
+            self.assertEqual(resumed["revision"], begun["revision"] + 1)
+            self.assertIsNone(resumed["execution"])
             before_status = {
                 path.relative_to(root): path.read_bytes()
                 for path in root.rglob("*") if path.is_file()
@@ -419,11 +408,8 @@ class AgentProtocolTests(unittest.TestCase):
             }
             self.assertEqual(before_status, after_status)
             self.assertEqual(after_resume["selected_feature_id"], feature_id)
-            self.assertFalse(after_resume["selected_feature"]["paused"])
-            self.assertEqual(
-                after_resume["selected_feature"]["detours"][0]["result"],
-                detour_summary,
-            )
+            self.assertIsNone(after_resume["execution"])
+            self.assertEqual(after_resume["selected_feature"]["tasks"][0]["attempts"], 1)
 
             invalid = json.loads(execute(root, request(
                 "continuity", operation="status", session_id="model-controlled",

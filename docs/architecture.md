@@ -62,26 +62,17 @@ Pre-admission state needs no migration. Older Core versions do not understand
 the optional admission history or the managed project decision path; do not
 downgrade a ledger after adding scoped decisions.
 
-OpenCode reads the executing session's active V2 context. It can attribute
-exact user-supplied terms to an explicit request. If material terms need a
-decision, it binds a plain affirmative reply to one exact, visible, current
-proposal. The adapter recomputes the canonical proposal and rechecks observed
-request, requester, presentation, and root after permission. Core verifies the
-exact scope, revision and internal binding under its atomic revision and replay
-gates. Ordinary scoped decisions do not retain reply
-text or issuance. Missing, ambiguous or interrupted observations fail closed.
-`OPENCODE_SESSION_CONTEXT` describes what the
-adapter observed, not human authentication: a client can submit a programmatic
-user-role prompt.
-Provider-neutral callers may supply a matching binding and message identifier
-for ordinary scoped clarification; Core labels these
-`CALLER_SUPPLIED`, never host-observed on the ordinary protocol route. The
-Adoption retains the observed decision route. Standalone Constitution updates
-instead use one permission-gated tool for both the template and ordinary prose.
-It binds the exact revision, head and proposed principles; the recorded
-message is the actual host tool message, not a human approval or a synthetic
-command identity. Core preserves historical admissions and derives the visible
-version from their validated content. The adapter's local
+The adapter uses the same structured path for Constitution, Adopt and Clarify
+in chat and slash commands. It obtains a revision-bound Core preflight,
+requests ordinary host permission, and rechecks the exact terms, scope,
+requester, root and any adoption snapshot before writing. It does not
+reconstruct a transcript, match approval phrases, or ask for an approval ID.
+The agent records only what the user requested or explicitly decided.
+`OPENCODE_TOOL_PERMISSION` records the tool message identity, not a human
+signature or evidence of a visible permission prompt. Older observed records
+are retained as history; ordinary provider-neutral clarification uses
+`CALLER_SUPPLIED` without invented host attribution. Core validates revision,
+bound scope and publication atomically. The adapter's local
 subprocess boundary is not a signature or protection against arbitrary code
 running as the same OS user. Model-free adapter tests are not evidence of host
 execution or a real permission dialog.
@@ -100,10 +91,10 @@ orchestration; `continuity_status.py` owns read-side status, document diagnostic
 and mandate projections; `continuity_documents.py` owns Markdown codecs;
 `lifecycle.py` owns lifecycle rules and shared mandate-definition digests.
 
-Explicit `specify`, the first approved [Project Constitution](agent-protocol.md#project-constitution),
-or approved [project adoption](opencode.md#adopt-an-existing-project) initializes Composed state
+Explicit `specify`, the first permission-gated [Project Constitution](agent-protocol.md#project-constitution),
+or [project adoption](opencode.md#adopt-an-existing-project) initializes Composed state
 for a fresh root. Read-only `status`, `tasks`, empty `use`, and Constitution
-and adoption reads/proposals do not initialize or recovery-write.
+and adoption reads do not initialize or recovery-write.
 Corrupt, mixed, diverged, cross-root or ambiguous authority
 fails closed. An old `.evospec/state.json` tree is preserved byte-for-byte and
 is never read, recovered, converted or deleted by the Composed runtime. There
@@ -113,14 +104,19 @@ separate explicit operation only for clean older Composed JSON-in-Markdown
 documents.
 
 `/evospec.adopt` and an explicit adoption request both route to read-only
-`adopt` discovery. An exact, attributable adoption decision uses the existing
+`adopt` discovery. A bounded adoption request uses the existing
 first Constitution admission and continuity journal to publish the Constitution,
 project decision, and `specs/adoption-history.json` together. The adoption
-admission retains the issuance digest for exact retries, not the reply text.
+admission records the tool source; consult history after a lost reply instead of replaying it.
 The archive preserves historical evidence; it is not a second ledger and
 does not create current Features, Tasks, mandates, checks, or acceptance.
 Default status exposes an archive reference; history and relevant gaps are
 retrieved on demand.
+
+Feature selection never mutates the active checkpoint. Valid normative edits
+to a completed Feature start a new cycle on authorized admission, retaining
+old closure and acceptance and still-applicable evidence; editorial changes
+do not create another cycle. Progress is derived from work and receipts.
 
 The installed OpenCode route is `evospec_continuity` with fourteen Composed
 commands; it has no legacy dispatcher or State fallback. The standalone CLI

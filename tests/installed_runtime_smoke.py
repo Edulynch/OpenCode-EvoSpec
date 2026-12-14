@@ -466,7 +466,7 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
             f".opencode/commands/evospec.{name}.md"
             for name in (
                 "specify", "clarify", "plan", "review", "implement", "converge",
-                "list", "use", "change", "status", "resume",
+                "list", "use", "change", "status", "test",
             )
         ),
     }

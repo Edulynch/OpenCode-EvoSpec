@@ -46,12 +46,10 @@ def execute(
             raise ProtocolError("the OpenCode completion projection requires status, accept, or close")
         phase = data.get("decision_phase")
         if opencode_observed and not (
-            phase == "record" and operation in ("clarify", "adopt")
-            or phase == "apply" and operation == "constitution"
-            or phase == "recover_admission" and operation == "adopt"
+            phase == "apply" and operation in ("constitution", "clarify", "adopt")
             or operation in ("review_decision", "accept", "close")
         ):
-            raise ProtocolError("the OpenCode observation route is restricted to observed decisions and exact adoption recovery")
+            raise ProtocolError("the OpenCode route is restricted to permission-gated decisions")
         result = WorkflowService.open(root).continuity(
             operation, expected_revision, session_id, dict(data),
             opencode_observed=opencode_observed, compact=compact,

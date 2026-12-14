@@ -36,8 +36,8 @@ IMPLEMENTATION_GUIDE = ".opencode/skills/evospec/IMPLEMENTATION.md"
 COMMANDS = (
     "evospec.constitution.md", "evospec.adopt.md",
     "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md", "evospec.review.md",
-    "evospec.implement.md", "evospec.converge.md",
-    "evospec.list.md", "evospec.status.md", "evospec.use.md", "evospec.change.md", "evospec.resume.md",
+    "evospec.implement.md", "evospec.test.md", "evospec.converge.md",
+    "evospec.list.md", "evospec.status.md", "evospec.use.md", "evospec.change.md",
 )
 AGENT_COMMAND_PLACEHOLDER = "__EVOSPEC_AGENT_COMMAND__"
 # Start without site or environment hooks, then admit only this runtime's package.
@@ -68,7 +68,7 @@ _RETIRED_RESOURCES = frozenset({
     ".opencode/plugins/evospec/continuation.mjs",
     ".opencode/skills/evospec/LEGACY.md",
     *(f".opencode/commands/evospec.{name}.md" for name in (
-        "init", "start", "continue", "context", "doctor", "tasks", "verify", "pause", "close", "complete",
+        "init", "start", "continue", "context", "doctor", "tasks", "verify", "pause", "close", "complete", "resume",
     )),
 })
 LEGACY_V1_ONLY_RESOURCES = (
@@ -356,13 +356,9 @@ def _resource_templates() -> dict[str, str]:
 
 def _resources() -> dict[str, str]:
     resources = _resource_templates()
-    intent_prefixes = {
-        name: resources[f".opencode/commands/evospec.{name}.md"].split("---", 2)[2].lstrip().partition("$ARGUMENTS")[0]
-        for name in ("adopt", "clarify")
-    }
     resources[PLUGIN] = resources[PLUGIN].replace(
         AGENT_COMMAND_PLACEHOLDER, json.dumps(_agent_command()),
-    ).replace("__EVOSPEC_INTENT_PREFIXES__", json.dumps(intent_prefixes))
+    )
     template = files("evospec").joinpath(
         "resources", "opencode", "commands", "evospec.complete.md",
     ).read_text(encoding="utf-8")
