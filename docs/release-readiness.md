@@ -2,11 +2,16 @@
 
 ## Current distribution and decision
 
-**v0.9.0 release tracking:** [#130](https://github.com/Edulynch/OpenCode-EvoSpec/issues/130)
+**v0.9.1 release tracking:** [#132](https://github.com/Edulynch/OpenCode-EvoSpec/issues/132)
 tracks qualification and publication against the exact release revision.
 Check [GitHub Releases](https://github.com/Edulynch/OpenCode-EvoSpec/releases)
 for public availability. Prior release or representative product evidence does
-not qualify the v0.9.0 wheel or full native OpenCode E2E.
+not qualify the v0.9.1 wheel or full native OpenCode E2E.
+
+The focused Windows inventory correction passed real-profile acceptance at
+[#137](https://github.com/Edulynch/OpenCode-EvoSpec/pull/137). This does not
+qualify the full native workflow. See [#130](https://github.com/Edulynch/OpenCode-EvoSpec/issues/130)
+for v0.9.0 publication evidence.
 
 For v0.8.0, see [release tracking in #125](https://github.com/Edulynch/OpenCode-EvoSpec/issues/125)
 and [representative product acceptance in #123](https://github.com/Edulynch/OpenCode-EvoSpec/issues/123#issuecomment-7691368492).
