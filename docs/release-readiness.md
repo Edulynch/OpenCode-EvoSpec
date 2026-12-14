@@ -2,14 +2,22 @@
 
 ## Current distribution and decision
 
-**[v0.7.0 is published](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0).**
-Install the verified Python wheel with uv; see the [CLI guide](standalone-cli.md#uv-distribution).
-Distribution is through GitHub Releases only, not PyPI. The earlier
-[v0.6.0 portable release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.6.0)
+**v0.9.0 release tracking:** [#130](https://github.com/Edulynch/OpenCode-EvoSpec/issues/130)
+tracks qualification and publication against the exact release revision.
+Check [GitHub Releases](https://github.com/Edulynch/OpenCode-EvoSpec/releases)
+for public availability. Prior release or representative product evidence does
+not qualify the v0.9.0 wheel or full native OpenCode E2E.
+
+For v0.8.0, see [release tracking in #125](https://github.com/Edulynch/OpenCode-EvoSpec/issues/125)
+and [representative product acceptance in #123](https://github.com/Edulynch/OpenCode-EvoSpec/issues/123#issuecomment-7691368492).
+
+**[v0.7.0 introduced the published uv distribution](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0).**
+Distribution is through GitHub Releases only, not PyPI; see the [CLI guide](standalone-cli.md#uv-distribution).
+The earlier [v0.6.0 portable release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.6.0)
 remains unchanged. The unpublished native installer plan is superseded, not passed.
 There is no native campaign required for this uv distribution.
 
-The exact release commit is `aac71873fd8d43ce335a997f867417abc32b9548`.
+The exact v0.7.0 release commit is `aac71873fd8d43ce335a997f867417abc32b9548`.
 The [publication receipt in #107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107#issuecomment-7663179118)
 records the completed delivery. Hosted Windows/Linux uv distribution is qualified;
 full native model-driven OpenCode E2E is not. The evidence below applies to the

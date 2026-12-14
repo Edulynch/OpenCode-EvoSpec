@@ -9,10 +9,11 @@ change. See [repository instructions](AGENTS.md) for maintenance rules.
 
 | Work | State |
 | --- | --- |
+| Agile command workflow | [#124](https://github.com/Edulynch/OpenCode-EvoSpec/pull/124) integrated the optional-stage workflow and intent-based decisions for v0.8.0. [#123](https://github.com/Edulynch/OpenCode-EvoSpec/issues/123) records representative product acceptance, not release qualification. |
 | Composed-only workflow | [AC0](docs/ac0-consolidated-mvp.md) describes the MVP; [AC4.R1](docs/ac4-r1-legacy-retirement.md) records State retirement without a migrator. Existing supported Composed history remains. |
 | Project governance and adoption | [AC7 #94](https://github.com/Edulynch/OpenCode-EvoSpec/issues/94) and [AC8 #95](https://github.com/Edulynch/OpenCode-EvoSpec/issues/95) integrated within accepted scopes. [AC9 #96](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454518714) operational cutover and self-dogfooding are `ACCEPTED_SCOPED`, not full native qualification. |
 | Guidance and documentation | [#111](https://github.com/Edulynch/OpenCode-EvoSpec/issues/111) simplifies packaged guidance and current references. It does not change Core authority or publish a release. |
-| Runtime distribution | [v0.7.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0) published; global CLI managed by uv, qualified on hosted Windows and Linux. [#107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107) closed. Earlier v0.6.0 archives remain available; the unpublished native installer plan is superseded, not passed. [Release evidence](docs/release-readiness.md). |
+| Runtime distribution | [#125](https://github.com/Edulynch/OpenCode-EvoSpec/issues/125) tracks v0.8.0 qualification and publication. [v0.7.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0) introduced the uv distribution qualified on hosted Windows and Linux ([#107](https://github.com/Edulynch/OpenCode-EvoSpec/issues/107)). The v0.6.0 archives remain available; the unpublished native installer plan is superseded, not passed. [Release evidence](docs/release-readiness.md). |
 | Native UX and comparison | [#68](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68) owns evaluation. Full native E2E remains unqualified; comparison and residual technical efficiency work are on hold. |
 
 ## Historical milestones

@@ -18,7 +18,7 @@ from evospec.opencode_integration import (
     MANIFEST, PLUGIN, IntegrationRegistry, OpenCodeIntegrationProvider, _agent_command, _resource_bytes, project_directory_id,
 )
 from evospec.persistence import (
-    RecoveryError, assert_windows_private_acl, load_integration_index, save_integration_providers,
+    RecoveryError, _WindowsACLRejected, assert_windows_private_acl, load_integration_index, save_integration_providers,
     update_integration_index,
 )
 from evospec.version import source_version
@@ -276,6 +276,7 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
             _ = _specify_composed(WorkflowService.open(root))
             foreign = root / ".opencode" / "commands" / "user.md"
+            foreign.parent.mkdir(parents=True, exist_ok=True)
             _ = foreign.write_bytes(b"user-owned command")
             before = _files(root)
             self.assertIn(json.dumps([str(portable)]).encode(), before[Path(PLUGIN)])
@@ -300,7 +301,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(_files(root), before)
             self.assertIn("Authority: UNINITIALIZED", output.getvalue())
             self.assertNotIn("revision 0", output.getvalue())
-            self.assertIn("CLI: ACTION_REQUIRED", output.getvalue())
+            self.assertIn("CLI: READY", output.getvalue())
             self.assertIn("OpenCode: NOT INTEGRATED", output.getvalue())
             self.assertIn("OpenCode readiness: REFRESH_REQUIRED", output.getvalue())
 
@@ -414,10 +415,42 @@ class CliTests(unittest.TestCase):
             output = io.StringIO()
             self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
 
-            self.assertEqual(main(("--project", temporary, "doctor"), output), 1)
+            self.assertEqual(main(("--project", temporary, "doctor"), output), 0)
 
             self.assertIn("Authority: UNINITIALIZED", output.getvalue())
             self.assertIn("OpenCode: UP TO DATE", output.getvalue())
+            self.assertIn("Workflow: not started", output.getvalue())
+            self.assertIn("Readiness: READY", output.getvalue())
+            self.assertNotIn("Remediation:", output.getvalue())
+
+    def test_locator_acl_failure_explains_stage_without_undoing_local_integration(self) -> None:
+        self._use_private_profile()
+        with TemporaryDirectory() as temporary:
+            project = ("--project", temporary)
+            for reason, expected_result in (
+                ("Windows ACL owner mismatch", PLUGIN),
+                ("unsafe Windows ACL: write grant to an untrusted principal", "CURRENT"),
+            ):
+                with self.subTest(reason=reason), patch(
+                    "evospec.persistence.assert_windows_private_acl", side_effect=_WindowsACLRejected(reason),
+                ):
+                    applied, listing, batch = io.StringIO(), io.StringIO(), io.StringIO()
+                    self.assertEqual(main((*project, "integrate", "opencode"), applied), 0)
+                    self.assertEqual(main(("integrate", "list"), listing), 2)
+                    self.assertEqual(main(("integrate", "update"), batch), 2)
+                    rejection = f"integration index profile directory rejected: {reason}"
+                    warning, result_line = applied.getvalue().splitlines()
+                    self.assertTrue(
+                        warning.startswith(f"WARNING project operation completed; inventory not confirmed: {rejection}"),
+                    )
+                    self.assertIn(expected_result, result_line.split(" | "))
+                    for result in (listing, batch):
+                        self.assertTrue(result.getvalue().startswith(f"ERROR {rejection}"))
+                    for result in (applied, listing, batch):
+                        self.assertNotIn(str(self.index_home), result.getvalue())
+                    self.assertEqual(_files(self.index_home), {})
+            inspected = OpenCodeIntegrationProvider().inspect(Path(temporary))
+            self.assertEqual(inspected.state, "CURRENT")
 
     def test_doctor_reports_stale_opencode_as_refresh_required_without_mutation(self) -> None:
         self._use_private_profile()
@@ -498,6 +531,7 @@ class CliTests(unittest.TestCase):
             _specify_composed(WorkflowService.open(root))
             self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
             path = root / retired
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"owned retired command\n")
             manifest_path = root / MANIFEST
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -709,6 +743,44 @@ class CliTests(unittest.TestCase):
         self.assertEqual(changed, {Path(valid.name) / name for name in (PLUGIN, MANIFEST)})
         self.assertEqual((valid / PLUGIN).read_bytes(), updated[PLUGIN])
         self.assertEqual(_files(self.index_home), index_before)
+
+    def test_batch_refresh_retires_owned_templates_but_rejects_missing_owned_templates(self) -> None:
+        self._use_private_profile()
+        with TemporaryDirectory() as temporary:
+            parent = Path(temporary).resolve()
+            healthy, damaged = parent / "healthy", parent / "damaged"
+            prefix = ".opencode/commands/evospec."
+            retired = {f"{prefix}{name}.md" for name in ("constitution", "review", "converge", "status")}
+            candidate = _resource_bytes()
+            previous = {**candidate, **{path: f"previous {path}\n".encode() for path in retired}}
+            with patch("evospec.opencode_integration._resource_bytes", return_value=previous), patch(
+                "evospec.opencode_integration._RETIRED_RESOURCES", frozenset(),
+            ):
+                for root in (healthy, damaged):
+                    root.mkdir()
+                    self.assertEqual(main(("--project", str(root), "integrate", "opencode"), io.StringIO()), 0)
+
+            missing = f"{prefix}status.md"
+            (damaged / missing).unlink()
+            before = _files(parent)
+            index_before = _files(self.index_home)
+            dry_run, applied = io.StringIO(), io.StringIO()
+            self.assertEqual(main(("integrate", "update", "--dry-run"), dry_run), 2)
+            self.assertIn(f"{healthy}: WOULD REFRESH", dry_run.getvalue())
+            self.assertIn(f"{damaged}: SKIPPED", dry_run.getvalue())
+            self.assertIn(missing, dry_run.getvalue())
+            self.assertEqual(_files(parent), before)
+            self.assertEqual(_files(self.index_home), index_before)
+
+            self.assertEqual(main(("integrate", "update"), applied), 2)
+            self.assertIn(f"{healthy}: REFRESHED", applied.getvalue())
+            self.assertIn(f"{damaged}: SKIPPED", applied.getvalue())
+            after = _files(parent)
+            changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+            self.assertEqual(changed, {Path(healthy.name) / path for path in retired | {MANIFEST}})
+            for path in candidate:
+                self.assertEqual((healthy / path).read_bytes(), candidate[path])
+            self.assertEqual(_files(self.index_home), index_before)
 
     def test_batch_refuses_unsafe_locator_and_requires_independent_ownership(self) -> None:
         self._use_private_profile()

@@ -1,4 +1,7 @@
-# AC0 — Composed continuity MVP contract
+# AC0 - Composed continuity MVP contract
+
+> Historical MVP contract. For the v0.8.0 candidate command surface and decision
+> procedures, see [current OpenCode integration](opencode.md#current-composed-integration).
 
 This document describes the source-implemented, opt-in composed workflow for
 tracking Features, optional Increments, Tasks, checks, pauses, and recovery in
@@ -49,11 +52,14 @@ manually and use a compatible old version only on that copy; no migrator is
 provided. The explicit `upgrade_markdown` operation remains only for clean
 older Composed JSON-in-Markdown documents and never converts `.evospec/state.json`.
 
-## Product mini-spec: M1–M7
+## Historical mini-spec: M1–M7
 
 These names and order preserve the seven acceptance areas in [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72).
 They are not seven executed increments, and the deterministic evidence below
 does not establish that every user journey has passed in a live OpenCode host.
+The following M1–M7, AC1 and AC2 evidence describes the original workflow;
+pause/detour, manual Task transitions and explicit reopen are historical, not
+instructions for the current candidate.
 
 ### M1 — Command and natural-language entry; read purity
 
@@ -91,7 +97,8 @@ does not establish that every user journey has passed in a live OpenCode host.
   exact CSS property, records the result, resumes that same Task, and refreshes
   affected evidence. This visual request is not an accepted Increment.
 - A separate external correction remains a distinct detour, with its own
-  observed file effect, exact return Task, and affected-evidence refresh.
+  observed file effect and exact return Task. An unrelated edit does not
+  invalidate an earlier receipt.
 - Core records a durable pause and detour with a required return Task/result;
   an explicit pause remains paused until explicit resume, and a pending
   detour cannot be nested. This is bookkeeping, not cancellation or a sandbox
@@ -99,10 +106,8 @@ does not establish that every user journey has passed in a live OpenCode host.
 - The deterministic
   [`external-return fixture`](../tests/test_continuity.py) checks preservation
   of an unrelated fixture file and explicit return. It is not a live visual
-  edit or host interruption test. The verifier now captures Core-owned input
-  snapshots around the allow-listed check and Core admits a receipt only when
-  those snapshots still match the current input scope. This is implemented
-  freshness evidence, not a live visual edit or host interruption result.
+  edit or host interruption test. The verifier checks the exact Core scope
+  before execution and again before recording the result.
 
 ### M4 — Fresh-session recovery of an unknown outcome before replay
 
@@ -136,12 +141,10 @@ does not establish that every user journey has passed in a live OpenCode host.
   the prior closure and check history. A check, closure, and release remain
   distinct authorities.
 - [`test_criterion_checks_gate_close_and_reopening_preserves_historical_closure`](../tests/test_continuity.py)
-  covers the Core fixture path. Core input-snapshot fixtures also verify that
-  changed implementation or test bytes, mismatched before/after snapshots,
-  and a Task no longer linked to the criterion cannot produce a fresh check.
-  The packaged adapter obtains both snapshots from Core, binds the check to
-  the linked Task, and submits neither caller-provided snapshots nor a
-  model-reported result.
+  covers the Core fixture path. Targeted regressions reject evidence when the
+  bound Feature cycle, criterion, Task, linked outcome, or mandate no longer
+  matches. The packaged adapter executes the declared check and forwards its
+  observed result, not a model-reported pass.
 
 ### M7 — Direct correction without an artificial Slice
 
@@ -211,9 +214,9 @@ The packaged `/evospec.implement`, `/evospec.tasks`, `/evospec.resume`, and
 on-demand composed guide describe the same loop and mandate ID propagation. Related
 and external detours continue to use existing pause/resume records: one
 outstanding detour at a time, exact return Task, an observed result, and no
-automatic host-cancellation inference. Criterion receipts remain bound to
-current Core snapshots, and repository-input changes require refreshing
-affected evidence.
+automatic host-cancellation inference. Criterion receipts stay tied to their
+declared scope. Rerun checks known to be affected by a change; unrelated edits
+do not expire prior observations.
 
 Deterministic Core regressions cover per-Feature mandates and session selection
 with one global unresolved checkpoint, the fourth Increment Task added later
@@ -241,8 +244,8 @@ The separate packaged partial fixture
 starts with exact Task-plus-Increment `PARTIAL` bounds, makes real persistence
 and completion implementation effects, and records linked `node-test` checks
 through the adapter/Core. It explicitly replaces the finished partial mandate
-with `ALL` using its exact mandate ID. At the unchanged repository-input
-snapshot, the fixture asserts that Core carries the original Task attempts and
+with `ALL` using its exact mandate ID. With the relevant definitions unchanged,
+the fixture asserts that Core carries the original Task attempts and
 current check references into the new mandate. Its remaining Task runs a real
 cross-module functional check; a fresh session reconciles that Task's unknown
 outcome without replay. It then records separate explicit acceptance and
@@ -266,10 +269,8 @@ opaque ID or digest into a question for the user.
 
 - `python-unittest` and `node-test` run only the criterion's supported target;
   the adapter records the actual exit code and output digest. A check is current
-  only while its criterion, linked Task, Feature cycle, mandate (when present),
-  and repository inputs still match. The existing
-  [verification freshness contract](#verification-input-freshness) defines the
-  input boundary.
+  for its bound outcome, criterion, linked Task, Feature cycle and applicable
+  mandate. See the [verification contract](#verification-evidence).
 - `artifact-present` records only whether the exact target is a regular file
   when Core observes it. It does not inspect the file's contents or prove
   behavior. Descriptive `build`, `integration`, and `functional` descriptors
@@ -282,9 +283,9 @@ opaque ID or digest into a question for the user.
   active mandate, if any. Core requires the current close gates to be clear.
   Acceptance does not close the Feature. `close` is a separate operation and
   must name the exact latest `acceptance_id` for that Feature cycle and mandate.
-  If checks, Tasks, mandate, or repository inputs change after acceptance, the
-  acceptance is stale; refresh status, address the reported blocker, and make a
-  new explicit acceptance before closing.
+  If the accepted Feature's basis changes, refresh status and address the
+  reported blocker before a new explicit acceptance. Unrelated work does not
+  invalidate the receipt.
 - `close_feature: false` (the default for ordinary implementation) means there is no
   close intent in the mandate. If the user later explicitly requests closure,
   the path is still `accept`, then `close`, once current evidence is grounded.
@@ -345,7 +346,7 @@ claimed here.
 
 ## Cross-cutting mode, document, and persistence contract
 
-- `specify` is the only initializer for a fresh root. The presence of legacy
+- Explicit `specify`, Constitution creation or initial adoption initializes a fresh root. The presence of legacy
   `.evospec/state.json`, including a corrupt or symlink marker, blocks
   initialization without reading, rewriting, recovering, or deleting the
   legacy tree. There is no State fallback, migration, mode switch, or mixed
@@ -365,31 +366,26 @@ claimed here.
   fields and small stable-ID markers, not a fenced full-JSON authority block.
   Existing JSON-in-Markdown documents are legacy input accepted only by the
   explicit, permissioned `upgrade_markdown` transition.
-- A Feature requires at least one criterion and Task and may have up to 100
+- A Feature starts with at least one criterion; Tasks and up to 100
   ordered optional Increments. Tasks link to current criteria and may link to
   an Increment and earlier Tasks as dependencies. Selection is session-local
   with a worktree default; it does not create an independent execution slot.
-- `status` and `tasks` parse without writing. The projection reports semantic
-  edits, formatting/notes drift, generated-checklist drift, and
-  identity/reference conflicts separately. A semantic edit or identity
-  conflict is never projected as accepted Feature state or evidence. A changed
-  checkbox is only generated-region drift; it never records Task progress.
-- Adopting human definitions requires explicit `reconcile` at the current
-  revision and exact Feature ID. Existing IDs are immutable. New
-  criterion/increment/Task/decision declarations use typed aliases such as
-  `C-new-filter` or `T-filter-task`; linked references must be complete and
-  unambiguous. Removals require the exact `retire_ids` set and IDs are never
-  reused. Semantic edits to a closed Feature require
-  `reopen_feature_id` equal to that Feature ID and append normal reopen
-  history. Read-only status never triggers reconciliation.
+- `status` and `tasks` read current valid Markdown without writing. Identity
+  and reference conflicts stay visible. Checkboxes mark human progress, not
+  Task reports, verification or acceptance.
+- A revision-bound authorized operation admits valid edits in its scope.
+  Existing IDs stay fixed. New declarations can use readable typed aliases
+  such as `C-new-filter` or `T-filter-task`; Core assigns stable IDs and tracks
+  removals. Changed functional scope can start a new cycle in the same Feature
+  on authorized admission; prior closures and still-applicable evidence remain.
 - A clean older Composed JSON-in-Markdown fixture can transition only on
   explicit `upgrade_markdown`. It refuses dirty or mixed document formats and
   never migrates legacy `.evospec/state.json`. It preserves attempts, checkpoints,
   checks, decisions and closure history. Historical checks lacking a
   task-definition digest remain historical and not fresh; reverify before
   relying on them.
-- The README Feature index and the Tasks checklist are generated projections;
-  index replacement preserves bytes outside its marker block. Core uses the
+- The README Feature index preserves bytes outside its generated marker block.
+  Core uses the
   same root lock and journal for Markdown and the operational index. When a
   detected editor race conflicts with a journal read set, no state revision
   is published and manual reconciliation is required. Filesystem editors do
@@ -422,8 +418,8 @@ claimed here.
   Successful preservation drops only those paths from the pending write set
   and retries remaining old/intended writes. It is not semantic acceptance,
   verification, Task completion, or Feature closure; refresh status and
-  separately reconcile an explicitly requested human definition change with
-  the exact Feature ID. Never edit the operational JSON or infer/guess a token.
+  continue against the current valid Markdown when authorized. Never edit the
+  operational JSON or infer/guess a token.
   Each managed Markdown write is limited to 512 KiB. These Core recovery
   behaviors and the adapter's ordinary permission route have deterministic
   tests; they do not establish live OpenCode permission or native-host
@@ -436,20 +432,20 @@ The packaged OpenCode V2 integration exposes the dedicated
 
 | Command | Core operation | Use |
 | --- | --- | --- |
-| `/evospec.constitution` | `constitution` | Consult current terms without writing; show history only on request. For explicit creation or amendment, check affected work with `status` and propose the change. Record only after the host observes a separate, exact confirmation and independently permits the write. |
-| `/evospec.adopt` | `adopt` | Start with read-only discovery. Propose exact historical adoption; record only after the host observes a separate, exact confirmation and independently permits the write. Retrieve adopted history on demand. Preserve originals and the prior framework; no implicit cutover or cleanup. |
+| `/evospec.constitution` | `constitution` | Consult or update agreed terms or optional Technology Stack through the permissioned tool. |
+| `/evospec.adopt` | `adopt` | Discover then adopt a bounded source snapshot without changing originals. Consult history as needed. |
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
 | `/evospec.clarify` | `clarify` | Record a question and its decision. |
-| `/evospec.plan` | `plan` | Record the selected Feature's plan. |
-| `/evospec.tasks` | `tasks` | Read the queue (empty request) or add a Task linked to current IDs. |
+| `/evospec.plan` | `plan` | Refine the approach and organize pending Increments and Tasks. |
+| `/evospec.review` | `review` | Read the current definitions and evidence. |
 | `/evospec.implement` | `implement` | Default to all agreed eligible work; a natural target narrows scope. Checkpoint before effects, report afterward, and re-query scoped Tasks dynamically. |
+| `/evospec.test` | Project tools | Exercise implemented behavior with isolated data without admitting evidence or accepting work. |
 | `/evospec.use` | `use` | Read selection (empty request) or explicitly change session/worktree Feature selection. |
 | `/evospec.change` | `change` | Amend a Feature or create a correction. |
 | `/evospec.status` | `status` | Read the Composed projection; there is no legacy fallback. |
-| `/evospec.verify` | `verify` | Run and record one criterion's supported check. |
-| `/evospec.pause` | `pause` | Persist a pause, optionally with a detour/return Task. |
-| `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Resume or recover; explicitly adopt human Markdown edits or explicitly upgrade clean older Composed JSON-in-Markdown. |
-| `/evospec.close` | `close` | Request closure when Core's current guards pass. |
+| `/evospec.converge` | `converge`, `implement`, `verify` | Correct relevant gaps without completing. |
+| `/evospec.list` | `list` | List Features without selecting one. |
+| `/evospec.complete` | `accept`, `close` | Explicitly complete the session-selected Feature when the evidence is ready. |
 
 All operations use the same provider-neutral request envelope:
 
@@ -471,30 +467,16 @@ adapter's ordinary OpenCode permission boundary. Permission is independent of
 Feature acceptance and does not establish that a permission dialog appeared or
 that a human approved it.
 
-### Verification input freshness
+### Verification evidence
 
-- `/evospec.verify` requires the current Feature, criterion, and a Task linked
-  to that criterion. After the allow-listed descriptor and ordinary host
-  permission gates, the adapter asks Core for `input_snapshot` at the current
-  revision immediately before and after the test. It submits those Core
-  snapshots with the actual process exit code and output digest; callers do
-  not supply snapshots or results. Core checks both snapshots against each
-  other and a fresh scan when admitting the receipt. A missing/invalid
-  snapshot, input mismatch, unlinked Task, or revision drift cannot create a
-  fresh passing check. The receipt records the observed input scope, Task ID,
-  criterion digest, descriptor, exit code, and output digest.
-- The effective `continuity-root-input-v1` scope includes regular files and
-  directory entries throughout the canonical repository root, whether Git
-  tracks or ignores them. It excludes root `.git` and `.evospec`,
-  `specs/README.md`, exact managed-document paths in the current continuity
-  state, and the directory entries for those managed Feature folders. Other
-  repository inputs remain in scope. The digest binds sorted normalized
-  relative file paths and content SHA-256 values, plus sorted normalized
-  directory paths and presence. Core applies the base scanner's limits of
-  50,000 files, 100,000 entries, 1 GiB total file bytes, and depth 128; it
-  rejects unsafe entries and fails if the two scans are unstable or differ.
-- This is trusted-local operational freshness evidence, not an OS sandbox or
-  proof that arbitrary test code has no hidden dependency or read.
+The internal `verify` operation requires the current Feature, criterion and
+linked Task. With host permission, the adapter runs a bound `python-unittest`
+or `node-test` check and records its exit code and output digest. For
+`artifact-present`, Core observes the bound artifact; for `review`, it records
+the caller's report, not a passed check. Review acceptance is a separate
+decision. Core protects publication with the current revision and relevant
+document read set. Receipts preserve what was observed; they do not continuously
+certify or sandbox the repository.
 
 ## Bounds and operational limits
 
@@ -504,9 +486,8 @@ that a human approved it.
   limited to 512 KiB.
 - The model allows up to 1,000 Features, 1,000 Tasks per Feature, 200 criteria
   per Feature, and 100 Increments per Feature. `clarify` rejects an append when
-  the existing decision list already has 1,000 entries; `pause`/`resume` detour
-  entries also use that list but have no separate count cap. Each Feature needs
-  at least one criterion and one Task.
+  the existing decision list already has 1,000 entries. Each Feature needs at
+  least one criterion; Tasks may be deferred until needed.
 - Text limits are UTF-8 byte limits: Feature title 2,048; outcome 8,192;
   criterion description 2,048; plan 16,384; Task title 2,048 and description
   4,096; clarification question/decision 2,048; Task checkpoint 2,048 and
@@ -516,10 +497,6 @@ that a human approved it.
   schema migration operation for this MVP. The 4 MiB bound is not a guarantee
   of indefinite growth: over-bound writes are rejected and recovery fails
   closed rather than silently truncating history.
-- The OpenCode verifier accepts only the two declared check kinds and their
-  constrained target forms. A check is tied to current Core context, linked
-  Task, Core input snapshots, and ordinary host permission; it is not a
-  sandbox against arbitrary same-user code.
 
 ## Implementation map
 

@@ -2,6 +2,21 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.9.0 — Independent Technology Stack & Transparent Decisions
+
+- **Independent Technology Stack:** `/evospec.stack` is the fifteenth native OpenCode command. Consult without arguments; use plain language to define or amend agreed choices in optional, human-editable `specs/stack.md`. The Constitution keeps the product vision and principles.
+- **Upgrade from v0.8.0:** Explicitly separate legacy Stack choices from the Constitution and reconcile both sources if they coexist. This preserves Constitution versions, adoption history and Feature acceptance. Neither separation nor an agreed Stack choice installs, migrates or implements technology.
+- **Transparent decisions:** Recommend only materially useful dependencies, development and test tools, MCP servers, or external services. Explain trade-offs, distinguish agreed, detected, proposed and actually used tooling, and ask in ordinary conversation when a material choice is unresolved. Name conflicts with product principles before acting and hold the affected work.
+- **Distribution:** Once the stable release is available, [install the verified wheel and explicitly refresh each integration](docs/standalone-cli.md#update-or-uninstall). [#130](https://github.com/Edulynch/OpenCode-EvoSpec/issues/130) tracks release evidence; full native OpenCode E2E and performance gains are not claimed.
+
+## 0.8.0 — Agile & Human-First
+
+- **Workflow:** Specify an outcome, implement and verify agreed work, then explicitly complete with current evidence. Increments, Tasks, and check bindings can be planned as needed. Living Features evolve in place without losing accepted history.
+- **OpenCode:** The [14 native commands](docs/opencode.md#current-composed-integration) add `review`, `converge`, `complete`, and `list` and retire public `tasks`, `verify`, `pause`, and `close`. `implement` continues agreed work; `test` observes behavior without editing or recording verification. `complete` is an explicit, argument-free action with deterministic evidence checks, not a chat instruction.
+- **Human-First:** Commands and plain language follow the same workflow rules, including natural-language adoption and clarification. Results lead with the outcome and preserve the invoked slash name and safe, meaningful arguments when available. The Constitution, optional Technology Stack, and Feature Markdown remain user-editable.
+- **Onboarding:** Read the packaged companion with Read and distinguish a ready fresh project from genuine readiness failures. Locator ownership failures identify the rejected stage without weakening checks.
+- **Distribution:** [Install or update from the verified wheel](docs/standalone-cli.md#uv-distribution) once the stable release is available, then refresh each project. [#125](https://github.com/Edulynch/OpenCode-EvoSpec/issues/125) tracks release evidence separately from [representative product acceptance](https://github.com/Edulynch/OpenCode-EvoSpec/issues/123#issuecomment-7691368492).
+
 ## 0.7.0 — 2026-12-12
 
 - **Distribution:** [v0.7.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0) uses a universal Python wheel, an sdist, and `SHA256SUMS` through GitHub Releases only. `uv tool` installs and removes all three entry points; EvoSpec only prints update guidance. The unpublished native installer candidate is superseded, not qualified. The published v0.6.0 portable archives remain available. Project refresh and removal remain explicit. See [uv distribution](docs/standalone-cli.md#uv-distribution).

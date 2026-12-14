@@ -9,7 +9,7 @@
 ## Current architecture: Composed continuity
 
 ```text
-OpenCode skill / fourteen Composed commands
+OpenCode skill / fifteen Composed commands
   (e.g. /evospec.adopt or an explicit adoption request)
                  |
                  v
@@ -62,36 +62,27 @@ Pre-admission state needs no migration. Older Core versions do not understand
 the optional admission history or the managed project decision path; do not
 downgrade a ledger after adding scoped decisions.
 
-OpenCode reads the executing session's active V2 context. It requires a
-separate user-role reply after the latest matching direct proposal tool call
-and before the matching record call. Both the compact command and the exact
-full line bind the canonical scope, Feature, question, decision, superseded
-ID and revision to the repository, session and host-observed issuance.
-Reissuing identical terms creates a new command. For compact confirmation the
-adapter adds a deterministic `decision_presentation` block to the proposal
-output and requires it verbatim in one ordinary assistant text part between
-the proposal call and the user reply, with no other visible assistant text
-in that interval. That text shows the terms and command together; it is
-presentation evidence, never approval. The adapter recomputes the full proposal
-output and after ordinary write permission rechecks it, the presentation
-identity and text (compact path), the unique user reply, the original tool
-requester, root and transcript calls. Exact-copy does not require this block.
-Core checks the actual reply under its existing atomic revision and replay
-gates. Ordinary scoped decisions and Constitution records do not retain the
-reply text or issuance. Missing or ambiguous
-history, a visible compact-code collision, or compaction across the exchange
-fails closed. Obtain a fresh proposal rather than reconstructing consent. This
-uses V2 session context, not a legacy message endpoint or Code Mode wrapper.
-`OPENCODE_SESSION_CONTEXT` describes what the
-adapter observed, not human authentication: a client can submit a programmatic
-user-role prompt.
-Provider-neutral callers may explicitly supply a matching exact-copy confirmation and
-message identifier for ordinary scoped clarification; Core labels these
-`CALLER_SUPPLIED`, never host-observed on the ordinary protocol route. The
-Constitution and adoption require the observed route. The adapter's local
+The adapter uses the same structured path for Constitution, Adopt and Clarify
+in chat and slash commands. It obtains a revision-bound Core preflight,
+requests ordinary host permission, and rechecks the exact terms, scope,
+requester, root and any adoption snapshot before writing. It does not
+reconstruct a transcript, match approval phrases, or ask for an approval ID.
+The agent records only what the user requested or explicitly decided.
+`OPENCODE_TOOL_PERMISSION` records the tool message identity, not a human
+signature or evidence of a visible permission prompt. Older observed records
+are retained as history; ordinary provider-neutral clarification uses
+`CALLER_SUPPLIED` without invented host attribution. Core validates revision,
+bound scope and publication atomically. The adapter's local
 subprocess boundary is not a signature or protection against arbitrary code
 running as the same OS user. Model-free adapter tests are not evidence of host
 execution or a real permission dialog.
+
+Completion uses the native command boundary, not an observed chat message.
+The argument-free command binds the session-selected Feature and cycle once,
+then requests separate permissions for Core acceptance and closure. A title,
+shared default or historical display is not completion authority. It does
+not synthesize message provenance. See the
+[protocol contract](agent-protocol.md#composed-continuity-wire-contract).
 
 `WorkflowService` is the single application facade. It resolves the repository
 root and forwards each operation, including injected `FileOperations`, to
@@ -100,10 +91,10 @@ orchestration; `continuity_status.py` owns read-side status, document diagnostic
 and mandate projections; `continuity_documents.py` owns Markdown codecs;
 `lifecycle.py` owns lifecycle rules and shared mandate-definition digests.
 
-Explicit `specify`, the first approved [Project Constitution](agent-protocol.md#project-constitution),
-or approved [project adoption](opencode.md#adopt-an-existing-project) initializes Composed state
+Explicit `specify`, the first permission-gated [Project Constitution](agent-protocol.md#project-constitution),
+or [project adoption](opencode.md#adopt-an-existing-project) initializes Composed state
 for a fresh root. Read-only `status`, `tasks`, empty `use`, and Constitution
-and adoption reads/proposals do not initialize or recovery-write.
+and adoption reads do not initialize or recovery-write.
 Corrupt, mixed, diverged, cross-root or ambiguous authority
 fails closed. An old `.evospec/state.json` tree is preserved byte-for-byte and
 is never read, recovered, converted or deleted by the Composed runtime. There
@@ -113,16 +104,29 @@ separate explicit operation only for clean older Composed JSON-in-Markdown
 documents.
 
 `/evospec.adopt` and an explicit adoption request both route to read-only
-`adopt` discovery. An exact, separately approved proposal uses the existing
+`adopt` discovery. A bounded adoption request uses the existing
 first Constitution admission and continuity journal to publish the Constitution,
 project decision, and `specs/adoption-history.json` together. The adoption
-admission retains the issuance digest for exact retries, not the reply text.
+admission records the tool source; consult history after a lost reply instead of replaying it.
 The archive preserves historical evidence; it is not a second ledger and
 does not create current Features, Tasks, mandates, checks, or acceptance.
 Default status exposes an archive reference; history and relevant gaps are
 retrieved on demand.
 
-The installed OpenCode route is `evospec_continuity` with fourteen Composed
+The Product Constitution and the optional Technology Stack have distinct
+authority. `specs/stack.md` is human-owned Markdown linked by the Core index.
+It has no committed Stack digest or version in continuity; Git records its
+history. Explicit Stack writes use the existing permission preflight and
+byte-checked publication journal, including any index change or removal of a
+legacy embedded section. Adoption can include agreed independent choices
+without duplicating them in current Constitution terms or rewriting originals.
+
+Feature selection never mutates the active checkpoint. Valid normative edits
+to a completed Feature start a new cycle on authorized admission, retaining
+old closure and acceptance and still-applicable evidence; editorial changes
+do not create another cycle. Progress is derived from work and receipts.
+
+The installed OpenCode route is `evospec_continuity` with fifteen Composed
 commands; it has no legacy dispatcher or State fallback. The standalone CLI
 keeps `version`, read-only `status` and `doctor`, and integration
 install/refresh/remove. It does not provide Composed lifecycle

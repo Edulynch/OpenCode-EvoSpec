@@ -29,10 +29,12 @@ update, or uninstall the runtime. Project integration is a separate operation.
 
 There is no standalone CLI mutation parity for Composed workflow operations.
 Use the installed OpenCode Composed integration for authority changes.
-Status and doctor do not initialize or recover state. The old `ui` command
-and embedded dashboard are not part of the v0.7.0 runtime.
-In OpenCode, Constitution consultation, history, and proposal do not
-initialize state. An explicitly approved [Constitution record](agent-protocol.md#project-constitution)
+Status and doctor do not initialize or recover state. The `ui` command and
+embedded dashboard, already absent in v0.7.0, are retired in the current CLI.
+A ready integration on a fresh project may report
+`Authority: UNINITIALIZED` and still be ready to start. This is not a failure.
+In OpenCode, Constitution consultation or history does not initialize
+state. An explicit, permission-gated [Constitution update](opencode.md#project-constitution)
 can initialize a fresh Composed ledger without creating a Feature.
 `/evospec.specify` can initialize without a Constitution or add a Feature to
 the same ledger. State-era CLI lifecycle and schema-upgrade commands are retired.
@@ -47,13 +49,10 @@ dedicated static-heading or personal-task browser objective CLI path.
 
 ### Install from source
 
-Install from a trusted source checkout with Python 3.11 or newer. Keep the
-interpreter environment outside the consumer repository root: verification
-fingerprints ignored and untracked files as well as tracked inputs. A local
-virtual environment is not excluded by `.gitignore`, and symlinked inputs
-are rejected. This also applies to the separate [consumer test environment](opencode.md#python-criterion-checks)
-activated before starting OpenCode. See [release readiness](release-readiness.md)
-for the distribution boundary:
+Install from a trusted source checkout with Python 3.11 or newer. If the
+consumer project needs a separate test environment, see [Python criterion
+checks](opencode.md#python-criterion-checks). See [release
+readiness](release-readiness.md) for the distribution boundary:
 
 ```sh
 git clone https://github.com/Edulynch/OpenCode-EvoSpec.git
@@ -74,9 +73,11 @@ No PyPI release is used. See the distribution options below.
 
 ## OpenCode Installation Utility
 
-`integrate opencode` installs the packaged plugin, fourteen Composed commands,
-skill and companion, tracked by `.evospec/opencode-resources.json`. It does not
-edit `opencode.json`, add project Node dependencies, or initialize workflow authority.
+`integrate opencode` installs the packaged plugin, skill and companion, tracked
+by `.evospec/opencode-resources.json`. The plugin registers all fifteen
+[EvoSpec commands](opencode.md#current-composed-integration); there are no
+installed EvoSpec command templates. Integration does not edit `opencode.json`,
+add project Node dependencies, or initialize workflow authority.
 
 Preview an installation:
 
@@ -100,6 +101,14 @@ evospec integrate --refresh
 ```
 
 The provider registry and per-resource ownership manifest are separate tool-owned state under `.evospec`; they do not alter lifecycle state. Refresh dispatches registered providers and recognizes a valid V2 manifest. It does not adopt or migrate V1 integration resources or infer an integration from arbitrary `opencode.json` configuration.
+Refresh removes retired command files only when the manifest
+owns their unchanged bytes, and preserves modified or foreign files.
+If the CLI warns that the project operation completed but inventory is not
+confirmed, the local install, refresh, or removal still exits with status `0`.
+Windows profile ownership or write access can block the optional per-user
+index. Explicit `integrate list` and `integrate update` still exit with status
+`2` if the index cannot be read safely. Inspect the reported stage without
+replacing the index or weakening access controls.
 
 Remove manifest-owned V2 resources whose bytes still match their recorded hashes:
 
@@ -114,11 +123,10 @@ The utility stops on conflicts instead of overwriting unrelated files. An exact 
 
 ## uv Distribution
 
-**v0.7.0 is the published stable uv release.** Use the wheel from
-the official [v0.7.0 GitHub Release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0).
-The complete asset list is in [release readiness](release-readiness.md#v070-release-assets).
+Use these v0.9.0 examples once the official [stable v0.9.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.9.0)
+is publicly available. For the previous release, use the [v0.8.0 CLI guide](https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.8.0/docs/standalone-cli.md#uv-distribution).
 The wheel is the end-user install; the sdist is provided for source builds.
-Do not install by package name alone: EvoSpec is not distributed on PyPI.
+EvoSpec is distributed through GitHub Releases, not PyPI. Do not install by package name alone.
 
 1. Save the wheel and `SHA256SUMS` from the same official stable release.
    Compute SHA-256 (`Get-FileHash -Algorithm SHA256` on PowerShell or
@@ -130,7 +138,7 @@ Do not install by package name alone: EvoSpec is not distributed on PyPI.
    EvoSpec needs Python 3.11 or newer; the example requests 3.11.
 
    ```text
-   uv tool install --no-index --python 3.11 ./evospec-0.7.0-py3-none-any.whl
+   uv tool install --no-index --python 3.11 ./evospec-0.9.0-py3-none-any.whl
    ```
 
 3. Confirm `evospec --version` matches the tag without `v`, and run
@@ -145,14 +153,13 @@ No project integration is installed or modified by these steps.
 
 ### Update or uninstall
 
-- **Update:** Choose a newer official versioned wheel URL. Plain
-  `uv tool upgrade evospec` retains a fixed wheel source; it does not find a
-  newer GitHub Release. Run `uv tool install --no-index` again with the explicit
-  newer URL (not `--from` or `--force`). For download integrity, pass the local
-  copy you verified against the newer release's `SHA256SUMS`, as above, rather
-  than fetching it again. Confirm the new runtime with `evospec --version`
-  and then refresh explicitly with `evospec --project <project> integrate --refresh`.
-  `evospec update` and `evospec upgrade` only print guidance.
+- **Update:** Run the same `uv tool install` command above with the newer
+  verified local wheel. Plain `uv tool upgrade evospec` retains a fixed wheel
+  source; it does not find a newer GitHub Release. Confirm the runtime with
+  `evospec --version`, then run `evospec integrate --refresh` from the root
+  of each existing project (or `evospec --project <project> integrate --refresh`).
+  `evospec update` and `evospec upgrade` only print guidance. Refresh does not
+  move [legacy Stack choices](opencode.md#technology-stack) out of the Constitution.
 - **Uninstall:** Before removing the runtime, refresh enrolled projects to a
   different working runtime or explicitly remove their integrations with
   `evospec --project <project> integrate opencode --remove`. Then run
