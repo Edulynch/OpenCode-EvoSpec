@@ -100,11 +100,77 @@ Constitution and Stack are independent and optional. You can also start directly
 ## 🧠 How It Works
 
 ```mermaid
-flowchart LR
-    A["🎯 Specify"] --> B["🚀 Implement & verify"] --> C["✅ Complete"]
-    C -->|Evolving requirements| D["🔄 Change"]
-    D --> B
+flowchart TD
+    A(["💡 Your idea<br/>What do you want to build?"])
+
+    subgraph Direction["🏗️ Project direction · Optional"]
+        direction LR
+        B["🧭 Constitution<br/>Product vision, principles<br/>and constraints"]
+        C["🧰 Stack<br/>Agreed technologies<br/>and technical choices"]
+        D["📂 Adopt<br/>Bring existing project<br/>history forward"]
+    end
+
+    S["🎯 01 · Specify<br/>Define the Feature, scope<br/>and acceptance criteria"]
+    P["💬 Clarify / Plan<br/>Resolve material choices<br/>Organize Increments and Tasks"]
+    I["🚀 02 · Implement<br/>Build or continue agreed work<br/>and verify the outcome"]
+    T["🧪 Test<br/>Exercise existing behavior<br/>without changing it"]
+    R["🔍 Review<br/>Inspect requirements<br/>and evidence"]
+    Q{"👤 03 · Ready<br/>for acceptance?"}
+    V["🔧 Converge<br/>Correct evidenced gaps<br/>and verify again"]
+    F["✅ Complete<br/>Explicit human acceptance<br/>Preserve history and evidence"]
+    E{"04 · Evolving<br/>requirements?"}
+    H["🔄 Change<br/>Evolve the same Feature<br/>Keep prior acceptance"]
+    N(["🏁 Ready for the next Feature"])
+
+    A --> S
+    A -.-> B
+    A -.-> C
+    A -.->|Existing project| D
+    B -.-> S
+    C -.-> S
+    D -.-> S
+    S --> I
+    S -.->|When useful| P
+    P -.-> I
+    I --> Q
+    I -.-> T
+    I -.-> R
+    T -.-> Q
+    R -.-> Q
+    Q -->|Gaps remain| V
+    V --> Q
+    Q -->|Human accepts| F
+    F --> E
+    E -->|Yes| H
+    H --> S
+    E -->|No| N
+
+    subgraph Continuity["🔄 Continuity · Anytime"]
+        direction LR
+        L["📋 List<br/>Discover Features"]
+        U["📌 Use<br/>Select a Feature"]
+        X["📊 Status<br/>Track progress"]
+    end
+    U -.->|Continue selected work| I
+
+    classDef direction fill:#ede9fe,stroke:#8b5cf6,color:#312e81;
+    classDef main fill:#dbeafe,stroke:#3b82f6,color:#1e3a8a;
+    classDef optional fill:#f1f5f9,stroke:#64748b,color:#334155,stroke-dasharray:5 4;
+    classDef observation fill:#ccfbf1,stroke:#0d9488,color:#134e4a,stroke-dasharray:5 4;
+    classDef decision fill:#fef3c7,stroke:#d97706,color:#78350f;
+    classDef accepted fill:#dcfce7,stroke:#16a34a,color:#14532d;
+    classDef evolution fill:#ede9fe,stroke:#8b5cf6,color:#312e81;
+
+    class B,C,D direction;
+    class S,I main;
+    class P,L,U,X optional;
+    class T,R observation;
+    class Q,V decision;
+    class F,N accepted;
+    class E,H evolution;
 ```
+
+**Solid arrows:** the main delivery path and decisions. **Dashed arrows:** optional context, planning, observation and continuity.
 
 You don't need to run every command or manage every Task by hand. The agent can prepare the work, propose useful technical choices and verify the agreed outcome within your scope and host permissions. You review material decisions and explicitly complete the Feature.
 
@@ -173,22 +239,6 @@ You don't need to run every command or manage every Task by hand. The agent can 
 
 [Full CLI reference →](docs/standalone-cli.md)
 
-## 🔄 Update
-
-Choose the desired [stable release tag](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest), then repeat the install command with that tag. Check the installed version and explicitly refresh each connected project from its root:
-
-```sh
-evospec version
-evospec integrate --refresh
-```
-
-| Coming from | Read this |
-| --- | --- |
-| v0.8.0 | [Separate legacy technology choices explicitly](docs/opencode.md#technology-stack). |
-| v0.6.0 portable | [Switch safely to uv](docs/standalone-cli.md#switch-from-v060). |
-
-[Verified wheel upgrades and troubleshooting →](docs/standalone-cli.md#update-or-uninstall) · [Refresh enrolled projects →](docs/opencode.md#refresh-enrolled-projects)
-
 ## 🗑️ Uninstall
 
 Disconnect each project first, then uninstall the runtime once projects are disconnected or bound to another working runtime.
@@ -204,7 +254,7 @@ Your specifications and unrelated files are preserved. [Removal guide →](docs/
 
 | | Start here |
 | --- | --- |
-| ⚡ **Install / update / remove** | [Runtime setup and CLI](docs/standalone-cli.md) |
+| ⚡ **Runtime setup and removal** | [Runtime setup and CLI](docs/standalone-cli.md) |
 | 🎯 **Use EvoSpec** | [OpenCode workflow and commands](docs/opencode.md) · [Methodology](docs/methodology.md) |
 | 🧭 **Product and technical choices** | [Constitution](docs/opencode.md#project-constitution) · [Technology Stack](docs/opencode.md#technology-stack) |
 | 🧩 **Architecture** | [Core and persistence](docs/architecture.md) · [Agent protocol](docs/agent-protocol.md) |
