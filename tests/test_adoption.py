@@ -62,10 +62,10 @@ def _draft(root: Path, sources: list[dict[str, str]]) -> dict[str, Any]:
 
 
 def _approval(root: Path, draft: dict[str, Any]) -> dict[str, Any]:
-    proposal: Any = execute(root, "adopt", 0, "session", {"decision_phase": "propose", **draft})["decision_proposal"]
+    proposal: Any = execute(root, "adopt", 0, "session", {"decision_phase": "preview", **draft})["decision_proposal"]
     return {
-        "decision_phase": "record", **draft,
-        "decision_agreement": {"confirmation": proposal["compact_confirmation"], "message_id": "approve-adoption"},
+        "decision_phase": "apply", **draft,
+        "decision_observation": {"binding": proposal["binding"], "message_id": "tool-adoption"},
     }
 
 
@@ -107,22 +107,22 @@ class AdoptionTests(unittest.TestCase):
                 self.assertEqual((_tree_snapshot(root), _tree_snapshot(Path(lock))), (before, {}))
                 self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "adopt", 0, approved)
                 self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "adopt", 0, {
-                    **approved, "decision_agreement": {"confirmation": "REJECT", "message_id": "reject"},
+                    **approved, "decision_observation": {"binding": "0" * 64, "message_id": "reject"},
                 }, opencode_observed=True)
                 self.assertEqual(_tree_snapshot(root), before)
                 saved = execute(root, "adopt", 0, "session", approved, opencode_observed=True)
                 self.assertEqual(saved["revision"], 1)
-                replay = execute(root, "adopt", 0, "session", approved, opencode_observed=True)
-                self.assertEqual(replay["status"], "ALREADY_ADOPTED")
-                self.assertEqual(replay["recorded_decision_id"], saved["recorded_decision_id"])
-                self.assertEqual(execute(root, "adopt", 1, "session", {"decision_phase": "propose", **draft})["status"], "ALREADY_ADOPTED")
+                self.assert_error("STALE_REVISION", root, "adopt", 0, approved, opencode_observed=True)
                 changed = {**draft, "rationale": "Change approved governance silently."}
-                self.assert_error("ADOPTION_ALREADY_RECORDED", root, "adopt", 1, {"decision_phase": "propose", **changed})
+                self.assert_error("ADOPTION_EXISTING_AUTHORITY", root, "adopt", 1, {"decision_phase": "preview", **changed})
                 status = execute(root, "status", None, "session")
                 self.assertEqual(status["constitution_id"], saved["recorded_decision_id"])
                 self.assertEqual(status["features"], [])
                 self.assertNotIn("SOURCE_CLAIM", json.dumps(status))
                 ledger = json.loads((root / ".evospec/continuity.json").read_bytes())
+                self.assertEqual(ledger["decision_admissions"][0]["source"], "OPENCODE_TOOL_PERMISSION")
+                self.assertEqual(ledger["decision_admissions"][0]["message_id"], "tool-adoption")
+                self.assertNotIn("adoption_issuance", ledger["decision_admissions"][0])
                 self.assertEqual((ledger["attempts"], ledger["checks"], ledger.get("acceptances", []), ledger.get("mandates", {})), ([], [], [], {}))
                 archive = json.loads((root / PROJECT_ADOPTION_PATH).read_bytes())
                 self.assertEqual(base64.b64decode(archive["originals"][chosen["id"]]), original)
@@ -150,7 +150,7 @@ class AdoptionTests(unittest.TestCase):
             ]
             invalid = json.loads(json.dumps(draft))
             invalid["adoption"]["gaps"][0]["assessments"][1]["status"] = "UNDOCUMENTED"
-            self.assert_error("INVALID_REQUEST", root, "adopt", 0, {"decision_phase": "propose", **invalid})
+            self.assert_error("INVALID_REQUEST", root, "adopt", 0, {"decision_phase": "preview", **invalid})
             saved = execute(root, "adopt", 0, "session", _approval(root, draft), opencode_observed=True)
             review = {"id": saved["recorded_decision_id"], "status": "COMPATIBLE"}
             original_archive = (root / PROJECT_ADOPTION_PATH).read_bytes()
@@ -170,28 +170,28 @@ class AdoptionTests(unittest.TestCase):
             active = []
             for revision, entry in enumerate(impact, start=2):
                 future = {
-                    "decision_scope": "PROJECT", "decision_issuance": "c" * 64, "constitution_review": review,
+                    "decision_scope": "PROJECT", "constitution_review": review,
                     "question": entry["decision_question"], "decision": "Use stable lexical ordering for future work.",
                     "adoption_paths": list(reversed(entry["paths"])),
                 }
                 if revision == 2:
                     self.assert_error("INVALID_DECISION_REFERENCE", root, "clarify", revision, {
-                        "decision_phase": "propose", **future, "adoption_paths": ["src/other.py"],
+                        "decision_phase": "preview", **future, "adoption_paths": ["src/other.py"],
                     })
                     self.assert_error("INVALID_DECISION_REFERENCE", root, "clarify", revision, {
-                        "decision_phase": "propose", **future, "adoption_paths": ["src/sort.py"],
+                        "decision_phase": "preview", **future, "adoption_paths": ["src/sort.py"],
                     })
                     self.assert_error("INVALID_REQUEST", root, "clarify", revision, {
-                        "decision_phase": "propose", **{key: value for key, value in future.items() if key != "adoption_paths"},
+                        "decision_phase": "preview", **{key: value for key, value in future.items() if key != "adoption_paths"},
                     })
                 else:
                     self.assert_error("ADOPTION_GAP_REVIEW_REQUIRED", root, "specify", revision, {
                         **spec_request(), "constitution_review": review, "adoption_paths": ["src/sort.py"],
                     })
-                current: Any = execute(root, "clarify", revision, "session", {"decision_phase": "propose", **future})["decision_proposal"]
+                current: Any = execute(root, "clarify", revision, "session", {"decision_phase": "preview", **future})["decision_proposal"]
                 self.assertEqual(current["adoption_paths"], entry["paths"])
-                payload: dict[str, object] = {"decision_phase": "record", **future, "decision_agreement": {
-                    "confirmation": current["compact_confirmation"], "message_id": f"future-rule-{revision}",
+                payload: dict[str, object] = {"decision_phase": "apply", **future, "decision_observation": {
+                    "binding": current["binding"], "message_id": f"future-rule-{revision}",
                 }}
                 self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "clarify", revision, payload)
                 if revision == 2:
@@ -225,17 +225,16 @@ class AdoptionTests(unittest.TestCase):
             }
             before = _tree_snapshot(root)
             self.assert_error("INVALID_DECISION_REFERENCE", root, "clarify", 4, {
-                "decision_phase": "propose", **replacement, "question": "What is the style for release notes?",
+                "decision_phase": "preview", **replacement, "question": "What is the style for release notes?",
             })
             self.assert_error("INVALID_DECISION_REFERENCE", root, "clarify", 4, {
-                "decision_phase": "propose", **replacement, "supersedes": active[1],
+                "decision_phase": "preview", **replacement, "supersedes": active[1],
             })
             self.assertEqual(_tree_snapshot(root), before)
-            issued = {**replacement, "decision_issuance": "d" * 64}
-            proposal: Any = execute(root, "clarify", 4, "session", {"decision_phase": "propose", **issued})["decision_proposal"]
+            proposal: Any = execute(root, "clarify", 4, "session", {"decision_phase": "preview", **replacement})["decision_proposal"]
             self.assertEqual(proposal["supersedes"], active[0])
-            replacement_payload: dict[str, object] = {"decision_phase": "record", **issued, "decision_agreement": {
-                "confirmation": proposal["compact_confirmation"], "message_id": "replace-gap-rule",
+            replacement_payload: dict[str, object] = {"decision_phase": "apply", **replacement, "decision_observation": {
+                "binding": proposal["binding"], "message_id": "replace-gap-rule",
             }}
             self.assert_error("STALE_REVISION", root, "clarify", 3, replacement_payload, opencode_observed=True)
             self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "clarify", 4, replacement_payload)
@@ -370,7 +369,7 @@ class AdoptionTests(unittest.TestCase):
             draft = _draft(root, [_source("README.md")])
             approved = _approval(root, draft)
             for payload in (
-                {**approved, "decision_agreement": {"confirmation": "CONFIRM " + "c" * 20, "message_id": "incorrect"}},
+                {**approved, "decision_observation": {"binding": "c" * 64, "message_id": "incorrect"}},
                 {**approved, "rationale": "Unapproved normalization."},
             ):
                 self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "adopt", 0, payload, opencode_observed=True)
@@ -423,11 +422,11 @@ class AdoptionTests(unittest.TestCase):
             recovered = execute(root, "resume", 0, "session")
             self.assertEqual(recovered["revision"], 1)
             self.assertEqual(recovered["features"], [])
-            self.assertEqual(execute(root, "adopt", 0, "session", approved, opencode_observed=True)["status"], "ALREADY_ADOPTED")
+            self.assert_error("STALE_REVISION", root, "adopt", 0, approved, opencode_observed=True)
 
-    def test_governed_mandate_and_reconciliation_recovery_require_admitted_archive(self) -> None:
+    def test_governed_mandate_and_markdown_recovery_require_admitted_archive(self) -> None:
         governance_paths = (PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH)
-        for operation in ("implement", "reconcile"):
+        for operation in ("implement", "plan"):
             with self.subTest(operation=operation), TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 _write(root, "README.md", b"Historical source.\n")
@@ -450,6 +449,7 @@ class AdoptionTests(unittest.TestCase):
                     )
                     self.assertNotEqual(content, revised)
                     spec.write_bytes(revised)
+                    payload["plan"] = "Confirm only the affected behavior."
                     failure = "RECOVERY_INCOMPLETE"
                 archive = root / PROJECT_ADOPTION_PATH
                 original = archive.read_bytes()
@@ -471,7 +471,7 @@ class AdoptionTests(unittest.TestCase):
                 self.assert_error("CORRUPT_CONTINUITY", root, "resume", 2, {})
                 self.assertEqual(_tree_snapshot(root), before)
                 marker.write_bytes(encoded)
-                if operation == "reconcile":
+                if operation == "plan":
                     # An old-format journal must prove all three dependencies from admitted state.
                     del journal["pending"]["read_set"]
                     marker.write_text(json.dumps(journal), encoding="utf-8")
@@ -485,7 +485,7 @@ class AdoptionTests(unittest.TestCase):
                     self.assert_error("CORRUPT_CONTINUITY", root, "resume", 2, {})
                     self.assertEqual(_tree_snapshot(root), before)
                     marker.write_bytes(old_format)
-                for relative in governance_paths if operation == "reconcile" else (PROJECT_ADOPTION_PATH,):
+                for relative in governance_paths if operation == "plan" else (PROJECT_ADOPTION_PATH,):
                     protected = root / relative
                     admitted = protected.read_bytes()
                     for present in (False, True):
@@ -541,21 +541,18 @@ class AdoptionTests(unittest.TestCase):
             self.assertEqual(rejected["error"]["code"], "DECISION_AGREEMENT_REQUIRED")
             self.assertFalse((root / ".evospec").exists())
             approved = json.loads(protocol(root, json.dumps(request), opencode_observed=True))["continuity"]
-            approval_data["decision_phase"] = "recover_admission"
-            denied = json.loads(protocol(root, json.dumps(request)))
-            self.assertEqual(denied["error"]["code"], "DECISION_AGREEMENT_REQUIRED")
             original = _tree_snapshot(root)
+            request.update(expected_revision=1, data={"decision_phase": "history"})
             with patch("evospec.persistence.ContinuityPersistence.transaction", side_effect=AssertionError("wrote during recovery")):
-                recovered = json.loads(protocol(root, json.dumps(request), opencode_observed=True))["continuity"]
-                self.assertEqual(recovered["recorded_decision_id"], approved["recorded_decision_id"])
-                self.assertEqual(recovered["status"], "ALREADY_ADOPTED")
+                recovered = json.loads(protocol(root, json.dumps(request)))["continuity"]["adoption_history"]
+                self.assertEqual(recovered["adoption_decision_id"], approved["recorded_decision_id"])
                 unrelated = json.loads(protocol(root, json.dumps({**request, "session_id": "another-session"}), opencode_observed=True))
-                self.assertEqual(unrelated["error"]["code"], "DECISION_AGREEMENT_REQUIRED")
+                self.assertEqual(unrelated["error"]["code"], "INVALID_REQUEST")
             self.assertEqual(_tree_snapshot(root), original)
             execute(root, "specify", 1, "session", {
                 **spec_request(), "constitution_review": {"id": approved["recorded_decision_id"], "status": "COMPATIBLE"},
             })
             advanced = _tree_snapshot(root)
-            stale = json.loads(protocol(root, json.dumps(request), opencode_observed=True))
+            stale = json.loads(protocol(root, json.dumps(request)))
             self.assertEqual(stale["error"]["code"], "STALE_REVISION")
             self.assertEqual(_tree_snapshot(root), advanced)

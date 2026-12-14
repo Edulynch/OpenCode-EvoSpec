@@ -15,6 +15,7 @@ from .agent_protocol_schema import (
     parse_continuity_request,
     validate_action_request,
 )
+from .continuity_status import completion_continuity_result
 from .domain import ContinuityError
 from .persistence import JsonValue, RecoveryError
 from .version import runtime_version
@@ -31,23 +32,30 @@ def _encode(value: dict[str, JsonValue]) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def execute(root: Path, payload: str, *, opencode_observed: bool = False) -> str:
+def execute(
+    root: Path, payload: str, *, opencode_observed: bool = False, compact: bool = False,
+    completion: bool = False,
+) -> str:
     """Execute one Composed JSON request; retired actions fail before filesystem access."""
     try:
         request = decode_request(payload)
         action = parse_action(request)
         validate_action_request(request, action)
         operation, expected_revision, session_id, data = parse_continuity_request(request)
+        if completion and (compact or operation not in ("status", "accept", "close")):
+            raise ProtocolError("the OpenCode completion projection requires status, accept, or close")
         phase = data.get("decision_phase")
         if opencode_observed and not (
-            phase == "record" and operation in ("clarify", "constitution", "adopt")
-            or phase == "recover_admission" and operation == "adopt"
+            phase == "apply" and operation in ("constitution", "clarify", "adopt")
+            or operation in ("review_decision", "accept", "close")
         ):
-            raise ProtocolError("the OpenCode observation route only records scoped decisions or recovers an exact adoption admission")
+            raise ProtocolError("the OpenCode route is restricted to permission-gated decisions")
         result = WorkflowService.open(root).continuity(
             operation, expected_revision, session_id, dict(data),
-            opencode_observed=opencode_observed,
+            opencode_observed=opencode_observed, compact=compact,
         )
+        if completion:
+            result = completion_continuity_result(result)
         response = _encode({"continuity": cast(JsonValue, result)})
         if (
             len(response) >= _INLINE_DECISION_RESPONSE_BYTES
@@ -75,10 +83,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.buffer.write((response + "\n").encode("utf-8"))
         return 2
     values = tuple(sys.argv[1:] if argv is None else argv)
-    opencode_observed = len(values) == 3 and values[2] == "--opencode-observed-decision"
+    flags = values[2:]
+    if len(set(flags)) != len(flags) or set(flags) - {
+        "--opencode-observed-decision", "--opencode-compact", "--opencode-completion",
+    }:
+        raise ProtocolError("unsupported agent protocol host flag")
     if not values:
         root = Path(".")
-    elif (len(values) == 2 or opencode_observed) and values[0] == "--root":
+    elif len(values) >= 2 and values[0] == "--root":
         root = Path(values[1])
     else:
         raise ProtocolError("usage: evospec.agent_protocol [--root PATH]")
@@ -87,7 +99,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except UnicodeDecodeError as error:
         response = encode_error("INVALID_REQUEST", str(error))
     else:
-        response = execute(root, payload, opencode_observed=opencode_observed)
+        response = execute(
+            root, payload,
+            opencode_observed="--opencode-observed-decision" in flags,
+            compact="--opencode-compact" in flags,
+            completion="--opencode-completion" in flags,
+        )
     sys.stdout.buffer.write((response + "\n").encode("utf-8"))
     return 0
 

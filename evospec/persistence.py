@@ -16,19 +16,22 @@ from typing import Final, Protocol, TypeAlias, TypeVar, cast
 from uuid import uuid4
 
 from .adoption import read_archive, verify_snapshot
-from .continuity_documents import admitted_constitutions
+from .continuity_documents import admitted_constitutions, parse_document_content, semantic_digest
 from .domain import (
     PROJECT_ADOPTION_PATH,
     PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
+    UNBOUND_CHECK,
     _CONTINUITY_DOC,
     ContinuityError,
     ContinuityPending,
     ContinuityPendingWrite,
     ContinuityStateData,
     RepositoryPath,
+    continuity_check_descriptor_valid,
     validate_continuity_state,
 )
+from .lifecycle import _continuity_digest
 
 JsonValue: TypeAlias = (
     str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
@@ -417,6 +420,58 @@ class ContinuityPersistence:
             raise ContinuityError("LIMIT_EXCEEDED", f"{relative} exceeds the document size limit")
         return content
 
+    def artifact_hash(self, relative: str) -> str | None:
+        """Observe only the explicitly bound artifact, without traversing siblings."""
+        if not continuity_check_descriptor_valid("artifact-present", relative):
+            raise ContinuityError("UNSAFE_ARTIFACT", "artifact target is not repository-relative")
+        parts = relative.split("/")
+        path = self.__root
+        try:
+            for part in parts[:-1]:
+                path /= part
+                info = path.lstat()
+                if not S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise ContinuityError("UNSAFE_ARTIFACT", "artifact path is not an unaliased regular file")
+            path /= parts[-1]
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise ContinuityError("UNSAFE_ARTIFACT", "artifact path cannot be inspected") from error
+        if (
+            not S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_ino or info.st_size > 1024 ** 3
+            or getattr(info, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ContinuityError("UNSAFE_ARTIFACT", "artifact is aliased or exceeds the byte limit")
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+            with os.fdopen(fd, "rb") as handle:
+                opened = os.fstat(handle.fileno())
+                if not S_ISREG(opened.st_mode) or opened.st_nlink != 1 or not os.path.samestat(info, opened):
+                    raise ContinuityError("UNSAFE_ARTIFACT", "artifact identity changed before reading")
+                digest = sha256()
+                remaining = info.st_size
+                while remaining:
+                    chunk = handle.read(min(remaining, 1024 ** 2))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    digest.update(chunk)
+                current = path.lstat()
+                after = os.fstat(handle.fileno())
+                if (
+                    remaining or not os.path.samestat(current, after) or current.st_nlink != 1
+                    or after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns
+                    or after.st_ctime_ns != opened.st_ctime_ns
+                    or info.st_mode != current.st_mode or path.resolve() != path
+                    or getattr(current, "st_file_attributes", 0) & FILE_ATTRIBUTE_REPARSE_POINT
+                ):
+                    raise ContinuityError("UNSAFE_ARTIFACT", "artifact changed during observation")
+                return digest.hexdigest()
+        except OSError as error:
+            raise ContinuityError("UNSAFE_ARTIFACT", "artifact could not be observed safely") from error
+
     def pending_resolution_preview(
         self, state: ContinuityStateData,
     ) -> dict[str, object] | None:
@@ -639,6 +694,7 @@ class ContinuityPersistence:
             "pending": pending_record,
         }
         validate_continuity_state(journal, repository_id=self.repository_id)
+        self.__check_governed_preparation(current, next_state, pending_writes)
         journal_bytes = _encode_recoverable_continuity(journal, "recovery journal")
         marker = _artifact_path(self.__root, "continuity.json")
         self.assert_legacy_absent()
@@ -686,13 +742,15 @@ class ContinuityPersistence:
             )
             if archive is not None:
                 history, _ = read_archive(archive)
-                if history.get("terms") != constitutions[-1]["terms"] or history.get("rationale") != constitutions[-1]["rationale"]:
+                rationale = constitutions[-1].get("rationale")
+                if rationale is None or history.get("terms") != constitutions[-1]["terms"] or history.get("rationale") != rationale:
                     raise ContinuityError("CORRUPT_CONTINUITY", "adoption history does not match the approved Constitution")
                 verify_snapshot(self.__root, self.repository_id, archive)
         read_set = self.__pending_read_set(state, pending)
         self.__check_read_set(
             read_set, pending["writes"], "before document publication; manual reconciliation is required",
         )
+        self.__check_governed_preparation(state, final_state, pending["writes"])
         prepared_writes: list[tuple[str, Path, bytes]] = []
         for item in pending["writes"]:
             relative = item["path"]
@@ -758,6 +816,98 @@ class ContinuityPersistence:
                 "PUBLICATION_UNCERTAIN",
                 "documents are published but the journal may still be pending; reread before retrying",
             ) from error
+
+    def __check_governed_preparation(
+        self, state: ContinuityStateData, final: ContinuityStateData, writes: list[ContinuityPendingWrite],
+    ) -> None:
+        if not writes or PROJECT_CONSTITUTION_PATH not in state["documents"]:
+            return
+        mandate = next((
+            item for item in final.get("mandates", {}).values() if item["recorded_revision"] == final["revision"]
+        ), None)
+        if mandate is None:
+            return
+        # The journal schema has already confined writes to this Feature's spec or direct Task.
+        feature_id = mandate["feature_id"]
+        prefix = f"specs/{state['features'][feature_id]['directory']}"
+        spec_path, tasks_path = f"{prefix}/spec.md", f"{prefix}/tasks.md"
+        intended = {item["path"]: item["content"].encode("utf-8") for item in writes}
+        if not {spec_path, tasks_path} & intended.keys():
+            return
+        spec_bytes = intended[spec_path] if spec_path in intended else self.read_document_bytes(spec_path)
+        invalid = ContinuityError("CORRUPT_CONTINUITY", "governed preparation must preserve the agreed Feature and Task scope")
+        if spec_bytes is None:
+            raise invalid
+        spec = parse_document_content(spec_bytes, spec_path, "spec", feature_id)
+        raw_criteria = spec.get("criteria")
+        if type(raw_criteria) is not list or any(
+            type(item) is not dict or not isinstance(item.get("id"), str) for item in raw_criteria
+        ):
+            raise invalid
+        criteria = cast(list[dict[str, object]], raw_criteria)
+        admitted_edit = any(
+            item["path"].startswith(prefix + "/") and item["before"] != state["documents"].get(item["path"])
+            for item in writes
+        )
+        if admitted_edit:
+            criterion_digests = {item["id"]: _continuity_digest(item) for item in criteria}
+            if (
+                mandate.get("outcome_digest") != _continuity_digest(spec.get("outcome"))
+                or any(criterion_digests.get(item["id"]) != item["digest"] for item in mandate["criteria"])
+            ):
+                raise invalid
+            return
+        old_metadata, new_metadata = state.get("identity_metadata", {}), final.get("identity_metadata", {})
+        if spec_path in intended:
+            prior_criteria: list[dict[str, object]] = []
+            bound = {item["id"]: item["digest"] for item in mandate["criteria"]}
+            for criterion in criteria:
+                identity = cast(str, criterion["id"])
+                digest = _continuity_digest(criterion)
+                old = old_metadata.get(identity)
+                if old is None:
+                    raise invalid
+                if old["digest"] == digest:
+                    if new_metadata.get(identity) != old:
+                        raise invalid
+                    prior_criteria.append(criterion)
+                    continue
+                prior = {**criterion, "check_kind": UNBOUND_CHECK, "check_target": ""}
+                if (
+                    old["digest"] != _continuity_digest(prior) or bound.get(identity) != digest
+                    or not continuity_check_descriptor_valid(criterion.get("check_kind"), criterion.get("check_target"))
+                    or new_metadata.get(identity) != {**old, "digest": digest}
+                ):
+                    raise invalid
+                prior_criteria.append(prior)
+            if (
+                prior_criteria == criteria
+                or semantic_digest("spec", {**spec, "criteria": prior_criteria})
+                != state.get("semantic_digests", {}).get(spec_path)
+                or semantic_digest("spec", spec) != final.get("semantic_digests", {}).get(spec_path)
+                or new_metadata.get(feature_id) != {
+                    "feature_id": feature_id, "kind": "F", "active": True, "digest": _continuity_digest(spec),
+                }
+            ):
+                raise invalid
+        if tasks_path in intended:
+            (task_id,) = final["task_states"].keys() - state["task_states"].keys()
+            task = {
+                "id": task_id, "title": spec.get("title"), "description": spec.get("outcome"),
+                "increment_id": None, "criteria_ids": [item["id"] for item in criteria], "depends_on": [],
+            }
+            expected: dict[str, object] = {"feature_id": feature_id, "tasks": [task]}
+            if (
+                spec.get("increments") != []
+                or tasks_path in state["documents"] and state.get("semantic_digests", {}).get(tasks_path)
+                != semantic_digest("tasks", {"feature_id": feature_id, "tasks": []})
+                or parse_document_content(intended[tasks_path], tasks_path, "tasks", feature_id) != expected
+                or semantic_digest("tasks", expected) != final.get("semantic_digests", {}).get(tasks_path)
+                or new_metadata.get(task_id) != {
+                    "feature_id": feature_id, "kind": "T", "active": True, "digest": _continuity_digest(task),
+                }
+            ):
+                raise invalid
 
     @staticmethod
     def __pending_read_set(state: ContinuityStateData, pending: ContinuityPending) -> dict[str, str | None]:
@@ -880,6 +1030,10 @@ def integration_registry_content(providers: set[str]) -> str:
     return encode_json(value).decode("utf-8")
 
 
+class _WindowsACLRejected(OSError):
+    """A fixed, path- and principal-free reason safe to show in locator diagnostics."""
+
+
 def assert_windows_private_acl(
     path: Path, *, descriptor: int | None = None, allow_admin_owner: bool = False,
 ) -> None:
@@ -944,7 +1098,7 @@ def assert_windows_private_acl(
     try:
         owner_sid = sid_string(owner.value)
         if owner_sid != user and not (allow_admin_owner and owner_sid == administrators):
-            raise OSError("Windows ACL owner mismatch")
+            raise _WindowsACLRejected("Windows ACL owner mismatch")
         if not dacl.value:
             raise OSError("unsafe Windows ACL: null DACL")
         ace_count = int.from_bytes(c.string_at(dacl, 6)[4:6], "little")
@@ -959,7 +1113,7 @@ def assert_windows_private_acl(
                 continue
             allowed = 0xA01200A9  # Generic read/execute and file read/execute plus synchronize.
             if int.from_bytes(header[4:8], "little") & ~allowed and sid_string(ace.value + 8) not in trusted:
-                raise OSError("unsafe Windows ACL: write grant to an untrusted principal")
+                raise _WindowsACLRejected("unsafe Windows ACL: write grant to an untrusted principal")
     finally:
         kernel.LocalFree(acl_buffer)
 
@@ -982,7 +1136,14 @@ def _project_index_path() -> Path:
         if parent.is_relative_to(base):
             if os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o022):
                 raise IntegrationRegistryError("integration index directory is not privately writable")
-            assert_windows_private_acl(parent, allow_admin_owner=parent == directory)
+            try:
+                assert_windows_private_acl(parent, allow_admin_owner=parent == directory)
+            except _WindowsACLRejected as error:
+                stage = "profile directory" if parent == base else "index directory"
+                raise IntegrationRegistryError(
+                    f"integration index {stage} rejected: {error}; "
+                    "have the profile owner or administrator inspect ownership and write access",
+                ) from error
     return directory / "projects.json"
 
 

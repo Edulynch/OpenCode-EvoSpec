@@ -31,8 +31,10 @@ There is no standalone CLI mutation parity for Composed workflow operations.
 Use the installed OpenCode Composed integration for authority changes.
 Status and doctor do not initialize or recover state. The old `ui` command
 and embedded dashboard are not part of the v0.7.0 runtime.
-In OpenCode, Constitution consultation, history, and proposal do not
-initialize state. An explicitly approved [Constitution record](agent-protocol.md#project-constitution)
+In the v0.8.0 candidate, a ready integration on a fresh project may report
+`Authority: UNINITIALIZED` and still be ready to start. This is not a failure.
+In OpenCode, Constitution consultation or history does not initialize
+state. An explicit, permission-gated [Constitution update](opencode.md#project-constitution)
 can initialize a fresh Composed ledger without creating a Feature.
 `/evospec.specify` can initialize without a Constitution or add a Feature to
 the same ledger. State-era CLI lifecycle and schema-upgrade commands are retired.
@@ -47,13 +49,10 @@ dedicated static-heading or personal-task browser objective CLI path.
 
 ### Install from source
 
-Install from a trusted source checkout with Python 3.11 or newer. Keep the
-interpreter environment outside the consumer repository root: verification
-fingerprints ignored and untracked files as well as tracked inputs. A local
-virtual environment is not excluded by `.gitignore`, and symlinked inputs
-are rejected. This also applies to the separate [consumer test environment](opencode.md#python-criterion-checks)
-activated before starting OpenCode. See [release readiness](release-readiness.md)
-for the distribution boundary:
+Install from a trusted source checkout with Python 3.11 or newer. If the
+consumer project needs a separate test environment, see [Python criterion
+checks](opencode.md#python-criterion-checks). See [release
+readiness](release-readiness.md) for the distribution boundary:
 
 ```sh
 git clone https://github.com/Edulynch/OpenCode-EvoSpec.git
@@ -74,9 +73,11 @@ No PyPI release is used. See the distribution options below.
 
 ## OpenCode Installation Utility
 
-`integrate opencode` installs the packaged plugin, fourteen Composed commands,
-skill and companion, tracked by `.evospec/opencode-resources.json`. It does not
-edit `opencode.json`, add project Node dependencies, or initialize workflow authority.
+`integrate opencode` installs the packaged plugin, skill and companion, tracked
+by `.evospec/opencode-resources.json`. The plugin registers all fourteen
+[EvoSpec commands](opencode.md#current-composed-integration); there are no
+installed EvoSpec command templates. Integration does not edit `opencode.json`,
+add project Node dependencies, or initialize workflow authority.
 
 Preview an installation:
 
@@ -100,6 +101,14 @@ evospec integrate --refresh
 ```
 
 The provider registry and per-resource ownership manifest are separate tool-owned state under `.evospec`; they do not alter lifecycle state. Refresh dispatches registered providers and recognizes a valid V2 manifest. It does not adopt or migrate V1 integration resources or infer an integration from arbitrary `opencode.json` configuration.
+The candidate refresh removes retired command files only when the manifest
+owns their unchanged bytes, and preserves modified or foreign files.
+If the CLI warns that the project operation completed but inventory is not
+confirmed, the local install, refresh, or removal still exits with status `0`.
+Windows profile ownership or write access can block the optional per-user
+index. Explicit `integrate list` and `integrate update` still exit with status
+`2` if the index cannot be read safely. Inspect the reported stage without
+replacing the index or weakening access controls.
 
 Remove manifest-owned V2 resources whose bytes still match their recorded hashes:
 

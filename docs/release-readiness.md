@@ -2,6 +2,10 @@
 
 ## Current distribution and decision
 
+**v0.8.0 is an unpublished source candidate.** Its command and decision
+workflow requires review and qualification on its own revision. Existing
+v0.7.0 hosted evidence does not qualify it and is not native OpenCode E2E.
+
 **[v0.7.0 is published](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0).**
 Install the verified Python wheel with uv; see the [CLI guide](standalone-cli.md#uv-distribution).
 Distribution is through GitHub Releases only, not PyPI. The earlier

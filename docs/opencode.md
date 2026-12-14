@@ -1,7 +1,6 @@
 # OpenCode V2 integration
 
-> **Current operational boundary — Composed only.** AC4.R1–R3 and the scoped
-> AC5 follow-ups are integrated. See [project status](../ROADMAP.md#current-focus)
+> **v0.8.0 source candidate, not published.** See [project status](../ROADMAP.md#current-focus)
 > and [release readiness](release-readiness.md) for the current evidence and
 > remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
 > workflow. For release availability, see [uv distribution](standalone-cli.md#uv-distribution).
@@ -13,24 +12,33 @@ fourteen Composed slash commands:
 
 | Command | Operation | Use |
 | --- | --- | --- |
-| `/evospec.constitution` | `constitution` | Consult governance, show requested history, or explicitly create or amend it. |
-| `/evospec.adopt` | `adopt` | Inventory an existing project, propose exact historical adoption, or retrieve adopted history on demand. |
+| `/evospec.constitution` | `constitution` | Consult, create or amend in plain language. |
+| `/evospec.adopt` | `adopt` | Discover an existing project's sources, adopt bounded history, or consult it. |
 | `/evospec.specify` | `specify` | Initialize Composed continuity on a fresh root or add a Feature. |
 | `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
-| `/evospec.plan` | `plan` | Record a selected Feature's plan. |
-| `/evospec.tasks` | `tasks` | Read or update the current Task list. |
-| `/evospec.implement` | `implement` | Checkpoint, perform, and report eligible Task work. |
+| `/evospec.plan` | `plan` | Organize pending Increments and Tasks, refine the approach, or bind a check. |
+| `/evospec.review` | `review` | Assess requirements, work, and evidence without changing them. |
+| `/evospec.implement` | `implement`, `verify` | Prepare what's missing, implement agreed work, and check it. |
+| `/evospec.test` | Project tools | Exercise implemented behavior with isolated data; no workflow or product edits. |
+| `/evospec.converge` | `converge`, `implement`, `verify` | Correct gaps in the agreed scope and recheck without completing. |
+| `/evospec.complete` | `accept`, `close` | Assess and complete only with current evidence and applicable authority. |
+| `/evospec.list` | `list` | List all Features and their states without selecting any. |
 | `/evospec.use` | `use` | Read or explicitly change Feature selection. |
 | `/evospec.change` | `change` | Record a correction or Feature change. |
 | `/evospec.status` | `status` | Read the Composed projection. |
-| `/evospec.verify` | `verify` | Run a supported criterion check and record its observed result. |
-| `/evospec.pause` | `pause` | Persist a pause and optional detour. |
-| `/evospec.resume` | `resume`, `reconcile`, `upgrade_markdown` | Recover, explicitly reconcile Markdown, or explicitly upgrade clean older Composed JSON-in-Markdown. |
-| `/evospec.close` | `close` | Request separately guarded closure. |
 
-The plugin exposes no State-era dispatcher or fallback. It does not install
-`/evospec.init`, `/evospec.start`, `/evospec.continue`, `/evospec.review`,
-`/evospec.converge`, `/evospec.context`, or a slash-command `doctor`. Status and
+Start with `specify → implement → complete`. Constitution is optional; so are
+`clarify`, `plan`, `review`, `test`, and `converge`. Review can be used before or after
+implementation; use an explicit convergence or change request to act on findings.
+Specify observable behavior without choosing tests or file layout. Plan or
+implementation can bind an unbound criterion without changing its meaning.
+An unbound, missing, stale, or insufficient check does not pass. Implementation
+can prepare a direct Task automatically; Increment Tasks need explicit links
+to their own criteria.
+The former `tasks`, `verify`, `pause`, and `close` slash commands have no aliases.
+An explicit request to persist a workflow pause still works; a request just
+to stop does not change workflow state. The plugin has no State-era
+dispatcher or fallback. Status and
 clarification always use Composed authority. A fresh root can start with
 `/evospec.specify` or the first approved Constitution; reads never initialize,
 select, resume, or recovery-write.
@@ -55,9 +63,13 @@ layer was actually exercised by an appropriate check.
 
 The transactional integration registry still supports `evospec integrate opencode`,
 provider refresh, and manifest-owned removal while preserving conflicts.
-EvoSpec still distributes the packaged
-plugin, fourteen command templates, one skill, and its Composed implementation
-companion; it does not overwrite unmanifested or foreign resources.
+EvoSpec installs the OpenCode plugin, the EvoSpec skill and its implementation
+companion. The plugin registers all fourteen commands. Thirteen submit the
+slash request and attachments through the normal session and its selected
+agent; `/evospec.complete` alone uses the specialized acceptance handler.
+Refresh removes the previous command templates only when the manifest owns
+their unchanged bytes. A modified or unowned template with a conflicting
+name blocks refresh; unrelated commands are preserved.
 CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
 See [release readiness](release-readiness.md) for exact-snapshot evidence.
@@ -83,12 +95,57 @@ To disconnect the project, run `evospec integrate opencode --remove`; it
 removes only manifest-owned integration, not the runtime or workflow authority.
 Reload in an idle or fresh host session rather than disrupting shared work.
 
+### Try the source candidate
+
+Use a trusted checkout at the candidate revision, a disposable project, and
+an isolated profile/session. Do not replace a published installation or use
+an existing project's workflow state. From the source checkout, with a
+resolvable Python 3.11+ interpreter in an environment outside the trial
+project, run:
+
+```text
+python -m evospec.cli --project <trial-project> integrate opencode --dry-run
+python -m evospec.cli --project <trial-project> integrate opencode
+python -m evospec.cli --project <trial-project> doctor
+```
+
+Keep that checkout and interpreter available. For an already integrated
+disposable project, preview and refresh instead:
+
+```text
+python -m evospec.cli --project <trial-project> integrate --refresh --dry-run
+python -m evospec.cli --project <trial-project> integrate --refresh
+python -m evospec.cli --project <trial-project> doctor
+```
+
+Keep the host's selected model. This standard-library trial does not need
+an activated virtual environment. In the trial session:
+
+```text
+/evospec.constitution Maintain simple code, use the Python standard library, and verify behavior with unittest.
+/evospec.specify Add calculator.clamp(value, low, high): return low or high outside the interval and the value inside it.
+/evospec.implement
+/evospec.complete
+/evospec.status
+```
+
+For an empty Python project, a suitable check is `tests.test_calculator`
+with real unittest cases for below, above, and inside the interval. No manual
+plan or Task is needed. Confirm the check ran, the Feature is `CLOSED`, and
+`/evospec.implement` later reports unchanged completion rather than replaying work. If
+implementation is already reported and verified evidence is still pending,
+resume can verify under the same mandate without another implementation
+attempt. This is a candidate trial, not a published release or a native
+qualification claim.
+
 ### Refresh enrolled projects
 
 Run `evospec integrate --refresh` in a project (or use `--project <path>`)
 with the runtime the project should use. Successful explicit integration
 or refresh enrolls that physical directory in the per-user locator; successful
-removal unregisters it. A branch switch in the same directory keeps the
+removal unregisters it when the optional locator is available.
+[Locator warnings](standalone-cli.md#opencode-installation-utility) do not undo
+a successful local operation. A branch switch in the same directory keeps the
 integration. Integrate each separate worktree explicitly; this does not copy
 workflow authority or managed Feature documents.
 
@@ -117,18 +174,28 @@ DETECTED** or **UNABLE TO VERIFY** result calls for manual review.
 
 ### Python criterion checks
 
-For a `python-unittest` criterion, create the project's trusted virtual
-environment **outside the project root** and install test dependencies
-there. Verification fingerprints ignored and untracked files and rejects
-symlinked inputs; adding `.venv` to `.gitignore` does not exclude it.
-Activate the environment **before starting OpenCode** so the host inherits
-its absolute `VIRTUAL_ENV`.
+For a standard-library `python-unittest` criterion, no activation is needed:
+the adapter uses the absolute Python already bound to the EvoSpec integration,
+outside the project. It does not search `PATH` for Python. If tests need third-party
+dependencies, activate a trusted virtual environment **outside the project root**
+before starting OpenCode. An invalid inherited activation is not silently ignored.
 
-The permission request identifies the resolved interpreter and the exact
-ordered arguments. The check runs in the project root and does not fall
-back to the EvoSpec runtime, a PATH search, or an arbitrary Python command.
-If the environment is missing or changes after approval, the check does not
-run. Start OpenCode with the intended environment and request verification again.
+The permission request identifies the interpreter, its executable digest, and
+the exact ordered arguments. The check runs in the project root. A changed
+interpreter or activation after approval stops the check or receipt.
+Checks are observations of the exact linked Task and criterion. Unrelated
+files and integration refreshes do not invalidate earlier receipts.
+
+### Native command results
+
+Native `/evospec.complete` asks OpenCode to show the confirmed code, title,
+task and criterion counts, and CLOSED state via a
+[synthetic session notice](https://opencode.ai/docs/build/plugins/server#sessions).
+EvoSpec marks this as a result-only turn and removes tools from that request.
+Command return does not confirm that the result appeared. If no result appears,
+use `/evospec.status` before repeating an effect. A denied close
+can leave an accepted Feature open; if the close outcome is unknown, check
+Core before claiming either state.
 
 ### Adopt an existing project
 
@@ -149,22 +216,19 @@ publish them.
 2. **Map and review.** Separate source claims, observations, gaps and proposed
    current terms. Retain exact locators, conflicting evidence, exclusions
    and unobserved sources; a checked item in a former task file is not an
-   EvoSpec attempt. Review the complete Core proposal, including sources and
-   digests, mappings, gaps, target paths and Constitution. Confirm separately
-   using the [exact reply procedure](#confirm-a-scoped-decision); ordinary
-   host permission is a separate gate.
+    EvoSpec attempt. Resolve material terms the original request did not decide.
+    The adapter preflights the exact snapshot, scope, and terms with Core,
+    requests ordinary host permission, then checks that the same basis holds.
 3. **Recover and consult.** The journal publishes the approved Constitution,
    project decision and `specs/adoption-history.json` together. The immutable
    archive preserves exact source bytes, not current Feature or evidence
    authority. For interrupted publication, inspect status and use supported
    recovery with the exact revision and journal inputs. Retain conflicting
-   bytes separately. Governed mandate and reconciliation journals retain the
+    bytes separately. Governed continuity journals retain the
    archive digest as a read dependency. An older adoption journal without a
    read set can recover only when recorded digests prove the archive,
-   Constitution and project decisions unchanged. A lost completed reply may
-   be recovered read-only only for the same observed exchange and committed
-   revision; never blindly
-   replay. Ordinary status exposes a Decision ID and archive digest. Request
+    Constitution and project decisions unchanged. After a lost completed reply,
+    inspect status or adoption history instead of replaying the write. Request
    revision-bound history and a source page only as needed; offline exports
    can decode original bytes and verify their recorded digests.
 
@@ -178,39 +242,69 @@ and the [packaged procedure](../evospec/resources/opencode/skills/evospec/IMPLEM
 
 ### Project Constitution
 
-Ask to see the Project Constitution or use `/evospec.constitution`. This reads
-only the current terms; ask for history separately. A request to create or
-amend it produces a proposal, not authority. Review the exact typed terms,
-rationale, superseded ID (for an amendment), revision, and any checkpointed
-Task. The same [confirmation procedure](#confirm-a-scoped-decision) applies.
-Host write permission remains separate. Do not edit `specs/constitution.md`
-or use `/evospec.clarify` to replace its admitted Decision.
+Run `/evospec.constitution` without context or ask to see the current terms
+and version. Ask for history separately. To create or amend, describe the
+change after the command or in ordinary chat, for example, “Add that the
+application focuses on calculator sales.” Both use the same tool: the model
+interprets intent, Core validates the exact change, and OpenCode enforces
+write permission. No flags, IDs or second confirmation are needed for a clear
+request. Unrelated principles and existing structured terms are preserved.
+The first committed Constitution is v1; only an effective committed change
+advances its version. Approved initial adoption can separately publish its agreed
+Constitution. You can also edit `specs/constitution.md` directly. Consultation
+shows current valid terms without writing; a later authorized change records
+the amendment once, without claiming to know who edited the file.
+
+Use the optional **Technology Stack** section of `specs/constitution.md` for
+agreed choices. Ask to see or change it just like Constitution principles.
+The Feature index links to it. A package or tool detected in the repository
+is an observed fact, not an agreed choice. No Stack setup or Feature 000 is required.
+
+Edit Feature Markdown directly too. Current valid definitions appear in reads
+and are admitted with an authorized continuation. Keep existing references
+and use readable typed aliases for new linked items. Checking a Markdown box
+records human progress, not an agent report, passing check or acceptance.
+Editorial edits do not reopen work. Admit new functional scope with `change`,
+`plan`, or an authorized implementation of the edited Feature. The same Feature
+retains its prior completions; only the revised work needs new evidence where
+the former evidence no longer applies.
 
 Consult current terms before materially affected work. Report conflicts before
 effects and use explicit amendment, replan/revalidation, or hold. The
 [packaged guidance](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md#project-constitution)
-defines the approval and active-work procedure and links to the controlled
+defines the permission and active-work procedure and links to the controlled
 technical English profile. Deterministic adapter tests do not establish native
 execution or that a permission prompt was displayed.
 
-### Confirm a scoped decision
+### Scoped decisions
 
-With `/evospec.clarify`, review the full proposal block in one normal scrollable
-chat message: question and decision (up to 2,048 UTF-8 bytes each), project or
-Feature scope, any decision it replaces, revision, and its `CONFIRM <code>`
-command. Send only that command as a new plain reply in the same session.
-Only surrounding spaces, tabs and line breaks are
-ignored for the compact command; the full copy-and-paste confirmation remains
-an exact-match alternative. Always use the latest proposal, even if a previous
-one had identical wording. If any terms are missing, or the tool rejects the
-reply as stale or ambiguous, ask to see a fresh full proposal. Do not confirm
-from a collapsed tool summary, popup, or Native Form.
+An unambiguous user request conveys intent within what it actually states.
+If a material choice is unresolved, the agent asks for that choice. There is
+no required phrase, proposal token, or separate confirmation for clear intent.
+Host write permission is independent. The recorded tool origin is not
+authentication or permission to implement. Executors use Read for the installed
+`IMPLEMENTATION.md` companion, not Skill discovery or user-pasted content.
 
-Host write permission is a separate check. A receipt records host-observed
-session context, not proof of a human signature or permission to implement.
-See [AC5 compact confirmation evidence](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/ac5-compact-confirmation.md) for the
-scoped qualification: an operator-reported Windows OpenCode 2.4.4 positive
-interaction and deterministic negative regressions were accepted for PR #86.
+To complete, run `/evospec.complete` yourself, without arguments. It acts only
+on the Feature selected for your session. Creating a Feature selects it;
+`/evospec.use` explicitly selects a different one. A new session with only a
+shared worktree default must select its Feature first. List, status, review
+and planning do not change the selection; reviewing another Feature does not
+select it. The command binds the current Feature ID and cycle before permission.
+`/evospec.list` shows Feature codes, titles, states and this session's selection;
+`/evospec.use 001` selects by unique directory code, not list position. Empty
+`use` only reports selection. Status shows named work, progress, criteria and
+current evidence, blockers, and next action. Selection does not restart or
+cancel running work.
+When a large Feature's inline work is partial, reported totals still cover
+the whole Feature. Ask for the remaining Task, criterion, or Increment
+details to use bounded, read-only review pages.
+Chat text does not authorize completion. The command checks current evidence
+without running checks or making subjective review decisions. Resolve those
+blockers before invoking it. Acceptance and closure require separate host
+permissions; if closure stops after acceptance, the next command can reuse
+the current acceptance. Completion is not queued. Refresh retires the old
+Markdown registration only when its recorded ownership and bytes still match.
 The native negatives were rejected by the agent before adapter execution;
 full native adapter/permission qualification is not established.
 
@@ -225,11 +319,21 @@ not initialize or resume work. Follow the packaged skill's
 For a previously completed Task projected `REPORTED` with an `input_changed`
 stale receipt, under the same compatible mandate and no unresolved checkpoint,
 refresh the exact linked criterion with `verify` if Core allows it. A `READY`
-revalidation can require a new checkpointed attempt; explicit reopening is a
-separate Task lifecycle event. Reconcile an unknown checkpoint with evidence
-before any repeat. Never infer cancellation or broaden authority from a
+Task may need a new checkpointed attempt if its implementation basis changed.
+Reconcile an unknown
+checkpoint with evidence before any repeat. Never infer cancellation or broaden authority from a
 report. The packaged [implementation guidance](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md)
 is the operational reference; acceptance and closure remain distinct.
+
+### Test implemented behavior
+
+Use Test with a target, with the selected Feature, or with no selection: the
+agent discovers relevant implemented behavior before running existing suitable
+project checks with isolated data. Findings may refer to other Features,
+undocumented behavior, pending work or missing implementation. Results are
+`PASS`, `FAIL`, `NOT_IMPLEMENTED`, `OUT_OF_SCOPE`, or `NOT_TESTED`. A result is
+not a fix, an EvoSpec verification receipt or acceptance. See the
+[Test procedure](../evospec/resources/opencode/skills/evospec/SKILL.md#test-implemented-behavior).
 
 For removal, `evospec integrate opencode --remove` removes only the owned
 project integration, not the installed runtime or consumer authority. See
@@ -241,8 +345,8 @@ The [original owner checklist at the recorded source revision](https://github.co
 is the checklist referenced by the Composed MVP contract. In a separately
 authorized isolated fixture, use the host's already selected model and record
 the exact host version and commit. Exercise default and narrowed work,
-unknown-checkpoint reconciliation before retry, and resumption at the exact
-return Task after a detour. Record only directly observed host permission
+unknown-checkpoint reconciliation before retry, and selection across a running
+checkpoint. Record only directly observed host permission
 behavior. The historical host pin and automated fixtures are not current
 native qualification; see [release readiness](release-readiness.md).
 
@@ -280,7 +384,7 @@ runtime separately, including the [v0.6.0 transition](standalone-cli.md#switch-f
 `evospec doctor` is read-only. It reports the manifest, registration, and resource states. `CURRENT` means the V2 resources match the manifest. `MISSING` or `STALE` means an owned V2 resource needs refresh. `CONFLICT` or `UNREADABLE` means manual review is required; doctor does not repair files or choose a recovery action.
 
 Use `/evospec.status` for current Core state. An exact pending checkpoint or
-publication recovery uses the supported `/evospec.resume` procedure; `doctor`
+publication recovery uses the internal `resume` procedure documented in the skill; `doctor`
 does not choose it for you. Installation is not initialization. Use the
 current Composed commands above, never a State-era fallback.
 

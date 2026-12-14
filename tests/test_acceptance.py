@@ -32,7 +32,6 @@ class AcceptanceTests(unittest.TestCase):
                 "opencode_integration.py",
                 "discovery.py",
                 "domain.py",
-                "input_fingerprint.py",
                 "lifecycle.py",
                 "persistence.py",
                 "version.py",
