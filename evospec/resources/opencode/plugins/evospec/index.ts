@@ -510,6 +510,7 @@ async function applyDecision(runtime, operation, revision, data, context, root) 
       ...(adoption ? { snapshot_id: adoption.history.snapshot.id, archive_sha256: adoption.archive_sha256 } : {}),
     },
   )
+  context.signal?.throwIfAborted()
   const currentPreview = continuityValue(await preview())
   const fresh = await runtime.session.get({ sessionID: requester.sessionID })
   if (fresh.agent !== snapshot.agent || resolve(fresh.location.directory) !== resolve(root) ||
