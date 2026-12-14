@@ -2,11 +2,15 @@
 
 ## Current distribution and decision
 
-**v0.9.2 release tracking:** [#139](https://github.com/Edulynch/OpenCode-EvoSpec/issues/139)
-tracks qualification and publication against the exact release revision.
-Check [GitHub Releases](https://github.com/Edulynch/OpenCode-EvoSpec/releases)
-for public availability. Prior release or representative product evidence does
-not qualify the v0.9.2 wheel or full native OpenCode E2E.
+**v0.10.0 release preparation:** [#133](https://github.com/Edulynch/OpenCode-EvoSpec/issues/133)
+records the accepted scope. [#142](https://github.com/Edulynch/OpenCode-EvoSpec/pull/142)
+integrated it at `1450ce6e80da84bc86910ba0371f95cb478f90b9`; the
+[ordinary Windows/Linux push CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49420176048)
+passed for that commit. This does not qualify the final v0.10.0 artifacts,
+a runtime upgrade, or full native OpenCode E2E. The
+[publication checklist](#future-release-checklist) applies to the final
+candidate. Check [GitHub Releases](https://github.com/Edulynch/OpenCode-EvoSpec/releases)
+for public availability.
 
 The focused flexible Constitution correction passed native creation and read-only
 consultation in the disposable OlympusGate acceptance project at [#140](https://github.com/Edulynch/OpenCode-EvoSpec/pull/140).

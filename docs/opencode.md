@@ -1,6 +1,6 @@
 # OpenCode V2 integration
 
-> **v0.9.2 workflow.** See [project status](../ROADMAP.md#current-focus)
+> **v0.10.0 workflow.** See [project status](../ROADMAP.md#current-focus)
 > and [release readiness](release-readiness.md) for the current evidence and
 > remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
 > workflow. For release availability, see [uv distribution](standalone-cli.md#uv-distribution).
@@ -78,7 +78,7 @@ CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
 See [release readiness](release-readiness.md) for exact-snapshot evidence.
 
-Install the verified [v0.9.2 uv wheel](standalone-cli.md#uv-distribution) once
+Install the verified [v0.10.0 uv wheel](standalone-cli.md#uv-distribution) once
 the stable release is available. For development, [install from source](standalone-cli.md#install-from-source).
 Existing v0.6.0 portable users can follow the [transition guide](standalone-cli.md#switch-from-v060).
 Connect the target project with the intended runtime:
