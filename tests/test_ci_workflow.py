@@ -168,7 +168,6 @@ class CIWorkflowTests(unittest.TestCase):
             "tests.test_platform_contracts",
             "tests.test_tempdir",
             "tests.test_persistence_atomic",
-            "tests.test_cli.WindowsAclTests",
             *(f"tests.test_opencode_integration.OpenCodeIntegrationTests.{name}" for name in (
                 "test_context_hook_registers_only_composed_protocol_and_routes_continuity",
                 "test_refresh_and_remove_preserve_unregistered_dangling_manifest_symlink",

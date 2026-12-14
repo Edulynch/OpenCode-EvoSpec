@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import unittest
 import os
 import subprocess
@@ -93,11 +94,26 @@ class AtomicPersistenceTests(unittest.TestCase):
                 one, two = home / "one", home / "two"
                 update_integration_index(one, (1, 2), (1, 2, 1, 3, 4))
                 snapshot = self._tree_snapshot(home)
-                with patch.object(FileOperations, "replace", side_effect=OSError("injected failure")):
-                    with self.assertRaisesRegex(IntegrationRegistryError, "could not be updated"):
+                index = next(home.rglob("projects.json"))
+                denied = PermissionError(errno.EACCES, "fixture replace denied", str(index))
+                with patch.object(os, "replace", side_effect=denied):
+                    with self.assertRaisesRegex(IntegrationRegistryError, "could not be updated: fixture replace denied"):
                         update_integration_index(two, (1, 5), (1, 5, 1, 6, 7))
                 self.assertEqual(self._tree_snapshot(home), snapshot)
                 self.assertEqual(load_integration_index(), {one: (1, 2, 1, 3, 4)})
+
+    def test_project_index_rejects_malformed_json_without_overwriting_it(self) -> None:
+        with TemporaryDirectory() as temporary:
+            home = private_fixture_home(Path(temporary))
+            with patch.dict(os.environ, HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home)):
+                update_integration_index(home / "one", (1, 2), (1, 2, 1, 3, 4))
+                index = next(home.rglob("projects.json"))
+                malformed = b'{"schema": 1, "projects":'
+                _ = index.write_bytes(malformed)
+
+                with self.assertRaisesRegex(IntegrationRegistryError, "integration index could not be updated"):
+                    update_integration_index(home / "two", (1, 5), (1, 5, 1, 6, 7))
+                self.assertEqual(index.read_bytes(), malformed)
 
     def test_project_index_serializes_process_writers(self) -> None:
         with TemporaryDirectory() as temporary:
