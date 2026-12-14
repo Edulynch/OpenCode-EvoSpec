@@ -28,7 +28,7 @@ EvoSpec is a human-first specification and continuity framework for OpenCode. Ke
 
 ## ⚡ Fast Install
 
-**Release: [v0.9.1](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.9.1)** · Windows / Linux
+**Release: [v0.9.2](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.9.2)** · Windows / Linux
 
 **You'll need:** [uv](https://docs.astral.sh/uv/getting-started/installation/), [Git](https://git-scm.com/downloads) and OpenCode V2.
 
@@ -37,7 +37,7 @@ EvoSpec is a human-first specification and continuity framework for OpenCode. Ke
 Use this tag once the linked release is available.
 
 ```sh
-uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.9.1
+uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.9.2
 ```
 
 **2. ✅ Check**
@@ -49,7 +49,7 @@ evospec version
 evospec doctor
 ```
 
-Expect version `0.9.1`.
+Expect version `0.9.2`.
 
 **3. 🔌 Connect your project**
 

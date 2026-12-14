@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.9.2 — Flexible Markdown Constitution
+
+- **Fixed:** Create and amend the Project Constitution using flexible Markdown rather than fixed sections, single-line terms, five-item lists and a 2 KiB structured limit. Existing document safety bounds remain.
+- **Preserved:** Native consultation, versions, history, explicit decisions, human edits, ordinary host permissions and independent Technology Stack. Existing unresolved embedded choices require explicit separation; direct historical replacement without sufficient separation evidence is blocked to preserve data.
+- **Evidence:** [#139](https://github.com/Edulynch/OpenCode-EvoSpec/issues/139) and [#140](https://github.com/Edulynch/OpenCode-EvoSpec/pull/140) record the original OlympusGate Constitution acceptance and read-only native Build consultation, ordinary Windows/Linux CI and focused regressions. This is not full native OpenCode E2E qualification.
+
 ## 0.9.1 — Windows Inventory Compatibility
 
 - **Fixed:** The optional project inventory relies on Windows filesystem permissions instead of custom owner, SID and ACL checks. Legitimately writable SYSTEM-owned profiles can enroll, list, refresh and remove integrations without ownership changes.

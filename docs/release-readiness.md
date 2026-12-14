@@ -2,11 +2,16 @@
 
 ## Current distribution and decision
 
-**v0.9.1 release tracking:** [#132](https://github.com/Edulynch/OpenCode-EvoSpec/issues/132)
+**v0.9.2 release tracking:** [#139](https://github.com/Edulynch/OpenCode-EvoSpec/issues/139)
 tracks qualification and publication against the exact release revision.
 Check [GitHub Releases](https://github.com/Edulynch/OpenCode-EvoSpec/releases)
 for public availability. Prior release or representative product evidence does
-not qualify the v0.9.1 wheel or full native OpenCode E2E.
+not qualify the v0.9.2 wheel or full native OpenCode E2E.
+
+The focused flexible Constitution correction passed native creation and read-only
+consultation in the disposable OlympusGate acceptance project at [#140](https://github.com/Edulynch/OpenCode-EvoSpec/pull/140).
+This is not full native workflow qualification. See [#132](https://github.com/Edulynch/OpenCode-EvoSpec/issues/132)
+for v0.9.1 publication evidence.
 
 The focused Windows inventory correction passed real-profile acceptance at
 [#137](https://github.com/Edulynch/OpenCode-EvoSpec/pull/137). This does not
