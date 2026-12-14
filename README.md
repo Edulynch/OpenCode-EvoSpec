@@ -28,7 +28,7 @@ EvoSpec is a human-first specification and continuity framework for OpenCode. Ke
 
 ## ⚡ Fast Install
 
-**Release: [v0.9.2](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.9.2)** · Windows / Linux
+**Release target: [v0.10.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.10.0)** · Windows / Linux
 
 **You'll need:** [uv](https://docs.astral.sh/uv/getting-started/installation/), [Git](https://git-scm.com/downloads) and OpenCode V2.
 
@@ -37,7 +37,7 @@ EvoSpec is a human-first specification and continuity framework for OpenCode. Ke
 Use this tag once the linked release is available.
 
 ```sh
-uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.9.2
+uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.10.0
 ```
 
 **2. ✅ Check**
@@ -49,7 +49,7 @@ evospec version
 evospec doctor
 ```
 
-Expect version `0.9.2`.
+Expect version `0.10.0`.
 
 **3. 🔌 Connect your project**
 
@@ -61,7 +61,7 @@ evospec integrate opencode
 
 Open or reload OpenCode. You're ready to start.
 
-> 💡 The tag installation builds from the released source. Prefer the prebuilt, qualified package or need an installation without Git? Follow the [verified wheel installation guide](docs/standalone-cli.md#uv-distribution). For setup issues, see [uv and CLI troubleshooting](docs/standalone-cli.md) and [OpenCode troubleshooting](docs/opencode.md#troubleshooting).
+> 💡 The tag installation builds from the released source. If the [published release](https://github.com/Edulynch/OpenCode-EvoSpec/releases) includes a wheel, follow the [wheel verification and installation guide](docs/standalone-cli.md#uv-distribution) to install without Git. For setup issues, see [uv and CLI troubleshooting](docs/standalone-cli.md) and [OpenCode troubleshooting](docs/opencode.md#troubleshooting).
 
 <a id="your-first-task"></a>
 
@@ -195,6 +195,6 @@ Your specifications and unrelated files are preserved. [Removal guide →](docs/
 
 EvoSpec is a local specification and continuity framework, not a sandbox or an agent orchestrator. OpenCode governs execution permissions. Review material decisions and evidence before accepting work.
 
-The published wheel has hosted Windows/Linux distribution qualification. That does not qualify every native OpenCode workflow or the tag-install route. [Qualification boundaries →](docs/release-readiness.md#product-and-platform-qualification-boundaries)
+If you install a wheel from a published release, check the hosted Windows/Linux distribution evidence for that exact release. Wheel qualification does not cover native OpenCode workflows or the tag-install route. [Qualification boundaries →](docs/release-readiness.md#product-and-platform-qualification-boundaries)
 
 EvoSpec is provided under the [MIT License](LICENSE), without warranty.

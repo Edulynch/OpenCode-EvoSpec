@@ -2,6 +2,13 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.10.0 — Lean Skills, Zero Legacy & Read-Only Update
+
+- **Lean Skills:** The packaged skill and its companion shrink from 53,686 to 15,381 bytes (71.4% fewer bytes), with all 15 native commands retained. Routine guidance stays in the primary skill; advanced implementation and recovery use the relevant companion section only. Token savings were not measured.
+- **Zero Legacy:** Removed the `evospec upgrade` alias and stopped teaching the compatibility `--all` spelling. Pre-Composed or unreadable authority is not a fresh start; the workflow stops without falling back, migrating or deleting user files. Supported Composed history is preserved.
+- **Update guidance:** `evospec update` checks the latest published stable release and prints the exact-tag manual install command for a newer release. It does not install or change projects. After installation, run `evospec integrate update` to refresh all registered projects in the per-user index, and use `evospec version` for offline version reporting. See the [CLI guide](docs/standalone-cli.md#update-or-uninstall).
+- **Evidence:** [#133](https://github.com/Edulynch/OpenCode-EvoSpec/issues/133), [#142](https://github.com/Edulynch/OpenCode-EvoSpec/pull/142), and [release readiness](docs/release-readiness.md) record the scope and evidence. No full native OpenCode E2E or runtime upgrade was qualified.
+
 ## 0.9.2 — Flexible Markdown Constitution
 
 - **Fixed:** Create and amend the Project Constitution using flexible Markdown rather than fixed sections, single-line terms, five-item lists and a 2 KiB structured limit. Existing document safety bounds remain.
