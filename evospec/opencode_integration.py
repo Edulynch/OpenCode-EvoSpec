@@ -63,7 +63,7 @@ _RETIRED_RESOURCES = frozenset({
     ".opencode/skills/evospec/LEGACY.md",
     *(f".opencode/commands/evospec.{name}.md" for name in (
         "init", "start", "continue", "context", "doctor", "tasks", "verify", "pause", "close", "complete", "resume",
-        "constitution", "adopt", "specify", "clarify", "plan", "review", "implement", "test", "converge",
+        "constitution", "stack", "adopt", "specify", "clarify", "plan", "review", "implement", "test", "converge",
         "list", "status", "use", "change",
     )),
 })

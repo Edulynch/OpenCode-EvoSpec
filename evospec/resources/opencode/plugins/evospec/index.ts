@@ -7,10 +7,13 @@ import { isDeepStrictEqual } from "node:util"
 
 const AGENT_COMMAND = __EVOSPEC_AGENT_COMMAND__
 const MAX_PROTOCOL_RESPONSE_CHARACTERS = 262144
+// Core allows 512 KiB of Stack Markdown; JSON can use six characters per input byte.
+const MAX_STACK_CONSULT_RESPONSE_CHARACTERS = 6 * 512 * 1024 + 16 * 1024 // Includes product terms, legacy choices and envelope.
 const COMPLETE_NAME = "evospec.complete"
 const COMPLETE_COMMAND = `/${COMPLETE_NAME}`
 const COMMANDS = [
   ["evospec.constitution", "Show or update the project Constitution in plain language."],
+  ["evospec.stack", "Show agreed technology choices or explicitly define or amend them in plain language."],
   ["evospec.adopt", "Adopt existing project history without changing its sources."],
   ["evospec.specify", "Define a Feature and its observable outcomes."],
   ["evospec.clarify", "Resolve a material project or Feature decision."],
@@ -196,11 +199,13 @@ async function rawExecuteRequest(runtime, request, context, rootOverride, openco
     throw new Error("EvoSpec Core interpreter binding is not verifiable; reinstall or refresh integration", { cause: error })
   }
   const payload = typeof request === "string" ? request : JSON.stringify(request)
+  const stackConsult = typeof request !== "string" && request.operation === "stack" &&
+    (request.data?.decision_phase === undefined || request.data.decision_phase === "consult")
   const result = await spawnCommand(
     [...AGENT_COMMAND, "--root", root, ...(opencodeObserved ? ["--opencode-observed-decision"] : []),
       ...(view ? [`--opencode-${view}`] : [])],
     dirname(executable), context, payload,
-    isolatedProcessEnvironment(), MAX_PROTOCOL_RESPONSE_CHARACTERS,
+    isolatedProcessEnvironment(), stackConsult ? MAX_STACK_CONSULT_RESPONSE_CHARACTERS : MAX_PROTOCOL_RESPONSE_CHARACTERS,
   )
   const text = outcome(result)
   if (text.endsWith("\n[diagnostics truncated]")) {
@@ -481,6 +486,10 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
 }
 
 async function applyDecision(runtime, operation, revision, data, context, root) {
+  const hasStack = operation === "stack" || (operation === "adopt" && Object.hasOwn(data, "stack_markdown"))
+  if (hasStack && (typeof data.stack_basis !== "string" || !/^[0-9a-f]{64}$/.test(data.stack_basis))) {
+    throw new Error("STALE_STACK: consult the current Stack and Constitution before proposing technology changes")
+  }
   const canonicalRoot = realpathSync(root)
   const request = (payload, observed = false) => rawExecuteRequest(runtime,
     continuityRequest(operation, revision, context.sessionID, payload), context, root, observed)
@@ -491,22 +500,28 @@ async function applyDecision(runtime, operation, revision, data, context, root) 
   const preview = () => request({ ...data, decision_phase: "preview" })
   const previewText = await preview()
   const current = continuityValue(previewText)
-  if (current.constitution_changed === false && current.revision === revision) return previewText
+  if ((current.constitution_changed === false || current.stack_changed === false) && current.revision === revision) return previewText
   const proposal = current.decision_proposal
   if (current.revision !== revision || proposal?.basis_revision !== revision ||
       proposal.supersedes !== (data.supersedes ?? null) ||
       (operation === "clarify" ? proposal.decision_scope !== (data.decision_scope ?? "FEATURE") ||
         (data.feature_id !== undefined && proposal.feature_id !== data.feature_id)
-        : proposal.kind !== "CONSTITUTION" || proposal.feature_id !== null) ||
+        : proposal.kind !== (operation === "stack" ? "STACK" : "CONSTITUTION") || proposal.feature_id !== null) ||
       (operation === "adopt" && proposal.adoption?.history?.snapshot?.id !== data.adoption?.snapshot_id) ||
       !/^[0-9a-f]{64}$/.test(proposal.binding ?? "")) {
     throw new Error("Core decision preflight is incomplete; no write was attempted")
   }
-  const { binding, adoption, ...effect } = proposal
+  const { binding, adoption, legacy_stack_markdown, ...effect } = proposal
+  const stackMarkdown = data.stack_markdown ?? legacy_stack_markdown
+  if (hasStack && (proposal.stack_basis !== data.stack_basis || typeof stackMarkdown !== "string" ||
+      createHash("sha256").update(stackMarkdown, "utf8").digest("hex") !== proposal.stack_sha256)) {
+    throw new Error("Core Stack preflight did not confirm the exact proposed bytes; no write was attempted")
+  }
   const requester = await authorizeContinuityWrite(
     runtime, context, root, operation, proposal, "evospec_continuity_write", {
       ...effect,
       expected_revision: revision,
+      ...(hasStack ? { stack_markdown: stackMarkdown } : {}),
       ...(adoption ? { snapshot_id: adoption.history.snapshot.id, archive_sha256: adoption.archive_sha256 } : {}),
     },
   )
@@ -523,7 +538,10 @@ async function applyDecision(runtime, operation, revision, data, context, root) 
     ...data, decision_phase: "apply", decision_observation: { binding, message_id: requester.messageID },
   }, true)
   const committed = continuityValue(result)
-  if (committed.revision !== revision + 1 || !decisionIdentity(committed.recorded_decision_id) ||
+  if (committed.revision !== revision + 1 ||
+      (operation === "stack" ? committed.stack_changed !== true ||
+         committed.stack_sha256 !== proposal.stack_sha256 || committed.legacy_stack !== null
+        : !decisionIdentity(committed.recorded_decision_id)) ||
       (operation === "constitution" && (committed.constitution_changed !== true ||
         committed.constitution?.id !== committed.recorded_decision_id))) {
     throw new Error("DECISION_OUTCOME_UNKNOWN: inspect current authority before issuing another write")
@@ -621,12 +639,13 @@ async function executeContinuity(runtime, args, context) {
   if (data.constitution_review?.status === "CONFLICT") {
     throw new Error("CONSTITUTION_CONFLICT: hold the effect; amend explicitly or replan and revalidate")
   }
-  if ((["constitution", "adopt", "clarify"].includes(operation) && data.decision_phase === "apply") ||
+  if ((["constitution", "stack", "adopt", "clarify"].includes(operation) && data.decision_phase === "apply") ||
       (operation === "clarify" && data.decision_phase === undefined)) {
     return applyDecision(runtime, operation, args.expected_revision, data, context, root)
   }
   if (operation === "clarify" ||
       (operation === "constitution" && !["consult", "history"].includes(data.decision_phase)) ||
+      (operation === "stack" && ![undefined, "consult"].includes(data.decision_phase)) ||
       (operation === "adopt" && !["discover", "source", "history", "impact"].includes(data.decision_phase))) {
     throw new Error("INVALID_REQUEST: use the current decision operation arguments from the EvoSpec guide")
   }
@@ -919,14 +938,18 @@ const continuityData = object({
   decision_phase: { type: "string", enum: ["consult", "history", "apply", "discover", "source", "impact"] },
   adoption: adoptionData,
   adoption_paths: { type: "array", items: constitutionLine, maxItems: 32 },
+  stack_markdown: string,
+  stack_basis: sha256,
+  separate_stack: { type: "boolean" },
   terms: object({
     identity: constitutionLine,
+    vision: constitutionLine,
     purpose: constitutionLine,
+    goals: constitutionList,
     principles: constitutionList,
     invariants: constitutionList,
     boundaries: constitutionList,
     success_conditions: constitutionList,
-    technology_stack: { ...constitutionList, minItems: 0 },
   }, []),
   rationale: { type: "string", minLength: 1, maxLength: 512 },
   constitution_review: object({
@@ -965,12 +988,12 @@ const continuityData = object({
   publication_resolution: { type: "string", pattern: "^pubres-v1-[0-9a-f]{64}$" },
   preserve_current_paths: { type: "array", items: string, minItems: 1, maxItems: 4001 },
 }, [])
-const continuityOperations = ["adopt", "constitution", "specify", "clarify", "plan", "tasks", "implement",
+const continuityOperations = ["adopt", "constitution", "stack", "specify", "clarify", "plan", "tasks", "implement",
   "use", "change", "status", "list", "review", "converge", "verify", "review_decision", "resume", "upgrade_markdown"]
 const tools = [
   protocolTool(
     "evospec_continuity",
-    "EvoSpec workflow; see the skill's IMPLEMENTATION.md. Constitution consults or applies typed terms (including purpose, success_conditions and technology_stack) at the exact revision and supersedes head. Adopt starts with discover, then authorized adoption.sources. Plan refines pending increments, tasks or criterion_bindings without dispatching. Host permission is not Feature acceptance.",
+    "EvoSpec workflow; see the skill's IMPLEMENTATION.md. Constitution consults or applies product terms at the exact revision and supersedes head. Stack and adoption technology writes use the stack_basis returned by Stack consultation and exact agreed Markdown through permission. Adopt starts with discover, then authorized adoption.sources. Plan refines pending increments, tasks or criterion_bindings without dispatching. Host permission is not Feature acceptance.",
     object({
       operation: { type: "string", enum: continuityOperations },
       expected_revision: { type: ["integer", "null"], minimum: 0 },
@@ -1024,7 +1047,7 @@ export default {
       }
       event.system.push({
         type: "text",
-        text: "Use the evospec skill and current `evospec_continuity` projection. Status, list and review are read-only. Only an exact `CONTINUITY_NOT_INITIALIZED` result permits an explicit fresh Specify at revision zero through ordinary host write permission. Route Constitution requests through the same tool, with host permission for updates. Only native /evospec.complete can close. Stop on denied, unknown or ambiguous authority.",
+        text: "Use the evospec skill and current `evospec_continuity` projection. Status, list and review are read-only. Only an exact `CONTINUITY_NOT_INITIALIZED` result permits an explicit fresh Specify at revision zero through ordinary host write permission. Route Constitution and Technology Stack as separate operations through the same tool, with host permission for updates. Only native /evospec.complete can close. Stop on denied, unknown or ambiguous authority.",
       })
       if (name !== COMPLETE_NAME && COMMANDS.some(([registered]) => registered === name)) {
         event.system.push({

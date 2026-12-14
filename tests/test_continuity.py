@@ -1518,27 +1518,22 @@ class ContinuityTests(unittest.TestCase):
                         validate_continuity_state(invalid)
                     self.assertEqual(rejected.exception.code, "CORRUPT_CONTINUITY")
 
-    def test_technology_stack_updates_preserve_principles_and_history(self) -> None:
+    def test_constitution_update_cannot_write_technology_stack(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             feature = self.call(root, "specify", 0, data=spec_request())
             creation = self.scoped_record_data(root, feature["revision"], "s1", "tool-1", "constitution", **_tool_constitution_request())
             first = execute(root, "constitution", feature["revision"], "s1", creation, opencode_observed=True)
             self.assertIn("](constitution.md)", (root / "specs" / "README.md").read_text(encoding="utf-8"))
-            path = root / "specs" / "constitution.md"
-            draft = self.scoped_record_data(root, 2, "s1", "tool-2", "constitution",
-                                            supersedes=first["recorded_decision_id"],
-                                            terms={"technology_stack": ["SQLite for local persistence"]})
-            second = execute(root, "constitution", 2, "s1", draft, opencode_observed=True)
-            self.assertEqual(second["constitution_version"], 2)
-            self.assertEqual(read_constitution_markdown(path.read_bytes()), {
-                "principles": ["Use plain language."], "technology_stack": ["SQLite for local persistence"],
-            })
-            draft = self.scoped_record_data(root, 3, "s1", "tool-3", "constitution",
-                                            supersedes=second["recorded_decision_id"], terms={"technology_stack": []})
-            cleared = execute(root, "constitution", 3, "s1", draft, opencode_observed=True)
-            self.assertEqual(cleared["constitution_version"], 3)
-            self.assertEqual(read_constitution_markdown(path.read_bytes()), _tool_constitution_request()["terms"])
+            before = _tree_snapshot(root)
+            for proposed in (["SQLite for local persistence"], []):
+                with self.assertRaises(ContinuityError) as rejected:
+                    execute(root, "constitution", 2, "s1", {
+                        "decision_phase": "preview", "supersedes": first["recorded_decision_id"],
+                        "terms": {"technology_stack": proposed},
+                    })
+                self.assertEqual(rejected.exception.code, "INVALID_REQUEST")
+            self.assertEqual(_tree_snapshot(root), before)
 
     def test_constitution_tool_updates_purpose_and_success_conditions_in_place(self) -> None:
         with self._temp() as temporary:
@@ -1576,13 +1571,14 @@ class ContinuityTests(unittest.TestCase):
 
             saved = execute(root, "constitution", created["revision"], "s1", payload, opencode_observed=True)
             current = cast(dict[str, object], saved["constitution"])
-            self.assertEqual(current["terms"], {**read_constitution_markdown(original), **changes})
+            product = {key: value for key, value in read_constitution_markdown(original).items() if key != "technology_stack"}
+            self.assertEqual(current["terms"], {**product, **changes})
             self.assertEqual((current["source"], current["supersedes"]), ("OPENCODE_TOOL_PERMISSION", head["id"]))
             self.assertEqual(path.read_bytes(), original.replace(b"Casio.", b"Casio and HP."))
             history = execute(root, "constitution", None, "observer", {"decision_phase": "history"})
             (prior,) = cast(list[dict[str, object]], history["constitution_history"])
             self.assertEqual((prior["id"], prior["source"], prior["terms"]), (
-                head["id"], "MARKDOWN", read_constitution_markdown(original),
+                head["id"], "MARKDOWN", product,
             ))
             revision = cast(int, saved["revision"])
             additions = {"identity": "MiniPOS", "invariants": ["Keep existing records."]}
@@ -1591,7 +1587,7 @@ class ContinuityTests(unittest.TestCase):
             )
             amended = execute(root, "constitution", revision, "s1", payload, opencode_observed=True)
             updated = cast(dict[str, object], amended["constitution"])
-            self.assertEqual(updated["terms"], {**read_constitution_markdown(original), **changes, **additions})
+            self.assertEqual(updated["terms"], {**product, **changes, **additions})
             self.assertIn(b"\r\nHuman notes.\r\n", path.read_bytes())
 
     def test_agile_use_switch_does_not_admit_edits_or_repeat_running_task(self) -> None:

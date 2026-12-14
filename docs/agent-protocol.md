@@ -22,7 +22,7 @@ request has this shape:
 }
 ```
 
-The Composed operation set is `adopt`, `constitution`, `specify`, `clarify`, `plan`, `tasks`,
+The Composed operation set is `adopt`, `constitution`, `stack`, `specify`, `clarify`, `plan`, `tasks`,
 `implement`, `use`, `change`, `status`, `list`, `review`, `converge`, `verify`, `review_decision`, `accept`,
 `resume`, `close`, and `upgrade_markdown`. `resume` is internal recovery for a
 pending publication, checkpoint or previously persisted pause/detour; there
@@ -108,7 +108,7 @@ Set `data.decision_phase` and pass the fields below as `data.adoption`.
 | --- | --- | --- |
 | `discover` | Optional `sources` list; omit to probe only fixed structure and local Git HEAD. | `null` or exact current revision |
 | `source` | `sources`, `snapshot_id`, `source_id`, `offset` (byte offset). | Exact inventory revision |
-| `apply` | `sources`, `snapshot_id`, `mappings`, `gaps`, `limitations`; also supply `data.terms` and `data.rationale`. The adapter calls the read-only `preview` internally. | `0`, fresh continuity only |
+| `apply` | `sources`, `snapshot_id`, `mappings`, `gaps`, `limitations`; also supply `data.terms` and `data.rationale`. Optional `data.stack_markdown` plus the consulted `data.stack_basis` publishes explicitly agreed technology choices separately. The adapter calls the read-only `preview` internally. | `0`, fresh continuity only |
 | `history` | Optional `view: "summary"`, `"sources"`, `"mappings"`, `"gaps"` or `"source"`, and `offset`; `"source"` additionally requires `source_id`. | Exact current revision |
 | `impact` | `paths`: exact repository-relative relevance paths. | Exact current revision |
 
@@ -195,10 +195,11 @@ the user supplies natural-language intent, never this payload:
 }
 ```
 
-`identity` and `purpose` are single lines. `principles`, `invariants`,
-`boundaries`, `success_conditions`, and `technology_stack` are lists of one to
-five distinct lines. Each line is at most 240 UTF-8 bytes; a new Constitution
-needs `principles`. `terms.technology_stack: []` removes the optional section.
+`identity`, `vision` and `purpose` are single lines. `goals`, `principles`,
+`invariants`, `boundaries` and `success_conditions` are lists of one to five
+distinct lines. Each line is at most 240 UTF-8 bytes; a new Constitution
+needs `principles`. Embedded `technology_stack` is legacy history, not a
+writable Constitution field.
 Use the exact consulted revision and `supersedes` head for amendments. For
 example, patch only the affected sections with
 `"terms": {"purpose": "Support Casio and HP.", "success_conditions": ["Run on Casio and HP."]}`.
@@ -244,6 +245,33 @@ declared conflicts; it neither judges prose nor grants permission. Manual
 amendments are versioned on authorized mutation without editor attribution.
 This review is not an intake operation. See [Adoption](#adoption-operation)
 for source and recovery constraints.
+
+### Technology Stack operation
+
+Use `operation: "stack"` with omitted `data` or `decision_phase: "consult"`.
+The read returns the revision, `stack_path`, current `stack_markdown` or null,
+`legacy_stack` or null, product `constitution_terms` or null, and
+`stack_status` (`ABSENT`, `INDEPENDENT`, `LEGACY` or `CONFLICT` for coexistence).
+It also returns an opaque `stack_basis` for the exact Stack and Constitution
+bytes (including absence) in this session and revision. Reads never create,
+link, migrate or version anything.
+
+For a requested write, send `decision_phase: "apply"`, the exact consulted
+revision and `stack_basis`, and agreed `stack_markdown`. Explicit separation uses `separate_stack: true`:
+omit `stack_markdown` to move the current legacy choices into an absent
+independent file, or supply explicitly reconciled Markdown if both exist.
+The adapter uses the existing read-only `preview`, targeted host permission
+and observed-request boundary. A stale consultation blocks the preview;
+the binding and publication checks prevent a drifted approval from
+overwriting intervening bytes. Previews and receipts carry the proposed
+`stack_sha256` rather than echoing both documents. The adapter verifies that
+digest against the exact proposed Markdown and includes the Markdown in the
+permission request. An applied write reports `stack_changed: true`; consult
+to reread the current Markdown.
+No Stack version or decision admission is recorded. Historical Constitution
+and adoption records retain their original representation. Core does not parse
+Stack choices or judge compatibility; the agent reports concrete conflicts and
+holds affected work pending an explicit decision.
 
 See [methodology](methodology.md) for current workflow rules.
 [State-era Semantic Locks](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/semantic-locks.md)

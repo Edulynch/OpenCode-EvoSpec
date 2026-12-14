@@ -14,7 +14,7 @@ from unittest.mock import patch
 from evospec.adoption import fields as adoption_fields
 from evospec.agent_protocol import execute as protocol
 from evospec.continuity import execute
-from evospec.domain import PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH, ContinuityError
+from evospec.domain import PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH, PROJECT_STACK_PATH, ContinuityError
 from tests._tempdir import TemporaryDirectory
 from tests.test_continuity import FailReplace, _tree_snapshot, constitution_request, spec_request
 
@@ -74,6 +74,37 @@ class AdoptionTests(unittest.TestCase):
         with self.assertRaises(ContinuityError) as caught:
             execute(root, operation, revision, "session", data, **extra)
         self.assertEqual(caught.exception.code, code)
+
+    def test_adoption_only_publishes_explicit_independent_choices(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            original = _write(root, "history.md", b"Operator used an old remote service.\n")
+            index = _write(root, "specs/README.md", b"# Local notes\n\nKeep this text.\n")
+            draft = _draft(root, [_source(original.name)])
+            self.assertNotIn("stack.md", json.dumps(execute(root, "adopt", 0, "session", {
+                **draft, "decision_phase": "preview",
+            })))
+            basis = execute(root, "stack", 0, "session")["stack_basis"]
+            requested = {**draft, "stack_basis": basis, "stack_markdown": "Agreed: local SQLite.\n\nUse files for exports.\n"}
+            approved = _approval(root, requested)
+            blocker = _write(root, PROJECT_STACK_PATH, b"Keep existing choice.\n")
+            self.assert_error("STALE_STACK", root, "adopt", 0, approved, opencode_observed=True)
+            self.assert_error("STALE_STACK", root, "adopt", 0, {"decision_phase": "preview", **requested})
+            current_basis = execute(root, "stack", 0, "session")["stack_basis"]
+            self.assert_error("DOCUMENT_DIVERGED", root, "adopt", 0, {
+                "decision_phase": "preview", **requested, "stack_basis": current_basis,
+            })
+            self.assertEqual(blocker.read_bytes(), b"Keep existing choice.\n")
+            blocker.unlink()
+            execute(root, "adopt", 0, "session", approved, opencode_observed=True)
+            self.assertEqual(blocker.read_text(encoding="utf-8"), requested["stack_markdown"])
+            self.assertTrue(index.read_bytes().startswith(b"# Local notes\n\nKeep this text.\n"))
+            self.assertIn(b"](stack.md)", index.read_bytes())
+            self.assertEqual(original.read_bytes(), b"Operator used an old remote service.\n")
+            self.assertNotIn(b"Technology Stack", (root / PROJECT_CONSTITUTION_PATH).read_bytes())
+            archive = (root / PROJECT_ADOPTION_PATH).read_bytes()
+            self.assertNotIn(b"local SQLite", archive)
+            self.assertIn(PROJECT_STACK_PATH, json.loads(archive)["targets"])
 
     def test_spec_kit_discovery_proposal_and_exact_approval_preserve_sources(self) -> None:
         with TemporaryDirectory() as temporary, TemporaryDirectory() as lock:

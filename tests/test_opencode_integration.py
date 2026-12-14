@@ -40,11 +40,11 @@ from tests._tempdir import TemporaryDirectory, private_fixture_home
 
 
 NATIVE_COMMANDS = (
-    "constitution", "adopt", "specify", "clarify", "plan", "review", "implement",
+    "constitution", "stack", "adopt", "specify", "clarify", "plan", "review", "implement",
     "test", "converge", "complete", "list", "status", "use", "change",
 )
 PREVIOUS_TEMPLATES = {
-    f".opencode/commands/evospec.{name}.md" for name in NATIVE_COMMANDS if name != "complete"
+    f".opencode/commands/evospec.{name}.md" for name in NATIVE_COMMANDS if name not in ("complete", "stack")
 }
 
 
@@ -648,6 +648,7 @@ import plugin from "./plugin.ts"
 const commands = new Map(), notices = [], permissions = [], prompts = []
 const root = process.cwd(), sessionID = "governance-session"
 let tool, deny = false, drift = false, agent = "build", seq = 0
+let stackPermissionEdit
 const denial = new Error("fixture denied")
 await plugin.setup({
   command: { transform: async (fn) => fn({ add: (item) => commands.set(item.name, item) }) },
@@ -666,6 +667,7 @@ await plugin.setup({
     permissions.push(request)
     if (deny) throw denial
     if (drift) agent = "different-agent"
+    if (stackPermissionEdit !== undefined) await Bun.write("specs/stack.md", stackPermissionEdit)
   } },
 })
 const invoke = async (operation, data = {}, revision = null, overrides = {}) =>
@@ -768,6 +770,50 @@ const unchanged = await ledger.text(), beforeAmbiguity = permissions.length
 await assert.rejects(() => invoke("use", { feature_selector: "001" }, 5), /FEATURE_AMBIGUOUS/)
 assert.equal(permissions.length, beforeAmbiguity)
 assert.equal(await ledger.text(), unchanged)
+
+await commands.get("evospec.stack").execute({ sessionID, delivery: "steer", prompt: { text: "" } })
+assert.equal(prompts.at(-1).text, "/evospec.stack")
+assert.equal((await invoke("stack")).stack_status, "ABSENT")
+assert.equal(permissions.length, beforeAmbiguity)
+const choices = "## Persistencia\n\n- SQLite local.\n"
+const amendStack = async (markdown, revision, fields = {}) => invoke("stack", {
+  decision_phase: "apply", stack_markdown: markdown, stack_basis: (await invoke("stack")).stack_basis, ...fields,
+}, revision)
+await assert.rejects(() => amendStack("Servicio remoto obligatorio.", 5, {
+  constitution_review: { id: current.constitution.id, status: "CONFLICT" },
+}), /CONSTITUTION_CONFLICT/)
+assert.equal(permissions.length, beforeAmbiguity)
+deny = true
+await assert.rejects(() => amendStack(choices, 5), (error) => error === denial)
+assert.equal(await Bun.file("specs/stack.md").exists(), false)
+deny = false
+const stack = await amendStack(choices, 5)
+assert.equal(stack.stack_changed, true)
+assert.equal(await Bun.file("specs/stack.md").text(), choices)
+assert.equal(Object.hasOwn(stack, "stack_markdown"), false)
+const stackScope = JSON.parse(permissions.at(-1).resources[0])
+assert.equal(stackScope.operation, "stack")
+assert.deepEqual(stackScope.target_paths, [".evospec/continuity.json", "specs/README.md", "specs/stack.md"])
+assert.equal(stackScope.stack_markdown, choices)
+assert.equal((await consult()).constitution_version, 3)
+const largeCurrent = "Current choice.\n" + "é".repeat(150 * 1024)
+const largeAgreed = "New choice.\n" + "b".repeat(300 * 1024)
+assert.ok(Buffer.byteLength(largeCurrent, "utf8") > 300 * 1024)
+const stale = await invoke("stack")
+await Bun.write("specs/stack.md", largeCurrent)
+const beforeStale = permissions.length
+await assert.rejects(() => amendStack(largeAgreed, 6, { stack_basis: stale.stack_basis }), /STALE_STACK/)
+assert.equal(permissions.length, beforeStale)
+assert.equal((await invoke("stack")).stack_markdown, largeCurrent)
+assert.equal((await invoke("stack", { decision_phase: "consult" })).stack_markdown, largeCurrent)
+const large = await amendStack(largeAgreed, 6)
+assert.equal(large.stack_changed, true)
+assert.equal(JSON.parse(permissions.at(-1).resources[0]).stack_markdown, largeAgreed)
+assert.equal(await Bun.file("specs/stack.md").text(), largeAgreed)
+stackPermissionEdit = "Human edit while permission was pending.\n"
+await assert.rejects(() => amendStack("Do not publish.\n", 7), /STALE_STACK/)
+assert.equal(await Bun.file("specs/stack.md").text(), stackPermissionEdit)
+assert.equal((await invoke("stack")).revision, 7)
 ''',
                 encoding="utf-8",
             )
@@ -4815,6 +4861,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             (".opencode/plugins/evospec/continuation.mjs", True),
             (".opencode/commands/evospec.complete.md", True),
             (".opencode/commands/evospec.close.md", True),
+            (".opencode/commands/evospec.stack.md", True),
         )
         for retired, already_integrated in cases:
             with self.subTest(retired=retired, already_integrated=already_integrated), TemporaryDirectory() as temporary:

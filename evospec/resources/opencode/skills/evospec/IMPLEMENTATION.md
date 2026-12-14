@@ -23,11 +23,12 @@ adapter supplies the current host session and applies ordinary host permission.
 Never edit `.evospec` directly or initialize, combine or switch modes
 automatically.
 
-The fourteen Composed commands map to the same Core operations:
+The fifteen Composed commands map to the same Core operations:
 
 | Command | Operation | Use |
 | --- | --- | --- |
 | `/evospec.constitution` | `constitution` | Consult, create or amend in plain language. |
+| `/evospec.stack` | `stack` | Consult without arguments; use plain language to explicitly define, amend or separate agreed technology choices. |
 | `/evospec.adopt` | `adopt` | Discover sources, apply a bounded adoption, or consult history. |
 | `/evospec.specify` | `specify` | Opt in on a fresh root or add a Feature in composed mode. |
 | `/evospec.clarify` | `clarify` | Record a project or Feature decision at the current revision. |
@@ -96,7 +97,11 @@ Use concise American-English `terms` and a `rationale` using the AC7
 Constitution contract. Do not translate originals. A bounded explicit request
 supplies only the scope and current terms it actually states. Ask a real
 question only if a material choice remains; do not turn suggestions, imported
-claims or silence into new decisions. The adapter preflights the snapshot,
+claims or silence into new decisions. If the user explicitly agrees on
+technology choices, consult Stack first and supply its returned `stack_basis`
+with separate `stack_markdown`. Never derive choices from principles, imported
+claims or detected dependencies. Compare the proposal with the product terms
+and current Stack before applying. The adapter preflights the snapshot,
 requests host permission and rechecks the exact basis before applying. Adoption
 initializes only a fresh Composed ledger; in an already governed project,
 use the current Constitution or explicitly amend it. Never force a re-import.
@@ -146,10 +151,11 @@ foundational choice materially changes the terms (for example, whether Casio
 or Cassio is the intended brand if the distinction is unresolved). Do not ask
 for duplicate confirmation or expose flags, IDs, codes or structured input.
 Use `decision_phase: "apply"`, `terms`, the exact consultation revision and
-`supersedes` (omit it for creation). `identity` and `purpose` are single lines;
-`principles`, `invariants`, `boundaries`, `success_conditions` and
-`technology_stack` are lists of one to five distinct lines. New Constitutions
-need `principles`; only `technology_stack` accepts `[]` to remove its section. The tool
+`supersedes` (omit it for creation). `identity`, `vision` and `purpose` are single
+lines; `goals`, `principles`, `invariants`, `boundaries` and
+`success_conditions` are lists of one to five distinct lines. New Constitutions
+need `principles`. Put product restrictions (e.g. offline operation, privacy,
+cost or supported OS) in the Constitution, not chosen implementations. The tool
 checks host permission and revalidates the proposal. Report actual returned
 terms and `constitution_version` as v1, v2, etc. once; use a read-only consult
 after an uncertain outcome, not a retry. A no-op leaves the version alone.
@@ -163,16 +169,41 @@ change once without attributing it to an observed person or message.
 
 ### Technology Stack
 
-An optional `## Technology Stack` section holds agreed choices and constraints,
-not a duplicate manifest or a required setup phase. To consult the Stack,
-consult the Constitution, or follow the Constitution link from `specs/README.md`.
-For a requested update, submit a complete list for this section only; `[]`
-removes it. Markdown edits use the same versioned continuation. Report facts
-from tooling, manifests and observed execution separately; never present a
-detected dependency as an agreed technology choice.
+Use `operation: "stack"` with no data or `decision_phase: "consult"` for
+`/evospec.stack` without arguments and ordinary read requests. It reports
+absence, the current human-owned `specs/stack.md`, the legacy embedded choices,
+or both sources if they coexist. Consultation writes nothing. The index links
+to the independent document when published. The Markdown has no required
+heading, template, choice count, ledger, workflow phase or Feature 000.
+Direct edits are current on reread; use Git for history.
 
-Consult the head before relevant scope research, specification, clarification,
-planning, changes, or implementation. Assess the exact intended effect
+Before relevant work, compare actual choices and the exact proposed effect
+with the Constitution and observed facts. Name concrete conflicts and hold the
+affected effect; for example, a mandatory remote service contradicts a
+requirement that the product operate offline. A remote option with a working
+offline path is not the same conflict. Do not guess a technology from a
+constraint or silently resolve a contradiction. Ask for the material decision
+only when needed; do not edit either authority merely to make the work fit.
+
+For explicit definition or amendment, consult first. Send `decision_phase:
+"apply"` with the returned `stack_basis`, revision and exact agreed `stack_markdown`;
+preserve all unrelated Markdown and existing choices verbatim. For explicit
+legacy separation only, set `separate_stack: true`; omit `stack_markdown` when
+there is no independent document to move the old choices unchanged. If both
+exist, show the conflicting choices before asking for an explicit reconciliation;
+send `separate_stack: true` and only the agreed reconciled Markdown. Never
+merge them automatically. Keep the consultation basis attached to the user's
+request, not a silent refresh; if the contents change, reread and reevaluate
+the intended effect. Do not ask the user for revision codes. The permission-gated
+tool presents the exact proposed Markdown and revalidates before applying.
+After an uncertain reply, consult instead of
+replaying; for a pending publication use the existing supported recovery.
+Separation does not change Constitution versions, Feature acceptance, or
+historical adoption. No Stack decision authorizes installation, migration or
+implementation.
+
+Consult the Constitution head before relevant scope research, specification,
+clarification, planning, changes, or implementation. Assess the exact intended effect
 against the terms. Name any material conflict and hold the effect. Seek an
 explicit compatible amendment, revise the work through existing
 revalidation/replan/approval, or leave the work on hold. If a Task is already

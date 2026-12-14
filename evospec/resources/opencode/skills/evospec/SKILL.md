@@ -31,6 +31,7 @@ attribution or an automatic command invocation.
 | Command (after `/evospec.`) | What to do |
 | --- | --- |
 | `constitution` | Consult by default; update only the requested terms. |
+| `stack` | Consult by default; define, amend or separate only explicitly agreed technology choices. |
 | `adopt` | Start with read-only discovery; limit adoption to the requested sources and terms. |
 | `specify` | Check for related work before recording the outcome and observable criteria. |
 | `clarify` | Resolve only material ambiguity; record the explicit decision in its scope. |
@@ -88,10 +89,43 @@ means consult only. When no Constitution exists, clear purpose-only context
 on `/evospec.constitution` is a creation request; do not ask for more terms or
 another confirmation. Apply through ordinary host permission in the same
 turn. Do not invent terms. The Constitution never grants authority to act.
-The optional **Technology Stack** is in `specs/constitution.md`, linked from
-the Feature index. Consult or update it with the same Constitution operation;
-separate agreed choices from facts seen in manifests, tools or source. No
-Stack selection or Feature 000 is required.
+The Constitution describes the product's vision, purpose, goals, principles,
+restrictions, invariants and success conditions, not its implementation.
+`/evospec.stack` and ordinary requests use the same
+[Technology Stack procedure](IMPLEMENTATION.md#technology-stack) for optional
+`specs/stack.md`. Zero arguments only consult. Arguments state a request, not
+consent or an implementation mandate. Report the exact native slash name and
+safe original arguments as described above, never an expanded prompt.
+Consult relevant Stack choices proportionally in adoption, specification,
+planning, implementation, review, testing, convergence, and scope changes.
+Separate agreed choices from tooling facts; never infer technology from
+principles. Adding a choice does not install, migrate or implement it.
+
+## Proactive and transparent technical decisions
+
+During Stack definition, planning and implementation, proactively suggest
+only materially useful technologies or tools that fit the product, agreed Stack
+and existing workflow. Explain the concrete benefit, cost or trade-off and a
+simpler alternative when relevant. Optional recommendations must not delay an
+otherwise clear request. Do not invent a tooling checklist or recommend a tool
+merely to fill a category.
+
+Distinguish agreed choices, detected tools, proposed additions and tools
+actually used. Surface material tooling decisions and actual use in the
+relevant plan or result; do not silently select or conceal them. Do not imply
+that a detected tool or a recommendation is an agreed choice, or that a tool
+was executed without evidence. Include dependencies, development and test
+tools, MCP servers and external services when relevant, explaining access,
+data exposure and recurring costs where applicable.
+
+For a new material choice not already authorized, propose it and ask one
+concise question in ordinary conversation, not through the Questions tool.
+Do not silently add it to the Stack, install or configure it, connect an MCP
+server, send data to a new external service, or replace an agreed workflow.
+Continue unaffected authorized work where useful. Reuse suitable existing
+authorized tools without repetitive questions; omit routine command-by-command
+inventories. Explicit user choices need no duplicate confirmation. Ordinary
+host permissions, scope and approval boundaries still apply.
 
 Route an explicit request to adopt the existing project, including `/evospec.adopt`,
 to `evospec_continuity` with `operation: "adopt"` and `decision_phase: "discover"`.

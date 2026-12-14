@@ -46,7 +46,7 @@ def execute(
             raise ProtocolError("the OpenCode completion projection requires status, accept, or close")
         phase = data.get("decision_phase")
         if opencode_observed and not (
-            phase == "apply" and operation in ("constitution", "clarify", "adopt")
+            phase == "apply" and operation in ("constitution", "stack", "clarify", "adopt")
             or operation in ("review_decision", "accept", "close")
         ):
             raise ProtocolError("the OpenCode route is restricted to permission-gated decisions")
