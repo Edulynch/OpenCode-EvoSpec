@@ -1,6 +1,6 @@
 # OpenCode V2 integration
 
-> **v0.8.0 source candidate, not published.** See [project status](../ROADMAP.md#current-focus)
+> **v0.8.0 workflow.** See [project status](../ROADMAP.md#current-focus)
 > and [release readiness](release-readiness.md) for the current evidence and
 > remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
 > workflow. For release availability, see [uv distribution](standalone-cli.md#uv-distribution).
@@ -18,30 +18,33 @@ fourteen Composed slash commands:
 | `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
 | `/evospec.plan` | `plan` | Organize pending Increments and Tasks, refine the approach, or bind a check. |
 | `/evospec.review` | `review` | Assess requirements, work, and evidence without changing them. |
-| `/evospec.implement` | `implement`, `verify` | Prepare what's missing, implement agreed work, and check it. |
+| `/evospec.implement` | `implement`, `verify` | Start or continue agreed work and verify it. |
 | `/evospec.test` | Project tools | Exercise implemented behavior with isolated data; no workflow or product edits. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct gaps in the agreed scope and recheck without completing. |
-| `/evospec.complete` | `accept`, `close` | Assess and complete only with current evidence and applicable authority. |
+| `/evospec.complete` | `accept`, `close` | Explicitly complete the selected Feature when deterministic evidence checks and host permissions allow it. |
 | `/evospec.list` | `list` | List all Features and their states without selecting any. |
+| `/evospec.status` | `status` | Read the Composed projection. |
 | `/evospec.use` | `use` | Read or explicitly change Feature selection. |
 | `/evospec.change` | `change` | Record a correction or Feature change. |
-| `/evospec.status` | `status` | Read the Composed projection. |
 
 Start with `specify → implement → complete`. Constitution is optional; so are
-`clarify`, `plan`, `review`, `test`, and `converge`. Review can be used before or after
-implementation; use an explicit convergence or change request to act on findings.
+`clarify`, `plan`, `review`, `test`, and `converge`. Plan can add or refine pending
+Increments and Tasks as work grows without dispatching them. Review can be used
+before or after implementation; use an explicit convergence or change request
+to act on findings. For clarification, state the decision in plain language
+or use `/evospec.clarify`; only unresolved material choices need a question.
 Specify observable behavior without choosing tests or file layout. Plan or
 implementation can bind an unbound criterion without changing its meaning.
 An unbound, missing, stale, or insufficient check does not pass. Implementation
 can prepare a direct Task automatically; Increment Tasks need explicit links
 to their own criteria.
 The former `tasks`, `verify`, `pause`, and `close` slash commands have no aliases.
-An explicit request to persist a workflow pause still works; a request just
-to stop does not change workflow state. The plugin has no State-era
-dispatcher or fallback. Status and
-clarification always use Composed authority. A fresh root can start with
-`/evospec.specify` or the first approved Constitution; reads never initialize,
-select, resume, or recovery-write.
+A request to stop does not change workflow state or persist a pause. New pauses
+and detours are not created. Recover an existing legacy pause or detour only
+through internal recovery for its saved checkpoint. The plugin has no State-era
+dispatcher or fallback. Status and clarification always use Composed authority.
+A fresh root can start with `/evospec.specify` or the first approved
+Constitution; reads never initialize, select, resume, or recovery-write.
 Missing, corrupt, mixed, diverged, cross-root, or ambiguous state is a stop,
 not a reason to use another authority model.
 
@@ -74,8 +77,8 @@ CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
 See [release readiness](release-readiness.md) for exact-snapshot evidence.
 
-Install the published [v0.7.0 uv wheel](standalone-cli.md#uv-distribution).
-For development, [install from source](standalone-cli.md#install-from-source).
+Install the verified [v0.8.0 uv wheel](standalone-cli.md#uv-distribution) once
+the stable release is available. For development, [install from source](standalone-cli.md#install-from-source).
 Existing v0.6.0 portable users can follow the [transition guide](standalone-cli.md#switch-from-v060).
 Connect the target project with the intended runtime:
 
@@ -133,10 +136,9 @@ For an empty Python project, a suitable check is `tests.test_calculator`
 with real unittest cases for below, above, and inside the interval. No manual
 plan or Task is needed. Confirm the check ran, the Feature is `CLOSED`, and
 `/evospec.implement` later reports unchanged completion rather than replaying work. If
-implementation is already reported and verified evidence is still pending,
-resume can verify under the same mandate without another implementation
-attempt. This is a candidate trial, not a published release or a native
-qualification claim.
+implementation was already reported and evidence is pending, Implement can
+verify under the same mandate without another implementation attempt. This
+source trial does not qualify the installed wheel or full native execution.
 
 ### Refresh enrolled projects
 
@@ -187,6 +189,12 @@ Checks are observations of the exact linked Task and criterion. Unrelated
 files and integration refreshes do not invalidate earlier receipts.
 
 ### Native command results
+
+Slash commands and ordinary chat follow the same Human-First interaction rules:
+lead with the outcome in the request's language. For a native invocation,
+preserve the original slash name and safe, reliably available arguments (for
+example, `Feature selected · /evospec.use 001`, without a second `001` line).
+A chat request does not invent or invoke a slash command.
 
 Native `/evospec.complete` asks OpenCode to show the confirmed code, title,
 task and criterion counts, and CLOSED state via a
@@ -260,14 +268,15 @@ agreed choices. Ask to see or change it just like Constitution principles.
 The Feature index links to it. A package or tool detected in the repository
 is an observed fact, not an agreed choice. No Stack setup or Feature 000 is required.
 
-Edit Feature Markdown directly too. Current valid definitions appear in reads
-and are admitted with an authorized continuation. Keep existing references
+Edit Living Feature Markdown directly too. Current valid definitions appear in
+reads and are admitted with an authorized continuation. Keep existing references
 and use readable typed aliases for new linked items. Checking a Markdown box
 records human progress, not an agent report, passing check or acceptance.
 Editorial edits do not reopen work. Admit new functional scope with `change`,
 `plan`, or an authorized implementation of the edited Feature. The same Feature
-retains its prior completions; only the revised work needs new evidence where
-the former evidence no longer applies.
+retains its prior completions as historical acceptance, not current
+verification. Only the revised work needs new evidence where the former
+evidence no longer applies.
 
 Consult current terms before materially affected work. Report conflicts before
 effects and use explicit amendment, replan/revalidation, or hold. The
@@ -299,7 +308,7 @@ cancel running work.
 When a large Feature's inline work is partial, reported totals still cover
 the whole Feature. Ask for the remaining Task, criterion, or Increment
 details to use bounded, read-only review pages.
-Chat text does not authorize completion. The command checks current evidence
+Chat text does not authorize completion. The handler checks current evidence
 without running checks or making subjective review decisions. Resolve those
 blockers before invoking it. Acceptance and closure require separate host
 permissions; if closure stops after acceptance, the next command can reuse
@@ -311,7 +320,10 @@ full native adapter/permission qualification is not established.
 ### Implement and recover within the current mandate
 
 Natural language and `/evospec.implement` use the currently agreed eligible
-scope; an explicit Task or Increment target narrows it. `--all` is a
+scope, including work already in progress; there is no public Resume command.
+Before selecting or creating work, start with the Feature index or `list`,
+then inspect only plausible matches and relevant project sources. An explicit
+Task or Increment target narrows implementation. `--all` is a
 compatibility spelling, not a requirement or additional authority. Reads do
 not initialize or resume work. Follow the packaged skill's
 [projection reuse rule](../evospec/resources/opencode/skills/evospec/SKILL.md#projection-reuse-and-stops).
@@ -384,9 +396,10 @@ runtime separately, including the [v0.6.0 transition](standalone-cli.md#switch-f
 `evospec doctor` is read-only. It reports the manifest, registration, and resource states. `CURRENT` means the V2 resources match the manifest. `MISSING` or `STALE` means an owned V2 resource needs refresh. `CONFLICT` or `UNREADABLE` means manual review is required; doctor does not repair files or choose a recovery action.
 
 Use `/evospec.status` for current Core state. An exact pending checkpoint or
-publication recovery uses the internal `resume` procedure documented in the skill; `doctor`
-does not choose it for you. Installation is not initialization. Use the
-current Composed commands above, never a State-era fallback.
+interrupted publication may require the skill's internal Core `resume`
+operation. That recovery procedure is not a slash command, and `doctor` does
+not choose it for you. Installation is not initialization. Use the current
+Composed commands above, never a State-era fallback.
 
 ## Troubleshooting
 

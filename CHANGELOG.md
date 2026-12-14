@@ -2,11 +2,13 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
-## 0.8.0 — Unreleased candidate
+## 0.8.0 — Agile & Human-First
 
-- **Workflow:** Specify an outcome, implement and verify agreed work, then explicitly complete it when current evidence supports the decision. Clarification, planning, read-only review, and bounded convergence are optional.
-- **OpenCode:** Add `review`, `converge`, `complete`, and `list`; retire public `tasks`, `verify`, `pause`, and `close`. Natural-language pause and supported Composed history remain.
-- **Onboarding:** Use natural intent rather than confirmation codes, read the packaged companion with Read, and distinguish a ready fresh project from genuine readiness failures. Locator ownership failures explain the rejected stage without weakening checks.
+- **Workflow:** Specify an outcome, implement and verify agreed work, then explicitly complete with current evidence. Increments, Tasks, and check bindings can be planned as needed. Living Features evolve in place without losing accepted history.
+- **OpenCode:** The [14 native commands](docs/opencode.md#current-composed-integration) add `review`, `converge`, `complete`, and `list` and retire public `tasks`, `verify`, `pause`, and `close`. `implement` continues agreed work; `test` observes behavior without editing or recording verification. `complete` is an explicit, argument-free action with deterministic evidence checks, not a chat instruction.
+- **Human-First:** Commands and plain language follow the same workflow rules, including natural-language adoption and clarification. Results lead with the outcome and preserve the invoked slash name and safe, meaningful arguments when available. The Constitution, optional Technology Stack, and Feature Markdown remain user-editable.
+- **Onboarding:** Read the packaged companion with Read and distinguish a ready fresh project from genuine readiness failures. Locator ownership failures identify the rejected stage without weakening checks.
+- **Distribution:** [Install or update from the verified wheel](docs/standalone-cli.md#uv-distribution) once the stable release is available, then refresh each project. [#125](https://github.com/Edulynch/OpenCode-EvoSpec/issues/125) tracks release evidence separately from [representative product acceptance](https://github.com/Edulynch/OpenCode-EvoSpec/issues/123#issuecomment-7691368492).
 
 ## 0.7.0 — 2026-12-12
 

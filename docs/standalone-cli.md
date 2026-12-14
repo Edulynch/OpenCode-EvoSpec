@@ -29,9 +29,9 @@ update, or uninstall the runtime. Project integration is a separate operation.
 
 There is no standalone CLI mutation parity for Composed workflow operations.
 Use the installed OpenCode Composed integration for authority changes.
-Status and doctor do not initialize or recover state. The old `ui` command
-and embedded dashboard are not part of the v0.7.0 runtime.
-In the v0.8.0 candidate, a ready integration on a fresh project may report
+Status and doctor do not initialize or recover state. The `ui` command and
+embedded dashboard, already absent in v0.7.0, are retired in the current CLI.
+In v0.8.0, a ready integration on a fresh project may report
 `Authority: UNINITIALIZED` and still be ready to start. This is not a failure.
 In OpenCode, Constitution consultation or history does not initialize
 state. An explicit, permission-gated [Constitution update](opencode.md#project-constitution)
@@ -101,7 +101,7 @@ evospec integrate --refresh
 ```
 
 The provider registry and per-resource ownership manifest are separate tool-owned state under `.evospec`; they do not alter lifecycle state. Refresh dispatches registered providers and recognizes a valid V2 manifest. It does not adopt or migrate V1 integration resources or infer an integration from arbitrary `opencode.json` configuration.
-The candidate refresh removes retired command files only when the manifest
+Refresh removes retired command files only when the manifest
 owns their unchanged bytes, and preserves modified or foreign files.
 If the CLI warns that the project operation completed but inventory is not
 confirmed, the local install, refresh, or removal still exits with status `0`.
@@ -123,11 +123,10 @@ The utility stops on conflicts instead of overwriting unrelated files. An exact 
 
 ## uv Distribution
 
-**v0.7.0 is the published stable uv release.** Use the wheel from
-the official [v0.7.0 GitHub Release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.7.0).
-The complete asset list is in [release readiness](release-readiness.md#v070-release-assets).
+Use these v0.8.0 examples once the official [stable v0.8.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.8.0)
+is publicly available. For the previous release, use the [v0.7.0 CLI guide](https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.7.0/docs/standalone-cli.md#uv-distribution).
 The wheel is the end-user install; the sdist is provided for source builds.
-Do not install by package name alone: EvoSpec is not distributed on PyPI.
+EvoSpec is distributed through GitHub Releases, not PyPI. Do not install by package name alone.
 
 1. Save the wheel and `SHA256SUMS` from the same official stable release.
    Compute SHA-256 (`Get-FileHash -Algorithm SHA256` on PowerShell or
@@ -139,7 +138,7 @@ Do not install by package name alone: EvoSpec is not distributed on PyPI.
    EvoSpec needs Python 3.11 or newer; the example requests 3.11.
 
    ```text
-   uv tool install --no-index --python 3.11 ./evospec-0.7.0-py3-none-any.whl
+   uv tool install --no-index --python 3.11 ./evospec-0.8.0-py3-none-any.whl
    ```
 
 3. Confirm `evospec --version` matches the tag without `v`, and run
@@ -154,13 +153,11 @@ No project integration is installed or modified by these steps.
 
 ### Update or uninstall
 
-- **Update:** Choose a newer official versioned wheel URL. Plain
-  `uv tool upgrade evospec` retains a fixed wheel source; it does not find a
-  newer GitHub Release. Run `uv tool install --no-index` again with the explicit
-  newer URL (not `--from` or `--force`). For download integrity, pass the local
-  copy you verified against the newer release's `SHA256SUMS`, as above, rather
-  than fetching it again. Confirm the new runtime with `evospec --version`
-  and then refresh explicitly with `evospec --project <project> integrate --refresh`.
+- **Update:** Run the same `uv tool install` command above with the newer
+  verified local wheel. Plain `uv tool upgrade evospec` retains a fixed wheel
+  source; it does not find a newer GitHub Release. Confirm the runtime with
+  `evospec --version`, then run `evospec integrate --refresh` from the root
+  of each existing project (or `evospec --project <project> integrate --refresh`).
   `evospec update` and `evospec upgrade` only print guidance.
 - **Uninstall:** Before removing the runtime, refresh enrolled projects to a
   different working runtime or explicitly remove their integrations with
