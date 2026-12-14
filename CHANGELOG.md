@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.9.1 — Windows Inventory Compatibility
+
+- **Fixed:** The optional project inventory relies on Windows filesystem permissions instead of custom owner, SID and ACL checks. Legitimately writable SYSTEM-owned profiles can enroll, list, refresh and remove integrations without ownership changes.
+- **Simplified:** Removed 92 net production lines and obsolete ACL fixtures. Atomic writes, locking, path/schema checks, POSIX safeguards and independent project/resource ownership remain.
+- **Evidence:** [#132](https://github.com/Edulynch/OpenCode-EvoSpec/issues/132) and [#137](https://github.com/Edulynch/OpenCode-EvoSpec/pull/137) record ordinary Windows/Linux CI and successful acceptance on the affected profile. This is a focused compatibility fix, not full native OpenCode E2E qualification.
+
 ## 0.9.0 — Independent Technology Stack & Transparent Decisions
 
 - **Independent Technology Stack:** `/evospec.stack` is the fifteenth native OpenCode command. Consult without arguments; use plain language to define or amend agreed choices in optional, human-editable `specs/stack.md`. The Constitution keeps the product vision and principles.
