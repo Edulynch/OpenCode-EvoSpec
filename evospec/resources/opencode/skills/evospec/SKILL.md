@@ -30,7 +30,7 @@ attribution or an automatic command invocation.
 
 | Command (after `/evospec.`) | What to do |
 | --- | --- |
-| `constitution` | Consult by default; update only the requested terms. |
+| `constitution` | Consult by default; change only the requested Markdown. |
 | `stack` | Consult by default; define, amend or separate only explicitly agreed technology choices. |
 | `adopt` | Start with read-only discovery; limit adoption to the requested sources and terms. |
 | `specify` | Check for related work before recording the outcome and observable criteria. |
@@ -89,8 +89,8 @@ means consult only. When no Constitution exists, clear purpose-only context
 on `/evospec.constitution` is a creation request; do not ask for more terms or
 another confirmation. Apply through ordinary host permission in the same
 turn. Do not invent terms. The Constitution never grants authority to act.
-The Constitution describes the product's vision, purpose, goals, principles,
-restrictions, invariants and success conditions, not its implementation.
+Write the Constitution as human Markdown, not a template. Describe product
+intent and constraints, not implementation choices.
 `/evospec.stack` and ordinary requests use the same
 [Technology Stack procedure](IMPLEMENTATION.md#technology-stack) for optional
 `specs/stack.md`. Zero arguments only consult. Arguments state a request, not

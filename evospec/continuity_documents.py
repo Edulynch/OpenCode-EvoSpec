@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from difflib import SequenceMatcher
 from hashlib import sha256
 from html import escape, unescape
 from pathlib import Path
@@ -213,9 +212,12 @@ def project_decisions_write(
         else f"# Project decisions\n\n## Decisions\n\n{_NOTES_START}\n{_NOTES_END}\n"
     )
     rendered = _append_decisions(original, [dict(decision)])
+    encoded = rendered.encode("utf-8")
+    if len(encoded) > 512 * 1024:
+        raise ContinuityError("LIMIT_EXCEEDED", f"{PROJECT_DECISIONS_PATH} exceeds the document size limit")
     return {
         PROJECT_DECISIONS_PATH: (
-            rendered.encode("utf-8"), state["documents"].get(PROJECT_DECISIONS_PATH),
+            encoded, state["documents"].get(PROJECT_DECISIONS_PATH),
         ),
     }
 
@@ -257,18 +259,39 @@ def admitted_project_decisions(
     return records
 
 
-def constitution_decision(terms: ContinuityConstitution, rationale: str | None) -> str:
-    value: dict[str, object] = {"terms": terms}
+def document_markdown(value: object, label: str, *, invalid_code: str = "INVALID_REQUEST") -> str:
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        raise ContinuityError(invalid_code, f"{label} must be nonblank Markdown without NUL")
+    try:
+        content = value.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise ContinuityError(invalid_code, f"{label} Markdown must be UTF-8") from error
+    if len(content) > 512 * 1024:
+        raise ContinuityError("LIMIT_EXCEEDED", f"{label} Markdown exceeds the document size limit")
+    return value
+
+
+def constitution_decision(content: str | ContinuityConstitution, rationale: str | None) -> str:
+    value: dict[str, object] = {"constitution_markdown": content} if isinstance(content, str) else {"terms": content}
     if rationale is not None:
         value["rationale"] = rationale
-    return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
+    if isinstance(content, str):
+        # Keep arbitrary Markdown out of the decision document's record and notes delimiters.
+        return json.dumps(value, sort_keys=True, separators=(",", ":")).replace("<!--", "\\u003c!--")
+    return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)  # historical encoding
 
 
-def read_constitution_decision(record: ContinuityDecisionDocument) -> tuple[ContinuityConstitution, str | None]:
+def read_constitution_decision(record: ContinuityDecisionDocument) -> tuple[str | ContinuityConstitution, str | None]:
     try:
         value = json.loads(record["decision"])
         if record["question"] != CONSTITUTION_QUESTION or type(value) is not dict:
             raise ValueError("invalid Constitution decision")
+        if set(value) in ({"constitution_markdown"}, {"constitution_markdown", "rationale"}):
+            markdown = document_markdown(value["constitution_markdown"], "Constitution")
+            why = document_markdown(value["rationale"], "Adoption rationale") if "rationale" in value else None
+            if constitution_decision(markdown, why) == record["decision"]:
+                return markdown, why
+            raise ValueError("invalid Markdown decision encoding")
         if set(value) == {"terms", "rationale"}:
             terms, rationale = constitution_terms(value["terms"], value["rationale"])
         elif set(value) == {"terms"}:
@@ -295,132 +318,48 @@ _CONSTITUTION_METADATA = (
 )
 
 
-def constitution_publication(
-    identity: str, terms: ContinuityConstitution, previous: bytes | None = None,
-) -> bytes:
-    if previous is not None:
-        # An ordinary product amendment cannot separate or replace the legacy section.
-        legacy = read_constitution_markdown(previous).get("technology_stack")
-        publication_terms = terms.copy()
-        if legacy is not None:
-            publication_terms["technology_stack"] = legacy
-        return _amend_constitution(previous, identity, publication_terms)
-    rows = [
-        "# Project Constitution", "",
-        "<!-- Human-owned Constitution. EvoSpec records effective changes on continuation. -->",
-        f"Approved Decision: `{identity}`. See [Project decisions](decisions.md) for history.",
-    ]
-    for key in (*CONSTITUTION_TEXT_FIELDS, *CONSTITUTION_LIST_FIELDS, CONSTITUTION_STACK):
-        value = terms.get(key)
-        if value is None:
-            continue
-        rows.extend(("", *_constitution_section(key, value)))
-    rows.extend(("", _NOTES_START, _NOTES_END))
-    return ("\n".join(rows) + "\n").encode("utf-8")
-
-
-def _constitution_section(key: str, value: str | list[str]) -> list[str]:
-    heading = "Technology Stack" if key == CONSTITUTION_STACK else key.replace("_", " ").capitalize()
-    rows = [_render_constitution_term(value)] if isinstance(value, str) else [
-        f"- {_render_constitution_term(item)}" for item in value
-    ]
-    return [f"## {heading}", "", *rows]
-
-
 def separate_constitution(previous: bytes) -> bytes:
-    return _amend_constitution(previous, None, product_constitution(read_constitution_markdown(previous)))
-
-
-def legacy_stack_markdown(choices: list[str]) -> bytes:
-    return ("# Technology Stack\n\n" + "".join(f"- {_render_constitution_term(choice)}\n" for choice in choices)).encode("utf-8")
-
-
-def _amend_constitution(previous: bytes, identity: str | None, terms: ContinuityConstitution) -> bytes:
     old_terms = read_constitution_markdown(previous)
+    if "technology_stack" not in old_terms:
+        return previous
     text = previous.decode("utf-8")
     body = _without_block(text, _NOTES_START, _NOTES_END, PROJECT_CONSTITUTION_PATH)
     notes_start = text.find(_NOTES_START)
     notes_length = len(text) - len(body)
-    edits: list[tuple[int, int, str]] = []
-    sections: dict[str, list[tuple[int, int, str]]] = {}
-    section: list[tuple[int, int, str]] | None = None
+    edits: list[tuple[int, int]] = []
+    stack_section = False
     end = 0
     for row in body.splitlines(keepends=True):
         start, end = end, end + len(row)
         if start == 0:
             continue
         if row.startswith(_CONSTITUTION_METADATA):
-            if identity is not None and (match := re.match(r"Approved Decision: `(D-[0-9a-f]{32})`", row)):
-                edits.append((start + match.start(1), start + match.end(1), identity))
-        elif heading := _SECTION_HEADING.fullmatch(row.splitlines()[0]):
-            section = [(start, end, row)]
-            sections[heading[1].lower().replace(" ", "_")] = section
-        elif section is not None and row.strip():
-            section.append((start, end, row))
-
-    additions: list[str] = []
-    for key in (*CONSTITUTION_TEXT_FIELDS, *CONSTITUTION_LIST_FIELDS, CONSTITUTION_STACK):
-        old, new = old_terms.get(key), terms.get(key)
-        if old == new:
             continue
-        if old is None:
-            assert new is not None
-            additions.extend((*_constitution_section(key, new), ""))
-            continue
-        section_rows = sections[key]
-        if new is None:
-            edits.extend((start, end, "") for start, end, _ in section_rows)
-            continue
-        rows = section_rows[1:]
-        old_values = [old] if isinstance(old, str) else old
-        new_rows = _constitution_section(key, new)[2:]
-        new_values = [new] if isinstance(new, str) else new
-        for tag, i, j, k, stop in SequenceMatcher(None, old_values, new_values).get_opcodes():
-            if tag == "equal":
-                continue
-            for offset, (start, end, row) in enumerate(rows[i:j]):
-                if k + offset < stop:
-                    # Preserve the existing term's indentation, trailing spaces, and line ending.
-                    edits.append((start + len(row) - len(row.lstrip()), start + len(row.rstrip()), new_rows[k + offset]))
-                else:
-                    edits.append((start, end, ""))
-            extra = new_rows[k + j - i:stop]
-            if extra:
-                start, end, row = rows[min(j, len(rows) - 1)]
-                ending = row[len(row.splitlines()[0]):]
-                newline = ending or ("\r\n" if "\r\n" in text else "\n")
-                indent = row[:len(row) - len(row.lstrip())]
-                lines = newline.join(indent + value for value in extra)
-                if j < len(rows):
-                    edits.append((start, start, lines + newline))
-                else:
-                    edits.append((end, end, lines + ending if ending else newline + lines))
-
-    # Translate the governed text's offsets back without editing the notes block.
-    for start, end, value in sorted(edits, reverse=True):
+        if heading := _SECTION_HEADING.fullmatch(row.splitlines()[0]):
+            stack_section = heading[1].lower().replace(" ", "_") == CONSTITUTION_STACK
+        if stack_section and row.strip():
+            edits.append((start, end))
+    for start, end in reversed(edits):
+        keep = ""
         if notes_length and end > notes_start:
             if start < notes_start:
-                offset = min(notes_start - start, len(value))
-                value = value[:offset] + text[notes_start:notes_start + notes_length] + value[offset:]
+                keep = text[notes_start:notes_start + notes_length]
             else:
                 start += notes_length
             end += notes_length
-        text = text[:start] + value + text[end:]
-    if additions:
-        body = _without_block(text, _NOTES_START, _NOTES_END, PROJECT_CONSTITUTION_PATH)
-        notes_start = text.find(_NOTES_START)
-        offset = notes_start if notes_start >= 0 and not body[notes_start:].strip() else len(text)
-        newline = "\r\n" if "\r\n" in text else "\n"
-        before = text[:offset]
-        separator = "" if before.endswith(newline * 2) else newline if before.endswith(newline) else newline * 2
-        text = before + separator + newline.join((*additions, "")) + text[offset:]
+        text = text[:start] + keep + text[end:]
     result = text.encode("utf-8")
-    if read_constitution_markdown(result) != terms:
-        raise ContinuityError("DOCUMENT_DIVERGED", "Constitution amendment would change unrelated terms")
+    if read_constitution_markdown(result) != product_constitution(old_terms):
+        raise ContinuityError("DOCUMENT_DIVERGED", "Stack separation would change unrelated terms")
     return result
 
 
+def legacy_stack_markdown(choices: list[str]) -> bytes:
+    return ("# Technology Stack\n\n" + "".join(f"- {_render_constitution_term(choice)}\n" for choice in choices)).encode("utf-8")
+
+
 def read_constitution_markdown(content: bytes) -> ContinuityConstitution:
+    """Read the old structured publication, not the current Markdown contract."""
     try:
         text = content.decode("utf-8")
     except UnicodeDecodeError as error:
@@ -448,9 +387,18 @@ def read_constitution_markdown(content: bytes) -> ContinuityConstitution:
     return constitution_markdown_terms(raw, publication=True)
 
 
+def constitution_text(content: bytes) -> str:
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ContinuityError("DOCUMENT_DIVERGED", "Constitution Markdown is not UTF-8") from error
+    return document_markdown(text, "Constitution", invalid_code="DOCUMENT_DIVERGED")
+
+
 class ConstitutionVersion(TypedDict):
     id: str
-    terms: ContinuityConstitution
+    terms: NotRequired[ContinuityConstitution]
+    constitution_markdown: NotRequired[str]
     rationale: NotRequired[str]
     supersedes: str | None
     source: str
@@ -458,6 +406,51 @@ class ConstitutionVersion(TypedDict):
     message_id: str | None
     revision: int
     pending: NotRequired[bool]
+
+
+def _recorded_stack_free_projection(content: bytes, digest: str | None, terms: ContinuityConstitution) -> bool:
+    if digest is None:
+        return False
+    # Separation updates the publication digest without a new admission. An appended edit
+    # can still prove the exact recorded projection; a replacement cannot.
+    prefix = sha256()
+    end = 0
+    for row in content.splitlines(keepends=True):
+        body = row.rstrip(b"\r\n")
+        ending = row[len(body):]
+        # An appended newline can complete a line that previously ended at body or CR.
+        for part in (body, ending[:1], ending[1:]):
+            if not part:
+                continue
+            prefix.update(part)
+            end += len(part)
+            if prefix.hexdigest() == digest:
+                try:
+                    return read_constitution_markdown(content[:end]) == product_constitution(terms)
+                except ContinuityError:
+                    return False
+    return False
+
+
+def legacy_constitution_stack(
+    content: bytes, history: list[ConstitutionVersion], recorded_digest: str | None,
+) -> list[str] | None:
+    admitted = [version for version in history if not version.get("pending")]
+    head = admitted[-1].get("terms") if admitted else None
+    if admitted and head is None:
+        return None  # A heading in a free-form Constitution is not an active Stack.
+    historical_stack = None
+    for version in reversed(admitted):
+        terms = version.get("terms")
+        if terms is None or (historical_stack := terms.get("technology_stack")) is not None:
+            break
+    if historical_stack is not None and head is not None and _recorded_stack_free_projection(content, recorded_digest, head):
+        return None
+    # The complete legacy layout also covers embedded choices that were never admitted.
+    try:
+        return read_constitution_markdown(content).get("technology_stack") or historical_stack
+    except ContinuityError:
+        return historical_stack
 
 
 def admitted_constitutions(
@@ -469,23 +462,30 @@ def admitted_constitutions(
     for entry in state.get("decision_admissions", []):
         if entry.get("kind") != "CONSTITUTION":
             continue
-        terms, rationale = read_constitution_decision(decisions[entry["id"]])
+        content, rationale = read_constitution_decision(decisions[entry["id"]])
+        previous = history[-1] if history else None
+        field = "constitution_markdown" if isinstance(content, str) else "terms"
+        unchanged = previous is not None and content == previous.get(field)
         if entry["source"] == "MARKDOWN":
-            if rationale is not None or history and terms == history[-1]["terms"]:
-                raise ContinuityError("DOCUMENT_DIVERGED", "a Markdown version must record changed terms without attribution")
+            if rationale is not None or unchanged:
+                raise ContinuityError("DOCUMENT_DIVERGED", "a Markdown version must record changed content without attribution")
         elif entry["source"] == "OPENCODE_TOOL_PERMISSION" and "adoption_digest" not in entry:
-            previous = history[-1] if history else None
-            previous_terms = {} if previous is None else previous["terms"]
-            if terms == previous_terms or rationale != (None if previous is None else previous.get("rationale")):
-                raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution tool admission must change terms without changing rationale")
-        elif (rationale is None) != (entry["source"] == "OPENCODE_NATIVE_COMMAND"):
-            raise ContinuityError("DOCUMENT_DIVERGED", "Constitution terms do not match their admission route")
+            if unchanged or rationale != (None if previous is None else previous.get("rationale")):
+                raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution tool admission must change content without changing rationale")
+        elif (rationale is None) != (entry["source"] == "OPENCODE_NATIVE_COMMAND") or (
+            isinstance(content, str) and entry["source"] == "OPENCODE_NATIVE_COMMAND"
+        ):
+            raise ContinuityError("DOCUMENT_DIVERGED", "Constitution content does not match its admission route")
         version: ConstitutionVersion = {
-            "id": entry["id"], "terms": terms,
+            "id": entry["id"],
             "supersedes": entry["supersedes"], "source": entry["source"],
             "session_id": entry["session_id"], "message_id": entry["message_id"],
             "revision": entry["revision"],
         }
+        if isinstance(content, str):
+            version["constitution_markdown"] = content
+        else:
+            version["terms"] = content
         if rationale is not None:
             version["rationale"] = rationale
         history.append(version)
@@ -493,21 +493,40 @@ def admitted_constitutions(
         if history:
             raise ContinuityError("DOCUMENT_DIVERGED", f"{PROJECT_CONSTITUTION_PATH} is missing")
         return history
-    terms = read_constitution_markdown(publication_bytes)
+    markdown = constitution_text(publication_bytes)
     head = history[-1] if history else None
-    product = product_constitution(terms)
-    if head is None or product != product_constitution(head["terms"]):
-        if not preview:
-            raise ContinuityError("DOCUMENT_DIVERGED", "Constitution terms do not match the recorded version")
+    recorded = head is not None and markdown == head.get("constitution_markdown")
+    matches_digest = sha256(publication_bytes).hexdigest() == state["documents"].get(PROJECT_CONSTITUTION_PATH)
+    product: ContinuityConstitution | None = None
+    if head is None or "terms" in head:
+        try:
+            legacy = read_constitution_markdown(publication_bytes)
+        except ContinuityError:
+            pass  # A human can replace legacy product headings with free-form Markdown.
+        else:
+            recorded = (
+                head is not None and (matches_digest or "technology_stack" in legacy)
+                and product_constitution(legacy) == product_constitution(head["terms"])
+            )
+            if "technology_stack" in legacy:
+                product = product_constitution(legacy)
+    if not recorded:
+        if not preview or matches_digest:
+            raise ContinuityError("DOCUMENT_DIVERGED", "Constitution content does not match the recorded version")
         predecessor = None if head is None else head["id"]
-        identity = "D-" + _continuity_digest([predecessor, product])[:32]
+        identity = "D-" + _continuity_digest([predecessor, markdown if product is None else product])[:32]
         if identity in state["ids"]:
             raise ContinuityError("IDENTITY_CONFLICT", "Constitution version identity collides with history")
-        history.append({
-            "id": identity, "terms": product, "supersedes": predecessor, "source": "MARKDOWN",
+        pending: ConstitutionVersion = {
+            "id": identity, "supersedes": predecessor, "source": "MARKDOWN",
             "session_id": None, "message_id": None, "revision": state["revision"], "pending": True,
-        })
-    elif not preview and sha256(publication_bytes).hexdigest() != state["documents"].get(PROJECT_CONSTITUTION_PATH):
+        }
+        if product is None:
+            pending["constitution_markdown"] = markdown
+        else:
+            pending["terms"] = product
+        history.append(pending)
+    elif not preview and not matches_digest:
         raise ContinuityError("DOCUMENT_DIVERGED", "Constitution publication bytes do not match the journal")
     return history
 
@@ -516,7 +535,8 @@ def constitution_version(history: list[ConstitutionVersion]) -> int:
     """Count committed content changes, without counting historical duplicate terms."""
     history = [entry for entry in history if not entry.get("pending")]
     return int(bool(history)) + sum(
-        (old["terms"], old.get("rationale")) != (new["terms"], new.get("rationale"))
+        (old.get("terms"), old.get("constitution_markdown"), old.get("rationale"))
+        != (new.get("terms"), new.get("constitution_markdown"), new.get("rationale"))
         for old, new in zip(history, history[1:])
     )
 

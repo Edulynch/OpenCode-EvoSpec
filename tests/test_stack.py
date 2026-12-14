@@ -11,7 +11,6 @@ from evospec.agent_protocol import execute as protocol
 from evospec.continuity import execute
 from evospec.continuity_documents import (
     constitution_decision,
-    constitution_publication,
     project_decisions_write,
     read_constitution_markdown,
     read_constitution_decision,
@@ -28,7 +27,7 @@ from evospec.domain import (
 from evospec.lifecycle import _continuity_digest
 from evospec.persistence import BinaryFile, FileOperations
 from tests._tempdir import TemporaryDirectory
-from tests.test_continuity import FailReplace, _tree_snapshot
+from tests.test_continuity import FailReplace, _tree_snapshot, spec_request
 
 
 def _request(root: Path, revision: int, data: dict[str, object]) -> dict[str, object]:
@@ -43,14 +42,14 @@ def _approve(result: dict[str, object], **data: object) -> dict[str, object]:
     }}
 
 
-def _legacy_fixture(root: Path, choices: list[str] | None = None) -> None:
+def _legacy_fixture(root: Path, choices: list[str] | None = None, *, final_eol: bytes = b"\n") -> None:
     """Model the admitted v0.8 representation, not a route to create it today."""
     revision = execute(root, "constitution", 0, "author", {
-        "decision_phase": "preview", "terms": {"principles": ["Work offline."]},
+        "decision_phase": "preview", "constitution_markdown": "Work offline.",
     })
     proposal = cast(dict[str, object], revision["decision_proposal"])
     execute(root, "constitution", 0, "author", {
-        "decision_phase": "apply", "terms": {"principles": ["Work offline."]},
+        "decision_phase": "apply", "constitution_markdown": "Work offline.",
         "decision_observation": {"binding": proposal["binding"], "message_id": "legacy-version"},
     }, opencode_observed=True)
     marker = root / ".evospec/continuity.json"
@@ -61,9 +60,11 @@ def _legacy_fixture(root: Path, choices: list[str] | None = None) -> None:
     }
     decision["decision"] = constitution_decision(terms, None)
     ledger, _ = project_decisions_write(None, state, decision)[PROJECT_DECISIONS_PATH]
-    constitution = constitution_publication(decision["id"], terms).replace(
-        b"<!-- evospec-notes:end -->", b"## Technology Stack\n\nNotes are not active terms.\n<!-- evospec-notes:end -->",
-    )
+    constitution = (
+        "# Project Constitution\n\n## Principles\n\n- Work offline.\n\n## Technology Stack\n\n"
+        + "".join(f"- {choice}\n" for choice in terms.get("technology_stack", []))
+        + "\n<!-- evospec-notes:start -->\n## Technology Stack\n\nNotes are not active terms.\n<!-- evospec-notes:end -->"
+    ).encode() + final_eol
     for path, content in ((PROJECT_CONSTITUTION_PATH, constitution), (PROJECT_DECISIONS_PATH, ledger)):
         _ = (root / path).write_bytes(content)
         state["documents"][path] = sha256(content).hexdigest()
@@ -136,6 +137,8 @@ class StackTests(unittest.TestCase):
             self.assertEqual((root / PROJECT_DECISIONS_PATH).read_bytes(), decisions)
             self.assertEqual(execute(root, "constitution", None, "author", {"decision_phase": "consult"}), {
                 **version, "revision": 2,
+                "constitution": {**cast(dict[str, object], version["constitution"]),
+                                 "constitution_markdown": constitution.read_bytes().decode()},
             })
             self.assertEqual((root / PROJECT_STACK_PATH).read_text(encoding="utf-8"), "# Technology Stack\n\n- SQLite\n- Local files\n")
 
@@ -219,34 +222,136 @@ class StackTests(unittest.TestCase):
                 _ = execute(root, "resume", 0, "author")
                 self.assertEqual(path.read_bytes(), intended)
 
-    def test_legacy_stack_does_not_consume_current_product_amendment_budget(self) -> None:
+    def test_legacy_stack_is_never_replaced_by_a_flexible_constitution_amendment(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             choices = [f"{index}: " + "s" * 210 for index in range(5)]
             _legacy_fixture(root, choices)
-            product_goals = [f"{index}: " + "g" * 210 for index in range(5)]
             current = cast(dict[str, object], execute(root, "constitution", 1, "author", {
                 "decision_phase": "consult",
             })["constitution"])
-            draft: dict[str, object] = {"terms": {"goals": product_goals}, "supersedes": current["id"]}
-            proposal = cast(dict[str, object], execute(root, "constitution", 1, "author", {
+            path = root / PROJECT_CONSTITUTION_PATH
+            original = path.read_bytes()
+            edits = {
+                "unrelated heading": original + b"\n## Human background\n\nAn unrelated section.\n",
+                "indented heading": original.replace(b"## Technology Stack", b"  ## Technology Stack", 1),
+                "closing hashes": original.replace(b"## Technology Stack", b"## Technology Stack ##", 1),
+            }
+            for edit, edited in edits.items():
+                with self.subTest(edit=edit):
+                    _ = path.write_bytes(edited)
+                    stack = execute(root, "stack", 1, "author")
+                    self.assertEqual((stack["stack_status"], stack["legacy_stack"]), ("LEGACY", choices))
+                    pending = cast(dict[str, object], execute(root, "constitution", 1, "author", {
+                        "decision_phase": "consult",
+                    })["constitution"])
+                    before = _tree_snapshot(root)
+                    for operation, data in (
+                        ("constitution", {"constitution_markdown": "Replace it.", "supersedes": pending["id"]}),
+                        ("stack", {"stack_markdown": "Replace the old choices.", "stack_basis": stack["stack_basis"]}),
+                        ("stack", {"separate_stack": True, "stack_basis": stack["stack_basis"]}),
+                    ):
+                        with self.subTest(operation=operation), self.assertRaises(ContinuityError) as blocked:
+                            execute(root, operation, 1, "author", {**data, "decision_phase": "preview"})
+                        self.assertEqual(blocked.exception.code, "STACK_CONFLICT")
+                    with self.assertRaises(ContinuityError) as blocked:
+                        execute(root, "specify", 1, "author", spec_request())
+                    self.assertEqual(blocked.exception.code, "STACK_CONFLICT")
+                    self.assertEqual(_tree_snapshot(root), before)
+            _ = path.write_bytes(original)
+            markdown = "# New charter\n\n## Outcomes\n\n" + "A long agreed outcome. " * 140
+            draft: dict[str, object] = {"constitution_markdown": markdown, "supersedes": current["id"]}
+            before = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as conflict:
+                execute(root, "constitution", 1, "author", {**draft, "decision_phase": "preview"})
+            self.assertEqual(conflict.exception.code, "STACK_CONFLICT")
+            self.assertEqual(_tree_snapshot(root), before)
+            change: dict[str, object] = {"separate_stack": True}
+            execute(root, "stack", 1, "author", _approve(_request(root, 1, change), **change), opencode_observed=True)
+            stack_before = (root / PROJECT_STACK_PATH).read_bytes()
+            proposal = cast(dict[str, object], execute(root, "constitution", 2, "author", {
                 **draft, "decision_phase": "preview",
             })["decision_proposal"])
-            result = execute(root, "constitution", 1, "author", {
+            result = execute(root, "constitution", 2, "author", {
                 **draft, "decision_phase": "apply",
                 "decision_observation": {"binding": proposal["binding"], "message_id": "new-goals"},
             }, opencode_observed=True)
             self.assertEqual(result["constitution_version"], 2)
-            published = read_constitution_markdown((root / PROJECT_CONSTITUTION_PATH).read_bytes())
-            self.assertGreater(len(json.dumps(published)), 2048)
-            assert "goals" in published and "technology_stack" in published
-            self.assertEqual(published["goals"], product_goals)
-            self.assertEqual(published["technology_stack"], choices)
-            history = execute(root, "constitution", 2, "author", {"decision_phase": "history"})
+            self.assertEqual((root / PROJECT_CONSTITUTION_PATH).read_bytes().decode(), markdown)
+            self.assertEqual((root / PROJECT_STACK_PATH).read_bytes(), stack_before)
+            history = execute(root, "constitution", 3, "author", {"decision_phase": "history"})
             prior = cast(list[dict[str, object]], history["constitution_history"])[0]
             prior_terms = cast(ContinuityConstitution, prior["terms"])
             assert "technology_stack" in prior_terms
             self.assertEqual(prior_terms["technology_stack"], choices)
             record = read_project_decisions((root / PROJECT_DECISIONS_PATH).read_bytes())[0]
             with self.assertRaisesRegex(ContinuityError, "malformed terms"):
-                _ = read_constitution_decision({**record, "decision": constitution_decision(published, None)})
+                _ = read_constitution_decision({**record, "decision": '{"terms":{"principles":[]}}'})
+
+    def test_separated_stack_allows_pending_constitution_with_fenced_heading(self) -> None:
+        for final_eol in (b"\n", b"", b"\r"):
+            with self.subTest(final_eol=final_eol), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _legacy_fixture(root, final_eol=final_eol)
+                change: dict[str, object] = {"separate_stack": True}
+                execute(root, "stack", 1, "author", _approve(_request(root, 1, change), **change), opencode_observed=True)
+                path = root / PROJECT_CONSTITUTION_PATH
+                separated = path.read_bytes()
+                self.assertTrue(separated.endswith(b"<!-- evospec-notes:end -->" + final_eol))
+                stack_path = root / PROJECT_STACK_PATH
+                stack_before = stack_path.read_bytes()
+                example = b"\n```md\n  ## Technology Stack\n\nExample only, not technology choices.\n```\n"
+                _ = path.write_bytes(b"# Replacement without the recorded projection\n" + example)
+                before = _tree_snapshot(root)
+                with self.assertRaises(ContinuityError) as blocked:
+                    execute(root, "specify", 2, "author", spec_request())
+                self.assertEqual(blocked.exception.code, "STACK_CONFLICT")
+                self.assertEqual(_tree_snapshot(root), before)
+                _ = path.write_bytes(separated + example)
+                stack = execute(root, "stack", 2, "author")
+                self.assertEqual((stack["stack_status"], stack["legacy_stack"]), ("INDEPENDENT", None))
+                self.assertEqual(execute(root, "specify", 2, "author", spec_request())["revision"], 3)
+                self.assertEqual(path.read_bytes(), separated + example)
+                self.assertEqual(stack_path.read_bytes(), stack_before)
+                old_page = execute(root, "constitution", 3, "author", {"decision_phase": "history"})
+                (old,) = cast(list[dict[str, object]], old_page["constitution_history"])
+                self.assertEqual(old["terms"], {"principles": ["Work offline."], "technology_stack": ["SQLite", "Local files"]})
+
+    def test_unadmitted_markdown_example_is_not_legacy_stack(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / PROJECT_CONSTITUTION_PATH
+            path.parent.mkdir()
+            markdown = b"# Charter\n\n## Examples\n\n```md\n## Technology Stack\n\nExample text, not choices.\n```\n"
+            _ = path.write_bytes(markdown)
+            before = _tree_snapshot(root)
+            stack = execute(root, "stack", 0, "author")
+            self.assertEqual((stack["stack_status"], stack["legacy_stack"]), ("ABSENT", None))
+            self.assertEqual(_tree_snapshot(root), before)
+            saved = execute(root, "specify", 0, "author", spec_request())
+            self.assertEqual(saved["revision"], 1)
+            current = cast(dict[str, object], execute(root, "constitution", 1, "author", {
+                "decision_phase": "consult",
+            })["constitution"])
+            self.assertEqual((current["source"], current["constitution_markdown"]), ("MARKDOWN", markdown.decode()))
+            self.assertEqual(path.read_bytes(), markdown)
+            self.assertFalse((root / PROJECT_STACK_PATH).exists())
+
+    def test_unadmitted_legacy_shape_still_allows_explicit_separation(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / PROJECT_CONSTITUTION_PATH
+            path.parent.mkdir()
+            _ = path.write_bytes(b"# Charter\n\n## Principles\n\n- Work offline.\n\n## Technology Stack\n\n- SQLite\n")
+            stack = execute(root, "stack", 0, "author")
+            self.assertEqual((stack["stack_status"], stack["legacy_stack"]), ("LEGACY", ["SQLite"]))
+            before = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as blocked:
+                execute(root, "specify", 0, "author", spec_request())
+            self.assertEqual(blocked.exception.code, "STACK_CONFLICT")
+            self.assertEqual(_tree_snapshot(root), before)
+            change: dict[str, object] = {"separate_stack": True}
+            execute(root, "stack", 0, "author", _approve(_request(root, 0, change), **change), opencode_observed=True)
+            self.assertNotIn(b"## Technology Stack", path.read_bytes())
+            self.assertIn(b"- SQLite\n", (root / PROJECT_STACK_PATH).read_bytes())
+            self.assertEqual(execute(root, "specify", 1, "author", spec_request())["revision"], 2)

@@ -93,8 +93,8 @@ historical answer). State the limitation and the missing knowledge; do not
 infer that no past decision existed. Keep earlier findings when a subsequent
 assessment changes status.
 
-Use concise American-English `terms` and a `rationale` using the AC7
-Constitution contract. Do not translate originals. A bounded explicit request
+Use the [Constitution Markdown contract](#project-constitution) and supply a
+`rationale`. Do not translate originals. A bounded explicit request
 supplies only the scope and current terms it actually states. Ask a real
 question only if a material choice remains; do not turn suggestions, imported
 claims or silence into new decisions. If the user explicitly agrees on
@@ -129,9 +129,9 @@ work normally and never manufacture a historical answer.
 ## Project Constitution
 
 For natural-language read requests, use `constitution` through the
-`evospec_continuity` tool. Use `decision_phase: "consult"` for
-current approved terms or absence (`constitution: null`); use `"history"` only
-on request. Each history page returns one version. Follow
+`evospec_continuity` tool. Use `decision_phase: "consult"` for the full current
+`constitution_markdown` or absence (`constitution: null`); use `"history"` only
+on request. Each history page returns one committed version. Follow
 `constitution_next_offset` with the same revision until it is null. Status
 shows only the current `constitution_id` if present. Never treat a file, prior
 version, imported claim, or an unapproved proposal as current governance.
@@ -139,33 +139,21 @@ version, imported claim, or an unapproved proposal as current governance.
 With no context, `/evospec.constitution` consults. Interpret context or an
 ordinary user message in its language. When consultation returns
 `constitution: null`, a clear purpose on the command is sufficient intent to
-create: `/evospec.constitution aplicación de ventas` supplies exactly
-`principles: ["aplicación de ventas"]`. Go directly from consult to permissioned
-apply in the same turn, without questions, a separate user-facing proposal,
-or a second request.
-For an explicit amendment, consult and send only the fields the user wants
-changed. For a changed list, include the full intended list and retain unchanged
-entries verbatim. Omitted fields stay unchanged. Do not
-invent a purpose, rationale, governance or approval. Ask once only if a
-foundational choice materially changes the terms (for example, whether Casio
-or Cassio is the intended brand if the distinction is unresolved). Do not ask
-for duplicate confirmation or expose flags, IDs, codes or structured input.
-Use `decision_phase: "apply"`, `terms`, the exact consultation revision and
-`supersedes` (omit it for creation). `identity`, `vision` and `purpose` are single
-lines; `goals`, `principles`, `invariants`, `boundaries` and
-`success_conditions` are lists of one to five distinct lines. New Constitutions
-need `principles`. Put product restrictions (e.g. offline operation, privacy,
-cost or supported OS) in the Constitution, not chosen implementations. The tool
-checks host permission and revalidates the proposal. Report actual returned
-terms and `constitution_version` as v1, v2, etc. once; use a read-only consult
-after an uncertain outcome, not a retry. A no-op leaves the version alone.
-Creation can initialize continuity without a Feature. Separately,
-[approved initial adoption](#project-adoption) can publish its agreed Constitution.
-`specs/constitution.md` shows current terms, and `specs/decisions.md`
-retains all admitted versions, including old structured terms and rationale.
-People may edit `specs/constitution.md`. Consultation shows current valid terms
-without recording a new version. An authorized mutation records an effective
-change once without attributing it to an observed person or message.
+create. Go from consult to permissioned apply in the same turn. Ask only if a
+material choice is unresolved; do not invent terms or ask twice for approval.
+Send `decision_phase: "apply"` and the complete agreed `constitution_markdown`,
+with the consulted revision and exact `supersedes` head (omit for creation).
+Start amendments from the full current Markdown, preserving unrelated text
+verbatim. No headings or fixed sections are required. Put product constraints
+here and implementation choices in [Stack](#technology-stack).
+
+Report `constitution_version` as v1, v2, etc. A byte-identical no-op does not
+request write permission or advance a version. Read again after an uncertain
+reply; do not replay. Creation makes no Feature or Stack. If a legacy
+Constitution still embeds active technology choices, explicitly separate them
+through Stack before replacing that document. Historical decisions retain
+their original records. Human edits appear in consultation without writing;
+authorized continuation records a pending version without editor attribution.
 
 ### Technology Stack
 
@@ -241,7 +229,7 @@ option. Reserve these words for normative statements.
 | Term | Meaning |
 | --- | --- |
 | Project | Repository-scoped context in which EvoSpec coordinates work. |
-| Constitution | Current admitted project-wide terms, including principles and any applicable purpose, boundaries, success conditions, or other supported terms. |
+| Constitution | Human Markdown describing project-wide product intent and constraints. |
 | Feature | Agreed outcome and its observable acceptance criteria. |
 | Increment | A coherent portion of a Feature outcome. |
 | Task | A bounded unit of work linked to current Feature scope. |
@@ -287,7 +275,7 @@ IDs, revision and paths with current values and observed project details.
 ```
 
 ```json
-{"operation":"constitution","expected_revision":7,"data":{"decision_phase":"apply","supersedes":"D-11111111111111111111111111111111","terms":{"purpose":"Support Casio and HP sales.","success_conditions":["Operators can record sales of Casio and HP calculators."]}}}
+{"operation":"constitution","expected_revision":7,"data":{"decision_phase":"apply","supersedes":"D-11111111111111111111111111111111","constitution_markdown":"# Sales charter\n\nSupport Casio and HP sales.\n\nOperators can record sales offline.\n"}}
 ```
 
 ```json

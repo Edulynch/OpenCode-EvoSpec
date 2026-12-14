@@ -101,10 +101,11 @@ class AdoptionTests(unittest.TestCase):
             self.assertTrue(index.read_bytes().startswith(b"# Local notes\n\nKeep this text.\n"))
             self.assertIn(b"](stack.md)", index.read_bytes())
             self.assertEqual(original.read_bytes(), b"Operator used an old remote service.\n")
-            self.assertNotIn(b"Technology Stack", (root / PROJECT_CONSTITUTION_PATH).read_bytes())
+            self.assertEqual((root / PROJECT_CONSTITUTION_PATH).read_bytes().decode(), draft["constitution_markdown"])
             archive = (root / PROJECT_ADOPTION_PATH).read_bytes()
             self.assertNotIn(b"local SQLite", archive)
             self.assertIn(PROJECT_STACK_PATH, json.loads(archive)["targets"])
+            self.assertEqual(json.loads(archive)["constitution_markdown"], draft["constitution_markdown"])
 
     def test_spec_kit_discovery_proposal_and_exact_approval_preserve_sources(self) -> None:
         with TemporaryDirectory() as temporary, TemporaryDirectory() as lock:

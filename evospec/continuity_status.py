@@ -872,13 +872,19 @@ def _implementation_projection(
 def _constitution_history(
     store: ContinuityPersistence, state: ContinuityStateData,
 ) -> list[ConstitutionVersion]:
+    return _constitution_snapshot(store, state)[0]
+
+
+def _constitution_snapshot(
+    store: ContinuityPersistence, state: ContinuityStateData,
+) -> tuple[list[ConstitutionVersion], bytes | None]:
     publication = store.read_document_bytes(PROJECT_CONSTITUTION_PATH)
     if publication is None and PROJECT_CONSTITUTION_PATH not in state["documents"]:
-        return []
+        return [], None
     return admitted_constitutions(
         store.read_document_bytes(PROJECT_DECISIONS_PATH) if PROJECT_DECISIONS_PATH in state["documents"] else None,
         publication, state, preview=True,
-    )
+    ), publication
 
 
 def feature_directory_code(directory: str) -> str:

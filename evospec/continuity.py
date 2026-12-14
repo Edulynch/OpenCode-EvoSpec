@@ -19,9 +19,11 @@ from .continuity_documents import (
     admitted_constitutions,
     admitted_project_decisions,
     constitution_decision,
-    constitution_publication,
+    constitution_text,
     constitution_version,
     decisions_write as _write_decisions,
+    document_markdown,
+    legacy_constitution_stack,
     legacy_stack_markdown,
     read_constitution_markdown,
     separate_constitution,
@@ -84,7 +86,6 @@ from .continuity_documents import (
     tasks_write as _write_tasks,
 )
 from .domain import (
-    CONSTITUTION_STACK,
     CONTINUITY_CHECK_METHODS,
     UNBOUND_CHECK,
     PROJECT_ADOPTION_PATH,
@@ -111,8 +112,6 @@ from .domain import (
     ContinuityStateData,
     ContinuityTaskDocument,
     continuity_check_descriptor_valid,
-    constitution_update,
-    constitution_terms,
     product_constitution,
 )
 from .lifecycle import (
@@ -134,6 +133,7 @@ from .continuity_status import (
     _active_attempt,
     _active_attempt_projection,
     _constitution_history,
+    _constitution_snapshot,
     _continuity_feature_view,
     _completed_scope_changed,
     _continuity_state_view,
@@ -500,18 +500,19 @@ def _execute_operation(
     gap_decision = operation == "clarify" and _is_gap_decision(data)
     if gap_decision and data.get("decision_phase") != "preview" and not opencode_observed:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a gap rule requires the permission-gated host tool")
-    constitution_assessed = "constitution_review" in data
+    constitution_assessed = None
     if (
         operation in ("specify", "clarify", "plan", "change", "converge")
         or operation == "implement" and data.get("phase") in ("start", "begin")
         or operation == "tasks" and "task_title" in data
     ):
-        data = _check_constitution_review(store, state, data, gap_decision=gap_decision)
+        data, constitution_assessed = _check_constitution_review(store, state, data, gap_decision=gap_decision)
     if operation == "clarify":
         return _scoped_clarify(
             store, state, session_id, data, opencode_observed, constitution_assessed=constitution_assessed,
         )
-    return _mutate(store, state, operation, session_id, data, observed_message_id=observed_message_id)
+    return _mutate(store, state, operation, session_id, data, observed_message_id=observed_message_id,
+                   constitution_assessed=constitution_assessed)
 
 
 def _constitution(
@@ -528,12 +529,15 @@ def _constitution(
             raise ContinuityError("INVALID_REQUEST", "Constitution history offset must be nonnegative")
         if expected_revision is not None or offset:
             _expect_revision(expected_revision, state["revision"])
-        history = _constitution_history(store, state)
+        history, publication = _constitution_snapshot(store, state)
         result: dict[str, object] = {"mode": "COMPOSED", "revision": state["revision"]}
         if phase == "consult":
             if not history:
                 return {**result, "constitution": None}
-            return {**result, "constitution": _product_version(history[-1]), "constitution_version": constitution_version(history)}
+            assert publication is not None
+            current = {key: value for key, value in history[-1].items() if key != "terms"}
+            current["constitution_markdown"] = constitution_text(publication)
+            return {**result, "constitution": current, "constitution_version": constitution_version(history)}
         history = [entry for entry in history if not entry.get("pending")]
         if offset > len(history):
             raise ContinuityError("INVALID_REQUEST", "Constitution history offset is past the end")
@@ -544,58 +548,47 @@ def _constitution(
         }
     if phase not in ("preview", "apply"):
         raise ContinuityError("INVALID_REQUEST", "consult or read history, or use the Constitution tool to update it")
-    fields = {"decision_phase", "terms", "supersedes"}
+    fields = {"decision_phase", "constitution_markdown", "supersedes"}
     _keys(data, fields | {"decision_observation"} if phase == "apply" else fields)
     _expect_revision(expected_revision, state["revision"])
-    history = _constitution_history(store, state)
+    markdown = document_markdown(data.get("constitution_markdown"), "Constitution")
+    history, publication = _constitution_snapshot(store, state)
     head = history[-1] if history else None
+    if state["revision"] == 0 or head is None:
+        _check_project_path_claim(store, state, PROJECT_CONSTITUTION_PATH, include_historical=True)
     if data.get("supersedes") != (None if head is None else head["id"]):
         raise ContinuityError("INVALID_DECISION_REFERENCE", "an amendment must supersede the exact current Constitution")
-    terms = constitution_update(data.get("terms"), None if head is None else head["terms"])
-    rationale = None
-    if head is None:
-        _check_project_path_claim(store, state, PROJECT_CONSTITUTION_PATH, include_historical=True)
-    else:
-        rationale = head.get("rationale")
-        if rationale is not None:
-            terms, rationale = constitution_terms(terms, rationale)
-        if terms == product_constitution(head["terms"]):
+    if head is not None:
+        assert publication is not None
+        if markdown.encode("utf-8") == publication:
             return {
-                "mode": "COMPOSED", "revision": state["revision"], "constitution": _product_version(head),
+                "mode": "COMPOSED", "revision": state["revision"], "constitution_id": head["id"],
                 "constitution_version": constitution_version(history), "constitution_changed": False,
             }
+        if legacy_constitution_stack(publication, history, state["documents"].get(PROJECT_CONSTITUTION_PATH)) is not None:
+            raise ContinuityError("STACK_CONFLICT", "explicitly separate the legacy Technology Stack before replacing Constitution Markdown")
     result = _scoped_clarify(
         store, state, session_id, {
-             **{key: value for key, value in data.items() if key not in ("terms", "rationale")},
+             **{key: value for key, value in data.items() if key != "constitution_markdown"},
              "decision_scope": "PROJECT",
-         }, opencode_observed, constitution=(terms, rationale), constitution_tool=True,
+         }, opencode_observed, constitution=(markdown, None if head is None else head.get("rationale")),
+        constitution_tool=True, constitution_before=_document_digest(publication),
         constitution_head=None if head is None else head["id"],
     )
     if phase == "apply":
-        saved = store.load()
-        assert saved is not None
-        committed = _constitution_history(store, saved)
         result.update(
-            constitution=_product_version(committed[-1]), constitution_version=constitution_version(committed),
+            constitution_id=result["recorded_decision_id"],
+            constitution_version=constitution_version(history) + 1 + int(head is not None and bool(head.get("pending"))),
             constitution_changed=True,
         )
     return result
 
 
-def _product_version(version: Mapping[str, object]) -> dict[str, object]:
-    return {**version, "terms": product_constitution(cast(ContinuityConstitution, version["terms"]))}
-
-
-def _stack_markdown(value: object) -> bytes:
-    if not isinstance(value, str) or not value.strip() or "\x00" in value:
-        raise ContinuityError("INVALID_REQUEST", "supply the exact agreed nonblank Stack Markdown")
+def _legacy_product(content: bytes) -> ContinuityConstitution | None:
     try:
-        content = value.encode("utf-8")
-    except UnicodeEncodeError as error:
-        raise ContinuityError("INVALID_REQUEST", "Stack Markdown must be UTF-8") from error
-    if len(content) > 512 * 1024:
-        raise ContinuityError("LIMIT_EXCEEDED", "Stack Markdown exceeds the document size limit")
-    return content
+        return read_constitution_markdown(content)
+    except ContinuityError:
+        return None
 
 
 def _document_digest(content: bytes | None) -> str | None:
@@ -637,7 +630,7 @@ def _stack(
     if phase != "consult" or expected_revision is not None:
         _expect_revision(expected_revision, state["revision"])
     current = store.read_document_bytes(PROJECT_STACK_PATH)
-    constitution = store.read_document_bytes(PROJECT_CONSTITUTION_PATH)
+    governance, constitution = _constitution_snapshot(store, state)
     basis = _stack_basis(state, session_id, current, constitution)
     if phase != "consult":
         _expect_stack_basis(data.get("stack_basis"), basis)
@@ -645,8 +638,14 @@ def _stack(
         markdown = None if current is None else current.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ContinuityError("DOCUMENT_DIVERGED", "specs/stack.md is not UTF-8; preserve it and reconcile manually") from error
-    terms = None if constitution is None else read_constitution_markdown(constitution)
-    legacy = None if terms is None else terms.get("technology_stack")
+    terms = (
+        _legacy_product(constitution)
+        if constitution is not None and (not governance or "terms" in governance[-1] or PROJECT_CONSTITUTION_PATH not in state["documents"])
+        else None
+    )
+    legacy = None if constitution is None else legacy_constitution_stack(
+        constitution, governance, state["documents"].get(PROJECT_CONSTITUTION_PATH),
+    )
     result: dict[str, object] = {
         "mode": "COMPOSED", "revision": state["revision"], "stack_path": PROJECT_STACK_PATH,
         "legacy_stack": legacy,
@@ -654,10 +653,13 @@ def _stack(
             "CONFLICT" if current is not None and legacy is not None else
             "INDEPENDENT" if current is not None else "LEGACY" if legacy is not None else "ABSENT"
         ),
-        "constitution_terms": None if terms is None else product_constitution(terms),
     }
     if phase == "consult":
-        return {**result, "stack_markdown": markdown, "stack_basis": basis}
+        return {
+            **result, "stack_markdown": markdown, "stack_basis": basis,
+            "constitution_markdown": None if constitution is None else constitution_text(constitution),
+            "constitution_terms": None if terms is None else product_constitution(terms),
+        }
     separate = data.get("separate_stack", False)
     if type(separate) is not bool or separate and legacy is None:
         raise ContinuityError("INVALID_REQUEST", "separate_stack requires a current embedded Technology Stack")
@@ -670,7 +672,7 @@ def _stack(
     else:
         if separate and "stack_markdown" not in data:
             raise ContinuityError("STACK_CONFLICT", "both sources exist; explicitly agree on the reconciled Markdown before separating")
-        content = _stack_markdown(data.get("stack_markdown"))
+        content = document_markdown(data.get("stack_markdown"), "Stack").encode("utf-8")
     relative = "specs/README.md"
     index = store.read_document_bytes(relative)
     reads = {
@@ -685,7 +687,9 @@ def _stack(
         writes[relative] = (rendered_index, reads[relative])
     if separate:
         assert constitution is not None
-        if PROJECT_CONSTITUTION_PATH in state["documents"] and _constitution_history(store, state)[-1].get("pending"):
+        if terms is None or "technology_stack" not in terms:
+            raise ContinuityError("STACK_CONFLICT", "restore the recognizable legacy Constitution layout before separating its Stack")
+        if PROJECT_CONSTITUTION_PATH in state["documents"] and governance[-1].get("pending"):
             raise ContinuityError("STALE_CONSTITUTION", "record pending product changes separately before separating Stack")
         _check_project_path_usage(store, state, PROJECT_CONSTITUTION_PATH, include_historical=True)
         writes[PROJECT_CONSTITUTION_PATH] = (separate_constitution(constitution), reads[PROJECT_CONSTITUTION_PATH])
@@ -788,7 +792,7 @@ def _adopt(
 
     if phase not in ("preview", "apply"):
         raise ContinuityError("INVALID_REQUEST", "adopt requires discover, source, preview, apply, history, or impact")
-    allowed = {"decision_phase", "adoption", "terms", "rationale", "stack_markdown", "stack_basis"}
+    allowed = {"decision_phase", "adoption", "constitution_markdown", "rationale", "stack_markdown", "stack_basis"}
     _keys(data, allowed if phase == "preview" else allowed | {"decision_observation"})
     _expect_revision(expected_revision, state["revision"])
     if admitted is not None or store.load() is not None:
@@ -798,10 +802,9 @@ def _adopt(
     for relative in (PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH):
         _check_project_path_claim(store, state, relative, include_historical=True)
     selection = adoption.fields(data.get("adoption"), {"sources", "snapshot_id", "mappings", "gaps", "limitations"})
-    terms, rationale = constitution_terms(data.get("terms"), data.get("rationale"))
-    if CONSTITUTION_STACK in terms:
-        raise ContinuityError("INVALID_REQUEST", "agree on any adoption Stack choices separately from Constitution terms")
-    stack = _stack_markdown(data["stack_markdown"]) if "stack_markdown" in data else None
+    markdown = document_markdown(data.get("constitution_markdown"), "Constitution")
+    rationale = document_markdown(data.get("rationale"), "Adoption rationale")
+    stack = document_markdown(data["stack_markdown"], "Stack").encode("utf-8") if "stack_markdown" in data else None
     if stack is not None:
         _expect_stack_basis(data.get("stack_basis"), _stack_basis(
             state, session_id, store.read_document_bytes(PROJECT_STACK_PATH),
@@ -813,21 +816,23 @@ def _adopt(
     snapshot, originals = adoption.observe(store.root, store.repository_id, selection["sources"])
     if selection["snapshot_id"] != snapshot["id"]:
         raise ContinuityError("ADOPTION_SOURCE_DRIFT", "refresh the exact inventory and evaluate the changed snapshot")
-    history = adoption.material(snapshot, originals, selection, terms, rationale, stack)
+    history = adoption.material(snapshot, originals, selection, markdown, rationale, stack)
     archive = adoption.encode({**history, "originals": originals})
+    if len(archive) > 512 * 1024:
+        raise ContinuityError("LIMIT_EXCEEDED", f"{PROJECT_ADOPTION_PATH} exceeds the document size limit")
     material = _adoption_proposal_material(history, sha256(archive).hexdigest())
     return _scoped_clarify(
         store, state, session_id, {
              **{key: value for key, value in data.items()
-                if key not in ("terms", "rationale", "adoption", "stack_markdown", "stack_basis")},
+                if key not in ("constitution_markdown", "rationale", "adoption", "stack_markdown", "stack_basis")},
             "decision_scope": "PROJECT",
-         }, opencode_observed, constitution=(terms, rationale), adoption_publication=(material, archive),
+          }, opencode_observed, constitution=(markdown, rationale), adoption_publication=(material, archive),
         adoption_stack=(stack, cast(str, data["stack_basis"])) if stack is not None else None,
     )
 
 
 def _adoption_proposal_material(history: dict[str, object], digest: str) -> dict[str, object]:
-    preview = {key: value for key, value in history.items() if key not in ("terms", "rationale")}
+    preview = {key: value for key, value in history.items() if key not in ("constitution_markdown", "rationale")}
     if len(adoption.encode(preview)) > 8192:
         raise ContinuityError("LIMIT_EXCEEDED", "narrow adoption proposal metadata to 8 KiB without shortening original evidence")
     return {"history": preview, "archive_sha256": digest, "authority_before": "UNINITIALIZED"}
@@ -880,11 +885,12 @@ def _is_gap_decision(data: dict[str, object]) -> bool:
 def _check_constitution_review(
     store: ContinuityPersistence, state: ContinuityStateData, data: dict[str, object],
     *, gap_decision: bool = False,
-) -> dict[str, object]:
-    history = _constitution_history(store, state)
+) -> tuple[dict[str, object], str | None]:
+    history, publication = _constitution_snapshot(store, state)
+    assessed = None
     if "constitution_review" not in data:
         if not history and "adoption_paths" not in data:
-            return data
+            return data, assessed
     review = data.get("constitution_review")
     if "constitution_review" in data:
         if type(review) is not dict or set(review) != {"id", "status"} or review["status"] not in ("COMPATIBLE", "CONFLICT"):
@@ -893,9 +899,10 @@ def _check_constitution_review(
             raise ContinuityError("STALE_CONSTITUTION", "consult the current Constitution before revalidating this effect")
         if review["status"] == "CONFLICT":
             raise ContinuityError("CONSTITUTION_CONFLICT", "hold the effect; amend explicitly or replan and revalidate under the current Constitution")
+        assessed = _document_digest(publication)
     if gap_decision:
         # Only scoped clarification can take this branch; it validates the exact gap and declared paths.
-        return {key: value for key, value in data.items() if key != "constitution_review"}
+        return {key: value for key, value in data.items() if key != "constitution_review"}, assessed
     if adopted := next((item for item in state.get("decision_admissions", []) if "adoption_digest" in item), None):
         inferred: set[str] = set()
         for field in ("criteria", "criterion_bindings"):
@@ -912,22 +919,23 @@ def _check_constitution_review(
             hits = _adoption_impact(store, state, adoption_history, inferred | explicit)
             if held := [str(hit["gap_id"]) for hit in hits if hit["hold_if_material"]]:
                 raise ContinuityError("ADOPTION_GAP_REVIEW_REQUIRED", "inspect relevant gaps with adopt impact: " + ", ".join(held))
-    return {key: value for key, value in data.items() if key not in ("constitution_review", "adoption_paths")}
+    return {key: value for key, value in data.items() if key not in ("constitution_review", "adoption_paths")}, assessed
 
 
 def _constitution_proposal(
     revision: int, supersedes: object, active_task_id: str | None,
-    terms: ContinuityConstitution, rationale: str | None, adoption_material: dict[str, object] | None,
+    markdown: str, rationale: str | None, adoption_material: dict[str, object] | None,
 ) -> dict[str, object]:
     return {
         "decision_scope": "PROJECT", "feature_id": None, "supersedes": supersedes,
-        "basis_revision": revision, "kind": "CONSTITUTION", "terms": terms,
+        "basis_revision": revision, "kind": "CONSTITUTION",
+        "constitution_sha256": sha256(markdown.encode("utf-8")).hexdigest(),
         "target_paths": [
             ".evospec/continuity.json",
             *(adoption.TARGETS[1:] if adoption_material is not None else
               (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH)),
         ],
-        **({"rationale": rationale} if rationale is not None else {}),
+        **({"rationale_sha256": sha256(rationale.encode("utf-8")).hexdigest()} if rationale is not None else {}),
         "active_task_id": active_task_id,
         **({"adoption": adoption_material} if adoption_material is not None else {}),
     }
@@ -956,12 +964,13 @@ def _decision_observation_message(observation: object, binding: str) -> str:
 def _scoped_clarify(
     store: ContinuityPersistence, state: ContinuityStateData, session_id: str,
     data: dict[str, object], opencode_observed: bool,
-    *, constitution: tuple[ContinuityConstitution, str | None] | None = None,
+    *, constitution: tuple[str, str | None] | None = None,
     adoption_publication: tuple[dict[str, object], bytes] | None = None,
     adoption_stack: tuple[bytes, str] | None = None,
     constitution_tool: bool = False,
+    constitution_before: str | None = None,
     constitution_head: str | None = None,
-    constitution_assessed: bool = False,
+    constitution_assessed: str | None = None,
 ) -> dict[str, object]:
     phase = data.get("decision_phase", "apply")
     if phase not in ("preview", "apply"):
@@ -990,11 +999,15 @@ def _scoped_clarify(
         drafted, writes, read_set, aliases = _admit_feature_documents(
             store, state, candidate, feature_id, legacy_preview=phase == "preview",
         )
-        if not constitution_assessed:
+        if constitution_assessed is None:
             read_set.pop(PROJECT_CONSTITUTION_PATH, None)
         feature = cast(ContinuityFeatureDocument, drafted["spec"])
     else:
         raise ContinuityError("INVALID_REQUEST", "decision_scope must be PROJECT (no feature_id) or FEATURE")
+    if constitution_assessed is not None:
+        if _document_digest(store.read_document_bytes(PROJECT_CONSTITUTION_PATH)) != constitution_assessed:
+            raise ContinuityError("STALE_CONSTITUTION", "the assessed Constitution changed before publication")
+        read_set[PROJECT_CONSTITUTION_PATH] = constitution_assessed
 
     content = store.read_document_bytes(relative)
     if feature_id is None and relative not in state["documents"] and content is not None:
@@ -1098,6 +1111,14 @@ def _scoped_clarify(
             writes[relative_index] = (stack_index(prior_index, include_constitution=True), read_set[relative_index])
             proposal.update(stack_basis=stack_basis, stack_sha256=sha256(stack_content).hexdigest())
             proposal["target_paths"] = [*cast(list[str], proposal["target_paths"]), PROJECT_STACK_PATH, relative_index]
+    if constitution_tool:
+        candidate["revision"] += 1
+        _stage_constitution(store, state, candidate, writes, read_set)
+        if read_set.get(PROJECT_CONSTITUTION_PATH) != constitution_before:
+            raise ContinuityError("STALE_CONSTITUTION", "the Constitution changed before recording")
+        if PROJECT_DECISIONS_PATH in writes:
+            project_content = writes[PROJECT_DECISIONS_PATH][0]
+            decisions = _read_project_decisions(project_content)
     # Include the actual decision document as well as the revision in the
     # adapter's preflight fence; direct Markdown edits do not bump revision.
     binding = _decision_binding({
@@ -1105,6 +1126,11 @@ def _scoped_clarify(
         "decision_document": sha256(content).hexdigest() if content is not None else None,
     }, state, session_id)
     if phase == "preview":
+        if constitution is not None:
+            # Project the exact serialized size, including a pending human version and the new record.
+            _ = _write_project_decision(project_content, candidate, {
+                "id": "D-" + "0" * 32, "question": question, "decision": decision,
+            })
         return {
             "mode": "COMPOSED", "revision": state["revision"],
             "decision_proposal": {**proposal, "binding": binding},
@@ -1117,15 +1143,6 @@ def _scoped_clarify(
     ):
         raise ContinuityError("DECISION_AGREEMENT_REPLAY", "that decision observation was already consumed")
 
-    if constitution_tool:
-        candidate["revision"] += 1
-        live = _constitution_history(store, state)
-        if (live[-1]["id"] if live else None) != constitution_head:
-            raise ContinuityError("STALE_CONSTITUTION", "the Constitution changed before recording")
-        _stage_constitution(store, state, candidate, writes, read_set)
-        if PROJECT_DECISIONS_PATH in writes:
-            project_content = writes[PROJECT_DECISIONS_PATH][0]
-            decisions = _read_project_decisions(project_content)
     record: ContinuityDecisionDocument = {
         "id": _new_id("D", candidate, {item["id"] for item in decisions}),
         "question": question, "decision": decision,
@@ -1155,7 +1172,7 @@ def _scoped_clarify(
         if (None if previous is None else sha256(previous).hexdigest()) != before:
             raise ContinuityError("DOCUMENT_DIVERGED", "Constitution changed before amendment")
         writes[PROJECT_CONSTITUTION_PATH] = (
-            constitution_publication(record["id"], constitution[0], previous),
+            constitution[0].encode("utf-8"),
             before,
         )
     if adoption_publication is not None:
@@ -1248,7 +1265,7 @@ def _specify(
 def _mutate(
     store: ContinuityPersistence, state: ContinuityStateData, operation: str,
     session_id: str, data: dict[str, object],
-    *, observed_message_id: str | None = None,
+    *, observed_message_id: str | None = None, constitution_assessed: str | None = None,
 ) -> dict[str, object]:
     root = store.root
     if operation == "status":
@@ -1282,7 +1299,7 @@ def _mutate(
         writes.update(_index_write(
             root, candidate, new_feature=(record["id"], folder, record["title"]),
         ))
-        return _publish_mutation(store, state, candidate, writes, session_id)
+        return _publish_mutation(store, state, candidate, writes, session_id, constitution_assessed=constitution_assessed)
 
     if operation == "change" and data.get("feature_id") is None:
         _keys(data, {"title", "outcome", "criteria", "task_title", "task_description"})
@@ -1314,7 +1331,7 @@ def _mutate(
         docs = _initial_documents(record, task_records, "")
         writes = _writes_for_feature(root, candidate, record["id"], docs, initial=True)
         writes.update(_index_write(root, candidate, new_feature=(record["id"], folder, record["title"])))
-        return _publish_mutation(store, state, candidate, writes, session_id)
+        return _publish_mutation(store, state, candidate, writes, session_id, constitution_assessed=constitution_assessed)
 
     if operation == "accept":
         _keys(data, {"feature_id", "reason", "mandate_id"})
@@ -1491,7 +1508,8 @@ def _mutate(
             current_mandate = _feature_mandate(candidate, feature_id)
             if candidate["features"][feature_id]["status"] == "CLOSED":
                 if writes:
-                    return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set)
+                    return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set,
+                                             constitution_assessed=constitution_assessed)
                 return _project(store, state, session_id)
             if current_mandate is None and not writes and not (
                 {"mode", "task_ids", "increment_ids", "criterion_bindings", "replace_mandate_id", "close_feature"} & data.keys()
@@ -1681,7 +1699,8 @@ def _mutate(
                         )
                     require_completed_dependencies()
                     if writes:
-                        return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set)
+                        return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set,
+                                                 constitution_assessed=constitution_assessed)
                     return _project(store, state, session_id)
                 if replace_id not in (None, current_mandate["id"]):
                     raise ContinuityError(
@@ -1735,7 +1754,8 @@ def _mutate(
             current_mandates[feature_id] = new_mandate
             candidate["mandates"] = current_mandates
             require_completed_dependencies()
-            return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set)
+            return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set,
+                                     constitution_assessed=constitution_assessed)
         task = _by_id(tasks, task_id, "T", "task_id")
         execution = candidate["execution"]
         mandate = _validate_mandate_request(
@@ -2224,7 +2244,7 @@ def _mutate(
                 return _project(store, state, session_id)
             return _publish_mutation(
                 store, state, candidate, writes, session_id, read_set=read_set, refresh_index=True,
-                previous_spec=previous_spec,
+                previous_spec=previous_spec, constitution_assessed=constitution_assessed,
             )
         task_title = _text(data.get("task_title"), "task_title", maximum=2048)
         task_description = _text(data.get("task_description", ""), "task_description", maximum=4096, multiline=True, allow_empty=True)
@@ -2257,7 +2277,7 @@ def _mutate(
     return _publish_mutation(
         store, state, candidate, writes, session_id,
         commit_guard=commit_guard, read_set=read_set, refresh_index=operation in ("plan", "change"),
-        previous_spec=previous_spec,
+        previous_spec=previous_spec, constitution_assessed=constitution_assessed,
     )
 
 
@@ -2271,12 +2291,13 @@ def _publish_mutation(
     stage_governance: bool = True,
     approved_paths: set[str] | None = None,
     previous_spec: ContinuityFeatureDocument | None = None,
+    constitution_assessed: str | None = None,
 ) -> dict[str, object]:
     candidate["revision"] = state["revision"] + 1
     if read_set is None:
         read_set = dict(_governance_read_digests(state))
     if stage_governance and PROJECT_CONSTITUTION_PATH not in writes:
-        _stage_constitution(store, state, candidate, writes, read_set)
+        _stage_constitution(store, state, candidate, writes, read_set, constitution_assessed=constitution_assessed)
     if (
         PROJECT_CONSTITUTION_PATH in writes and PROJECT_CONSTITUTION_PATH not in state["documents"]
         and "specs/README.md" in state["documents"] and "specs/README.md" not in writes
@@ -2332,8 +2353,12 @@ def _publish_mutation(
 def _stage_constitution(
     store: ContinuityPersistence, state: ContinuityStateData, candidate: ContinuityStateData,
     writes: dict[str, tuple[bytes, str | None]], read_set: dict[str, str | None],
+    *, constitution_assessed: str | None = None,
 ) -> None:
     content = store.read_document_bytes(PROJECT_CONSTITUTION_PATH)
+    before = _document_digest(content)
+    if constitution_assessed is not None and before != constitution_assessed:
+        raise ContinuityError("STALE_CONSTITUTION", "the assessed Constitution changed before publication")
     if content is None and PROJECT_CONSTITUTION_PATH not in state["documents"]:
         return
     decisions = (
@@ -2341,14 +2366,21 @@ def _stage_constitution(
         if PROJECT_DECISIONS_PATH in state["documents"] else None
     )
     history = admitted_constitutions(decisions, content, state, preview=True)
-    assert content is not None
-    before = sha256(content).hexdigest()
+    assert content is not None and before is not None
     read_set[PROJECT_CONSTITUTION_PATH] = before
     if decisions is not None:
         read_set[PROJECT_DECISIONS_PATH] = sha256(decisions).hexdigest()
     current = history[-1]
     if not current.get("pending"):
         return
+    legacy_stack = legacy_constitution_stack(
+        content, history, state["documents"].get(PROJECT_CONSTITUTION_PATH),
+    )
+    if legacy_stack is not None and (
+        "constitution_markdown" in current
+        or not any(version.get("terms", {}).get("technology_stack") == legacy_stack for version in history[:-1])
+    ):
+        raise ContinuityError("STACK_CONFLICT", "separate the legacy Technology Stack before recording these Constitution changes")
     if decisions is None:
         _check_project_path_claim(store, state, PROJECT_DECISIONS_PATH, include_historical=True)
     if any(
@@ -2358,9 +2390,11 @@ def _stage_constitution(
         raise ContinuityError("DECISION_PATH_IN_USE", "Constitution path is a recorded artifact target")
     identity = current["id"]
     candidate["ids"].append(identity)
+    version_content = current.get("constitution_markdown") or current.get("terms")
+    assert version_content is not None
     record: ContinuityDecisionDocument = {
         "id": identity, "question": CONSTITUTION_QUESTION,
-        "decision": constitution_decision(current["terms"], None),
+        "decision": constitution_decision(version_content, None),
     }
     candidate.setdefault("decision_admissions", []).append({
         "id": identity, "feature_id": None, "kind": "CONSTITUTION",
