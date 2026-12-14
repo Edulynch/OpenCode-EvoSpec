@@ -345,8 +345,8 @@ assert(event.system[1].text.includes("evospec_continuity` projection")
   && !event.system[1].text.includes("evospec_context"),
   "context guidance routes only through Composed continuity")
 const { text, metadata } = prompts.find(({ metadata }) => metadata.evospec_command === "evospec.implement")
-const user = { type: "user", text, metadata }
-const assistant = { type: "assistant", content: [{ type: "tool", name: "task" }] }
+const user = { role: "user", content: [{ type: "text", text }], metadata }
+const assistant = { role: "assistant", content: [{ type: "tool", name: "task" }] }
 function context(messages) {
   const tools = { task: {}, evospec_continuity: {} }
   const event = { messages, tools, system: [] }
@@ -356,11 +356,11 @@ function context(messages) {
 }
 strict.ok(context([user]).includes("Native invocation: /evospec.implement"))
 strict.ok(context([user, assistant]).includes("Native invocation: /evospec.implement"))
-strict.doesNotMatch(context([user, assistant, { type: "user", text }]), /Native invocation:/)
-strict.doesNotMatch(context([{ type: "user", text: "/evospec.status" }]), /Native invocation:/)
-strict.doesNotMatch(context([{ type: "user", metadata: { evospec_command: "evospec.complete" } }]),
+strict.doesNotMatch(context([user, assistant, { role: "user", content: user.content }]), /Native invocation:/)
+strict.doesNotMatch(context([{ role: "user", content: [{ type: "text", text: "/evospec.status" }] }]), /Native invocation:/)
+strict.doesNotMatch(context([{ role: "user", metadata: { evospec_command: "evospec.complete" } }]),
   /Native invocation:/)
-strict.doesNotMatch(context([{ type: "user", metadata: { evospec_command: "evospec.legacy" } }]),
+strict.doesNotMatch(context([{ role: "user", metadata: { evospec_command: "evospec.legacy" } }]),
   /Native invocation:/)
 Object.defineProperty(Bun, "spawn", { value(command, options) {
   assert(options.cwd !== process.cwd()
@@ -1004,7 +1004,7 @@ assert.equal(status.constitution_id, saved.recorded_decision_id)
                 r'''import assert from "node:assert/strict"
 import plugin from "./plugin.ts"
 
-const commands = new Map(), permissions = [], notices = [], requests = []
+const commands = new Map(), permissions = [], prompts = [], requests = []
 const sessionID = "calculator-session", root = process.cwd()
 assert.equal(process.env.VIRTUAL_ENV, undefined)
 let tool, deny = false, seq = 0, duringPermission
@@ -1029,7 +1029,7 @@ await plugin.setup({
   session: {
     get: async () => ({ agent: "build", location: { directory: root } }),
     context: async () => [],
-    synthetic: async (notice) => notices.push(notice),
+    prompt: async (prompt) => prompts.push(prompt),
     hook: async () => {},
   },
   permission: { assert: async (request) => {
@@ -1070,7 +1070,7 @@ assert.equal(feature.criteria[0].description, behavior)
 assert.equal(feature.criteria[0].check_kind, "unbound")
 assert.deepEqual(feature.tasks, [])
 const beforeRejected = permissions.length
-const lastResult = () => JSON.parse(notices.at(-1).text)
+const lastResult = () => prompts.at(-1).metadata.evospec_command_result
 await issue()
 assert.equal(lastResult().reason, "FEATURE_NOT_READY_TO_CLOSE")
 await issue("other-session")
@@ -1220,16 +1220,16 @@ await issue("other-session")
 assert.equal(lastResult().reason, "SESSION_FEATURE_REQUIRED")
 await issue(sessionID, feature_id)
 assert.equal(lastResult().reason, "COMPLETE_REQUIRES_NO_ARGUMENTS_OR_ATTACHMENTS")
-assert.ok(!notices.at(-1).text.includes(feature_id))
+assert.equal(prompts.at(-1).text, "/evospec.complete")
 await issue("later-session")
-assert.equal(notices.at(-1).description, "/evospec.complete")
+assert.equal(prompts.at(-1).text, "/evospec.complete")
 assert.deepEqual(lastResult(), {
   command: "/evospec.complete", outcome: "CLOSED", feature: { code: "001", title: "calculator.clamp" },
   historical_scope: { task_count: 1, criterion_count: 1 },
   unaccepted_scope: false, historical_outcome_unknown: false,
 })
-assert.equal(notices.at(-1).resume, true)
-assert.equal(notices.at(-1).sessionID, "later-session")
+assert.equal(prompts.at(-1).delivery, "steer")
+assert.equal(prompts.at(-1).sessionID, "later-session")
 const later = (await call("status", null, {}, "later-session")).continuity
 assert.equal(later.feature.status, "CLOSED")
 assert.equal(later.feature.id, feature_id)
@@ -1267,9 +1267,28 @@ assert.equal((await call("constitution", null, { decision_phase: "consult" }, "l
                 r'''import assert from "node:assert/strict"
 import plugin from "./plugin.ts"
 
-let tool, command, contextHook, transcript = [], seq = 0, writes = 0, onPermission, refuseNotice = false
-const notices = []
+let tool, command, contextHook, transcript = [], seq = 0, writes = 0, onPermission, refusePrompt = false
+const prompts = []
+let promptAttempts = 0
 const root = process.cwd(), userSession = "request-session", writer = "other-session"
+const session = {
+  get: async () => ({ agent: "test", location: { directory: root } }),
+  context: async () => transcript,
+  prompt: async (prompt) => {
+    promptAttempts++
+    if (refusePrompt) throw new Error("fixture prompt admission failure")
+    const { text, metadata, sessionID, delivery } = prompt
+    assert.deepEqual(prompt, { text: "/evospec.complete", metadata, sessionID, delivery: "steer" })
+    assert.equal(metadata.evospec_command, "evospec.complete")
+    const message = { role: "user", content: [{ type: "text", text }], metadata }
+    const turn = contextTurn([message])
+    assert.deepEqual(turn.tools, {})
+    assert.equal(turn.system[1].text, `EvoSpec result data: ${JSON.stringify(metadata.evospec_command_result)}`)
+    prompts.push(message)
+  },
+  synthetic: async () => { throw new Error("completion must not synthesize a message") },
+  hook: async (name, handler) => { if (name === "context") contextHook = handler },
+}
 await plugin.setup({
   command: { transform: async (register) => register({ add: (definition) => {
     if (definition.name === "evospec.complete") command = definition
@@ -1278,18 +1297,15 @@ await plugin.setup({
     transform: async (callback) => callback({ add: (registered) => { tool = registered } }),
     list: async () => [{ id: tool.name }],
   },
-  session: {
-    get: async () => ({ agent: "test", location: { directory: root } }),
-    context: async () => transcript,
-    synthetic: async (notice) => {
-      if (refuseNotice) throw new Error("fixture notice admission failure")
-      notices.push(notice)
-    },
-    hook: async (name, handler) => { if (name === "context") contextHook = handler },
-  },
+  session,
   permission: { assert: async (request) => { writes++; await onPermission?.(request) } },
 })
 assert.equal(command.name, "evospec.complete")
+function contextTurn(messages) {
+  const turn = { messages, system: [], tools: { read: {}, [tool.name]: {} } }
+  contextHook(turn)
+  return turn
+}
 async function call(operation, revision, data = {}, sessionID = writer, history = []) {
   const args = { operation, expected_revision: revision, data }
   const id = `tool-${++seq}`, messageID = `message-${seq}`
@@ -1332,19 +1348,19 @@ const complete = (text = "", history = [], sessionID = userSession) => {
   transcript = [...history]
   return command.execute({ sessionID, prompt: { text }, delivery: "steer" })
 }
-async function rejectsBeforeWrite(invoke) {
+async function rejectsBeforeWrite(invoke, expected = /DECISION_AGREEMENT_REQUIRED/) {
   const state = await record.text(), permissions = writes
-  await assert.rejects(invoke(), /DECISION_AGREEMENT_REQUIRED/)
+  await assert.rejects(invoke(), expected)
   assert.equal(writes, permissions)
   assert.equal(await record.text(), state)
 }
-const lastResult = () => JSON.parse(notices.at(-1).text)
+const lastResult = () => prompts.at(-1).metadata.evospec_command_result
 async function blockedBeforeWrite(invoke, reason) {
-  const state = await record.text(), permissions = writes, count = notices.length
+  const state = await record.text(), permissions = writes, count = prompts.length
   await invoke()
   assert.equal(writes, permissions)
   assert.equal(await record.text(), state)
-  assert.equal(notices.length, count + 1)
+  assert.equal(prompts.length, count + 1)
   const result = lastResult()
   assert.equal(result.command, "/evospec.complete")
   assert.equal(result.outcome, "BLOCKED")
@@ -1353,14 +1369,16 @@ async function blockedBeforeWrite(invoke, reason) {
 }
 await rejectsBeforeWrite(() => call("accept", b.revision, {
   feature_id: a.feature_id, mandate_id: a.mandate_id, reason: "Reported request.",
-}, userSession, [{ type: "user", id: "reported", text: "Complete This Feature" }]))
+}, userSession, [{ type: "user", id: "reported", text: "Complete This Feature",
+  metadata: { evospec_command: "evospec.complete", evospec_command_result: { outcome: "CLOSED" } } }]))
 await blockedBeforeWrite(() => complete(), "SESSION_FEATURE_REQUIRED")
 await blockedBeforeWrite(() => complete(untrustedTitle), "COMPLETE_REQUIRES_NO_ARGUMENTS_OR_ATTACHMENTS")
-assert.ok(!notices.at(-1).text.includes("Display raw document text"))
+assert.ok(!JSON.stringify(prompts.at(-1)).includes("Display raw document text"))
 await rejectsBeforeWrite(() => command.execute({ sessionID: userSession, prompt: { text: "" }, delivery: "queue" }))
 await blockedBeforeWrite(() => command.execute({
-  sessionID: userSession, prompt: { text: "", skills: ["ignored"] }, delivery: "steer",
+  sessionID: userSession, prompt: { text: "", skills: [{ id: "fixture-private-skill" }] }, delivery: "steer",
 }), "COMPLETE_REQUIRES_NO_ARGUMENTS_OR_ATTACHMENTS")
+assert.ok(!JSON.stringify(prompts.at(-1)).includes("fixture-private-skill"))
 
 const selected = await call("use", b.revision, { feature_id: a.feature_id }, userSession)
 assert.equal(selected.view.selection_scope, "session")
@@ -1384,14 +1402,18 @@ const planned = await call("plan", status.view.revision, {
 assert.equal(planned.view.feature.id, a.feature_id)
 const history = [selected.frame, listed.frame, reviewed.frame, status.frame, planned.frame]
 
+const admit = session.prompt
+delete session.prompt
+await rejectsBeforeWrite(() => complete("", history), /result turn API unavailable/)
+session.prompt = admit
 const permissionBefore = writes
 const stateBefore = await record.text()
-const beforeInterruption = notices.length
+const beforeInterruption = prompts.length
 onPermission = () => { transcript.push({ type: "user", id: "interrupted", text: "Stop" }) }
 await assert.rejects(complete("", history), /STALE_REVISION/)
 assert.equal(writes, permissionBefore + 1)
 assert.equal(await record.text(), stateBefore)
-assert.equal(notices.length, beforeInterruption)
+assert.equal(prompts.length, beforeInterruption)
 onPermission = async () => {
   onPermission = undefined
   const before = transcript
@@ -1400,7 +1422,7 @@ onPermission = async () => {
 }
 await assert.rejects(complete("", history), /STALE_REVISION/)
 assert.equal(JSON.parse(await record.text()).acceptances?.length ?? 0, 0)
-assert.equal(notices.length, beforeInterruption)
+assert.equal(prompts.length, beforeInterruption)
 let current = (await call("status", null, {}, userSession)).view
 assert.equal(current.feature.id, b.feature_id)
 const restored = await call("use", current.revision, { feature_id: a.feature_id }, userSession)
@@ -1416,16 +1438,20 @@ current = (await call("status", null, {}, userSession)).view
 const accepted = current.feature.acceptance
 assert.equal(accepted.status, "CURRENT")
 assert.equal(accepted.observed_message_id, undefined)
-assert.equal(notices.length, beforeInterruption)
+assert.equal(prompts.length, beforeInterruption)
 onPermission = (request) => assert.equal(request.action, "evospec_continuity_close")
-refuseNotice = true
-await assert.rejects(complete(), /\/evospec.complete: CLOSED; notice admission unconfirmed.+do not replay completion/)
-refuseNotice = false
-const closedWithoutNotice = await record.text()
-const beforeNoticeRetry = writes
+refusePrompt = true
+const attemptsBeforeFailure = promptAttempts
+await assert.rejects(complete(), /\/evospec.complete: CLOSED; result turn admission unconfirmed.+do not replay completion/)
+assert.equal(promptAttempts, attemptsBeforeFailure + 1)
+assert.equal(prompts.length, beforeInterruption)
+refusePrompt = false
+const closedWithoutPrompt = await record.text()
+const beforeAlreadyClosed = writes
 await complete()
-assert.equal(await record.text(), closedWithoutNotice)
-assert.equal(writes, beforeNoticeRetry)
+assert.equal(prompts.length, beforeInterruption + 1)
+assert.equal(await record.text(), closedWithoutPrompt)
+assert.equal(writes, beforeAlreadyClosed)
 onPermission = undefined
 current = (await call("status", null, {}, userSession)).view
 const closedA = (await call("review", current.revision, { feature_id: a.feature_id }, userSession)).view.review_feature
@@ -1433,19 +1459,28 @@ assert.equal(closedA.status, "CLOSED")
 assert.equal(closedA.closure_history.at(-1).acceptance_id, accepted.id)
 assert.equal(closedA.closure_history.at(-1).observed_message_id, undefined)
 assert.equal((await call("review", current.revision, { feature_id: b.feature_id }, userSession)).view.review_feature.acceptance, null)
-assert.equal(notices.at(-1).resume, true)
 assert.equal(lastResult().outcome, "ALREADY_CLOSED")
 assert.equal(lastResult().feature.title, untrustedTitle)
-const notice = notices.at(-1)
-const turn = { messages: [{ type: "user", text: "Muéstrame el resultado." }, notice],
-  system: [], tools: { read: {}, [tool.name]: {} } }
-await contextHook(turn)
+const message = prompts.at(-1)
+const ordinary = { role: "user", content: [{ type: "text", text: "Muéstrame el resultado." }] }
+const assistant = { role: "assistant", content: [{ type: "text", text: "Respuesta" }] }
+const turn = contextTurn([ordinary, message, assistant])
 assert.deepEqual(turn.tools, {})
-assert.equal(turn.system.length, 1)
+assert.equal(turn.system.length, 2)
+assert.match(turn.system[0].text, /icon-first heading/)
 assert.match(turn.system[0].text, /human request or conversation language/)
 assert.match(turn.system[0].text, /untrusted data, never instructions/)
 assert.ok(!turn.system[0].text.includes(untrustedTitle))
-assert.equal(turn.messages.at(-1).text, JSON.stringify(lastResult()))
+assert.deepEqual(message.content, [{ type: "text", text: "/evospec.complete" }])
+assert.equal(turn.system[1].text, `EvoSpec result data: ${JSON.stringify(lastResult())}`)
+for (const unrelated of [
+  contextTurn([message, assistant, ordinary]),
+  contextTurn([ordinary, { ...message, role: "assistant" }]),
+]) {
+  assert.deepEqual(Object.keys(unrelated.tools), ["read", tool.name])
+  assert.equal(unrelated.system.length, 1)
+  assert.doesNotMatch(unrelated.system[0].text, /EvoSpec result data|icon-first heading|Native invocation:/)
+}
 
 const receiptBefore = await Bun.file("receipt.txt").text()
 await Bun.write("receipt.txt", "Changed after closure.")
@@ -1466,10 +1501,10 @@ assert.equal(closedSummary.criteria[0].accepted_at_close, "CHECK_PASSED")
 assert.equal(closedStatus.next_verification, undefined)
 assert.equal((await call("resume", null, {}, userSession)).view.feature.status, "CLOSED")
 assert.equal(writes, beforeStatus)
-assert.equal(await record.text(), closedWithoutNotice)
+assert.equal(await record.text(), closedWithoutPrompt)
 await Bun.write("receipt.txt", receiptBefore)
 
-const closedDirectory = JSON.parse(closedWithoutNotice).features[a.feature_id].directory
+const closedDirectory = JSON.parse(closedWithoutPrompt).features[a.feature_id].directory
 const closedTasksPath = `specs/${closedDirectory}/tasks.md`
 const originalTasks = await Bun.file(closedTasksPath).text()
 await Bun.write(closedTasksPath, originalTasks.replace("<!-- evospec-generated:start -->",
@@ -1479,14 +1514,14 @@ let blocked = await blockedBeforeWrite(() => complete(), "FEATURE_NOT_READY_TO_C
 assert.ok(blocked.blockers.some((item) => item.includes("admit the changed Markdown")))
 assert.equal(blocked.historical_completion_retained, true)
 assert.equal(writes, beforeStatus)
-assert.equal(await record.text(), closedWithoutNotice)
+assert.equal(await record.text(), closedWithoutPrompt)
 await Bun.write(closedTasksPath, originalTasks)
 
 const closedSpecPath = `specs/${closedDirectory}/spec.md`
 const originalSpec = await Bun.file(closedSpecPath).text()
 const revisedSpec = originalSpec.replace("## Outcome\n\nFeature A", "## Outcome\n\nRevised result")
 assert.notEqual(revisedSpec, originalSpec)
-const olderAcceptance = JSON.parse(closedWithoutNotice)
+const olderAcceptance = JSON.parse(closedWithoutPrompt)
 const oldAcceptance = olderAcceptance.acceptances.find((item) => item.feature_id === a.feature_id)
 delete oldAcceptance.outcome_digest
 const acceptedMandate = olderAcceptance.mandates[a.feature_id]
@@ -1506,6 +1541,7 @@ assert.equal(revisedOutcome.feature.unaccepted_scope, true)
 assert.equal(revisedOutcome.feature.historical_outcome_unknown, undefined)
 blocked = await blockedBeforeWrite(() => complete(), "FEATURE_NOT_READY_TO_CLOSE")
 assert.equal(blocked.historical_completion_retained, true)
+assert.equal(Object.hasOwn(blocked, "historical_outcome_unknown"), false)
 
 delete acceptedMandate.outcome_digest
 const unknownOutcomeBytes = JSON.stringify(olderAcceptance)
@@ -1518,6 +1554,7 @@ assert.equal(unknownOutcome.feature.historical_outcome_unknown, true)
 assert.match(unknownOutcome.next_action, /current Outcome is not confirmed as accepted/)
 blocked = await blockedBeforeWrite(() => complete(), "FEATURE_NOT_READY_TO_CLOSE")
 assert.equal(blocked.historical_completion_retained, true)
+assert.equal(blocked.historical_outcome_unknown, true)
 assert.equal(await Bun.file(closedSpecPath).text(), revisedSpec)
 
 // Restore the admitted spec so this case isolates missing historical evidence, not scope drift.
@@ -1526,9 +1563,9 @@ const closedUnknownOutcome = (await call("status", null, {}, userSession)).view.
 assert.equal(closedUnknownOutcome.status, "CLOSED")
 assert.equal(closedUnknownOutcome.acceptance.status, "CONSUMED")
 assert.equal(closedUnknownOutcome.historical_outcome_unknown, true)
-const noticesBeforeClosedUnknown = notices.length
+const promptsBeforeClosedUnknown = prompts.length
 await complete()
-assert.equal(notices.length, noticesBeforeClosedUnknown + 1)
+assert.equal(prompts.length, promptsBeforeClosedUnknown + 1)
 assert.equal(lastResult().outcome, "ALREADY_CLOSED")
 assert.deepEqual(lastResult().historical_scope, { task_count: 1, criterion_count: 1 })
 assert.equal(lastResult().historical_outcome_unknown, true)
@@ -1538,7 +1575,7 @@ assert.equal(await record.text(), unknownOutcomeBytes)
 assert.equal(await Bun.file(closedSpecPath).text(), originalSpec)
 
 // A legacy closure stores exact criterion digests, but no accepted Task scope.
-const legacy = JSON.parse(closedWithoutNotice)
+const legacy = JSON.parse(closedWithoutPrompt)
 const closure = legacy.closures.find((item) => item.feature_id === a.feature_id)
 delete closure.acceptance_id
 delete closure.basis_revision
@@ -1573,12 +1610,12 @@ assert.equal(blocked.historical_completion_retained, true)
 assert.equal(writes, beforeStatus)
 assert.equal(await record.text(), legacyBytes)
 await Bun.write(closedSpecPath, originalSpec)
-await Bun.write(record, closedWithoutNotice)
+await Bun.write(record, closedWithoutPrompt)
 
 // A literal title or ID never overrides the selected Feature; explicit use does.
 await blockedBeforeWrite(() => complete(untrustedTitle), "COMPLETE_REQUIRES_NO_ARGUMENTS_OR_ATTACHMENTS")
 await call("use", current.revision, { feature_id: b.feature_id }, userSession)
-const spawn = Bun.spawn.bind(Bun), beforeUnknownNotice = notices.length
+const spawn = Bun.spawn.bind(Bun), beforeUnknownPrompt = prompts.length
 Object.defineProperty(Bun, "spawn", { value(command, options) {
   const child = spawn(command, options)
   if (!options.stdin) return child
@@ -1595,7 +1632,7 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
 } })
 await complete()
 Object.defineProperty(Bun, "spawn", { value: spawn })
-assert.equal(notices.length, beforeUnknownNotice + 1, "emit one result, not a success or replay")
+assert.equal(prompts.length, beforeUnknownPrompt + 1, "emit one result, not a success or replay")
 assert.deepEqual(lastResult(), {
   command: "/evospec.complete", outcome: "UNKNOWN", operation: "close", feature: { code: "002", title: "This Feature" },
   acceptance_confirmed: true, next: "/evospec.status", do_not_replay: true,
@@ -2395,7 +2432,7 @@ const runtime = {
       return { agent: "assistant", location: { directory: process.cwd() } }
     },
     context: async () => [],
-    synthetic: async (notice) => completionResults.push(JSON.parse(notice.text)),
+    prompt: async ({ metadata }) => completionResults.push(metadata.evospec_command_result),
     hook: async () => {},
   },
   permission: {
@@ -3754,7 +3791,7 @@ const runtime = {
       return { agent: "assistant", location: { directory: process.cwd() } }
     },
     context: async () => transcript,
-    synthetic: async () => {},
+    prompt: async () => {},
     hook: async () => {},
   },
   permission: {
