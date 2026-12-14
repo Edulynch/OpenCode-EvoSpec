@@ -105,10 +105,13 @@ Refresh removes retired command files only when the manifest
 owns their unchanged bytes, and preserves modified or foreign files.
 If the CLI warns that the project operation completed but inventory is not
 confirmed, the local install, refresh, or removal still exits with status `0`.
-Windows profile ownership or write access can block the optional per-user
-index. Explicit `integrate list` and `integrate update` still exit with status
-`2` if the index cannot be read safely. Inspect the reported stage without
-replacing the index or weakening access controls.
+On Windows, the optional per-user index relies on Windows to enforce filesystem
+access. EvoSpec does not inspect ownership or certify that other accounts
+cannot modify the index. Keep the profile isolated using OS access controls;
+the index locates projects but does not grant ownership of their resources.
+If the OS denies access, EvoSpec reports the denial rather than resetting the
+index. Explicit `integrate list` and `integrate update` exit with status `2`
+if the index cannot be read safely.
 
 Remove manifest-owned V2 resources whose bytes still match their recorded hashes:
 

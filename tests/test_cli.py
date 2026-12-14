@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import io
 import json
 import os
@@ -18,8 +19,7 @@ from evospec.opencode_integration import (
     MANIFEST, PLUGIN, IntegrationRegistry, OpenCodeIntegrationProvider, _agent_command, _resource_bytes, project_directory_id,
 )
 from evospec.persistence import (
-    RecoveryError, _WindowsACLRejected, assert_windows_private_acl, load_integration_index, save_integration_providers,
-    update_integration_index,
+    RecoveryError, load_integration_index, save_integration_providers, update_integration_index,
 )
 from evospec.version import source_version
 from evospec.workflow import WorkflowService
@@ -50,78 +50,6 @@ def _specify_composed(workflow: WorkflowService) -> dict[str, object]:
         }],
         "plan": "Read Composed authority without recovery writes.",
     })
-
-class WindowsAclTests(unittest.TestCase):
-    @unittest.skipUnless(os.name == "nt", "Windows ctypes interface with modeled ACL metadata")
-    def test_windows_acl_owner_matrix(self) -> None:
-        import ctypes as c
-        from ctypes import wintypes as w
-
-        user, admin, system, other = 1, 2, 3, 4
-        sid_text = {
-            user: w.LPWSTR("S-1-5-21-0-0-0-107"),
-            admin: w.LPWSTR("S-1-5-32-544"),
-            system: w.LPWSTR("S-1-5-18"),
-            other: w.LPWSTR("S-1-5-11"),
-        }
-        acl = c.create_string_buffer(b"\x02\x00\x18\x00\x01\x00\x00\x00")
-        ace = c.create_string_buffer(b"\x00\x00\x10\x00\x02\x00\x00\x00")
-
-        def set_pointer(output: c.Array[c.c_char] | c._CArgObject, value: int | None) -> None:
-            c.cast(output, c.POINTER(c.c_void_p))[0] = value
-
-        def token_info(_token, kind, buffer, _size, returned):
-            self.assertEqual(kind, 1)  # TokenUser, not TokenOwner.
-            c.cast(returned, c.POINTER(w.DWORD))[0] = 64
-            if buffer is None:
-                return False
-            set_pointer(buffer, user)
-            return True
-
-        def sid_string(sid, output):
-            set_pointer(output, c.cast(sid_text[sid.value], c.c_void_p).value)
-            return True
-
-        def security_info(_target, _kind, _flags, owner_out, _group, acl_out, _sacl, _record):
-            set_pointer(owner_out, owner)
-            set_pointer(acl_out, c.cast(acl, c.c_void_p).value if has_dacl else None)
-            return 0
-
-        def get_ace(_acl, _index, output):
-            set_pointer(output, c.cast(ace, c.c_void_p).value)
-            return True
-
-        with patch.object(c, "WinDLL") as dll:
-            native = dll.return_value
-            native.GetTokenInformation.side_effect = token_info
-            native.ConvertSidToStringSidW.side_effect = sid_string
-            native.GetNamedSecurityInfoW.side_effect = security_info
-            native.GetAce.side_effect = get_ace
-            # The modeled applicable allow ACE grants a mutation right.
-            ace_address = c.cast(ace, c.c_void_p).value
-            if ace_address is None:
-                self.fail("modeled ACE buffer has no address")
-            ace_sid_offset = ace_address + 8
-            path = Path("fixture-profile/private-index")
-            private = {"allow_admin_owner": True}
-            for owner, options, has_dacl, grantee, reason in (
-                (user, {}, True, admin, None),
-                (user, private, True, admin, None),
-                (admin, private, True, admin, None),
-                (admin, {}, True, admin, "Windows ACL owner mismatch"),
-                (system, private, True, admin, "Windows ACL owner mismatch"),
-                (other, private, True, admin, "Windows ACL owner mismatch"),
-                (admin, private, False, admin, "unsafe Windows ACL: null DACL"),
-                (admin, private, True, other, "unsafe Windows ACL: write grant to an untrusted principal"),
-            ):
-                with self.subTest(owner=owner, options=options, has_dacl=has_dacl, grantee=grantee):
-                    sid_text[ace_sid_offset] = sid_text[grantee]
-                    if reason is None:
-                        assert_windows_private_acl(path, **options)
-                    else:
-                        with self.assertRaises(OSError) as rejected:
-                            assert_windows_private_acl(path, **options)
-                        self.assertEqual(str(rejected.exception), reason)
 
 
 class CliTests(unittest.TestCase):
@@ -423,34 +351,42 @@ class CliTests(unittest.TestCase):
             self.assertIn("Readiness: READY", output.getvalue())
             self.assertNotIn("Remediation:", output.getvalue())
 
-    def test_locator_acl_failure_explains_stage_without_undoing_local_integration(self) -> None:
+    def test_locator_access_denied_preserves_inventory_and_local_integration(self) -> None:
         self._use_private_profile()
         with TemporaryDirectory() as temporary:
-            project = ("--project", temporary)
-            for reason, expected_result in (
-                ("Windows ACL owner mismatch", PLUGIN),
-                ("unsafe Windows ACL: write grant to an untrusted principal", "CURRENT"),
-            ):
-                with self.subTest(reason=reason), patch(
-                    "evospec.persistence.assert_windows_private_acl", side_effect=_WindowsACLRejected(reason),
-                ):
-                    applied, listing, batch = io.StringIO(), io.StringIO(), io.StringIO()
-                    self.assertEqual(main((*project, "integrate", "opencode"), applied), 0)
-                    self.assertEqual(main(("integrate", "list"), listing), 2)
-                    self.assertEqual(main(("integrate", "update"), batch), 2)
-                    rejection = f"integration index profile directory rejected: {reason}"
-                    warning, result_line = applied.getvalue().splitlines()
-                    self.assertTrue(
-                        warning.startswith(f"WARNING project operation completed; inventory not confirmed: {rejection}"),
-                    )
-                    self.assertIn(expected_result, result_line.split(" | "))
-                    for result in (listing, batch):
-                        self.assertTrue(result.getvalue().startswith(f"ERROR {rejection}"))
-                    for result in (applied, listing, batch):
-                        self.assertNotIn(str(self.index_home), result.getvalue())
-                    self.assertEqual(_files(self.index_home), {})
-            inspected = OpenCodeIntegrationProvider().inspect(Path(temporary))
-            self.assertEqual(inspected.state, "CURRENT")
+            parent = Path(temporary).resolve()
+            enrolled, local = parent / "enrolled", parent / "local"
+            enrolled.mkdir()
+            local.mkdir()
+            self.assertEqual(main(("--project", str(enrolled), "integrate", "opencode"), io.StringIO()), 0)
+            before = load_integration_index()
+            snapshot = _files(self.index_home)
+            self.assertEqual(set(before), {enrolled})
+            index = next(self.index_home.rglob("projects.json"))
+            reason = "fixture inventory access denied"
+            lstat = Path.lstat
+
+            def refuse_locator(path: Path) -> os.stat_result:
+                if path == index:
+                    raise PermissionError(errno.EACCES, reason, str(path))
+                return lstat(path)
+
+            applied = io.StringIO()
+            with patch.object(Path, "lstat", new=refuse_locator):
+                self.assertEqual(main(("--project", str(local), "integrate", "opencode"), applied), 0)
+                warning, result_line = applied.getvalue().splitlines()
+                self.assertEqual(
+                    warning, "WARNING project operation completed; inventory not confirmed: "
+                    f"integration index could not be updated: {reason}",
+                )
+                self.assertIn(PLUGIN, result_line.split(" | "))
+                for target in ("list", "update"):
+                    output = io.StringIO()
+                    self.assertEqual(main(("integrate", target), output), 2)
+                    self.assertEqual(output.getvalue(), f"ERROR integration index cannot be read: {reason}\n")
+            self.assertEqual(OpenCodeIntegrationProvider().inspect(local).state, "CURRENT")
+            self.assertEqual(_files(self.index_home), snapshot)
+            self.assertEqual(load_integration_index(), before)
 
     def test_doctor_reports_stale_opencode_as_refresh_required_without_mutation(self) -> None:
         self._use_private_profile()
@@ -789,20 +725,9 @@ class CliTests(unittest.TestCase):
         directory = project_directory_id(root)
         registration = (root / ".evospec/integrations.json").lstat()
         entry = (*directory, registration.st_dev, registration.st_ino, registration.st_ctime_ns)
-        with patch("evospec.persistence.assert_windows_private_acl", wraps=assert_windows_private_acl) as acl:
-            update_integration_index(root, directory, entry)
-            self.assertEqual(set(load_integration_index()), {root})
+        update_integration_index(root, directory, entry)
+        self.assertEqual(set(load_integration_index()), {root})
         index = next(self.index_home.rglob("projects.json"))
-        lock = index.with_name("projects.lock")
-        ancestors = {path for path in index.parent.parents if path.is_relative_to(self.index_home)}
-        self.assertEqual(acl.call_args_list[0].args, (self.index_home,))
-        self.assertEqual(
-            {(check.args[0], check.kwargs["allow_admin_owner"]) for check in acl.call_args_list},
-            {(path, False) for path in ancestors} | {(path, True) for path in (index.parent, index, lock)},
-        )
-        self.assertEqual({index, lock}, {
-            check.args[0] for check in acl.call_args_list if "descriptor" in check.kwargs
-        })
         before = _files(root)
         output = io.StringIO()
         self.assertEqual(main(("integrate", "update"), output), 2)
@@ -810,23 +735,12 @@ class CliTests(unittest.TestCase):
         self.assertEqual(_files(root), before)
         if os.name == "posix":
             index.chmod(0o666)
-            with patch("evospec.cli.check_indexed_project") as inspect_root:
-                self.assertEqual(main(("integrate", "list"), io.StringIO()), 2)
-                inspect_root.assert_not_called()
         else:
-            def refuse_locator(
-                path: Path, *, descriptor: int | None = None, allow_admin_owner: bool = False,
-            ) -> None:
-                if path == index:
-                    raise OSError("fixture: unsafe index ACL")
-                assert_windows_private_acl(path, descriptor=descriptor, allow_admin_owner=allow_admin_owner)
-
-            with (
-                patch("evospec.persistence.assert_windows_private_acl", side_effect=refuse_locator),
-                patch("evospec.cli.check_indexed_project") as inspect_root,
-            ):
-                self.assertEqual(main(("integrate", "list"), io.StringIO()), 2)
-                inspect_root.assert_not_called()
+            index.rename(index.with_suffix(".saved"))
+            index.mkdir()
+        with patch("evospec.cli.check_indexed_project") as inspect_root:
+            self.assertEqual(main(("integrate", "list"), io.StringIO()), 2)
+            inspect_root.assert_not_called()
         self.assertEqual(_files(root), before)
 
     def test_worktrees_enroll_separately_and_switching_branch_keeps_the_locator(self) -> None:
