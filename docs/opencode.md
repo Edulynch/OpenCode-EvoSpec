@@ -63,10 +63,13 @@ layer was actually exercised by an appropriate check.
 
 The transactional integration registry still supports `evospec integrate opencode`,
 provider refresh, and manifest-owned removal while preserving conflicts.
-EvoSpec still distributes the packaged
-plugin (which registers native `evospec.complete`), thirteen command templates, one
-skill, and its Composed implementation
-companion; it does not overwrite unmanifested or foreign resources.
+EvoSpec installs the OpenCode plugin, the EvoSpec skill and its implementation
+companion. The plugin registers all fourteen commands. Thirteen submit the
+slash request and attachments through the normal session and its selected
+agent; `/evospec.complete` alone uses the specialized acceptance handler.
+Refresh removes the previous command templates only when the manifest owns
+their unchanged bytes. A modified or unowned template with a conflicting
+name blocks refresh; unrelated commands are preserved.
 CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
 See [release readiness](release-readiness.md) for exact-snapshot evidence.

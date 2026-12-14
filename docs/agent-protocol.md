@@ -224,6 +224,10 @@ The OpenCode adapter binds `review_decision` to the exact current report
 through host permission and records the real `tool_message_id`, not a claimed
 user message. Older receipts remain readable.
 
+**OpenCode commands.** Ordinary slash invocations submit one normal session
+prompt. Invocation metadata guides the presentation and does not authorize a
+tool call or a Core write. The agent uses the same protocol as for ordinary chat.
+
 **OpenCode completion.** The native `/evospec.complete` handler alone sends `accept` and `close` on
 behalf of OpenCode; the model-facing tool exposes neither. The argument-free
 handler pins the session-selected Feature ID, cycle, worktree and session

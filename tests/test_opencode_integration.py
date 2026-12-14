@@ -15,7 +15,6 @@ from unittest.mock import patch
 
 from evospec import opencode_integration as writer
 from evospec.opencode_integration import (
-    COMMANDS,
     IMPLEMENTATION_GUIDE,
     MANIFEST,
     PLUGIN,
@@ -38,6 +37,15 @@ from evospec.persistence import (
     load_integration_index,
 )
 from tests._tempdir import TemporaryDirectory, private_fixture_home
+
+
+NATIVE_COMMANDS = (
+    "constitution", "adopt", "specify", "clarify", "plan", "review", "implement",
+    "test", "converge", "complete", "list", "status", "use", "change",
+)
+PREVIOUS_TEMPLATES = {
+    f".opencode/commands/evospec.{name}.md" for name in NATIVE_COMMANDS if name != "complete"
+}
 
 
 def _consumer_venv(environment: Path, *, copy_executable: bool = False) -> None:
@@ -65,35 +73,10 @@ class OpenCodeIntegrationTests(unittest.TestCase):
     def registry(self) -> IntegrationRegistry:
         return IntegrationRegistry((self.provider,))
 
-    def test_packaged_resources_are_composed_only_plugin_commands_and_skill(self) -> None:
+    def test_packaged_resources_are_composed_only_plugin_and_skill(self) -> None:
         resources = _resources()
-        expected_commands = (
-            "evospec.constitution.md", "evospec.adopt.md",
-            "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md", "evospec.review.md",
-            "evospec.implement.md", "evospec.test.md", "evospec.converge.md",
-            "evospec.list.md", "evospec.status.md", "evospec.use.md", "evospec.change.md",
-        )
-        self.assertEqual(COMMANDS, expected_commands)
-        self.assertEqual(set(resources), {
-            PLUGIN, SKILL, IMPLEMENTATION_GUIDE,
-            *(f".opencode/commands/{name}" for name in COMMANDS),
-        })
+        self.assertEqual(set(resources), {PLUGIN, SKILL, IMPLEMENTATION_GUIDE})
         plugin = resources[PLUGIN]
-        native_commands = ("complete",)
-        self.assertEqual(len(COMMANDS) + len(native_commands), 14)
-        for name in native_commands:
-            self.assertNotIn(f".opencode/commands/evospec.{name}.md", resources)
-            self.assertIn(f'name: "evospec.{name}"', plugin)
-        self.assertNotIn('name: "evospec.constitution"', plugin)
-        for name in COMMANDS:
-            with self.subTest(command=name):
-                prompt = resources[f".opencode/commands/{name}"]
-                guidance, marker, tail = prompt.partition("Original arguments (the rest of this message):")
-                self.assertIn(f"Invoked command: `/{name.removesuffix('.md')}`", guidance)
-                self.assertIn("EvoSpec skill", guidance)
-                self.assertTrue(marker)
-                self.assertNotIn("$ARGUMENTS", guidance)
-                self.assertEqual(tail.strip(), "$ARGUMENTS")
         self.assertIn('windowsHide: globalThis.process.platform === "win32"', plugin)
         self.assertIn('action: "continuity"', plugin)
         self.assertIn('"evospec_continuity"', plugin)
@@ -140,15 +123,14 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("same Feature and linked definitions", implementation)
         self.assertNotIn("LEGACY.md", implementation)
         self.assertIn("STE-inspired", implementation)
-        constitution = " ".join(resources[".opencode/commands/evospec.constitution.md"].split())
-        status = " ".join(resources[".opencode/commands/evospec.status.md"].split())
         skill = " ".join(resources[SKILL].split())
-        self.assertIn("Consult by default", constitution)
+        for name in NATIVE_COMMANDS:
+            self.assertIn(f"| `{name}` |", skill)
+        self.assertIn("Consult by default", skill)
         self.assertIn('`principles: ["aplicación de ventas"]`', implementation)
         self.assertIn("without questions, a separate user-facing proposal, or a second request", implementation)
         self.assertIn("whether Casio or Cassio is the intended brand", implementation)
         self.assertIn("Choose routine implementation details within the agreed outcome and constraints", implementation)
-        self.assertIn("read-only", status)
         self.assertIn("Technology Stack", skill)
         for outcome in ("PASS", "FAIL", "NOT_IMPLEMENTED", "OUT_OF_SCOPE", "NOT_TESTED"):
             self.assertIn(f"**{outcome}**", skill)
@@ -285,11 +267,15 @@ assert.equal(await Bun.file(spec).text(), editedSpec)
 
             runner = root / "composed-hook.ts"
             runner.write_text(
-                '''import plugin from "./.opencode/plugins/evospec/index.ts"
+                r'''import strict from "node:assert/strict"
+import plugin from "./.opencode/plugins/evospec/index.ts"
 
 const hooks = new Map(), definitions = [], requests = [], pending = []
+const commands = [], prompts = []
+let rejectPrompt = false
 const assert = (condition, message) => { if (!condition) throw new Error(message) }
 const runtime = {
+  command: { transform: async (fn) => fn({ add: (command) => commands.push(command) }) },
   tool: {
     transform: async (fn) => fn({ add: (tool) => definitions.push(tool) }),
     list: async () => definitions.map((tool) => ({ id: tool.name })),
@@ -297,10 +283,48 @@ const runtime = {
   session: {
     get: async ({ sessionID }) => ({ location: { directory: process.cwd() }, sessionID }),
     hook: async (name, handler) => hooks.set(name, handler),
+    prompt: async (prompt) => {
+      prompts.push(prompt)
+      if (rejectPrompt) throw new Error("prompt admission failed")
+    },
+    synthetic: async () => { throw new Error("forwarding must not synthesize a message") },
   },
   permission: { assert: async () => { throw new Error("read-only status does not request permission") } },
 }
 await plugin.setup(runtime)
+strict.deepEqual(commands.map(({ name }) => name), NATIVE_COMMANDS)
+for (const { name, description, execute } of commands) {
+  strict.ok(description)
+  if (name === "evospec.complete") continue
+  const text = name === "evospec.list" ? "" : "  récapitulatif\navec @fichier  "
+  const delivery = name === "evospec.implement" ? "queue" : "steer"
+  const mention = { start: text.indexOf("@"), end: text.indexOf("@") + 8, text: "@fichier" }
+  const files = [{ uri: "file:///fixture", ...(text ? { mention } : {}) }]
+  const agents = [{ name: "helper" }], skills = [{ id: "evospec" }]
+  const prompt = { text, files, agents, skills, metadata: { original: true } }
+  const count = prompts.length
+  await execute({ prompt, sessionID: "ses-composed", delivery })
+  strict.equal(prompts.length, count + 1)
+  const forwarded = prompts.at(-1)
+  const prefix = `/${name}${text ? " " : ""}`
+  strict.deepEqual(forwarded, {
+    ...prompt, text: prefix + text, sessionID: "ses-composed", delivery,
+    metadata: { original: true, evospec_command: name },
+    files: text ? [{ ...files[0], mention: { ...mention,
+      start: mention.start + prefix.length, end: mention.end + prefix.length,
+    } }] : files,
+  })
+  strict.deepEqual(prompt.metadata, { original: true })
+  if (text) strict.equal(files[0].mention, mention)
+}
+rejectPrompt = true
+const count = prompts.length
+await strict.rejects(commands[0].execute({
+  prompt: { text: "  " }, sessionID: "ses-composed", delivery: "steer",
+}), /prompt admission failed/)
+strict.equal(prompts.length, count + 1)
+strict.equal(prompts.at(-1).text, "/evospec.constitution   ")
+
 assert(definitions.length === 1 && definitions[0].name === "evospec_continuity",
   "the Composed protocol is the only registered tool")
 assert(definitions[0].options?.codemode === false,
@@ -320,6 +344,24 @@ assert(event.system[1].text.includes("evospec_continuity` projection")
   && event.system[1].text.includes("ordinary host write permission")
   && !event.system[1].text.includes("evospec_context"),
   "context guidance routes only through Composed continuity")
+const { text, metadata } = prompts.find(({ metadata }) => metadata.evospec_command === "evospec.implement")
+const user = { type: "user", text, metadata }
+const assistant = { type: "assistant", content: [{ type: "tool", name: "task" }] }
+function context(messages) {
+  const tools = { task: {}, evospec_continuity: {} }
+  const event = { messages, tools, system: [] }
+  hooks.get("context")(event)
+  strict.deepEqual(Object.keys(tools), ["task", "evospec_continuity"])
+  return event.system.map(({ text }) => text).join(" ")
+}
+strict.ok(context([user]).includes("Native invocation: /evospec.implement"))
+strict.ok(context([user, assistant]).includes("Native invocation: /evospec.implement"))
+strict.doesNotMatch(context([user, assistant, { type: "user", text }]), /Native invocation:/)
+strict.doesNotMatch(context([{ type: "user", text: "/evospec.status" }]), /Native invocation:/)
+strict.doesNotMatch(context([{ type: "user", metadata: { evospec_command: "evospec.complete" } }]),
+  /Native invocation:/)
+strict.doesNotMatch(context([{ type: "user", metadata: { evospec_command: "evospec.legacy" } }]),
+  /Native invocation:/)
 Object.defineProperty(Bun, "spawn", { value(command, options) {
   assert(options.cwd !== process.cwd()
     && command.slice(1, 5).join(" ") === "-I -S -B -c"
@@ -338,7 +380,7 @@ assert(JSON.stringify(requests) === JSON.stringify([{
   action: "continuity", operation: "status", expected_revision: null,
   session_id: "ses-composed", data: {},
 }]), "standalone evospec-agent receives the stable continuity envelope")
-''',
+'''.replace("NATIVE_COMMANDS", json.dumps([f"evospec.{name}" for name in NATIVE_COMMANDS])),
                 encoding="utf-8",
             )
             completed = subprocess.run(
@@ -603,7 +645,7 @@ assert.equal(JSON.parse(await invoke("status", null, {})).error.code, "PROTOCOL_
                 r'''import assert from "node:assert/strict"
 import plugin from "./plugin.ts"
 
-const commands = new Map(), notices = [], permissions = []
+const commands = new Map(), notices = [], permissions = [], prompts = []
 const root = process.cwd(), sessionID = "governance-session"
 let tool, deny = false, drift = false, agent = "build", seq = 0
 const denial = new Error("fixture denied")
@@ -616,6 +658,7 @@ await plugin.setup({
   session: {
     get: async () => ({ location: { directory: root }, agent }),
     context: async () => { throw new Error("Constitution must never read the transcript") },
+    prompt: async (prompt) => prompts.push(prompt),
     synthetic: async (notice) => notices.push(notice),
     hook: async () => {},
   },
@@ -625,7 +668,6 @@ await plugin.setup({
     if (drift) agent = "different-agent"
   } },
 })
-assert.deepEqual([...commands.keys()], ["evospec.complete"])
 const invoke = async (operation, data = {}, revision = null, overrides = {}) =>
   JSON.parse((await tool.execute({ operation, expected_revision: revision, data }, {
     sessionID, agent: "build", messageID: `tool-message-${++seq}`, id: `call-${seq}`, ...overrides,
@@ -644,6 +686,12 @@ const principles = [supplied[0], "Será enfocado en ventas de calculadoras.", "S
 const ledger = Bun.file(".evospec/continuity.json")
 const uninitialized = await consult()
 assert.equal(uninitialized.constitution, null)
+assert.equal(await ledger.exists(), false)
+await commands.get("evospec.constitution").execute({
+  sessionID, delivery: "steer", prompt: { text: supplied[0] },
+})
+assert.equal(prompts[0].text, `/evospec.constitution ${supplied[0]}`)
+assert.equal(permissions.length, 0)
 assert.equal(await ledger.exists(), false)
 await assert.rejects(() => apply([principles[0]], 0, null, { messageID: undefined }), /permission context/)
 await assert.rejects(() => invoke("constitution", {
@@ -4411,10 +4459,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             )
             self.assertTrue((root / PLUGIN).is_file())
             self.assertTrue((root / SKILL).is_file())
-            self.assertEqual(
-                len(tuple((root / ".opencode" / "commands").glob("evospec.*.md"))),
-                len(COMMANDS),
-            )
+            self.assertEqual(tuple((root / ".opencode" / "commands").iterdir()), (foreign,))
             self.assertFalse((root / ".opencode" / "tools" / "evospec.ts").exists())
             self.assertFalse((root / ".opencode" / "instructions" / "evospec.md").exists())
             self.assertEqual({path: path.read_bytes() for path in before}, before)
@@ -4488,10 +4533,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             packaged = _resource_bytes()
-            tracked_resources = (
-                SKILL, IMPLEMENTATION_GUIDE,
-                *(f".opencode/commands/{name}" for name in COMMANDS),
-            )
+            tracked_resources = (SKILL, IMPLEMENTATION_GUIDE)
             before: dict[Path, bytes] = {}
             for target in tracked_resources:
                 path = root / target
@@ -4546,6 +4588,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
                 encoding="utf-8",
             )
             unknown_resource = root / ".opencode/commands/user-owned.md"
+            unknown_resource.parent.mkdir(parents=True, exist_ok=True)
             unknown_resource.write_bytes(b"user-owned command\n")
             integration_registry_path(root).unlink()
 
@@ -4665,6 +4708,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             retired_bytes = b"previously managed continuation resource\n"
             retired_path.write_bytes(retired_bytes)
             foreign = root / ".opencode/commands/user-owned.md"
+            foreign.parent.mkdir(parents=True, exist_ok=True)
             foreign.write_bytes(b"untracked user command\n")
             foreign_before = foreign.read_bytes()
             manifest_path = root / MANIFEST
@@ -4690,38 +4734,43 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
                 {path: sha256(content).hexdigest() for path, content in sorted(_resource_bytes().items())},
             )
 
-    def test_080_refresh_replaces_only_the_owned_command_surface(self) -> None:
-        prefix = ".opencode/commands/evospec."
-        added = {f"{prefix}{name}.md" for name in ("review", "converge", "list", "test")}
-        constitution = f"{prefix}constitution.md"
-        retired = {f"{prefix}{name}.md" for name in ("tasks", "verify", "pause", "close", "complete", "resume")}
+    def test_refresh_migrates_the_previous_thirteen_templates_to_native_commands(self) -> None:
         candidate = _resource_bytes()
-        previous = {path: content for path, content in candidate.items() if path not in added}
-        previous.update({path: f"old {path}\n".encode() for path in retired})
-        previous[PLUGIN] = b'// Previous plugin owned by the manifest.\nconst name = "evospec.constitution"\n'
-        previous[constitution] = b"Previously owned command template\n"
+        previous = {**candidate, **{path: f"old {path}\n".encode() for path in PREVIOUS_TEMPLATES}}
+        previous[PLUGIN] = b'// Previous plugin registered only "evospec.complete".\n'
+        modified = ".opencode/commands/evospec.constitution.md"
+        collision = ".opencode/commands/evospec.list.md"
+        del previous[collision]
         with TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             with patch("evospec.opencode_integration._resource_bytes", return_value=previous), patch(
                 "evospec.opencode_integration._RETIRED_RESOURCES", frozenset(),
             ):
                 self.assertFalse(self.registry.integrate(root, "opencode", dry_run=False, remove=False).conflicts)
-            modified = constitution
+            foreign = root / ".opencode/commands/user-owned.md"
+            foreign.write_bytes(b"unrelated command")
             (root / modified).write_bytes(b"user changes")
-            foreign = sorted(added)[0]
-            (root / foreign).write_bytes(b"user command")
-            before = {path: (root / path).read_bytes() for path in (*previous, foreign, MANIFEST)}
+            (root / collision).write_bytes(b"unowned name collision")
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
             result = self.registry.refresh(root, dry_run=False)
-            self.assertEqual(set(result.conflicts), {modified, foreign})
-            self.assertEqual({path: (root / path).read_bytes() for path in before}, before)
+            self.assertEqual(set(result.conflicts), {modified, collision})
+            self.assertEqual(result.changed, ())
+            self.assertEqual({path: path.read_bytes() for path in before}, before)
             (root / modified).write_bytes(previous[modified])
-            (root / foreign).unlink()
+            (root / collision).unlink()
+            # Restore a full previous-installation manifest, including the thirteenth template.
+            previous[collision] = f"old {collision}\n".encode()
+            (root / collision).write_bytes(previous[collision])
+            (root / MANIFEST).write_bytes(writer._manifest_content(previous))
             refreshed = self.registry.refresh(root, dry_run=False)
             self.assertFalse(refreshed.conflicts)
-            self.assertEqual(set(refreshed.changed), retired | added | {MANIFEST, PLUGIN, constitution})
-            self.assertEqual((root / constitution).read_bytes(), candidate[constitution])
+            self.assertEqual(set(refreshed.changed), PREVIOUS_TEMPLATES | {MANIFEST, PLUGIN})
             self.assertEqual((root / PLUGIN).read_bytes(), candidate[PLUGIN])
+            self.assertEqual(tuple(foreign.parent.iterdir()), (foreign,))
+            self.assertEqual(foreign.read_bytes(), b"unrelated command")
+            self.assertEqual((root / MANIFEST).read_bytes(), writer._manifest_content(candidate))
             self.assertEqual(self.provider.inspect(root).state, "CURRENT")
+            self.assertEqual(self.registry.refresh(root, dry_run=False), IntegrationResult((), ()))
 
     def test_unmanifested_retired_residue_blocks_inspection_and_refresh(self) -> None:
         cases = (
@@ -4755,6 +4804,57 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
                     before,
                 )
 
+    def test_refresh_conflicts_when_unregistered_commands_path_is_a_file(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            commands = root / ".opencode/commands"
+            commands.parent.mkdir()
+            commands.write_bytes(b"user-owned file\n")
+            before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+            self.assertEqual(self.provider.inspect(root).state, "CONFLICT")
+            for dry_run in (True, False):
+                with self.subTest(dry_run=dry_run):
+                    result = self.registry.refresh(root, dry_run=dry_run)
+                    self.assertIn(".opencode/commands/evospec.constitution.md", result.conflicts)
+                    self.assertEqual(result.changed, ())
+                    self.assertEqual({path: path.read_bytes() for path in root.rglob("*") if path.is_file()}, before)
+
+    def test_refresh_conflicts_without_following_unregistered_commands_redirect(self) -> None:
+        with TemporaryDirectory() as temporary, TemporaryDirectory() as outside_temporary:
+            root = Path(temporary).resolve()
+            outside = Path(outside_temporary).resolve()
+            foreign = outside / "user.md"
+            foreign.write_bytes(b"user-owned command\n")
+            commands = root / ".opencode/commands"
+            commands.parent.mkdir()
+            try:
+                commands.symlink_to(outside, target_is_directory=True)
+            except OSError as error:
+                self.skipTest(f"directory symlink fixture is unavailable: {error}")
+            link_target = os.readlink(commands)
+            original_lstat = Path.lstat
+
+            def reject_descendant_probe(path: Path) -> os.stat_result:
+                if commands in path.parents:
+                    self.fail(f"probed a descendant of the redirected commands directory: {path}")
+                return original_lstat(path)
+
+            with patch.object(Path, "lstat", reject_descendant_probe):
+                for dry_run in (True, False):
+                    with self.subTest(dry_run=dry_run):
+                        result = self.registry.refresh(root, dry_run=dry_run)
+                        self.assertIn(".opencode/commands/evospec.constitution.md", result.conflicts)
+                        self.assertEqual(result.changed, ())
+                self.assertEqual(self.provider.inspect(root).state, "CONFLICT")
+
+            self.assertEqual(tuple(root.iterdir()), (commands.parent,))
+            self.assertEqual(tuple(commands.parent.iterdir()), (commands,))
+            self.assertTrue(commands.is_symlink())
+            self.assertEqual(os.readlink(commands), link_target)
+            self.assertEqual(tuple(outside.iterdir()), (foreign,))
+            self.assertEqual(foreign.read_bytes(), b"user-owned command\n")
+
     def test_dangling_unowned_retired_symlink_is_reported_without_following(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -4784,6 +4884,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             self.registry.integrate(root, "opencode", dry_run=False, remove=False)
             retired = ".opencode/commands/evospec.init.md"
             retired_path = root.resolve() / retired
+            retired_path.parent.mkdir(parents=True, exist_ok=True)
             retired_path.write_bytes(b"owned retired resource\n")
             manifest_path = root / MANIFEST
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -4821,6 +4922,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             self.registry.integrate(root, "opencode", dry_run=False, remove=False)
             retired = ".opencode/commands/evospec.start.md"
             retired_path = root / retired
+            retired_path.parent.mkdir(parents=True, exist_ok=True)
             retired_path.write_bytes(b"previously managed start command\n")
             foreign = root / ".opencode/commands/user-owned.md"
             foreign.write_bytes(b"untracked user command\n")
@@ -4847,6 +4949,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             self.registry.integrate(root, "opencode", dry_run=False, remove=False)
             retired = ".opencode/commands/evospec.doctor.md"
             retired_path = root / retired
+            retired_path.parent.mkdir(parents=True, exist_ok=True)
             retired_path.write_bytes(b"user-modified retired command\n")
             manifest_path = root / MANIFEST
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -4895,10 +4998,9 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
 
             result = integrate(root, remove=True)
 
-            self.assertEqual(
-                set(result.conflicts),
-                {target, *(f".opencode/commands/{name}" for name in COMMANDS)},
-            )
+            self.assertIn(target, result.conflicts)
+            self.assertIn(".opencode/commands/evospec.constitution.md", result.conflicts)
+            self.assertEqual(result.changed, ())
             self.assertEqual((outside / "evospec.init.md").read_bytes(), content)
             self.assertEqual(manifest_path.read_bytes(), manifest_before)
 
@@ -4945,7 +5047,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
     def test_unmanifested_v2_target_collision_and_unsafe_hardlink_are_preserved(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            target = root / ".opencode" / "commands" / COMMANDS[0]
+            target = root / ".opencode/commands/evospec.constitution.md"
             target.parent.mkdir(parents=True)
             target.write_text("user command\n", encoding="utf-8")
             original = target.read_bytes()
@@ -5095,7 +5197,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             root = Path(temporary).resolve()
             integrate(root)
             before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
-            fail_path = root / f".opencode/commands/{COMMANDS[0]}"
+            fail_path = root / SKILL
             original_unlink = Path.unlink
 
             def fail_first_delete(path: Path, missing_ok: bool = False) -> None:

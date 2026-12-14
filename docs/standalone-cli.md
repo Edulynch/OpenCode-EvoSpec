@@ -73,10 +73,11 @@ No PyPI release is used. See the distribution options below.
 
 ## OpenCode Installation Utility
 
-`integrate opencode` installs the packaged plugin, thirteen command templates,
-skill and companion, tracked by `.evospec/opencode-resources.json`. The plugin
-registers native `complete`; `constitution` is one of the templates. It does not
-edit `opencode.json`, add project Node dependencies, or initialize workflow authority.
+`integrate opencode` installs the packaged plugin, skill and companion, tracked
+by `.evospec/opencode-resources.json`. The plugin registers all fourteen
+[EvoSpec commands](opencode.md#current-composed-integration); there are no
+installed EvoSpec command templates. Integration does not edit `opencode.json`,
+add project Node dependencies, or initialize workflow authority.
 
 Preview an installation:
 

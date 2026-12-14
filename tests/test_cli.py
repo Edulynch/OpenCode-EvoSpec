@@ -276,6 +276,7 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
             _ = _specify_composed(WorkflowService.open(root))
             foreign = root / ".opencode" / "commands" / "user.md"
+            foreign.parent.mkdir(parents=True, exist_ok=True)
             _ = foreign.write_bytes(b"user-owned command")
             before = _files(root)
             self.assertIn(json.dumps([str(portable)]).encode(), before[Path(PLUGIN)])
@@ -530,6 +531,7 @@ class CliTests(unittest.TestCase):
             _specify_composed(WorkflowService.open(root))
             self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
             path = root / retired
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"owned retired command\n")
             manifest_path = root / MANIFEST
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -742,17 +744,15 @@ class CliTests(unittest.TestCase):
         self.assertEqual((valid / PLUGIN).read_bytes(), updated[PLUGIN])
         self.assertEqual(_files(self.index_home), index_before)
 
-    def test_batch_refresh_adds_new_commands_but_rejects_missing_owned_commands(self) -> None:
+    def test_batch_refresh_retires_owned_templates_but_rejects_missing_owned_templates(self) -> None:
         self._use_private_profile()
         with TemporaryDirectory() as temporary:
             parent = Path(temporary).resolve()
             healthy, damaged = parent / "healthy", parent / "damaged"
             prefix = ".opencode/commands/evospec."
-            added = {f"{prefix}{name}.md" for name in ("review", "converge", "complete", "list")}
-            retired = {f"{prefix}{name}.md" for name in ("tasks", "verify", "pause", "close")}
+            retired = {f"{prefix}{name}.md" for name in ("constitution", "review", "converge", "status")}
             candidate = _resource_bytes()
-            previous = {path: content for path, content in candidate.items() if path not in added}
-            previous.update({path: f"previous {path}\n".encode() for path in retired})
+            previous = {**candidate, **{path: f"previous {path}\n".encode() for path in retired}}
             with patch("evospec.opencode_integration._resource_bytes", return_value=previous), patch(
                 "evospec.opencode_integration._RETIRED_RESOURCES", frozenset(),
             ):
@@ -777,8 +777,8 @@ class CliTests(unittest.TestCase):
             self.assertIn(f"{damaged}: SKIPPED", applied.getvalue())
             after = _files(parent)
             changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
-            self.assertEqual(changed, {Path(healthy.name) / path for path in added | retired | {MANIFEST}})
-            for path in added:
+            self.assertEqual(changed, {Path(healthy.name) / path for path in retired | {MANIFEST}})
+            for path in candidate:
                 self.assertEqual((healthy / path).read_bytes(), candidate[path])
             self.assertEqual(_files(self.index_home), index_before)
 

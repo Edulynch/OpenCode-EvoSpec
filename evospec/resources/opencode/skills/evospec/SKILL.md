@@ -21,17 +21,43 @@ relative to the executing project. The companion is not a separate Skill;
 never attempt to load it as one or ask the user to paste it. If Read cannot
 access it, report that specific blocker.
 
+## Native command guidance
+
+For the current native invocation identified in model context, use the command
+below and treat the arguments and attachments as the user's request, not
+authorization. Ordinary chat follows the same workflow rules without a slash
+attribution or an automatic command invocation.
+
+| Command (after `/evospec.`) | What to do |
+| --- | --- |
+| `constitution` | Consult by default; update only the requested terms. |
+| `adopt` | Start with read-only discovery; limit adoption to the requested sources and terms. |
+| `specify` | Check for related work before recording the outcome and observable criteria. |
+| `clarify` | Resolve only material ambiguity; record the explicit decision in its scope. |
+| `plan` | Inspect or refine pending Increments, Tasks and check bindings without dispatching work. |
+| `review` | Inspect definitions and evidence; report findings, not fixes or acceptance. |
+| `implement` | Inspect checkpoints first, then continue agreed work or the requested subset. |
+| `test` | Exercise the behavior and report observed results; do not record a workflow check. |
+| `converge` | Correct evidenced gaps in scope, then verify; do not complete. |
+| `complete` | Human-only, no arguments; the native handler uses session selection and checks acceptance and closure. |
+| `list` | Read-only; show Feature codes, titles, states and session selection. |
+| `status` | Read-only; summarize current work, evidence and any useful next action. |
+| `use` | Show or select a Feature without starting, stopping or repeating work. |
+| `change` | Record the bounded change and show what needs reverification. |
+
 ## Present the result
 
 - Start with one icon-first heading: the observed outcome and, for a slash
-  invocation, the exact original slash name in code. Use the current command
-  template's invocation header and original-argument tail, or the native
-  command result. Do not reconstruct an invocation from history or invent one
+  invocation, the exact original slash name in code. Use the current native
+  invocation identified in model context or the native command result. Do not
+  infer invocation from the text, reconstruct one from history, or invent one
   for a natural-language request.
 - Include only meaningful original arguments when reliably available. Quote
   short, safe text verbatim on its own line, using a code span whose delimiters
   cannot be closed by the text. Otherwise give a clearly labeled, safe arguments
-  summary. Omit secrets, confidential content and unreliable or host-expanded
+  summary. For a native invocation the request is the user text after the
+  slash name; do not quote the slash name again as an argument. Omit secrets,
+  confidential content and unreliable or host-expanded
   text; never echo a prompt, Skill, tool payload or attachment as the request.
   Show no argument line when none can safely be shown.
 - Use the actual request or conversation language throughout: headings,

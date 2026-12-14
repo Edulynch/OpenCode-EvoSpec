@@ -33,12 +33,6 @@ MANIFEST = ".evospec/opencode-resources.json"
 _REGISTRY = ".evospec/integrations.json"
 SKILL = ".opencode/skills/evospec/SKILL.md"
 IMPLEMENTATION_GUIDE = ".opencode/skills/evospec/IMPLEMENTATION.md"
-COMMANDS = (
-    "evospec.constitution.md", "evospec.adopt.md",
-    "evospec.specify.md", "evospec.clarify.md", "evospec.plan.md", "evospec.review.md",
-    "evospec.implement.md", "evospec.test.md", "evospec.converge.md",
-    "evospec.list.md", "evospec.status.md", "evospec.use.md", "evospec.change.md",
-)
 AGENT_COMMAND_PLACEHOLDER = "__EVOSPEC_AGENT_COMMAND__"
 # Start without site or environment hooks, then admit only this runtime's package.
 _CORE_BOOTSTRAP = """\
@@ -69,6 +63,8 @@ _RETIRED_RESOURCES = frozenset({
     ".opencode/skills/evospec/LEGACY.md",
     *(f".opencode/commands/evospec.{name}.md" for name in (
         "init", "start", "continue", "context", "doctor", "tasks", "verify", "pause", "close", "complete", "resume",
+        "constitution", "adopt", "specify", "clarify", "plan", "review", "implement", "test", "converge",
+        "list", "status", "use", "change",
     )),
 })
 LEGACY_V1_ONLY_RESOURCES = (
@@ -343,27 +339,17 @@ class IntegrationRegistry:
         raise ValueError(f"unknown integration provider {name}")
 
 
-def _resource_templates() -> dict[str, str]:
+def _resources() -> dict[str, str]:
     source = files("evospec").joinpath("resources", "opencode")
     paths = {
         PLUGIN: "plugins/evospec/index.ts",
         SKILL: "skills/evospec/SKILL.md",
         IMPLEMENTATION_GUIDE: "skills/evospec/IMPLEMENTATION.md",
     }
-    paths.update({f".opencode/commands/{name}": f"commands/{name}" for name in COMMANDS})
-    return {target: source.joinpath(template).read_text(encoding="utf-8") for target, template in paths.items()}
-
-
-def _resources() -> dict[str, str]:
-    resources = _resource_templates()
+    resources = {target: source.joinpath(template).read_text(encoding="utf-8") for target, template in paths.items()}
     resources[PLUGIN] = resources[PLUGIN].replace(
         AGENT_COMMAND_PLACEHOLDER, json.dumps(_agent_command()),
     )
-    template = files("evospec").joinpath(
-        "resources", "opencode", "commands", "evospec.complete.md",
-    ).read_text(encoding="utf-8")
-    description = template.splitlines()[1].removeprefix("description: ")
-    resources[PLUGIN] = resources[PLUGIN].replace("__EVOSPEC_COMPLETE_HELP__", json.dumps(description))
     return resources
 
 
@@ -571,7 +557,7 @@ def _inspect_retired_resource(
 
 
 def _inspect_unowned_retired_resource(path: Path, safe_root: Path) -> str:
-    """Check residue with lstat only; never follow a symlink parent."""
+    """Check residue with lstat only; never follow a redirected parent."""
     try:
         relative_path = path.relative_to(safe_root)
     except ValueError:
@@ -581,20 +567,15 @@ def _inspect_unowned_retired_resource(path: Path, safe_root: Path) -> str:
     for index, part in enumerate(parts):
         candidate = candidate / part
         try:
-            mode = candidate.lstat().st_mode
+            info = candidate.lstat()
         except FileNotFoundError:
             return "MISSING"
         except OSError:
             return "RETIRED_UNREADABLE"
-        is_junction = getattr(candidate, "is_junction", None)
-        try:
-            junction = is_junction is not None and is_junction()
-        except OSError:
-            return "RETIRED_UNREADABLE"
-        if stat.S_ISLNK(mode) or junction:
-            return "RETIRED_CONFLICT" if index == len(parts) - 1 else "MISSING"
-        if index < len(parts) - 1 and not stat.S_ISDIR(mode):
-            return "MISSING"
+        if stat.S_ISLNK(info.st_mode) or _redirected(info):
+            return "RETIRED_CONFLICT"
+        if index < len(parts) - 1 and not stat.S_ISDIR(info.st_mode):
+            return "RETIRED_CONFLICT"
     return "RETIRED_CONFLICT"
 
 

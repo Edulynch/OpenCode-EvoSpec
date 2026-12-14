@@ -461,19 +461,13 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
         ".opencode/plugins/evospec/index.ts",
         ".opencode/skills/evospec/SKILL.md",
         ".opencode/skills/evospec/IMPLEMENTATION.md",
-        ".opencode/commands/evospec.adopt.md",
-        *(
-            f".opencode/commands/evospec.{name}.md"
-            for name in (
-                "specify", "clarify", "plan", "review", "implement", "converge",
-                "list", "use", "change", "status", "test",
-            )
-        ),
     }
     if set(resources) != expected_resources:
         raise AssertionError("installed OpenCode manifest omitted or retained unexpected resources")
-    if any(f'name: "evospec.{name}"' not in plugin_text for name in ("complete", "constitution")):
-        raise AssertionError("installed OpenCode plugin omitted a native command")
+    if tuple((root / ".opencode/commands").glob("evospec.*.md")):
+        raise AssertionError("installed OpenCode integration emitted a retired template")
+    if (installed_module.parent / "resources/opencode/commands").exists():
+        raise AssertionError("installed wheel contains an obsolete command package")
     if (root / "opencode.json").exists() or (root / ".opencode" / "package.json").exists():
         raise AssertionError("OpenCode integration created an unrelated dependency or config file")
     status = _exercise_composed_protocol(scripts, executable_suffix, workspace, context.environment, root)
