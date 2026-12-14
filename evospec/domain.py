@@ -72,6 +72,7 @@ _CONTINUITY_DIR = re.compile(r"^[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$")
 PROJECT_DECISIONS_PATH = "specs/decisions.md"
 PROJECT_CONSTITUTION_PATH = "specs/constitution.md"
 PROJECT_ADOPTION_PATH = "specs/adoption-history.json"
+PROJECT_STACK_PATH = "specs/stack.md"
 _CONTINUITY_DOC = re.compile(
     r"^(?:specs/(?:README|decisions|constitution)\.md|specs/adoption-history\.json|specs/[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*/"
     r"(?:spec|plan|tasks|decisions)\.md)$"
@@ -185,7 +186,9 @@ class ContinuityDecisionAdmission(TypedDict):
 
 class ContinuityConstitution(TypedDict):
     identity: NotRequired[str]
+    vision: NotRequired[str]
     purpose: NotRequired[str]
+    goals: NotRequired[list[str]]
     principles: list[str]
     invariants: NotRequired[list[str]]
     boundaries: NotRequired[list[str]]
@@ -193,8 +196,9 @@ class ContinuityConstitution(TypedDict):
     technology_stack: NotRequired[list[str]]
 
 
-CONSTITUTION_TEXT_FIELDS = ("identity", "purpose")
-CONSTITUTION_LIST_FIELDS = ("principles", "invariants", "boundaries", "success_conditions")
+CONSTITUTION_TEXT_FIELDS = ("identity", "vision", "purpose")
+CONSTITUTION_LIST_FIELDS = ("goals", "principles", "invariants", "boundaries", "success_conditions")
+_ADOPTION_CONSTITUTION_FIELDS = {"identity", "purpose", "principles", "invariants", "boundaries", "success_conditions"}
 CONSTITUTION_STACK = "technology_stack"
 
 
@@ -222,40 +226,53 @@ def _constitution_list(value: object) -> bool:
 def constitution_update(value: object, current: ContinuityConstitution | None) -> ContinuityConstitution:
     if (
         type(value) is not dict or not value
-        or set(value) - {*CONSTITUTION_TEXT_FIELDS, *CONSTITUTION_LIST_FIELDS, CONSTITUTION_STACK}
+        or set(value) - {*CONSTITUTION_TEXT_FIELDS, *CONSTITUTION_LIST_FIELDS}
     ):
         raise ContinuityError("INVALID_REQUEST", "supply at least one supported Constitution term")
-    merged: dict[str, object] = dict(current or {})
+    merged: dict[str, object] = dict(product_constitution(current) if current is not None else {})
     merged.update(value)
-    if merged.get(CONSTITUTION_STACK) == []:
-        merged.pop(CONSTITUTION_STACK)
     try:
         return constitution_markdown_terms(merged)
     except ContinuityError as error:
         raise ContinuityError(
-            "INVALID_REQUEST", "use a single line for identity and purpose and one to five distinct lines for list terms "
+            "INVALID_REQUEST", "use a single line for identity, vision and purpose and one to five distinct lines for list terms "
             "(240 bytes each); a new Constitution needs principles",
         ) from error
 
 
-def constitution_markdown_terms(value: object) -> ContinuityConstitution:
+def product_constitution(terms: ContinuityConstitution) -> ContinuityConstitution:
+    """Keep legacy Stack terms readable in history, never in current product terms."""
+    product = terms.copy()
+    _ = product.pop("technology_stack", None)
+    return product
+
+
+def constitution_markdown_terms(value: object, *, publication: bool = False) -> ContinuityConstitution:
     if (
         type(value) is not dict or "principles" not in value
         or not set(value) <= set(CONSTITUTION_TEXT_FIELDS + CONSTITUTION_LIST_FIELDS + (CONSTITUTION_STACK,))
         or not all(_constitution_line(value[key], 240) for key in CONSTITUTION_TEXT_FIELDS if key in value)
         or not all(_constitution_list(value[key]) for key in (*CONSTITUTION_LIST_FIELDS, CONSTITUTION_STACK) if key in value)
-        or len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 2048
     ):
         raise ContinuityError("DOCUMENT_DIVERGED", "Constitution needs valid concise terms including Principles")
-    return cast(ContinuityConstitution, cast(object, value))
+    terms = cast(ContinuityConstitution, cast(object, value))
+    # Current Markdown may carry an untouched legacy section alongside new product terms.
+    bounded: tuple[object, ...] = (
+        (product_constitution(terms), {CONSTITUTION_STACK: terms.get("technology_stack")})
+        if publication else (terms,)
+    )
+    if any(len(json.dumps(section, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 2048 for section in bounded):
+        raise ContinuityError("DOCUMENT_DIVERGED", "Constitution terms exceed 2 KiB")
+    return terms
 
 
 def constitution_terms(value: object, rationale: object) -> tuple[ContinuityConstitution, str]:
     """Validate full historical and adoption terms without changing their representation."""
     if (
-        type(value) is not dict or set(value) - {CONSTITUTION_STACK} != set(CONSTITUTION_TEXT_FIELDS + CONSTITUTION_LIST_FIELDS)
-        or not all(_constitution_line(value[key], 240) for key in CONSTITUTION_TEXT_FIELDS)
-        or not all(_constitution_list(value[key]) for key in CONSTITUTION_LIST_FIELDS)
+        type(value) is not dict or not _ADOPTION_CONSTITUTION_FIELDS <= set(value)
+        or set(value) - {*CONSTITUTION_TEXT_FIELDS, *CONSTITUTION_LIST_FIELDS, CONSTITUTION_STACK}
+        or not all(_constitution_line(value[key], 240) for key in CONSTITUTION_TEXT_FIELDS if key in value)
+        or not all(_constitution_list(value[key]) for key in CONSTITUTION_LIST_FIELDS if key in value)
         or CONSTITUTION_STACK in value and not _constitution_list(value[CONSTITUTION_STACK])
         or not _constitution_line(rationale, 512)
         or len(json.dumps([value, rationale], ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 2048
@@ -2330,7 +2347,7 @@ def _validate_continuity_journal(
     writes = cast(list[object], writes_value)
     read_set_value = pending_record.get("read_set", {})
     if type(read_set_value) is not dict or any(
-        not isinstance(path, str) or _CONTINUITY_DOC.fullmatch(path) is None
+        not isinstance(path, str) or path != PROJECT_STACK_PATH and _CONTINUITY_DOC.fullmatch(path) is None
         or (
             digest is not None
             and (
@@ -2350,7 +2367,8 @@ def _validate_continuity_journal(
     for item in writes:
         if (
             type(item) is not dict or set(item) != {"path", "before", "content", "sha256"}
-            or not isinstance(item["path"], str) or _CONTINUITY_DOC.fullmatch(item["path"]) is None
+            or not isinstance(item["path"], str)
+            or item["path"] != PROJECT_STACK_PATH and _CONTINUITY_DOC.fullmatch(item["path"]) is None
             or item["path"] in write_digests
             or (item["before"] is not None and (
                 not isinstance(item["before"], str)
@@ -2359,7 +2377,6 @@ def _validate_continuity_journal(
             or not isinstance(item["content"], str)
             or not isinstance(item["sha256"], str)
             or re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) is None
-            or next_documents.get(item["path"]) != item["sha256"]
         ):
             invalid("recovery journal write is invalid")
         try:
@@ -2370,6 +2387,11 @@ def _validate_continuity_journal(
             invalid("recovery journal document digest or size is invalid")
         write_digests[item["path"]] = item["sha256"]
         write_bases[item["path"]] = item["before"]
+    transient_paths = {PROJECT_STACK_PATH}
+    if PROJECT_STACK_PATH in write_digests and PROJECT_CONSTITUTION_PATH not in document_map and PROJECT_ADOPTION_PATH not in write_digests:
+        transient_paths.add(PROJECT_CONSTITUTION_PATH)
+    if any(next_documents.get(path) != digest for path, digest in write_digests.items() if path not in transient_paths):
+        invalid("recovery journal write is absent from the next document map")
     governance_paths = {PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH}
     existing_archive = document_map.get(PROJECT_ADOPTION_PATH)
     if existing_archive is not None and (
@@ -2388,11 +2410,32 @@ def _validate_continuity_journal(
     next_admissions = cast(list[dict[str, object]], next_state.get("decision_admissions", []))
     prior_constitutions = [item for item in prior_admissions if item.get("kind") == "CONSTITUTION"]
     next_constitutions = [item for item in next_admissions if item.get("kind") == "CONSTITUTION"]
+    if PROJECT_STACK_PATH in write_digests and prior_constitutions == next_constitutions:
+        index = "specs/README.md"
+        if (
+            not write_digests.keys() <= {PROJECT_STACK_PATH, PROJECT_CONSTITUTION_PATH, index}
+            or any(path not in read_set_value or read_set_value[path] != before for path, before in write_bases.items())
+            or PROJECT_CONSTITUTION_PATH in write_bases and write_bases[PROJECT_CONSTITUTION_PATH] is None
+            or next_state != {
+                **state, "revision": revision + 1, "pending": None,
+                "documents": {
+                    **document_map,
+                    **{path: digest for path, digest in write_digests.items()
+                       if path == index or path == PROJECT_CONSTITUTION_PATH and path in document_map},
+                },
+            }
+        ):
+            invalid("a Stack journal must preserve unrelated Composed state")
+        return
     if prior_constitutions != next_constitutions:
         appended = next_admissions[len(prior_admissions):]
         manual = [item for item in appended if item.get("source") == "MARKDOWN"]
         if next_constitutions and "adoption_digest" in next_constitutions[-1]:
             governance_paths.add(PROJECT_ADOPTION_PATH)
+            if PROJECT_STACK_PATH in write_digests:
+                governance_paths.update((PROJECT_STACK_PATH, "specs/README.md"))
+                if write_bases[PROJECT_STACK_PATH] is not None:
+                    invalid("adoption cannot overwrite an independent Stack")
         if not prior_constitutions and "specs/README.md" in document_map and "specs/README.md" in write_digests:
             governance_paths.add("specs/README.md")
         if manual and (
@@ -2418,6 +2461,7 @@ def _validate_continuity_journal(
             or any(
                 read_set_value.get(path) != document_map.get(path)
                 for path in governance_paths - {PROJECT_CONSTITUTION_PATH}
+                if path != "specs/README.md" or PROJECT_STACK_PATH not in write_digests
             )
             # Notes may change outside Core; still require the exact observed write basis.
             or (read_set_value.get(PROJECT_CONSTITUTION_PATH) is None)
@@ -2432,7 +2476,7 @@ def _validate_continuity_journal(
             **state, "revision": revision + 1, "pending": None,
             "decision_admissions": [*prior_admissions, next_constitutions[-1]],
             "ids": [*ids, next_constitutions[-1]["id"]],
-            "documents": {**document_map, **write_digests},
+            "documents": {**document_map, **{path: digest for path, digest in write_digests.items() if path != PROJECT_STACK_PATH}},
         }
         if not manual and next_state != expected:
             invalid("a Constitution journal must not change unrelated Composed state")

@@ -18,7 +18,7 @@ New session ≠ start from zero.
 
 This guide describes **v0.8.0**. [Install the wheel](#fast-install) once the stable release is available, or try the [isolated source trial](docs/opencode.md#try-the-source-candidate). Still on v0.7.0? Use the [v0.7.0 guide](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.7.0).
 
-🧭 **Optional project direction.** Run `/evospec.constitution` to see the current version and agreed Technology Stack, or describe what to change. For an existing project, `/evospec.adopt` brings forward history without replacing originals.
+🧭 **Optional project direction.** Run `/evospec.constitution` for product terms and `/evospec.stack` for separately agreed technology choices. Describe changes in plain language. For an existing project, `/evospec.adopt` brings forward history without replacing originals.
 
 🎯 **Specify.** Describe the behavior with `/evospec.specify`; checks, plan, and Tasks can wait:
 
@@ -128,7 +128,7 @@ Speak naturally or use a command when you want a direct control point. You do no
 
 Prefix each with `/evospec.` in OpenCode. Complete is always an explicit command.
 
-[All 14 commands and their behavior →](docs/opencode.md#current-composed-integration)
+[All 15 commands and their behavior →](docs/opencode.md#current-composed-integration)
 
 <a id="evospec-cli"></a>
 

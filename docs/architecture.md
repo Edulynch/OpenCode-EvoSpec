@@ -9,7 +9,7 @@
 ## Current architecture: Composed continuity
 
 ```text
-OpenCode skill / fourteen Composed commands
+OpenCode skill / fifteen Composed commands
   (e.g. /evospec.adopt or an explicit adoption request)
                  |
                  v
@@ -113,12 +113,20 @@ does not create current Features, Tasks, mandates, checks, or acceptance.
 Default status exposes an archive reference; history and relevant gaps are
 retrieved on demand.
 
+The Product Constitution and the optional Technology Stack have distinct
+authority. `specs/stack.md` is human-owned Markdown linked by the Core index.
+It has no committed Stack digest or version in continuity; Git records its
+history. Explicit Stack writes use the existing permission preflight and
+byte-checked publication journal, including any index change or removal of a
+legacy embedded section. Adoption can include agreed independent choices
+without duplicating them in current Constitution terms or rewriting originals.
+
 Feature selection never mutates the active checkpoint. Valid normative edits
 to a completed Feature start a new cycle on authorized admission, retaining
 old closure and acceptance and still-applicable evidence; editorial changes
 do not create another cycle. Progress is derived from work and receipts.
 
-The installed OpenCode route is `evospec_continuity` with fourteen Composed
+The installed OpenCode route is `evospec_continuity` with fifteen Composed
 commands; it has no legacy dispatcher or State fallback. The standalone CLI
 keeps `version`, read-only `status` and `doctor`, and integration
 install/refresh/remove. It does not provide Composed lifecycle

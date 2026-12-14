@@ -30,6 +30,7 @@ from .domain import (
     continuity_check_descriptor_valid,
     UNBOUND_CHECK,
     constitution_markdown_terms,
+    product_constitution,
     continuity_evidence_cycle_floor,
     constitution_terms,
 )
@@ -298,7 +299,12 @@ def constitution_publication(
     identity: str, terms: ContinuityConstitution, previous: bytes | None = None,
 ) -> bytes:
     if previous is not None:
-        return _amend_constitution(previous, identity, terms)
+        # An ordinary product amendment cannot separate or replace the legacy section.
+        legacy = read_constitution_markdown(previous).get("technology_stack")
+        publication_terms = terms.copy()
+        if legacy is not None:
+            publication_terms["technology_stack"] = legacy
+        return _amend_constitution(previous, identity, publication_terms)
     rows = [
         "# Project Constitution", "",
         "<!-- Human-owned Constitution. EvoSpec records effective changes on continuation. -->",
@@ -321,7 +327,15 @@ def _constitution_section(key: str, value: str | list[str]) -> list[str]:
     return [f"## {heading}", "", *rows]
 
 
-def _amend_constitution(previous: bytes, identity: str, terms: ContinuityConstitution) -> bytes:
+def separate_constitution(previous: bytes) -> bytes:
+    return _amend_constitution(previous, None, product_constitution(read_constitution_markdown(previous)))
+
+
+def legacy_stack_markdown(choices: list[str]) -> bytes:
+    return ("# Technology Stack\n\n" + "".join(f"- {_render_constitution_term(choice)}\n" for choice in choices)).encode("utf-8")
+
+
+def _amend_constitution(previous: bytes, identity: str | None, terms: ContinuityConstitution) -> bytes:
     old_terms = read_constitution_markdown(previous)
     text = previous.decode("utf-8")
     body = _without_block(text, _NOTES_START, _NOTES_END, PROJECT_CONSTITUTION_PATH)
@@ -336,7 +350,7 @@ def _amend_constitution(previous: bytes, identity: str, terms: ContinuityConstit
         if start == 0:
             continue
         if row.startswith(_CONSTITUTION_METADATA):
-            if match := re.match(r"Approved Decision: `(D-[0-9a-f]{32})`", row):
+            if identity is not None and (match := re.match(r"Approved Decision: `(D-[0-9a-f]{32})`", row)):
                 edits.append((start + match.start(1), start + match.end(1), identity))
         elif heading := _SECTION_HEADING.fullmatch(row.splitlines()[0]):
             section = [(start, end, row)]
@@ -431,7 +445,7 @@ def read_constitution_markdown(content: bytes) -> ContinuityConstitution:
             raw[field] = [_read_constitution_term(line[2:]) for line in values]
         else:
             raise ContinuityError("DOCUMENT_DIVERGED", "Constitution has malformed or unknown terms")
-    return constitution_markdown_terms(raw)
+    return constitution_markdown_terms(raw, publication=True)
 
 
 class ConstitutionVersion(TypedDict):
@@ -481,15 +495,16 @@ def admitted_constitutions(
         return history
     terms = read_constitution_markdown(publication_bytes)
     head = history[-1] if history else None
-    if head is None or terms != head["terms"]:
+    product = product_constitution(terms)
+    if head is None or product != product_constitution(head["terms"]):
         if not preview:
             raise ContinuityError("DOCUMENT_DIVERGED", "Constitution terms do not match the recorded version")
         predecessor = None if head is None else head["id"]
-        identity = "D-" + _continuity_digest([predecessor, terms])[:32]
+        identity = "D-" + _continuity_digest([predecessor, product])[:32]
         if identity in state["ids"]:
             raise ContinuityError("IDENTITY_CONFLICT", "Constitution version identity collides with history")
         history.append({
-            "id": identity, "terms": terms, "supersedes": predecessor, "source": "MARKDOWN",
+            "id": identity, "terms": product, "supersedes": predecessor, "source": "MARKDOWN",
             "session_id": None, "message_id": None, "revision": state["revision"], "pending": True,
         })
     elif not preview and sha256(publication_bytes).hexdigest() != state["documents"].get(PROJECT_CONSTITUTION_PATH):
@@ -504,6 +519,42 @@ def constitution_version(history: list[ConstitutionVersion]) -> int:
         (old["terms"], old.get("rationale")) != (new["terms"], new.get("rationale"))
         for old, new in zip(history, history[1:])
     )
+
+
+_CONSTITUTION_LINK = "[Project Constitution](constitution.md)"
+_LEGACY_CONSTITUTION_LINK = "[Project Constitution and Technology Stack](constitution.md)"
+_STACK_LINK = "[Technology Stack](stack.md)"
+
+
+def stack_index(content: bytes | None, *, include_constitution: bool) -> bytes:
+    """Add only the project links; preserve unrelated index rows and prose."""
+    try:
+        original = "" if content is None else content.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ContinuityError("DOCUMENT_DIVERGED", "specs/README.md is not UTF-8") from error
+    newline = "\r\n" if "\r\n" in original else "\n"
+    links = [*([_CONSTITUTION_LINK] if include_constitution else []), _STACK_LINK]
+    start, end = original.count(_INDEX_START), original.count(_INDEX_END)
+    if start == end == 0:
+        separator = "" if not original or original.endswith(newline * 2) else newline if original.endswith(newline) else newline * 2
+        return (original + separator + newline.join((
+            _INDEX_START, "## EvoSpec Feature specifications", "", *links, "", _INDEX_END, "",
+        ))).encode("utf-8")
+    if start != 1 or end != 1 or original.index(_INDEX_START) > original.index(_INDEX_END):
+        raise ContinuityError("DOCUMENT_DIVERGED", "specs/README.md has an incomplete or ambiguous EvoSpec index")
+    before, _, rest = original.partition(_INDEX_START)
+    block, _, after = rest.partition(_INDEX_END)
+    rows = block.splitlines(keepends=True)
+    present = {row.rstrip("\r\n") for row in rows}
+    rows = [
+        _CONSTITUTION_LINK + row[len(_LEGACY_CONSTITUTION_LINK):]
+        if row.rstrip("\r\n") == _LEGACY_CONSTITUTION_LINK else row
+        for row in rows
+    ]
+    if _LEGACY_CONSTITUTION_LINK in present:
+        present.add(_CONSTITUTION_LINK)
+    rows.extend(link + newline for link in links if link not in present)
+    return (before + _INDEX_START + "".join(rows) + _INDEX_END + after).encode("utf-8")
 
 
 def render_document(
@@ -892,8 +943,9 @@ def index_write(
     newline = "\r\n" if "\r\n" in original else "\n"
     block = newline.join((
         _INDEX_START, "## EvoSpec Feature specifications", "",
-        *(("[Project Constitution and Technology Stack](constitution.md)", "")
+        *((_CONSTITUTION_LINK, "")
           if include_constitution or PROJECT_CONSTITUTION_PATH in state["documents"] else ()),
+        *((_STACK_LINK, "") if _STACK_LINK in existing else ()),
         *entries, _INDEX_END,
     ))
     if _INDEX_START in original:

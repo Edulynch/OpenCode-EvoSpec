@@ -8,11 +8,12 @@
 ## Current Composed integration
 
 EvoSpec's supported OpenCode workflow uses the `evospec_continuity` tool and
-fourteen Composed slash commands:
+fifteen Composed slash commands:
 
 | Command | Operation | Use |
 | --- | --- | --- |
 | `/evospec.constitution` | `constitution` | Consult, create or amend in plain language. |
+| `/evospec.stack` | `stack` | Consult agreed technology choices, or explicitly define or amend them in plain language. |
 | `/evospec.adopt` | `adopt` | Discover an existing project's sources, adopt bounded history, or consult it. |
 | `/evospec.specify` | `specify` | Initialize Composed continuity on a fresh root or add a Feature. |
 | `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
@@ -27,7 +28,7 @@ fourteen Composed slash commands:
 | `/evospec.use` | `use` | Read or explicitly change Feature selection. |
 | `/evospec.change` | `change` | Record a correction or Feature change. |
 
-Start with `specify → implement → complete`. Constitution is optional; so are
+Start with `specify → implement → complete`. Constitution and Stack are optional; so are
 `clarify`, `plan`, `review`, `test`, and `converge`. Plan can add or refine pending
 Increments and Tasks as work grows without dispatching them. Review can be used
 before or after implementation; use an explicit convergence or change request
@@ -67,7 +68,7 @@ layer was actually exercised by an appropriate check.
 The transactional integration registry still supports `evospec integrate opencode`,
 provider refresh, and manifest-owned removal while preserving conflicts.
 EvoSpec installs the OpenCode plugin, the EvoSpec skill and its implementation
-companion. The plugin registers all fourteen commands. Thirteen submit the
+companion. The plugin registers all fifteen commands. Fourteen submit the
 slash request and attachments through the normal session and its selected
 agent; `/evospec.complete` alone uses the specialized acceptance handler.
 Refresh removes the previous command templates only when the manifest owns
@@ -228,7 +229,9 @@ publish them.
     The adapter preflights the exact snapshot, scope, and terms with Core,
     requests ordinary host permission, then checks that the same basis holds.
 3. **Recover and consult.** The journal publishes the approved Constitution,
-   project decision and `specs/adoption-history.json` together. The immutable
+   project decision and `specs/adoption-history.json` together. Explicitly agreed
+   technology choices may be published separately as `specs/stack.md` in
+   the same operation. The immutable
    archive preserves exact source bytes, not current Feature or evidence
    authority. For interrupted publication, inspect status and use supported
    recovery with the exact revision and journal inputs. Retain conflicting
@@ -263,10 +266,21 @@ Constitution. You can also edit `specs/constitution.md` directly. Consultation
 shows current valid terms without writing; a later authorized change records
 the amendment once, without claiming to know who edited the file.
 
-Use the optional **Technology Stack** section of `specs/constitution.md` for
-agreed choices. Ask to see or change it just like Constitution principles.
-The Feature index links to it. A package or tool detected in the repository
-is an observed fact, not an agreed choice. No Stack setup or Feature 000 is required.
+### Technology Stack
+
+Use `/evospec.stack` without arguments to consult the optional independent
+`specs/stack.md`. To define or amend it, add a plain-language request or ask
+in ordinary chat. The file is yours to edit directly; use Git for history.
+The Feature index links to the published file. A detected package or tool is
+not an agreed choice. No setup phase, template or Feature 000 is required.
+
+If an older Constitution has an embedded Technology Stack, consultation
+does not move it. Ask to separate the current section explicitly. If both
+sources already exist, review and explicitly reconcile the choices before
+proceeding. Separation leaves Constitution versions and adoption history
+intact. Compare choices against relevant product restrictions before acting;
+for example, hold a mandatory remote dependency that conflicts with offline
+operation. Stack changes do not install, migrate or implement anything.
 
 Edit Living Feature Markdown directly too. Current valid definitions appear in
 reads and are admitted with an authorized continuation. Keep existing references

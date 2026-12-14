@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import cast
 from urllib.parse import urlsplit
 
-from .domain import PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH, ContinuityError
+from .domain import PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH, PROJECT_STACK_PATH, ContinuityError
 
 TARGETS = (".evospec/continuity.json", PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH)
 _MAX_SOURCE = 64 * 1024
@@ -314,14 +314,24 @@ def _refs(value: object, selected: set[str]) -> list[str]:
 
 def material(
     snapshot: dict[str, object], originals: dict[str, str], proposal: dict[str, object],
-    terms: object, rationale: str,
+    terms: object, rationale: str, stack: bytes | None = None,
 ) -> dict[str, object]:
     """Validate the assessor's non-authoritative mapping and documented gap transitions."""
     selected = set(originals)
     if not selected:
         raise ContinuityError("INVALID_REQUEST", "adoption requires at least one selected original")
-    if _SECRET.search(encode([terms, rationale])):
+    if _SECRET.search(encode([terms, rationale])) or (stack is not None and _SECRET.search(stack)):
         raise ContinuityError("ADOPTION_SENSITIVE_SOURCE", "proposed governance contains credential-like material")
+    targets: list[str] = list(TARGETS)
+    if stack is not None:
+        extra = (PROJECT_STACK_PATH, "specs/README.md")
+        if any(
+            item["disposition"] == "SELECTED" and item["kind"] != "GIT_FILE"
+            and path_key(str(item.get("path", ""))) in {path_key(path) for path in extra}
+            for item in selectors(proposal["sources"])
+        ):
+            raise ContinuityError("ADOPTION_SOURCE_CONFLICT", "keep Stack publication targets separate from selected originals")
+        targets.extend(extra)
     mappings: list[dict[str, object]] = []
     keys: dict[str, str] = {}
     identities: set[str] = set()
@@ -383,7 +393,7 @@ def material(
     return {
         "version": 1, "snapshot": snapshot, "mappings": mappings, "gaps": gaps, "limitations": limits,
         "selected_unmapped_sources": sorted(selected - mapped_sources),
-        "targets": list(TARGETS), "terms": terms, "rationale": rationale,
+        "targets": targets, "terms": terms, "rationale": rationale,
     }
 
 
