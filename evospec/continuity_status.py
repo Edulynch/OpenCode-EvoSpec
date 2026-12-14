@@ -12,9 +12,10 @@ from typing import NotRequired, TypedDict, cast
 from .continuity_documents import (
     _ALIAS,
     _ID,
+    _acceptance_definition_digest,
+    _spec_definition,
     ConstitutionVersion,
     admitted_constitutions,
-    index_title_hint,
     index_write as _index_write,
     parse_all as _parse_all_documents,
     admitted_project_decisions,
@@ -52,6 +53,7 @@ from .lifecycle import (
     continuity_objective_coverage,
     continuity_pending_verification,
     continuity_receipt_outcomes_current,
+    continuity_task_prerequisites,
     continuity_task_reports,
 )
 from .persistence import ContinuityPersistence
@@ -115,6 +117,7 @@ def _continuity_feature_view(
     if state is not None:
         feature_id = feature["id"]
         view["id"] = feature_id
+        view["outcome"] = feature["outcome"]
         view["outcome_digest"] = _digest(feature["outcome"])
         view["cycle"] = state["features"][feature_id]["cycle"]
         view["evidence_cycle_floor"] = continuity_evidence_cycle_floor(state["reopens"], feature_id)
@@ -385,31 +388,48 @@ def _acceptance_matches_current(
     feature: ContinuityFeatureDocument,
     tasks: list[ContinuityTaskDocument],
     mandate_id: str | None,
+    coverage: ContinuityObjectiveCoverage | None = None,
 ) -> bool:
     if (
         acceptance["feature_id"] != feature_id
         or acceptance["cycle"] != state["features"][feature_id]["cycle"]
         or acceptance["mandate_id"] != mandate_id
-        or not _acceptance_outcome_current(state, acceptance, feature)
+        or not _acceptance_outcome_current(state, acceptance, feature, tasks)
     ):
         return False
     try:
         criteria, accepted_tasks, increment_coverage = _acceptance_basis(
-            state, feature_id, feature, tasks, mandate_id,
+            state, feature_id, feature, tasks, mandate_id, coverage,
         )
     except ContinuityError:
         return False
+    previous_increments = acceptance.get("increment_coverage")
     return (
         acceptance["criteria"] == criteria
         and acceptance["tasks"] == accepted_tasks
-        and acceptance.get("increment_coverage") == increment_coverage
+        and (
+            previous_increments == increment_coverage
+            or previous_increments is not None and _acceptance_definition_current(acceptance, feature, tasks)
+            and [(row["increment_id"], row["tasks"]) for row in previous_increments]
+            == [(row["increment_id"], row["tasks"]) for row in increment_coverage]
+        )
     )
+
+
+def _acceptance_definition_current(
+    acceptance: ContinuityAcceptance, feature: ContinuityFeatureDocument, tasks: list[ContinuityTaskDocument],
+) -> bool:
+    return acceptance.get("outcome_digest") == _acceptance_definition_digest(feature, tasks)
 
 
 def _acceptance_outcome_current(
     state: ContinuityStateData, acceptance: ContinuityAcceptance, feature: ContinuityFeatureDocument,
+    tasks: list[ContinuityTaskDocument],
 ) -> bool:
-    return _accepted_outcome_digest(state, acceptance) == _digest(feature["outcome"])
+    return (
+        _acceptance_definition_current(acceptance, feature, tasks)
+        or _accepted_outcome_digest(state, acceptance) == _digest(feature["outcome"])
+    )
 
 
 def _acceptance_mandate(
@@ -434,121 +454,41 @@ def _accepted_outcome_digest(state: ContinuityStateData, acceptance: ContinuityA
     return None if mandate is None else mandate.get("outcome_digest")
 
 
-def _admitted_definition_changed(
-    root: Path, state: ContinuityStateData, feature: ContinuityFeatureDocument,
-) -> bool:
-    """Detect changed legacy scope without making current Markdown an acceptance basis."""
-    feature_id = feature["id"]
-    metadata = state.get("identity_metadata", {}).get(feature_id)
-    if metadata is None or metadata["digest"] == _digest(feature):
-        return False
-    # A navigation title is only useful when it reconstructs the exact admitted definition.
-    title = index_title_hint(root, state["features"][feature_id]["directory"], feature_id)
-    return title is None or metadata["digest"] != _digest({**feature, "title": title})
-
-
 def _completed_scope_changed(
-    root: Path, state: ContinuityStateData, feature: ContinuityFeatureDocument,
+    state: ContinuityStateData, feature: ContinuityFeatureDocument,
     tasks: list[ContinuityTaskDocument],
+    *,
+    document_digests: Mapping[str, str | None],
+    previous_spec: ContinuityFeatureDocument | None = None,
 ) -> bool:
     feature_id = feature["id"]
-    cycle = state["features"][feature_id]["cycle"]
+    feature_state = state["features"][feature_id]
     closure = next((item for item in reversed(state["closures"])
-                    if item["feature_id"] == feature_id and item["cycle"] == cycle), None)
+                    if item["feature_id"] == feature_id and item["cycle"] == feature_state["cycle"]), None)
     if closure is None:
         return False
-    if _closed_criteria(closure) != {item["id"]: _digest(item) for item in feature["criteria"]}:
-        return True
-    acceptance = _latest_acceptance(state, feature_id, cycle)
-    if acceptance is None or closure.get("acceptance_id") != acceptance["id"]:
-        # Legacy closure lacks Task/Outcome evidence; expose changes against last admitted Markdown.
-        metadata = state.get("identity_metadata", {})
-        if feature_id not in metadata:
-            return False
-        return {item["id"]: _digest(item) for item in tasks} != {
+    acceptance = next((item for item in state.get("acceptances", [])
+                       if item["id"] == closure.get("acceptance_id")), None)
+    if acceptance is not None and _acceptance_definition_current(acceptance, feature, tasks):
+        return False
+
+    # A historical receipt is not a fresh certification. Only compare against
+    # admitted content or a verified pre-edit definition when its basis is incomplete.
+    prefix = f"specs/{feature_state['directory']}"
+    spec_path, tasks_path = f"{prefix}/spec.md", f"{prefix}/tasks.md"
+    metadata = state.get("identity_metadata", {})
+    same_spec = (
+        document_digests[spec_path] == state["documents"].get(spec_path)
+        or previous_spec is not None and _spec_definition(previous_spec) == _spec_definition(feature)
+    )
+    same_tasks = (
+        document_digests[tasks_path] == state["documents"].get(tasks_path)
+        or feature_id in metadata and {item["id"]: _digest(item) for item in tasks} == {
             identity: item["digest"] for identity, item in metadata.items()
             if item["kind"] == "T" and item["feature_id"] == feature_id and item["active"]
-        } or _admitted_definition_changed(root, state, feature)
-    if {row["task_id"]: row["task_digest"] for row in acceptance["tasks"]} != {
-        row["id"]: _digest(row) for row in tasks
-    }:
-        return True
-    accepted_outcome = _accepted_outcome_digest(state, acceptance)
-    current_increments = {
-        row["id"]: _digest({"id": row["id"], "outcome": row["outcome"]}) for row in feature["increments"]
-    }
-    if "increment_coverage" in acceptance and {
-        row["increment_id"]: row["increment_digest"] for row in acceptance["increment_coverage"]
-    } != current_increments:
-        return True
-    if "increment_coverage" in acceptance and accepted_outcome is not None:
-        return accepted_outcome != _digest(feature["outcome"])
-
-    # Old accepted checks can distinguish normative drift, without adding an acceptance binding.
-    check_refs = {row["check_ref"] for row in acceptance["criteria"]}
-    accepted_checks = [item for item in state["checks"] if item.get("evidence_ref") in check_refs]
-    receipt_outcomes = {item["outcome_digest"] for item in accepted_checks if "outcome_digest" in item}
-    comparison_outcome = accepted_outcome or (next(iter(receipt_outcomes)) if len(receipt_outcomes) == 1 else None)
-    admitted_increments = {
-        identity: item["digest"]
-        for identity, item in state.get("identity_metadata", {}).items()
-        if item["kind"] == "S" and item["feature_id"] == feature_id and item["active"]
-    }
-    if "increment_coverage" not in acceptance:
-        if feature_id in state.get("identity_metadata", {}) and admitted_increments.keys() != current_increments.keys():
-            return True
-        mandate = _acceptance_mandate(state, acceptance)
-        task_increments = {task["id"]: task["increment_id"] for task in tasks}
-        increment_evidence: dict[str, set[str]] = {}
-        for check in accepted_checks:
-            task_id = check["task_id"]
-            if task_id is not None and (identity := task_increments.get(task_id)) is not None and "increment_digest" in check:
-                increment_evidence.setdefault(identity, set()).add(check["increment_digest"])
-        if mandate is not None:
-            for row in mandate["increments"]:
-                increment_evidence[row["id"]] = {row["digest"]}
-        elif acceptance["mandate_id"] is None:
-            # A shared criterion's acceptance points at only one Task's check. Recover
-            # comparable Outcome evidence for the other Increments from accepted Tasks.
-            uncovered = current_increments.keys() - increment_evidence.keys()
-            if uncovered:
-                accepted_tasks = {row["task_id"]: row["task_digest"] for row in acceptance["tasks"]}
-                criteria = {row["criterion_id"]: row["criterion_digest"] for row in acceptance["criteria"]}
-                for check in state["checks"]:
-                    task_id = check["task_id"]
-                    if task_id is None or (identity := task_increments.get(task_id)) is None:
-                        continue
-                    if (
-                        identity in uncovered
-                        and check.get("feature_id") == feature_id
-                        and check.get("feature_cycle") == cycle
-                        and check.get("mandate_id") is None
-                        and check["recorded_revision"] <= acceptance["basis_revision"]
-                        and check.get("evidence_status") == "VERIFIED"
-                        and check.get("task_digest") == accepted_tasks[task_id]
-                        and check["criterion_digest"] == criteria.get(check["criterion_id"])
-                        and "increment_digest" in check
-                    ):
-                        increment_evidence.setdefault(identity, set()).add(check["increment_digest"])
-        if any(
-            len(digests) == 1 and current_increments.get(identity) not in digests
-            for identity, digests in increment_evidence.items()
-        ):
-            return True
-        # A changed definition without a comparable Outcome must not be absorbed as editorial.
-        if any(
-            row["id"] in admitted_increments
-            and admitted_increments[row["id"]] != _digest(row)
-            and len(increment_evidence.get(row["id"], ())) != 1
-            for row in feature["increments"]
-        ):
-            return True
-    if comparison_outcome is not None:
-        return comparison_outcome != _digest(feature["outcome"])
-    # A full Feature digest cannot separate an Increment title edit from an unbound Outcome.
-    return admitted_increments == {
-        item["id"]: _digest(item) for item in feature["increments"]
-    } and _admitted_definition_changed(root, state, feature)
+        }
+    )
+    return not (same_spec and same_tasks)
 
 
 def _task_owner(state: ContinuityStateData, task_id: str) -> str | None:
@@ -838,14 +778,9 @@ def _implementation_projection(
             if next_task is None and mandate["mode"] == "ALL":
                 # Earlier Increments have priority, but their prerequisites may be planned later.
                 dependencies = {task["id"]: task["depends_on"] for task in scoped_tasks}
-                pending = [cast(str, item["id"]) for item in group if item["status"] == "READY"]
-                needed: set[str] = set()
-                while pending:
-                    identity = pending.pop()
-                    for dependency in dependencies[identity]:
-                        if task_statuses[dependency] != "COMPLETED" and dependency not in needed:
-                            needed.add(dependency)
-                            pending.append(dependency)
+                needed = set(continuity_task_prerequisites(
+                    dependencies, (cast(str, item["id"]) for item in group if item["status"] == "READY"),
+                ))
                 next_task = next((
                     task["id"] for task in scoped_tasks
                     if task["id"] in needed and task_eligibility[task["id"]]
@@ -1052,7 +987,9 @@ def _project_status(
         feature = cast(ContinuityFeatureDocument, parsed["spec"])
         tasks = cast(list[ContinuityTaskDocument], parsed["tasks"])
         feature_state = state["features"][feature_id]
-        pending_evolution = feature_state["status"] == "CLOSED" and _completed_scope_changed(root, state, feature, tasks)
+        pending_evolution = feature_state["status"] == "CLOSED" and _completed_scope_changed(
+            state, feature, tasks, document_digests=cast(dict[str, str | None], parsed["bytes_digests"]),
+        )
         current_status = "OPEN" if pending_evolution else feature_state["status"]
         feature_mandate = _feature_mandate(state, feature_id)
         mandate_id = None if feature_mandate is None else feature_mandate["id"]
@@ -1074,25 +1011,27 @@ def _project_status(
         )
         acceptance_current = bool(
             acceptance is not None
+            and feature_state["status"] != "CLOSED"
             and _acceptance_matches_current(
                 state, acceptance, feature_id, feature, tasks,
-                mandate_id,
+                mandate_id, objective_coverage,
             )
         )
+        close_feature = continuity_feature.copy()
+        if acceptance_current and acceptance is not None and _acceptance_definition_current(acceptance, feature, tasks):
+            close_feature["mandate_scope_current"] = True
         close_blockers = list(continuity_close_blockers(
             continuity_state, feature_id,
             {"status": current_status},
-            continuity_feature, task_views,
+            close_feature, task_views,
             objective_coverage,
             _current_checks=current_checks,
         ))
+        closure_history = [item for item in state["closures"] if item["feature_id"] == feature_id]
+        reopen_history = [item for item in state["reopens"] if item["feature_id"] == feature_id]
         acceptance_consumed = bool(
             acceptance is not None
-            and any(
-                item.get("acceptance_id") == acceptance["id"]
-                for item in state["closures"]
-                if item["feature_id"] == feature_id
-            )
+            and any(item.get("acceptance_id") == acceptance["id"] for item in closure_history)
         )
         if pending_evolution:
             close_status = "BLOCKED"
@@ -1250,14 +1189,10 @@ def _project_status(
                 item for item in state.get("task_events", [])
                 if any(task["id"] == item["task_id"] for task in tasks)
             ],
-            "closure_history": [
-                item for item in state["closures"] if item["feature_id"] == feature_id
-            ],
-            "reopen_history": [
-                item for item in state["reopens"] if item["feature_id"] == feature_id
-            ],
+            "closure_history": closure_history,
+            "reopen_history": reopen_history,
             "acceptance": (
-                None if acceptance is None else {
+                None if acceptance is None or (feature_state["status"] == "CLOSED" and not acceptance_consumed) else {
                     **acceptance,
                     "status": (
                         "CONSUMED" if acceptance_consumed
@@ -1282,15 +1217,17 @@ def _project_status(
             )
         if pending_evolution:
             feature_view["pending_evolution"] = True
-        if acceptance_consumed and acceptance is not None:
-            accepted_outcome = _accepted_outcome_digest(state, acceptance)
-            if accepted_outcome is None:
+        evolved = any(item["cycle"] == feature_state["cycle"] and item.get("evolution") for item in reopen_history)
+        if pending_evolution or (evolved and current_status == "OPEN" and not acceptance_current):
+            feature_view["unaccepted_scope"] = True
+        if closure_history:
+            latest_closure = max(closure_history, key=lambda item: item["cycle"])
+            binding = next((item.get("outcome_digest") for item in state.get("acceptances", [])
+                            if item["id"] == latest_closure.get("acceptance_id")), None)
+            if binding is None:
                 feature_view["historical_outcome_unknown"] = True
-            feature_view["unaccepted_scope"] = True if pending_evolution else None if accepted_outcome is None else False
-        elif _closed_receipt(feature_view) is not None:
-            feature_view["historical_outcome_unknown"] = True
-            if pending_evolution:
-                feature_view["unaccepted_scope"] = True
+            elif current_status == "CLOSED":
+                feature_view["unaccepted_scope"] = False
         feature_views.append(feature_view)
     selected_feature = next(
         (feature for feature in feature_views if feature["id"] == selected), None
@@ -1615,14 +1552,10 @@ def compact_continuity_result(
             compact["next_task"] = task_id
     historical_outcome_unknown = feature.get("historical_outcome_unknown")
     if feature.get("pending_evolution"):
-        current["unaccepted_scope"] = True
         current["pending_evolution"] = True
         next_action = "The prior completion is retained. Admit the changed work before continuing."
     elif feature["status"] == "CLOSED":
-        if feature.get("unaccepted_scope"):
-            current["unaccepted_scope"] = True
-            next_action = "Prior closure is retained. Admit the changed scope before continuing."
-        elif closed_acceptance is None:
+        if closed_acceptance is None:
             next_action = "Prior closure is retained. Historical Task scope is unknown."
         elif historical_outcome_unknown:
             next_action = "Prior closure is retained."
@@ -1646,6 +1579,8 @@ def compact_continuity_result(
     if historical_outcome_unknown:
         current["historical_outcome_unknown"] = True
         next_action += " Historical Outcome is unknown; the current Outcome is not confirmed as accepted."
+    if feature.get("unaccepted_scope"):
+        current["unaccepted_scope"] = True
     compact["next_action"] = next_action
     _bound_compact_work(compact, current)
     return compact
@@ -1678,7 +1613,7 @@ def completion_continuity_result(result: dict[str, object]) -> dict[str, object]
         "id": feature["id"], "cycle": feature["cycle"], "status": feature["status"],
         "code": feature["code"], "title": feature["title"],
         "task_count": task_count, "criterion_count": criterion_count,
-        "unaccepted_scope": feature.get("unaccepted_scope") if feature["status"] == "CLOSED" else False,
+        "unaccepted_scope": feature.get("unaccepted_scope", False),
         **({"historical_outcome_unknown": True} if feature.get("historical_outcome_unknown") else {}),
         "basis_digest": _digest(feature),
         "mandate_id": None if mandate is None else mandate["id"],

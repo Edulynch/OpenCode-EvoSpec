@@ -185,6 +185,8 @@ class _FeatureView(TypedDict):
     outcome: str
     status: str
     cycle: int
+    pending_evolution: NotRequired[bool]
+    unaccepted_scope: NotRequired[bool | None]
     paused: bool
     pause_reason: str | None
     increments: list[_IncrementView]
@@ -1128,6 +1130,157 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(criterion["check_kind"], "python-unittest")
             self.assertEqual(criterion["description"], unbound["description"])
             self.assertNotEqual(criterion["evidence_status"], "VERIFIED")
+
+    def test_plan_preserves_prose_and_fenced_headings(self) -> None:
+        prose = "First paragraph.\nSoft wrap.\n\nSecond paragraph:\n\n- A list item."
+        for target in ("feature", "increment"):
+            for text in (
+                prose,
+                f"{prose}\n\n````markdown\n## Daily summary\n```\n## Plan\n````",
+                "~~~markdown\n## Daily summary\n~~~",
+                "Generate the report.\n\n    print(total)\n\nOutcome: Show the total.",
+            ):
+                with self.subTest(target=target, text=text), self._temp() as temporary:
+                    root = Path(temporary)
+                    created = self.call(root, "specify", 0, data={
+                        **spec_request("Daily report"), "increments": [], "tasks": [],
+                    })
+                    feature = _selected_feature(created)
+                    data: dict[str, object] = {"feature_id": feature["id"]}
+                    if target == "feature":
+                        data["plan"] = text
+                    else:
+                        data["increments"] = [{"title": "Summary", "outcome": text}]
+                    planned = self.call(root, "plan", created["revision"], data=data)
+                    current = _selected_feature(planned)
+                    actual = current["plan"] if target == "feature" else current["increments"][0]["outcome"]
+                    self.assertEqual(actual, text)
+
+                    relative = "plan.md" if target == "feature" else "spec.md"
+                    path = root / "specs" / current["directory"] / relative
+                    _ = path.write_bytes(path.read_bytes() + b"\n## Unexpected section\n\nOutside the fence.\n")
+                    before = _tree_snapshot(root)
+                    with self.assertRaises(ContinuityError) as refused:
+                        self.call(root, "plan", planned["revision"], data=data)
+                    self.assertEqual(refused.exception.code, "DOCUMENT_DIVERGED")
+                    self.assertEqual(_tree_snapshot(root), before)
+
+    def test_plan_links_increment_alias_after_fenced_example(self) -> None:
+        for literal_alias in (False, True):
+            with self.subTest(literal_alias=literal_alias), self._temp() as temporary:
+                root = Path(temporary)
+                created = self.call(root, "specify", 0, data={
+                    **spec_request("Daily report"),
+                    "increments": [{"title": "First", "outcome": "Show the basics."}],
+                    "tasks": [{"title": "Basics", "increment_index": 0, "criteria": [0]}],
+                })
+                feature = _selected_feature(created)
+                directory = root / "specs" / feature["directory"]
+                spec = directory / "spec.md"
+                tasks = directory / "tasks.md"
+                literal = "- `S-summary` — **Example only**\n" if literal_alias else ""
+                fence = f"```markdown\n{literal}## Daily summary\n```"
+                _ = spec.write_bytes(spec.read_bytes().replace(
+                    b"<!-- evospec-notes:start -->",
+                    (f"{fence}\n\n- `S-summary` — **Summary**\n  Outcome: Show the summary.\n\n"
+                     "<!-- evospec-notes:start -->").encode(),
+                ))
+                criterion = feature["criteria"][0]["id"]
+                _ = tasks.write_bytes(tasks.read_bytes().replace(
+                    b"<!-- evospec-generated:start -->",
+                    ("### `T-summary` — Write the summary\n\n"
+                     f"- Increment: `S-summary`\n- Criteria: `{criterion}`\n"
+                     "- Depends on: none\n- Description:\n  Show the summary.\n\n"
+                     "<!-- evospec-generated:start -->").encode(),
+                ))
+                admitted = _selected_feature(self.call(root, "plan", created["revision"], data={
+                    "plan": "Add the summary.",
+                }))
+                first, summary = admitted["increments"]
+                self.assertEqual(first["outcome"], f"Show the basics.\n\n{fence}")
+                self.assertRegex(summary["id"], r"^S-[0-9a-f]{32}$")
+                self.assertEqual(admitted["tasks"][1]["increment_id"], summary["id"])
+                self.assertIn(fence.encode(), spec.read_bytes())
+                self.assertIn(f"- `{summary['id']}` — **Summary**".encode(), spec.read_bytes())
+                self.assertIn(f"- Increment: `{summary['id']}`".encode(), tasks.read_bytes())
+
+    def test_plan_increment_title_edit_preserves_literal_fenced_code(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            code = "```python\nif ready:\n    summarize()  \n    \n    finish()\n```"
+            outcome = f"Generate the report.\n\n{code}"
+            created = self.call(root, "specify", 0, data={
+                **spec_request("Indented report example"),
+                "increments": [{"title": "First", "outcome": outcome}], "tasks": [],
+            })
+            feature = _selected_feature(created)
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            before = spec.read_bytes()
+            self.assertIn(code.encode(), before)
+            result = self.call(root, "plan", created["revision"], data={
+                "increments": [{"id": feature["increments"][0]["id"], "title": "Renamed"}],
+            })
+            increment = _selected_feature(result)["increments"][0]
+            self.assertEqual(increment["outcome"], outcome)
+            self.assertEqual(spec.read_bytes(), before.replace(b"**First**", b"**Renamed**"))
+
+    def test_plan_increment_title_edit_preserves_admitted_outcome_field_bytes(self) -> None:
+        for separator in (b"\n  ", b" "):
+            with self.subTest(separator=separator), self._temp() as temporary:
+                root = Path(temporary)
+                created = self.call(root, "specify", 0, data={
+                    **spec_request("Report example"),
+                    "increments": [{"title": "First", "outcome": "Placeholder."}], "tasks": [],
+                })
+                feature = _selected_feature(created)
+                spec = root / "specs" / feature["directory"] / "spec.md"
+                code = b"```python\n  value = 1\n  ```"
+                outcome = b"  Outcome:" + separator + code + b"\n"
+                before = spec.read_bytes().replace(b"  Outcome: Placeholder.\n", outcome)
+                self.assertIn(outcome, before)
+                _ = spec.write_bytes(before)
+                admitted = self.call(root, "plan", created["revision"], data={"plan": "Admit the example."})
+                self.assertEqual(spec.read_bytes(), before)
+                self.assertEqual(_selected_feature(admitted)["increments"][0]["outcome"], code.decode())
+                renamed = self.call(root, "plan", admitted["revision"], data={
+                    "increments": [{"id": feature["increments"][0]["id"], "title": "Renamed"}],
+                })
+                self.assertEqual(_selected_feature(renamed)["increments"][0]["title"], "Renamed")
+                self.assertEqual(spec.read_bytes(), before.replace(b"**First**", b"**Renamed**"))
+
+    def test_plan_increment_title_edit_preserves_indented_code_and_adjacent_notes(self) -> None:
+        for edge in ("indented_code", "adjacent_notes"):
+            with self.subTest(edge=edge), self._temp() as temporary:
+                root = Path(temporary)
+                created = self.call(root, "specify", 0, data={
+                    **spec_request("Report example"),
+                    "increments": [{"title": "First", "outcome": "Placeholder."}], "tasks": [],
+                })
+                feature = _selected_feature(created)
+                spec = root / "specs" / feature["directory"] / "spec.md"
+                before = spec.read_bytes()
+                if edge == "indented_code":
+                    before = before.replace(
+                        b"  Outcome: Placeholder.\n", b"  Outcome:\n    ```\n    value = 1\n    ```\n",
+                    )
+                else:
+                    main, notes_start, notes = before.partition(b"<!-- evospec-notes:start -->")
+                    self.assertTrue(notes_start)
+                    before = main.rstrip(b"\n").replace(
+                        b"**First**\n",
+                        b"**First**" + notes_start + notes.rstrip(b"\n") + b"\n",
+                    ) + b"\n"
+                self.assertNotEqual(spec.read_bytes(), before)
+                _ = spec.write_bytes(before)
+                admitted = self.call(root, "plan", created["revision"], data={"plan": "Admit the example."})
+                self.assertEqual(spec.read_bytes(), before)
+                outcome = _selected_feature(admitted)["increments"][0]["outcome"]
+                renamed = self.call(root, "plan", admitted["revision"], data={
+                    "increments": [{"id": feature["increments"][0]["id"], "title": "Renamed"}],
+                })
+                self.assertEqual(_selected_feature(renamed)["increments"][0]["title"], "Renamed")
+                self.assertEqual(_selected_feature(renamed)["increments"][0]["outcome"], outcome)
+                self.assertEqual(spec.read_bytes(), before.replace(b"**First**", b"**Renamed**"))
 
     def test_implement_does_not_invent_links_between_increments_and_criteria(self) -> None:
         with self._temp() as temporary:
@@ -3645,8 +3798,8 @@ class ContinuityTests(unittest.TestCase):
             editorial = execute(root, "status", None, "ses_ac0_primary_123", compact=True)
             editorial_feature = cast(dict[str, object], editorial["feature"])
             self.assertEqual(editorial_feature["title"], "Editorial title")
-            self.assertEqual(editorial_feature["status"], "CLOSED")
-            self.assertNotIn("unaccepted_scope", editorial_feature)
+            self.assertEqual(editorial_feature["status"], "OPEN")
+            self.assertIs(editorial_feature["unaccepted_scope"], True)
             editorial_spec = spec_path.read_bytes()
             _ = spec_path.write_bytes(editorial_spec.replace(
                 b"Deliver the complete user-visible outcome.", b"Deliver a revised Outcome.",
@@ -5282,6 +5435,74 @@ class ContinuityTests(unittest.TestCase):
                 reported = self.report_success(root, current, task, mandate_id=mandate_id)
                 current = self.record_check(root, reported["revision"], task, feature["criteria"][0], mandate_id=mandate_id)
             self.assertEqual(_mandate(current)["next_task"], unrelated["id"])
+
+    def test_completed_intermediate_does_not_hide_stale_transitive_prerequisite(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data={
+                **spec_request("Stale transitive prerequisite"),
+                "increments": [
+                    {"title": "Deliver", "outcome": "Deliver the result."},
+                    {"title": "Assemble", "outcome": "Assemble the result."},
+                    {"title": "Prepare", "outcome": "Prepare the old input."},
+                ],
+                "tasks": [
+                    {"title": "Prepare", "increment_index": 2, "criteria": [0]},
+                    {"title": "Assemble", "increment_index": 1, "criteria": [0], "depends_on": [0]},
+                    {"title": "Deliver", "increment_index": 0, "criteria": [0], "depends_on": [1]},
+                    {"title": "Unrelated", "increment_index": 2, "criteria": [0]},
+                ],
+            })
+            feature = _selected_feature(created)
+            prepare, assemble, deliver, unrelated = feature["tasks"]
+            criterion = feature["criteria"][0]
+            start: dict[str, object] = {"phase": "start", "feature_id": feature["id"]}
+            current = self.call(root, "implement", created["revision"], data=start)
+            original = _mandate_id(current)
+            for task in (prepare, assemble):
+                reported = self.report_success(root, current, task, mandate_id=original)
+                current = self.record_check(root, reported["revision"], task, criterion, mandate_id=original)
+            self.assertEqual(_mandate(current)["next_task"], deliver["id"])
+            partial_start = {**start, "task_ids": [deliver["id"]]}
+            partial = self.call(root, "implement", current["revision"], data=partial_start)
+            self.assertEqual(_mandate(partial)["next_task"], deliver["id"])
+
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            _ = spec.write_bytes(spec.read_bytes().replace(b"Prepare the old input.", b"Prepare the new input."))
+            changed = self.call(root, "change", partial["revision"], data={"feature_id": feature["id"]})
+            tasks = _selected_feature(changed)["tasks"]
+            self.assertEqual([task["status"] for task in tasks], ["READY", "COMPLETED", "READY", "READY"])
+            before = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as refused:
+                self.call(root, "implement", changed["revision"], data=partial_start)
+            self.assertEqual(refused.exception.code, "MANDATE_DEPENDENCY_SCOPE")
+            self.assertIn(prepare["id"], str(refused.exception))
+            with self.assertRaises(ContinuityError) as refused:
+                self.call(root, "implement", changed["revision"], data={
+                    "phase": "begin", "task_id": deliver["id"], "mandate_id": _mandate_id(partial),
+                })
+            self.assertEqual(refused.exception.code, "TASK_NOT_ELIGIBLE")
+            self.assertEqual(_tree_snapshot(root), before)
+
+            restored = self.call(root, "implement", changed["revision"], data={
+                **start, "mode": "ALL", "replace_mandate_id": _mandate_id(partial),
+            })
+            self.assertEqual(_mandate(restored)["next_task"], prepare["id"])
+            mandate = _mandate_id(restored)
+            reported = self.report_success(root, restored, prepare, mandate_id=mandate)
+            checked = self.record_check(root, reported["revision"], prepare, criterion, mandate_id=mandate)
+            self.assertEqual(_mandate(checked)["next_task"], deliver["id"])
+            started = self.call(root, "implement", checked["revision"], data={
+                "phase": "begin", "task_id": deliver["id"], "mandate_id": mandate,
+            })
+            saved = ContinuityPersistence(root).load()
+            assert saved is not None
+            self.assertEqual(started["execution"], saved["execution"])
+            self.assertEqual(saved["attempts"][-1]["status"], "STARTED")
+            self.assertEqual([attempt["task_id"] for attempt in saved["attempts"]], [
+                prepare["id"], assemble["id"], prepare["id"], deliver["id"],
+            ])
+            self.assertEqual(saved["task_states"][unrelated["id"]]["attempts"], 0)
 
     def test_unfinished_all_can_be_narrowed_and_explicitly_restored_at_safe_boundary(self) -> None:
         with self._temp() as temporary:
@@ -10005,6 +10226,352 @@ if __name__ == "__main__":
             self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
             self.assertEqual(json.loads(ledger.read_bytes()), legacy)
 
+    def test_historical_closure_without_acceptance_admits_changed_outcome(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            current = self.call(root, "specify", 0, data={
+                **spec_request("Historical closure"), "increments": [],
+                "tasks": [{"title": "Deliver the report", "criteria": [0]}],
+            })
+            feature = _selected_feature(current)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            current = self.report_success(root, current, task)
+            current = self.record_check(root, current["revision"], task, criterion)
+            closed = self.close_accepted(root, self.accept_feature(root, current))
+            ledger = root / ".evospec" / "continuity.json"
+            historical = json.loads(ledger.read_bytes())
+            historical.pop("acceptances")
+            for field in ("acceptance_id", "basis_revision", "mandate_id"):
+                historical["closures"][0].pop(field)
+            _ = ledger.write_text(json.dumps(historical), encoding="utf-8")
+            unchanged = _selected_feature(self.call(root, "status", None))
+            self.assertEqual((unchanged["status"], unchanged["cycle"]), ("CLOSED", 1))
+
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            revised = b"Deliver a substantially different outcome."
+            edited = spec.read_bytes().replace(feature["outcome"].encode(), revised)
+            _ = spec.write_bytes(edited)
+            before = _tree_snapshot(root)
+            preview = execute(root, "status", None, "ses_ac0_primary_123")
+            pending = _selected_feature(_continuity_view(preview))
+            self.assertEqual((pending["status"], pending["cycle"]), ("OPEN", 1))
+            self.assertIs(pending.get("unaccepted_scope"), True)
+            self.assertIsNone(preview["next_task"])
+            self.assertEqual(_tree_snapshot(root), before)
+
+            admitted = self.call(root, "change", closed["revision"], data={"feature_id": feature["id"]})
+            view = _selected_feature(self.call(root, "status", None))
+            self.assertEqual((view["status"], view["cycle"], view["outcome"]), ("OPEN", 2, revised.decode()))
+            self.assertIs(view.get("unaccepted_scope"), True)
+            self.assertIsNone(view["acceptance"])
+            self.assertIsNone(admitted["execution"])
+            self.assertEqual(spec.read_bytes(), edited)
+            saved = json.loads(ledger.read_bytes())
+            self.assertFalse(saved.get("acceptances"))
+            for key in ("attempts", "checks", "closures"):
+                self.assertEqual(saved[key], historical[key])
+
+    def test_accepted_outcome_reflow_keeps_evidence_current_before_close(self) -> None:
+        for mandated, failed in ((False, False), (True, False), (True, True)):
+            with self.subTest(mandated=mandated, failed=failed), self._temp() as temporary:
+                root = Path(temporary)
+                current = self.call(root, "specify", 0, data={
+                    **spec_request("Accepted reflow"),
+                    "outcome": "Deliver a report\nwith the totals.",
+                    "increments": [{"title": "Totals", "outcome": "Calculate totals\nfor active records."}],
+                    "tasks": [{"title": "Calculate totals", "increment_index": 0, "criteria": [0]}],
+                })
+                feature = _selected_feature(current)
+                task, criterion = feature["tasks"][0], feature["criteria"][0]
+                mandate_id = None
+                if mandated:
+                    current = self.call(root, "implement", current["revision"], data={
+                        "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+                    })
+                    mandate_id = _mandate_id(current)
+                current = self.report_success(root, current, task, mandate_id=mandate_id)
+                current = self.record_check(root, current["revision"], task, criterion, mandate_id=mandate_id)
+                accepted = self.accept_feature(root, current, mandate_id=mandate_id)
+                if failed:
+                    _ = self.record_check(root, accepted["revision"], task, criterion, mandate_id=mandate_id, exit_code=1)
+                ledger = root / ".evospec" / "continuity.json"
+                history = json.loads(ledger.read_bytes())
+                spec = root / "specs" / feature["directory"] / "spec.md"
+                edited = spec.read_bytes().replace(b"report\nwith", b"report with").replace(
+                    b"totals\nfor", b"totals for",
+                ).replace(b"<!-- evospec-notes:end -->", b"Human notes.\n<!-- evospec-notes:end -->")
+                _ = spec.write_bytes(edited)
+                current = self.call(root, "status", None)
+                view = _selected_feature(current)
+                check = _criterion_check(view["criteria"][0])
+                self.assertIs(check["fresh"], True)
+                if failed:
+                    self.assertEqual(check.get("status"), "FAILED")
+                    before = _tree_snapshot(root)
+                    with self.assertRaises(ContinuityError) as refused:
+                        self.close_accepted(root, current, mandate_id=mandate_id)
+                    self.assertEqual(refused.exception.code, "CLOSE_BLOCKED")
+                    self.assertEqual(_tree_snapshot(root), before)
+                    continue
+                self.assertEqual(view["close_readiness"]["status"], "READY")
+                closed = self.close_accepted(root, current, mandate_id=mandate_id)
+                self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+                self.assertEqual(spec.read_bytes(), edited)
+                saved = json.loads(ledger.read_bytes())
+                self.assertEqual(saved["closures"][0]["acceptance_id"], history["acceptances"][0]["id"])
+                for key in ("attempts", "checks", "acceptances"):
+                    self.assertEqual(saved[key], history[key])
+                self.assertEqual(accepted["revision"], current["revision"])
+
+    def test_acceptance_distinguishes_thematic_break_from_inline_text(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            current = self.call(root, "specify", 0, data={
+                **spec_request("Separator"),
+                "outcome": "Set the separator to\n___\nin the result.",
+                "increments": [], "tasks": [{"title": "Set the separator", "criteria": [0]}],
+            })
+            feature = _selected_feature(current)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            current = self.report_success(root, current, task)
+            current = self.record_check(root, current["revision"], task, criterion)
+            closed = self.close_accepted(root, self.accept_feature(root, current))
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            edited = spec.read_bytes().replace(b"to\n___\nin", b"to ___ in")
+            _ = spec.write_bytes(edited)
+            pending = _selected_feature(self.call(root, "status", None))
+            self.assertIs(pending.get("unaccepted_scope"), True)
+            self.assertEqual(pending["outcome"], "Set the separator to ___ in the result.")
+            admitted = self.call(root, "change", closed["revision"], data={"feature_id": feature["id"]})
+            current_view = _selected_feature(admitted)
+            self.assertEqual((current_view["status"], current_view["cycle"]), ("OPEN", 2))
+            self.assertEqual(current_view["closure_history"], _selected_feature(closed)["closure_history"])
+            self.assertEqual(current_view["acceptance_history"], _selected_feature(closed)["acceptance_history"])
+
+    def test_newly_accepted_soft_wrapped_outcomes_admit_notes_and_reflow(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            current = self.call(root, "specify", 0, data={
+                **spec_request("Soft-wrapped acceptance"),
+                "outcome": "Deliver a report\nwith the totals.",
+                "increments": [{"title": "Totals", "outcome": "Calculate totals\nfor active records."}],
+                "tasks": [{"title": "Calculate totals", "increment_index": 0, "criteria": [0]}],
+            })
+            feature = _selected_feature(current)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            current = self.report_success(root, current, task)
+            current = self.record_check(root, current["revision"], task, criterion)
+            closed = self.close_accepted(root, self.accept_feature(root, current))
+            ledger = root / ".evospec" / "continuity.json"
+            history = json.loads(ledger.read_bytes())
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            content = spec.read_bytes().replace(
+                b"<!-- evospec-notes:end -->", b"Human notes only.\n<!-- evospec-notes:end -->",
+            )
+            for edited in (content, content.replace(
+                b"report\nwith", b"report with",
+            ).replace(b"totals\nfor", b"totals for")):
+                self.assertNotEqual(spec.read_bytes(), edited)
+                _ = spec.write_bytes(edited)
+                preview = _selected_feature(self.call(root, "status", None))
+                self.assertEqual((preview["status"], preview["cycle"]), ("CLOSED", 1))
+                closed = self.call(root, "change", closed["revision"], data={"feature_id": feature["id"]})
+                self.assertEqual((_selected_feature(closed)["status"], _selected_feature(closed)["cycle"]), ("CLOSED", 1))
+                self.assertEqual(spec.read_bytes(), edited)
+                self.assertEqual(json.loads(ledger.read_bytes())["reopens"], [])
+
+            reflowed = spec.read_bytes()
+            _ = spec.write_bytes(reflowed.replace(b"report with", b"report\n\nwith"))
+            separated = _selected_feature(self.call(root, "status", None))
+            self.assertIs(separated.get("pending_evolution"), True)
+
+            changed = reflowed.replace(b"for active records.", b"for archived records.")
+            _ = spec.write_bytes(changed)
+            preview = _selected_feature(self.call(root, "status", None))
+            self.assertEqual((preview["status"], preview["cycle"]), ("OPEN", 1))
+            admitted = self.call(root, "change", closed["revision"], data={"feature_id": feature["id"]})
+            self.assertEqual((_selected_feature(admitted)["status"], _selected_feature(admitted)["cycle"]), ("OPEN", 2))
+            self.assertEqual(spec.read_bytes(), changed)
+            saved = json.loads(ledger.read_bytes())
+            for key in ("attempts", "checks", "acceptances", "closures"):
+                self.assertEqual(saved[key], history[key])
+
+    def test_closed_history_keeps_admitted_multiline_increment_bytes(self) -> None:
+        for tail in ("Then show the total.", "    print(total)"):
+            for edit in ("outcome", "outcome_and_title", "flattened", "flattened_and_title"):
+                with self.subTest(tail=tail, edit=edit), self._temp() as temporary:
+                    root = Path(temporary)
+                    historical = f"Generate the report.\n{tail.strip()}"
+                    current = self.call(root, "specify", 0, data={
+                        **spec_request("Historical report"),
+                        "increments": [{"title": "First", "outcome": historical}],
+                        "tasks": [{"title": "Implement reporting", "increment_index": 0, "criteria": [0]}],
+                    })
+                    feature = _selected_feature(current)
+                    task, criterion = feature["tasks"][0], feature["criteria"][0]
+                    current = self.report_success(root, current, task)
+                    current = self.record_check(root, current["revision"], task, criterion)
+                    closed = self.close_accepted(root, self.accept_feature(root, current))
+
+                    relative = f"specs/{feature['directory']}/spec.md"
+                    spec = root / relative
+                    ledger = root / ".evospec" / "continuity.json"
+                    saved = json.loads(ledger.read_bytes())
+                    original = f"Generate the report.\n\n{tail}"
+                    # The former codec recorded the flattened basis but retained these Markdown bytes.
+                    before = spec.read_bytes().replace(historical.encode(), original.encode())
+                    self.assertIn(original.encode(), before)
+                    saved["acceptances"][0]["outcome_digest"] = continuity._digest(feature["outcome"])
+                    if edit == "flattened":
+                        saved["acceptances"] = []
+                        for field in ("acceptance_id", "basis_revision", "mandate_id"):
+                            saved["closures"][0].pop(field)
+                    saved["documents"][relative] = sha256(before).hexdigest()
+                    _ = ledger.write_text(json.dumps(saved), encoding="utf-8")
+                    _ = spec.write_bytes(before)
+
+                    status = _selected_feature(self.call(root, "status", None))
+                    self.assertEqual((status["status"], status["cycle"]), ("CLOSED", 1))
+                    self.assertEqual(status["increments"][0]["outcome"], original)
+                    planned = self.call(root, "plan", closed["revision"], data={"plan": "Revise only the plan."})
+                    for result in (planned, self.call(root, "status", None)):
+                        unchanged = _selected_feature(result)
+                        self.assertEqual((unchanged["status"], unchanged["cycle"]), ("CLOSED", 1))
+                        self.assertEqual(unchanged["acceptance_history"], saved["acceptances"])
+                        self.assertEqual(unchanged["closure_history"], saved["closures"])
+                    self.assertEqual(spec.read_bytes(), before)
+
+                    if edit in ("outcome", "flattened"):
+                        planned = self.call(root, "plan", planned["revision"], data={
+                            "increments": [{"id": feature["increments"][0]["id"], "title": "Editorial"}],
+                        })
+                        before = before.replace(b"**First**", b"**Editorial**")
+                        self.assertEqual(spec.read_bytes(), before)
+                        for result in (planned, self.call(root, "status", None)):
+                            unchanged = _selected_feature(result)
+                            self.assertEqual((unchanged["status"], unchanged["cycle"]), ("CLOSED", 1))
+                            self.assertEqual(unchanged["acceptance_history"], saved["acceptances"])
+
+                    changed = (
+                        before.replace(original.encode(), historical.encode()) if edit.startswith("flattened")
+                        else before.replace(b"Generate the report.", b"Generate a different report.")
+                    )
+                    if edit.endswith("_and_title"):
+                        changed = changed.replace(b"**First**", b"**Renamed**")
+                    self.assertNotEqual(changed, before)
+                    _ = spec.write_bytes(changed)
+                    pending = _selected_feature(self.call(root, "status", None))
+                    self.assertEqual((pending["status"], pending["cycle"]), ("OPEN", 1))
+                    self.assertIs(pending.get("pending_evolution"), True)
+                    self.assertIs(pending.get("unaccepted_scope"), True)
+                    admitted = _selected_feature(self.call(root, "plan", planned["revision"], data={
+                        "plan": "Admit the changed requirement.",
+                    }))
+                    self.assertEqual((admitted["status"], admitted["cycle"]), ("OPEN", 2))
+                    self.assertEqual(admitted["acceptance_history"], saved["acceptances"])
+                    self.assertEqual(admitted["closure_history"], saved["closures"])
+
+    def test_historical_unbound_closure_reopens_ambiguous_scope_but_keeps_proven_editorial_edits(self) -> None:
+        for edit in (
+            "unchanged", "raw_rename", "raw_both", "planned_rename", "outcome",
+            "both_with_planned_rename", "bound_rename", "bound_multiline_rename",
+        ):
+            with self.subTest(edit=edit), self._temp() as temporary:
+                root = Path(temporary)
+                increment_outcome = "Show active records."
+                if edit == "bound_multiline_rename":
+                    increment_outcome += "\n\n    print(total)"
+                current = self.call(root, "specify", 0, data={
+                    **spec_request("Historical closure"),
+                    "increments": [{"title": "Filtering", "outcome": increment_outcome}],
+                    "tasks": [{"title": "Implement filtering", "increment_index": 0, "criteria": [0]}],
+                })
+                feature = _selected_feature(current)
+                task, criterion = feature["tasks"][0], feature["criteria"][0]
+                current = self.report_success(root, current, task)
+                current = self.record_check(root, current["revision"], task, criterion)
+                closed = self.close_accepted(root, self.accept_feature(root, current))
+
+                ledger = root / ".evospec" / "continuity.json"
+                legacy = json.loads(ledger.read_bytes())
+                scope = {
+                    "policy_id": CONTINUITY_INPUT_POLICY_ID,
+                    "policy_digest": CONTINUITY_INPUT_POLICY_DIGEST,
+                    "fingerprint": "a" * 64,
+                }
+                acceptance = legacy["acceptances"][0]
+                if not edit.startswith("bound_"):
+                    check = legacy["checks"][0]
+                    check.pop("outcome_digest")
+                    check.pop("increment_digest")
+                    for key in ("observed_input_scope", "input_snapshot_before", "input_snapshot_after"):
+                        check[key] = scope
+                    legacy["attempts"][0]["reported_input_scope"] = scope
+                    acceptance.pop("outcome_digest")
+                    acceptance["input_snapshot"] = scope
+                    _ = ledger.write_text(json.dumps(legacy), encoding="utf-8")
+                self.assertTrue(acceptance["increment_coverage"])
+                self.assertIsNone(acceptance["mandate_id"])
+                self.assertIsNotNone(ContinuityPersistence(root).load())
+
+                spec = root / "specs" / feature["directory"] / "spec.md"
+                changed = spec.read_bytes()
+                if edit in ("raw_both", "outcome", "both_with_planned_rename"):
+                    changed = changed.replace(feature["outcome"].encode(), b"Deliver a different Feature outcome.")
+                if edit in ("raw_rename", "raw_both", "bound_rename", "bound_multiline_rename"):
+                    changed = changed.replace(b"**Filtering**", b"**Display-only filtering title**")
+                _ = spec.write_bytes(changed)
+                should_reopen = edit not in ("unchanged", "planned_rename") and not edit.startswith("bound_")
+                before_preview = ledger.read_bytes()
+                preview = _selected_feature(self.call(root, "status", None))
+                self.assertEqual((preview["status"], preview["cycle"]), ("OPEN" if should_reopen else "CLOSED", 1))
+                self.assertEqual(ledger.read_bytes(), before_preview)
+                target = {"feature_id": feature["id"]}
+                data: dict[str, object] = {**target}
+                operation = "change"
+                if edit in ("planned_rename", "both_with_planned_rename"):
+                    operation = "plan"
+                    data["increments"] = [{"id": feature["increments"][0]["id"], "title": "Display-only filtering title"}]
+                elif edit == "unchanged":
+                    operation = "plan"
+                    data["plan"] = "Document the unchanged Feature."
+                result = self.call(root, operation, closed["revision"], data=data)
+                admitted = _selected_feature(result)
+                self.assertEqual(
+                    (admitted["status"], admitted["cycle"]),
+                    ("OPEN", 2) if should_reopen else ("CLOSED", 1),
+                )
+                saved = json.loads(ledger.read_bytes())
+                for key in ("acceptances", "closures", "attempts", "checks"):
+                    self.assertEqual(saved[key], legacy[key])
+                if should_reopen:
+                    self.assertIsNone(admitted["acceptance"])
+                    self.assertEqual(len(admitted["reopen_history"]), 1)
+                    repeated = self.call(root, "change", result["revision"], data=target)
+                    self.assertEqual(repeated["revision"], result["revision"])
+                    self.assertEqual(_selected_feature(repeated)["reopen_history"], admitted["reopen_history"])
+                if edit in ("raw_rename", "raw_both"):
+                    self.assertEqual(admitted["increments"][0]["title"], "Display-only filtering title")
+                    self.assertEqual(
+                        admitted["outcome"],
+                        "Deliver a different Feature outcome." if edit == "raw_both" else feature["outcome"],
+                    )
+                    verified = self.record_check(root, result["revision"], task, criterion)
+                    with self.assertRaises(ContinuityError) as refused:
+                        self.call(root, "close", verified["revision"], data={
+                            **target, "acceptance_id": acceptance["id"],
+                        })
+                    self.assertEqual(refused.exception.code, "ACCEPTANCE_REQUIRED")
+                    fresh = self.accept_feature(root, verified)
+                    reclosed = _selected_feature(self.close_accepted(root, fresh))
+                    self.assertEqual((reclosed["status"], reclosed["cycle"]), ("CLOSED", 2))
+                    saved = json.loads(ledger.read_bytes())
+                    self.assertNotEqual(saved["acceptances"][-1]["id"], acceptance["id"])
+                    self.assertEqual(saved["acceptances"][:1], legacy["acceptances"])
+                    self.assertEqual(saved["closures"][:1], legacy["closures"])
+                    self.assertEqual(saved["checks"][:1], legacy["checks"])
+                    self.assertEqual(saved["attempts"], legacy["attempts"])
+
     def test_linked_increment_outcome_requires_new_targeted_verification(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -10059,14 +10626,12 @@ if __name__ == "__main__":
             _ = ledger.write_text(json.dumps(old_state), encoding="utf-8")
             self.assertEqual(_selected_feature(self.call(root, "status", None))["status"], "CLOSED")
 
-            _ = spec.write_bytes(spec.read_bytes().replace(b"Filtering", b"Editorial filtering title"))
-            renamed = _selected_feature(self.call(root, "status", None))
-            self.assertEqual(renamed["increments"][0]["title"], "Editorial filtering title")
-            self.assertEqual((renamed["status"], renamed["cycle"]), ("CLOSED", 1))
             planned = self.call(root, "plan", closed["revision"], data={
                 "feature_id": feature["id"], "plan": "Document the title edit.",
+                "increments": [{"id": feature["increments"][0]["id"], "title": "Editorial filtering title"}],
             })
             editorial = _selected_feature(planned)
+            self.assertEqual(editorial["increments"][0]["title"], "Editorial filtering title")
             self.assertEqual((editorial["status"], editorial["cycle"]), ("CLOSED", 1))
             self.assertEqual(editorial["closure_history"], old_state["closures"])
             self.assertEqual(editorial["acceptance_history"], old_state["acceptances"])
@@ -10112,16 +10677,16 @@ if __name__ == "__main__":
             self.assertEqual(old_acceptance["criteria"][0]["check_ref"], old_state["checks"][1]["evidence_ref"])
             self.assertEqual(len(old_acceptance["criteria"]), 1)
             old_acceptance.pop("increment_coverage")
+            old_acceptance["outcome_digest"] = continuity._digest(feature["outcome"])
             for row in old_acceptance["tasks"]:
                 row.pop("check_refs")
                 row.pop("attempt_mandate_id")
             _ = ledger.write_text(json.dumps(old_state), encoding="utf-8")
 
             spec = root / "specs" / feature["directory"] / "spec.md"
-            _ = spec.write_bytes(spec.read_bytes().replace(b"Filtering", b"Editorial filtering title"))
-            self.assertEqual(_selected_feature(self.call(root, "status", None))["status"], "CLOSED")
             renamed = self.call(root, "plan", closed["revision"], data={
                 "feature_id": feature["id"], "plan": "Admit the title edit.",
+                "increments": [{"id": feature["increments"][0]["id"], "title": "Editorial filtering title"}],
             })
             self.assertEqual(_selected_feature(renamed)["cycle"], 1)
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+import re
+from collections import deque
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from hashlib import sha256
 from typing import NotRequired, TypedDict
 
@@ -51,6 +53,7 @@ class ContinuityFeatureView(TypedDict):
     mandate_id: NotRequired[str | None]
     mandate_scope_current: NotRequired[bool]
     outcome_digest: NotRequired[str]
+    outcome: NotRequired[str]
 
 
 class ContinuityTaskView(TypedDict):
@@ -155,11 +158,27 @@ class ContinuityObjectiveCoverage(TypedDict):
     missing_increment_task_ids: list[str]
 
 
+def _definition_prose(text: str) -> str:
+    """Compare wraps only in plain sentences; leave layout-sensitive fields exact."""
+    if any(
+        line and (
+            not line[0].isalpha() or line.endswith("  ")
+            or any(not (char.isalnum() or char in " .,!?;:'’") for char in line)
+        )
+        for line in text.split("\n")
+    ):
+        return text
+    return re.sub(r"(?<=\S) ?\n(?=\S)", " ", text)
+
+
 def continuity_increment_digest(
-    increments: Sequence[_ContinuityIncrement], increment_id: str | None,
+    increments: Sequence[_ContinuityIncrement], increment_id: str | None, *, reflow: bool = False,
 ) -> str | None:
     return next(
-        (_continuity_digest({"id": item["id"], "outcome": item["outcome"]})
+        (_continuity_digest({
+            "id": item["id"],
+            "outcome": _definition_prose(item["outcome"]) if reflow else item["outcome"],
+        })
          for item in increments if item["id"] == increment_id),
         None,
     )
@@ -185,13 +204,18 @@ def continuity_receipt_outcomes_current(
     if outcome is None and source is not None:
         outcome = source.get("outcome_digest")
     if "outcome_digest" in feature and outcome != feature["outcome_digest"]:
-        return False
+        text = feature.get("outcome")
+        if text is None or outcome != _continuity_digest(_definition_prose(text)):
+            return False
     if increment_id is None:
         return observed is None or task is None
-    current = continuity_increment_digest(feature.get("increments", ()), increment_id)
+    increments = feature.get("increments", ())
     if observed is None and source is not None:
         observed = next((item["digest"] for item in source["increments"] if item["id"] == increment_id), None)
-    return current is not None and current == observed
+    return observed is not None and (
+        observed == continuity_increment_digest(increments, increment_id)
+        or observed == continuity_increment_digest(increments, increment_id, reflow=True)
+    )
 
 
 def _cycle_matches(feature: ContinuityFeatureView, observed: object) -> bool:
@@ -791,21 +815,43 @@ def continuity_task_status(
     return "REPORTED"
 
 
+def continuity_task_prerequisites(
+    dependencies: Mapping[str, Sequence[str]], task_ids: Iterable[str],
+) -> Iterator[str]:
+    """Walk prerequisite closure, regardless of intermediate Task status."""
+    pending = deque(dependency for identity in task_ids for dependency in dependencies[identity])
+    seen: set[str] = set()
+    while pending:
+        dependency = pending.popleft()
+        if dependency not in seen:
+            seen.add(dependency)
+            yield dependency
+            pending.extend(dependencies.get(dependency, ()))
+
+
 def continuity_task_eligible(
     state: ContinuityStateView,
     feature: ContinuityFeatureView,
     tasks: Sequence[ContinuityTaskView],
     task: ContinuityTaskView,
+    *,
+    task_statuses: Mapping[str, str] | None = None,
 ) -> bool:
     """Require every dependency to be completed and the Task itself ready."""
     by_id = {item["id"]: item for item in tasks}
-    if any(
-        dependency not in by_id
-        or continuity_task_status(state, feature, by_id[dependency], tasks) != "COMPLETED"
-        for dependency in task["depends_on"]
-    ):
-        return False
-    return continuity_task_status(state, feature, task, tasks) == "READY"
+
+    def status(identity: str) -> str | None:
+        if task_statuses is not None:
+            return task_statuses.get(identity)
+        item = by_id.get(identity)
+        return None if item is None else continuity_task_status(state, feature, item, tasks)
+
+    return status(task["id"]) == "READY" and all(
+        status(dependency) == "COMPLETED"
+        for dependency in continuity_task_prerequisites(
+            {identity: item["depends_on"] for identity, item in by_id.items()}, (task["id"],),
+        )
+    )
 
 
 def continuity_pending_verification(
@@ -854,7 +900,7 @@ def continuity_objective_coverage(
         for task in tasks
     }
     task_eligibility = {
-        task["id"]: continuity_task_eligible(state, feature, tasks, task)
+        task["id"]: continuity_task_eligible(state, feature, tasks, task, task_statuses=task_statuses)
         for task in tasks
     }
     task_ids_by_increment: dict[str, list[str]] = {

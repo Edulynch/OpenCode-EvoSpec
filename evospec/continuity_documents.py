@@ -39,6 +39,7 @@ from .lifecycle import (
     ContinuityTaskView,
     _continuity_digest,
     _continuity_mandate_scope_matches,
+    _definition_prose,
     continuity_task_status,
 )
 
@@ -122,13 +123,18 @@ def spec_write(
     feature: dict[str, object], aliases: dict[str, str] | None = None,
 ) -> dict[str, tuple[bytes, str | None]]:
     relative = f"specs/{state['features'][feature_id]['directory']}/spec.md"
-    rendered = render_document("spec", feature, state, feature_id, feature)
+    before = state["documents"].get(relative)
     original = _read_optional(root, relative)
     if original is not None:
-        original = replace_aliases(original.encode("utf-8"), aliases or {}, name="spec").decode("utf-8")
+        if aliases:
+            original = _rewrite_records(original, aliases, name="spec")
+        preserved = _preserve_spec_text(original, feature, relative, feature_id)
+        if preserved is not None:
+            return {relative: (preserved.encode("utf-8"), before)}
+    rendered = render_document("spec", feature, state, feature_id, feature)
+    if original is not None:
         rendered = _preserve_notes(original, rendered)
-        rendered = _preserve_unchanged_sections(original, rendered, "spec")
-    return {relative: (rendered.encode("utf-8"), state["documents"].get(relative))}
+    return {relative: (rendered.encode("utf-8"), before)}
 
 
 def plan_write(
@@ -522,7 +528,7 @@ def render_document(
         )
         increments = "\n".join(
             f"- `{item['id']}` — **{item['title']}**\n"
-            f"  Outcome: {item['outcome']}"
+            + _increment_outcome_field(item["outcome"])
             for item in cast(list[ContinuityIncrementDocument], value["increments"])
         ) or "_No increments; Tasks belong directly to this Feature._"
         return (
@@ -530,7 +536,7 @@ def render_document(
             f"## Kind\n\n- Kind: `{value['kind']}`\n\n"
             f"## Outcome\n\n{value['outcome']}\n\n"
             f"## Acceptance criteria\n\n{criteria}\n\n"
-            f"## Increments (optional Slices)\n\n{increments}\n\n{notes}"
+            f"## {_INCREMENTS_SECTION}\n\n{increments}\n\n{notes}"
         )
     if name == "plan":
         text = cast(str, value["plan"])
@@ -776,26 +782,49 @@ def replace_aliases(content: bytes, aliases: dict[str, str], *, name: str) -> by
         text = content.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ContinuityError("INVALID_DOCUMENT", "edited Markdown is not UTF-8") from error
+    return _rewrite_records(text, aliases, name=name).encode("utf-8")
+
+
+def _rewrite_records(
+    text: str, aliases: dict[str, str], *, name: str,
+    increment_titles: dict[str, str] | None = None,
+) -> str:
     section = ""
     block_end: str | None = None
+    fence: str | None = None
     description = False
     result: list[str] = []
     for line in text.splitlines(keepends=True):
         body = line.rstrip("\r\n")
-        stripped = body.strip()
+        if block_end is None and name == "spec" and section == _INCREMENTS_SECTION:
+            literal, fence = _scan_fence(body, fence, increment=True)
+            if literal:
+                result.append(line)
+                continue
         if block_end is not None:
             if block_end == _GENERATED_END and name == "tasks" and re.match(r"^- \[[ xX]\] `[^`]+` \u2014 ", body):
                 line = _replace_identity_token(line, aliases)
             if block_end in body:
                 block_end = None
-        elif _NOTES_START in body or _GENERATED_START in body:
-            end = _NOTES_END if _NOTES_START in body else _GENERATED_END
+            result.append(line)
+            continue
+        if _NOTES_START in body or _GENERATED_START in body:
+            start, end = (_NOTES_START, _NOTES_END) if _NOTES_START in body else (_GENERATED_START, _GENERATED_END)
             if end not in body:
                 block_end = end
-        elif (heading := re.fullmatch(r"## ([^\r\n]+?)\s*", body)) is not None:
+            if name != "spec" or section != _INCREMENTS_SECTION:
+                result.append(line)
+                continue
+            # A managed block can start immediately after an Increment heading.
+            body = body.partition(start)[0]
+        stripped = body.strip()
+        if (heading := _SECTION_HEADING.fullmatch(body)) is not None:
             section = heading[1]
-        elif name == "spec" and section in ("Acceptance criteria", "Increments (optional Slices)"):
-            if _BULLET_IDENTITY.fullmatch(body):
+        elif name == "spec" and section in ("Acceptance criteria", _INCREMENTS_SECTION):
+            if (record := _BULLET_IDENTITY.fullmatch(body)) is not None:
+                if section == _INCREMENTS_SECTION and increment_titles is not None and record[1] in increment_titles:
+                    start, end = record.span(2)
+                    line = line[:start + 2] + increment_titles[record[1]] + line[end - 2:]
                 line = _replace_identity_token(line, aliases)
         elif (name, section) in (("tasks", "Tasks"), ("decisions", "Decisions")):
             if _RECORD_IDENTITY.fullmatch(body):
@@ -809,7 +838,7 @@ def replace_aliases(content: bytes, aliases: dict[str, str], *, name: str) -> by
                 parts = [value] if field[1] == "Increment" else value.split(",")
                 line = body[:start] + ",".join(_replace_reference(part, aliases) for part in parts) + line[len(body):]
         result.append(line)
-    return "".join(result).encode("utf-8")
+    return "".join(result)
 
 
 def _replace_identity_token(line: str, aliases: dict[str, str]) -> str:
@@ -824,25 +853,6 @@ def _replace_reference(part: str, aliases: dict[str, str]) -> str:
     token = part.strip()
     replacement = f"`{aliases[identity]}`" if token.startswith("`") else aliases[identity]
     return part[:start] + replacement + part[start + len(token):]
-
-
-def index_title_hint(root: Path, directory: str, feature_id: str) -> str | None:
-    """Get a previous title candidate, not evidence of admitted Feature content."""
-    try:
-        text = _read_optional(root, "specs/README.md")
-    except ContinuityError:
-        return None
-    if text is None or text.count(_INDEX_START) != 1 or text.count(_INDEX_END) != 1:
-        return None
-    _, _, tail = text.partition(_INDEX_START)
-    block, end, _ = tail.partition(_INDEX_END)
-    if not end:
-        return None
-    marker = f"]({directory}/spec.md) — `{feature_id}` — "
-    rows = [line for line in block.splitlines() if f"`{feature_id}`" in line]
-    if len(rows) != 1 or not rows[0].startswith("- [") or marker not in rows[0]:
-        return None
-    return rows[0][3:].split(marker, 1)[0]
 
 
 def index_write(
@@ -1129,15 +1139,15 @@ def _parse_markdown_document(
         raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} needs one nonblank H1 title")
     title = lines[0][2:].strip()
     if name == "spec":
-        sections = _sections(lines, relative)
+        sections = _sections(lines, relative, fenced_section=_INCREMENTS_SECTION)
         if set(sections) != {
-            "Kind", "Outcome", "Acceptance criteria", "Increments (optional Slices)",
+            "Kind", "Outcome", "Acceptance criteria", _INCREMENTS_SECTION,
         }:
             raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has unsupported or missing sections")
         kind = _single_value(sections["Kind"], "Kind", relative).strip("`")
         outcome = _multiline(sections["Outcome"])
         criteria = _parse_criteria(sections["Acceptance criteria"], relative)
-        increments = _parse_increments(sections["Increments (optional Slices)"], relative)
+        increments = _parse_increments(sections[_INCREMENTS_SECTION], relative)
         return {
             "id": feature_id, "kind": kind, "title": title, "outcome": outcome,
             "criteria": criteria, "increments": increments,
@@ -1145,7 +1155,7 @@ def _parse_markdown_document(
     if name == "plan":
         if title != f"Plan for `{feature_id}`":
             raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} title does not match its Feature")
-        sections = _sections(lines, relative)
+        sections = _sections(lines, relative, fenced_section="Plan")
         if set(sections) != {"Plan"}:
             raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has unsupported or missing sections")
         return {"feature_id": feature_id, "plan": _multiline(sections["Plan"], allow_empty=True)}
@@ -1166,13 +1176,69 @@ def _parse_markdown_document(
     raise ContinuityError("INVALID_DOCUMENT", f"unsupported canonical document {name}")
 
 
+_INCREMENTS_SECTION = "Increments (optional Slices)"
 _SECTION_HEADING = re.compile(r"## ([^\r\n]+?)\s*")
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 
-def _sections(lines: list[str], relative: str) -> dict[str, list[str]]:
+def _scan_fence(line: str, fence: str | None, *, increment: bool = False) -> tuple[bool, str | None]:
+    """Classify literal lines (including delimiters) and track the next fence state."""
+    if fence is None and increment:
+        # Older specs can start a fence on the same line as the field label.
+        line = line.removeprefix("  Outcome: ")
+    match = _FENCE.fullmatch(line)
+    if fence is not None:
+        if match and match[1].startswith(fence) and not match[2].strip():
+            return True, None
+        return True, fence
+    if match and (match[1].startswith("~") or "`" not in match[2]):
+        return True, match[1]
+    return False, None
+
+
+def _spec_definition(feature: ContinuityFeatureDocument) -> dict[str, object]:
+    return {
+        "kind": feature["kind"],
+        "outcome": _definition_prose(feature["outcome"]),
+        "increments": {item["id"]: _definition_prose(item["outcome"]) for item in feature["increments"]},
+        "criteria": {
+            item["id"]: {**item, "description": _definition_prose(item["description"])}
+            for item in feature["criteria"]
+        },
+    }
+
+
+def _acceptance_definition_digest(
+    feature: ContinuityFeatureDocument, tasks: Sequence[ContinuityTaskDocument],
+) -> str:
+    # Acceptance binds definitions, not display titles, notes, or evidence freshness.
+    return semantic_digest("acceptance", {
+        "spec": _spec_definition(feature),
+        "tasks": {
+            task["id"]: {**task, "description": _definition_prose(task["description"])}
+            for task in tasks
+        },
+    })
+
+
+def _increment_outcome_field(outcome: str) -> str:
+    starts_fence, _ = _scan_fence(outcome.partition("\n")[0], None)
+    separator = "\n" if starts_fence else " "
+    return f"  Outcome:{separator}{outcome}"
+
+
+def _sections(
+    lines: list[str], relative: str, *, fenced_section: str | None = None,
+) -> dict[str, list[str]]:
     sections: dict[str, list[str]] = {}
     current: str | None = None
+    fence: str | None = None
     for line in lines[1:]:
+        if current is not None and current == fenced_section:
+            literal, fence = _scan_fence(line, fence, increment=current == _INCREMENTS_SECTION)
+            if literal:
+                sections[current].append(line)
+                continue
         match = _SECTION_HEADING.fullmatch(line)
         if match:
             section = match.group(1)
@@ -1186,6 +1252,8 @@ def _sections(lines: list[str], relative: str) -> dict[str, list[str]]:
             sections[current].append(line)
         elif line.strip() and not line.startswith("<!-- evospec-feature:"):
             raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has content outside a supported section")
+    if fence is not None:
+        raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has an unclosed fence in {current}")
     return sections
 
 
@@ -1235,16 +1303,12 @@ def _parse_increments(lines: list[str], relative: str) -> list[dict[str, str]]:
             raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has an invalid increment ID")
         if not heading.startswith("**") or not heading.endswith("**"):
             raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} increment title must be bold")
-        outcome_lines = [
-            line.strip().removeprefix("Outcome:").strip()
-            for line in body if line.strip()
-        ]
-        first_body_line = next((line.strip() for line in body if line.strip()), "")
-        if not outcome_lines or not first_body_line.startswith("Outcome:"):
+        outcome = _multiline(body)
+        if not outcome.startswith("Outcome:"):
             raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} increment needs an Outcome field")
         result.append({
             "id": identity, "title": heading[2:-2].strip(),
-            "outcome": "\n".join(outcome_lines).strip(),
+            "outcome": outcome.removeprefix("Outcome:").strip(),
         })
     return result
 
@@ -1258,12 +1322,16 @@ def _bullet_groups(
     lines: list[str], relative: str, kind: str,
 ) -> list[tuple[str, str, list[str]]]:
     groups: list[tuple[str, str, list[str]]] = []
+    fence: str | None = None
     for line in lines:
-        if not line.strip():
+        literal = False
+        if kind == "increment":
+            literal, fence = _scan_fence(line, fence, increment=True)
+        if not literal and not line.strip():
             if groups:
                 groups[-1][2].append("")
             continue
-        match = _BULLET_IDENTITY.fullmatch(line)
+        match = None if literal else _BULLET_IDENTITY.fullmatch(line)
         if match:
             groups.append((match.group(1), match.group(2), []))
         elif groups:
@@ -1489,6 +1557,7 @@ def _generated_checklist(
         "criteria": tuple(criteria),
         "increments": tuple(increments),
         "id": feature_id,
+        "outcome": feature["outcome"],
         "outcome_digest": _continuity_digest(feature["outcome"]),
         "cycle": state["features"][feature_id]["cycle"],
         "evidence_cycle_floor": continuity_evidence_cycle_floor(state["reopens"], feature_id),
@@ -1683,21 +1752,25 @@ def _preserve_notes(original: str, rendered: str) -> str:
     return rendered
 
 
-def _preserve_unchanged_sections(original: str, rendered: str, name: str) -> str:
-    if name != "spec":
-        return rendered
-    try:
-        old = _parse_markdown_document(
-            original, "spec.md", _FEATURE.findall(original)[0], "spec",
-        )
-        new = _parse_markdown_document(
-            rendered, "spec.md", _FEATURE.findall(rendered)[0], "spec",
-        )
-    except (ContinuityError, IndexError):
-        return rendered
-    if old == new:
+def _preserve_spec_text(
+    original: str, feature: dict[str, object], relative: str, feature_id: str,
+) -> str | None:
+    old = _parse_markdown_document(original, relative, feature_id, "spec")
+    if old == feature:
         return original
-    return rendered
+    previous = cast(list[ContinuityIncrementDocument], old["increments"])
+    updated = cast(list[ContinuityIncrementDocument], feature["increments"])
+    titles = {item["id"]: item["title"].strip() for item in updated}
+    new = {**feature, "increments": [{**item, "title": titles[item["id"]]} for item in updated]}
+    if {**old, "increments": [
+        {**item, "title": titles.get(item["id"], item["title"])} for item in previous
+    ]} != new:
+        return None
+    renamed = {item["id"]: titles[item["id"]] for item in previous if item["title"] != titles[item["id"]]}
+    rewritten = _rewrite_records(original, {}, name="spec", increment_titles=renamed)
+    if _parse_markdown_document(rewritten, relative, feature_id, "spec") != new:
+        raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} could not preserve the requested Increment title edit")
+    return rewritten
 
 
 def _relative(state: ContinuityStateData, feature_id: str, name: str) -> str:
