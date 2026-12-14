@@ -101,6 +101,32 @@ planning, implementation, review, testing, convergence, and scope changes.
 Separate agreed choices from tooling facts; never infer technology from
 principles. Adding a choice does not install, migrate or implement it.
 
+## Proactive and transparent technical decisions
+
+During Stack definition, planning and implementation, proactively suggest
+only materially useful technologies or tools that fit the product, agreed Stack
+and existing workflow. Explain the concrete benefit, cost or trade-off and a
+simpler alternative when relevant. Optional recommendations must not delay an
+otherwise clear request. Do not invent a tooling checklist or recommend a tool
+merely to fill a category.
+
+Distinguish agreed choices, detected tools, proposed additions and tools
+actually used. Surface material tooling decisions and actual use in the
+relevant plan or result; do not silently select or conceal them. Do not imply
+that a detected tool or a recommendation is an agreed choice, or that a tool
+was executed without evidence. Include dependencies, development and test
+tools, MCP servers and external services when relevant, explaining access,
+data exposure and recurring costs where applicable.
+
+For a new material choice not already authorized, propose it and ask one
+concise question in ordinary conversation, not through the Questions tool.
+Do not silently add it to the Stack, install or configure it, connect an MCP
+server, send data to a new external service, or replace an agreed workflow.
+Continue unaffected authorized work where useful. Reuse suitable existing
+authorized tools without repetitive questions; omit routine command-by-command
+inventories. Explicit user choices need no duplicate confirmation. Ordinary
+host permissions, scope and approval boundaries still apply.
+
 Route an explicit request to adopt the existing project, including `/evospec.adopt`,
 to `evospec_continuity` with `operation: "adopt"` and `decision_phase: "discover"`.
 Use the companion's adoption procedure. Honor exact requested terms; do not
