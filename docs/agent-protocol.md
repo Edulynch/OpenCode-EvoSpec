@@ -62,9 +62,10 @@ permission boundary. See the [current architecture](architecture.md#current-arch
 for decision pagination and provenance; [OpenCode guidance](opencode.md#implement-and-recover-within-the-current-mandate)
 distinguishes evidence refresh from a new implementation attempt.
 
-`status`, `tasks` with no requested change, `use` with no target, and
-Constitution consultation/history/preview and non-recording adoption phases
-are reads. They do not initialize state or write through recovery. Explicit
+`status`, `list`, `review`, `tasks` with no requested change, `use` with no
+target, and Constitution consultation/history/preview and non-recording
+adoption phases are reads. They do not initialize state or write through
+recovery. Explicit
 `specify`, the first approved Constitution record, or approved adoption can
 initialize fresh Composed state. Missing, corrupt, mixed, diverged, cross-root or
 ambiguous authority fails closed. Valid human Markdown appears in reads and is
@@ -91,7 +92,7 @@ for an exact Feature. Pass the existing `id` to refine a pending definition;
 omit it to append. Task rows take exact `criteria_ids` and `depends_on`, an
 existing `increment_id` or zero-based `increment_index` into the resulting
 Increment list. Omitted fields and work rows are preserved. Core validates
-references and dependency cycles. See the [operation examples](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md#operation-examples).
+references and dependency cycles. See the [packaged command guidance](../evospec/resources/opencode/skills/evospec/SKILL.md#native-command-guidance).
 
 The OpenCode command-to-operation mapping and installation boundary are in the
 [OpenCode guide](opencode.md); state, persistence and recovery guarantees are

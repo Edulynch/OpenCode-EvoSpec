@@ -250,7 +250,7 @@ use the canonical question and complete path set in scoped clarification,
 with the exact `supersedes` ID if replacing a rule. A subset cannot clear the
 hold. A new rule neither rewrites historical findings nor authorizes unrelated
 work. See the [adoption wire contract](agent-protocol.md#adoption-operation)
-and the [packaged procedure](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md#project-adoption).
+and the [packaged command guidance](../evospec/resources/opencode/skills/evospec/SKILL.md#native-command-guidance).
 
 ### Project Constitution
 
@@ -260,8 +260,9 @@ constraints, not technology choices. Ask for history separately. To create or
 amend, describe the change after the command or in ordinary chat, for example,
 “Add that the application focuses on calculator sales.” Both use the same tool: the model
 interprets intent, Core validates the exact change, and OpenCode enforces
-write permission. The Constitution is a human Markdown document with no
-required sections. Amendments preserve unrelated text. Clear requests need no
+write permission. The Constitution is human `constitution_markdown` with no
+required sections or rationale. `adopt` apply separately requires `rationale`.
+Amendments preserve unrelated text. Clear requests need no
 flags, IDs or second confirmation. The first committed Constitution is v1;
 an identical submission does not advance it. Creation makes no Stack or Feature.
 Approved initial adoption can publish its agreed Constitution. You can also
@@ -297,9 +298,8 @@ evidence no longer applies.
 
 Consult current terms before materially affected work. Report conflicts before
 effects and use explicit amendment, replan/revalidation, or hold. The
-[packaged guidance](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md#project-constitution)
-defines the permission and active-work procedure and links to the controlled
-technical English profile. Deterministic adapter tests do not establish native
+[packaged skill](../evospec/resources/opencode/skills/evospec/SKILL.md)
+contains the routine procedure. Deterministic adapter tests do not establish native
 execution or that a permission prompt was displayed.
 
 ### Transparent technical decisions
@@ -318,7 +318,7 @@ a new server, or send data to a new service on the strength of a suggestion.
 If a proposal conflicts with a Constitution principle (for example, a
 mandatory remote service in an offline product), explain the conflict and
 hold the affected action; unaffected authorized work may continue. See the
-[packaged guidance](../evospec/resources/opencode/skills/evospec/SKILL.md#proactive-and-transparent-technical-decisions).
+[packaged guidance](../evospec/resources/opencode/skills/evospec/SKILL.md#start-from-the-outcome).
 
 ### Scoped decisions
 
@@ -326,8 +326,9 @@ An unambiguous user request conveys intent within what it actually states.
 If a material choice is unresolved, the agent asks for that choice. There is
 no required phrase, proposal token, or separate confirmation for clear intent.
 Host write permission is independent. The recorded tool origin is not
-authentication or permission to implement. Executors use Read for the installed
-`IMPLEMENTATION.md` companion, not Skill discovery or user-pasted content.
+authentication or permission to implement. Routine commands use the Skill and
+native tools directly. Use Read on the installed `IMPLEMENTATION.md` only for
+the relevant advanced implementation or recovery procedure.
 
 To complete, run `/evospec.complete` yourself, without arguments. It acts only
 on the Feature selected for your session. Creating a Feature selects it;
@@ -358,9 +359,8 @@ Natural language and `/evospec.implement` use the currently agreed eligible
 scope, including work already in progress; there is no public Resume command.
 Before selecting or creating work, start with the Feature index or `list`,
 then inspect only plausible matches and relevant project sources. An explicit
-Task or Increment target narrows implementation. `--all` is a
-compatibility spelling, not a requirement or additional authority. Reads do
-not initialize or resume work. Follow the packaged skill's
+Task or Increment target narrows implementation. Reads do not initialize or
+resume work. Follow the packaged skill's
 [projection reuse rule](../evospec/resources/opencode/skills/evospec/SKILL.md#projection-reuse-and-stops).
 
 For a previously completed Task projected `REPORTED` with an `input_changed`
@@ -397,9 +397,10 @@ checkpoint. Record only directly observed host permission
 behavior. The historical host pin and automated fixtures are not current
 native qualification; see [release readiness](release-readiness.md).
 
-## Refresh after an EvoSpec upgrade
+## Refresh after an EvoSpec update
 
-Refresh every provider previously registered for the repository:
+After [updating and verifying the runtime](standalone-cli.md#update-or-uninstall),
+refresh every provider previously registered for the repository:
 
 ```text
 cd <path>

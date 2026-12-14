@@ -100,56 +100,17 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("opencode-v2", resources[SKILL])
         self.assertNotIn("LEGACY.md", resources[SKILL])
         self.assertNotIn("evospec_context", resources[SKILL])
-        implementation = " ".join(resources[IMPLEMENTATION_GUIDE].split())
-        self.assertIn('Ordinary compact status omits decision records.', implementation)
-        self.assertIn('with read-only `status` and `data: { decision_view: "current" }`', implementation)
-        self.assertIn('Follow `decision_next_offset` with the same session and `expected_revision`', implementation)
-        self.assertIn("[Projection reuse and stops](SKILL.md#projection-reuse-and-stops)", implementation)
-        self.assertIn("Keep a bounded correction covered by the current Task in that Task's existing", implementation)
-        self.assertIn("<summary>Optional example:", implementation)
-        implementation_folded = implementation.casefold()
-        self.assertIn("`/evospec.implement --all` is retained only as a compatibility spelling", implementation_folded)
-        self.assertIn("a natural-language task or increment target narrows", implementation_folded)
-        self.assertIn("do not introduce or suggest other selector flags", implementation_folded)
-        self.assertIn("every explicitly selected increment must already have an admitted task", implementation_folded)
-        self.assertIn("`plan` operation to add a task under that exact increment", implementation_folded)
-        self.assertIn("the compatibility `--all` spelling never widens or replaces a current partial mandate", implementation_folded)
-        self.assertIn("Empty `status`, `tasks`, and `use` calls are read-only", implementation)
-        self.assertIn("Never choose the newest", implementation)
-        self.assertIn("same current authority and bounds", implementation)
-        self.assertIn("clear request to handle an exact priority first", implementation_folded)
-        self.assertIn('{"operation":"plan","expected_revision":7', implementation)
-        self.assertIn("target-only request stays narrowed", implementation_folded)
-        self.assertIn("same Feature and linked definitions", implementation)
-        self.assertNotIn("LEGACY.md", implementation)
-        self.assertIn("STE-inspired", implementation)
-        skill = " ".join(resources[SKILL].split())
-        for name in NATIVE_COMMANDS:
-            self.assertIn(f"| `{name}` |", skill)
-        self.assertIn("Consult by default", skill)
-        self.assertIn("constitution_markdown: string", plugin)
-        self.assertIn('Send `decision_phase: "apply"` and the complete agreed `constitution_markdown`', implementation)
-        self.assertIn("with the consulted revision and exact `supersedes` head (omit for creation)", implementation)
-        self.assertIn("No headings or fixed sections are required.", implementation)
-        self.assertIn("Choose routine implementation details within the agreed outcome and constraints", implementation)
-        self.assertIn("Technology Stack", skill)
-        for outcome in ("PASS", "FAIL", "NOT_IMPLEMENTED", "OUT_OF_SCOPE", "NOT_TESTED"):
-            self.assertIn(f"**{outcome}**", skill)
-        self.assertIn("one icon-first heading", skill)
-        self.assertIn("exact original slash name", skill)
-        self.assertIn("actual request or conversation language", skill)
-        self.assertIn("clearly labeled, safe arguments summary", skill)
-        self.assertIn("Omit secrets", skill)
-        self.assertIn("Spanish slash progress", skill)
-        self.assertIn("English slash test", skill)
-        self.assertIn("with no slash attribution", skill)
-        self.assertIn("actual named Increments or Slices only if present", skill)
-        self.assertIn("omit unsupported counts", skill)
-        self.assertIn(
-            "| Provenance | Recorded source and context of a claim, Decision, or Evidence. "
-            "Provenance alone does not authenticate identity or establish approval. |",
-            implementation,
-        )
+        skill, companion = resources[SKILL], resources[IMPLEMENTATION_GUIDE]
+        rows = {row.split("`")[1]: row for row in skill.splitlines() if row.startswith("| `")}
+        self.assertEqual(tuple(rows), NATIVE_COMMANDS)
+        self.assertTrue(all("IMPLEMENTATION.md" not in row for row in rows.values()))
+        self.assertIn("`constitution_markdown`", rows["constitution"])
+        self.assertIn("No rationale", rows["constitution"])
+        self.assertIn("`rationale`", rows["adopt"])
+        self.assertIn("`stack_basis`", rows["stack"])
+        self.assertNotIn("--all", skill + companion + plugin)
+        self.assertNotIn("LEGACY.md", skill + companion)
+        self.assertIn("only for the relevant advanced implementation or recovery section", skill)
 
     def test_agile_decision_checks_host_permission_and_root_without_transcript(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -339,12 +300,8 @@ const event = { system: ["host text"] }
 await hooks.get("context")(event)
 assert(event.system[0] === "host text" && event.system.length === 2,
   "the generic context hook preserves host text and appends one block")
-assert(event.system[1].text.includes("evospec_continuity` projection")
-  && event.system[1].text.includes("exact `CONTINUITY_NOT_INITIALIZED` result")
-  && event.system[1].text.includes("revision zero")
-  && event.system[1].text.includes("ordinary host write permission")
-  && !event.system[1].text.includes("evospec_context"),
-  "context guidance routes only through Composed continuity")
+strict.match(event.system[1].text, /call `evospec_continuity` directly/)
+strict.doesNotMatch(definitions[0].description, /IMPLEMENTATION\.md/)
 const { text, metadata } = prompts.find(({ metadata }) => metadata.evospec_command === "evospec.implement")
 const user = { role: "user", content: [{ type: "text", text }], metadata }
 const assistant = { role: "assistant", content: [{ type: "tool", name: "task" }] }
@@ -363,6 +320,12 @@ strict.doesNotMatch(context([{ role: "user", metadata: { evospec_command: "evosp
   /Native invocation:/)
 strict.doesNotMatch(context([{ role: "user", metadata: { evospec_command: "evospec.legacy" } }]),
   /Native invocation:/)
+for (const { text, metadata } of prompts) {
+  const name = metadata.evospec_command
+  const instructions = context([{ role: "user", content: [{ type: "text", text }], metadata }])
+  strict.ok(instructions.includes(`Native invocation: /${name}`))
+  strict.doesNotMatch(instructions, /IMPLEMENTATION\.md|read (?:the )?companion/i)
+}
 Object.defineProperty(Bun, "spawn", { value(command, options) {
   assert(options.cwd !== process.cwd()
     && command.slice(1, 5).join(" ") === "-I -S -B -c"
@@ -3563,7 +3526,7 @@ assert(starts.length === 4
   && starts[2].data.mode === "ALL"
   && starts[3].data.feature_id === featureB.id
   && starts[3].data.replace_mandate_id === mandateBID,
-"the composed run repeats A's full compatibility alias, starts B independently, then explicitly replaces only B")
+"explicit ALL matches A's default full scope, starts B independently, then explicitly replaces only B")
 const begins = protocolRequests.filter((request) =>
   request.operation === "implement" && request.data.phase === "begin")
 assert(begins.length === 11
@@ -3954,32 +3917,6 @@ const call = async (operation, expectedRevision, data = {}) => {
   ]
   return continuity
 }
-const guideReads = []
-const routeGuide = async (operation) => {
-  const status = await call("status", undefined)
-  const before = guideReads.length
-  if (operation === "implement" && ["PARTIAL", "ALL"].includes(status.mandate?.mode)) {
-    const path = ".opencode/skills/evospec/IMPLEMENTATION.md"
-    const manifest = await Bun.file(".evospec/opencode-resources.json").json()
-    const expectedHash = manifest.resources?.[path]
-    assert(typeof expectedHash === "string", "the installed ownership manifest names the composed guide")
-    const bytes = await Bun.file(path).bytes()
-    const digest = createHash("sha256").update(bytes).digest("hex")
-    assert(digest === expectedHash, "the selected guide bytes match the installed manifest hash")
-    const text = new TextDecoder().decode(bytes)
-    assert(text.includes("clear request to handle an exact priority first")
-      && text.includes("Feature by starting `ALL` at the current revision")
-      && text.includes("target-only request stays"),
-    "the actually read installed guide documents explicit priority return without scope widening")
-    guideReads.push({
-      operation, mode: status.mandate.mode, path,
-      bytes: bytes.byteLength, sha256: digest,
-    })
-    return { status, guide: text }
-  }
-  assert(guideReads.length === before, `${operation} reads no companion guide`)
-  return { status, guide: null }
-}
 const runFixtureTest = async (target) => {
   const previousOrigin = checkOrigin
   checkOrigin = "task-effect"
@@ -4139,14 +4076,8 @@ assert(startPermission.operation === "implement"
   && startPermission.close_feature === false,
 "the simulated host permission resource binds the exact partial IDs, Feature, revision, and non-close intent")
 const mandateID = mandate.id
-const statusRoute = await routeGuide("status")
-assert(statusRoute.status.mandate.mode === "PARTIAL" && statusRoute.guide === null
-  && guideReads.length === 0,
-"a scripted read-only status route selects no companion guide")
-const partialGuideRoute = await routeGuide("implement")
-assert(partialGuideRoute.status.mandate.mode === "PARTIAL"
-  && partialGuideRoute.guide.includes("Feature by starting `ALL` at the current revision"),
-"canonical PARTIAL implementation status selects the installed composed guide")
+assert((await call("status", undefined)).mandate.mode === "PARTIAL",
+  "read-only status projects the exact narrowed scope")
 
 const beforeInvalidStart = current.revision
 rejected = false
@@ -4355,12 +4286,9 @@ assert(allMandateID !== mandateID && current.mandate.mode === "ALL"
   && replacementPermission.mode === "ALL"
   && replacementPermission.close_feature === false,
 "ordinary continuation after finished partial work binds ALL at the current revision without an operator-supplied ID")
-const allGuideRoute = await routeGuide("implement")
-current = allGuideRoute.status
-assert(current.mandate.id === allMandateID && current.mandate.mode === "ALL"
-  && allGuideRoute.guide.includes("Feature by starting `ALL` at the current revision")
-  && guideReads.map((entry) => entry.mode).join(",") === "PARTIAL,ALL",
-"canonical ALL implementation status selects the same installed guide at the scope transition")
+current = await call("status", undefined)
+assert(current.mandate.id === allMandateID && current.mandate.mode === "ALL",
+  "status projects the new full scope at the transition")
 
 for (const [taskID, prior] of priorEvidence) {
   const carried = current.selected_feature.tasks.find((task) => task.id === taskID)
@@ -4377,10 +4305,6 @@ assert(current.mandate.tasks.map((task) => task.id).join(",") ===
   && current.mandate.next_task === task1.id
   && current.selected_feature.tasks.find((task) => task.id === task1.id).attempts === 0,
 "the exact remaining integrated-test Task becomes next under ALL; existing effects are not started again")
-const currentGuidePath = ".opencode/skills/evospec/IMPLEMENTATION.md"
-assert(guideReads.every((entry) => entry.path === currentGuidePath)
-  && !guideReads.some((entry) => entry.path.includes("LEGACY.md")),
-"the composed fixture reads only its selected installed guide, never the legacy companion")
 
 const integratedStart = await call("implement", current.revision, {
   feature_id: feature.id, task_id: task1.id,
@@ -4523,7 +4447,7 @@ assert(taskBegins.filter((request) => request.data.task_id === task2.id).length 
   + JSON.stringify({ begins: taskBegins.length, reports: taskReports.length, checkRuns }))
 console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
   simulated_permission_assert_calls: permissions.length,
-  guide_reads: guideReads,
+  modes: [mandate.mode, current.mandate.mode],
   core_check_runs: checkRuns.filter((run) => run.origin === "core-verify"),
   task_effect_runs: checkRuns.filter((run) => run.origin === "task-effect"),
   prior_attempt_refs: [...priorEvidence].map(([task_id, evidence]) => ({
@@ -4557,8 +4481,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
                 "",
             )
             self.assertIn('"final_state":"CLOSED"', summary)
-            self.assertIn('"mode":"PARTIAL"', summary)
-            self.assertIn('"mode":"ALL"', summary)
+            self.assertIn('"modes":["PARTIAL","ALL"]', summary)
             self.assertIn('"methodological_confirmations":"NOT_INSTRUMENTED"', summary)
             self.assertIn('"material_clarifications":"NOT_INSTRUMENTED"', summary)
             print(summary)

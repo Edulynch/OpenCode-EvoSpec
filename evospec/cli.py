@@ -19,6 +19,7 @@ from .opencode_integration import (
     record_integration_project,
 )
 from .persistence import IntegrationRegistryError, RecoveryError, load_integration_index
+from .update import update_runtime
 from .version import runtime_version as _version
 from .workflow import WorkflowService
 
@@ -41,7 +42,7 @@ def _parser() -> _ArgumentParser:
     commands.add_parser("version")
     commands.add_parser("status")
     commands.add_parser("doctor")
-    _ = commands.add_parser("update", aliases=("upgrade",), help="Show runtime upgrade instructions without installing anything")
+    _ = commands.add_parser("update", help="Update an eligible uv tool to the latest stable GitHub release")
     integration = commands.add_parser("integrate")
     integration.add_argument("target", choices=("opencode", "list", "update"), nargs="?")
     integration.add_argument("--dry-run", action="store_true")
@@ -69,16 +70,10 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
         return 0
     if arguments.command == "integrate":
         return _run_integration(parser, arguments, target)
-    if arguments.command in ("update", "upgrade"):
+    if arguments.command == "update":
         if arguments.root is not None:
             parser.error("runtime update does not accept --project")
-        print("EvoSpec does not update itself. Choose a newer, verified wheel from", file=target)
-        print("https://github.com/Edulynch/OpenCode-EvoSpec/releases", file=target)
-        print("For a uv tool installation, run `uv tool install --no-index <newer-wheel-URL>`.", file=target)
-        print("To install the exact bytes you verified, use the downloaded wheel path instead.", file=target)
-        print("Confirm the new runtime with `evospec --version`.", file=target)
-        print("Refresh each project separately with `evospec integrate --refresh`.", file=target)
-        return 0
+        return update_runtime(parser.version, target)
     root = Path(arguments.root or ".")
     if arguments.command == "doctor" and arguments.root is None:
         try:

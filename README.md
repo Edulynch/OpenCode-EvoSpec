@@ -164,7 +164,7 @@ You don't need to run every command or manage every Task by hand. The agent can 
 | `evospec integrate opencode` | Connect the current project. |
 | `evospec integrate --refresh` | Refresh an existing integration. |
 | `evospec integrate list` | List explicitly enrolled projects. |
-| `evospec update` | View runtime update guidance. |
+| `evospec update` | Update an eligible official Git or verified-wheel uv runtime to the latest stable GitHub release. [Windows and other installs](docs/standalone-cli.md#update-or-uninstall). |
 
 [Full CLI reference →](docs/standalone-cli.md)
 
