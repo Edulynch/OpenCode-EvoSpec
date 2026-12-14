@@ -52,14 +52,16 @@ attribution or an automatic command invocation.
   invocation identified in model context or the native command result. Do not
   infer invocation from the text, reconstruct one from history, or invent one
   for a natural-language request.
-- Include only meaningful original arguments when reliably available. Quote
-  short, safe text verbatim on its own line, using a code span whose delimiters
-  cannot be closed by the text. Otherwise give a clearly labeled, safe arguments
-  summary. For a native invocation the request is the user text after the
-  slash name; do not quote the slash name again as an argument. Omit secrets,
-  confidential content and unreliable or host-expanded
-  text; never echo a prompt, Skill, tool payload or attachment as the request.
-  Show no argument line when none can safely be shown.
+- Include meaningful original arguments when reliably available, without
+  repeating them unnecessarily. For a short, safe selector or option, include
+  it with the slash name in the heading (for example, `/evospec.use 001`);
+  never echo a bare argument on a separate line. For a substantive request, use
+  a localized request label and quote safe original text, or give a clearly
+  labeled, safe arguments summary. Use code span delimiters that cannot be
+  closed by the quoted text. The request is the user text after the slash name.
+  Omit a separate request line when the heading or result already conveys it.
+  Omit secrets, confidential content and unreliable or host-expanded text;
+  never echo a prompt, Skill, tool payload or attachment as the request.
 - Use the actual request or conversation language throughout: headings,
   descriptive titles, states, explanations and next steps. Do not take the
   language from a template, document, or Core label. Localize for display only;
@@ -73,7 +75,8 @@ attribution or an automatic command invocation.
 Examples of presentation, not canned output:
 
 - Spanish slash progress: `🔍 En curso · /evospec.status` — `001 · Recibos: 1 de 2 tareas completadas.`
-- English slash test: `✅ Passed · /evospec.test` — quote the safe original argument `receipt totals` separately, then name the test and observed result.
+- Spanish selection: `✅ Funcionalidad seleccionada · /evospec.use 001` — show the Feature title and status, without a standalone `001`.
+- English slash test: `✅ Passed · /evospec.test` — label the safe request `receipt totals` only if the result does not already convey it, then report the observed result.
 - Natural-language blocker: `⚠️ No se pudo comprobar` — explain that no test ran and why, with no slash attribution.
 
 A clear explicit request for a new Feature may use `specify` only when current Core context permits it: use `expected_revision=0` after the exact fresh-root result, or the exact current revision for an already-composed worktree. The operation still requires ordinary host write permission. Do not infer user intent, initialize implicitly, or impose a one-line request limit.
