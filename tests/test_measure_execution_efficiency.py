@@ -81,7 +81,8 @@ class ExecutionEfficiencyReportTests(unittest.TestCase):
             self.assertEqual(metric["flow"], "sequential")
             self.assertNotIn("h7_interleaved_fixture", report)
             self.assertEqual(h7["result"], "PASS")
-            self.assertEqual(metric["core_operation_calls"], 18)
+            # Each Feature: specify, start, begin, report, verify, accept, close.
+            self.assertEqual(metric["core_operation_calls"], 14)
             self.assertEqual(
                 metric["core_operation_calls"],
                 sum(metric["core_operation_counts"].values()),
@@ -99,8 +100,10 @@ class ExecutionEfficiencyReportTests(unittest.TestCase):
             c4 = report["c4_same_flow_control"]["fixture_metrics"]["c4_matched_control"]
             self.assertTrue(c4["projection_equal"])
             self.assertTrue(c4["persistent_state_unchanged"])
-            self.assertEqual(c4["lifecycle_current_check_calls_with_reuse"], 7)
-            self.assertEqual(c4["lifecycle_current_check_calls_without_reuse"], 8)
+            # Two task coverage checks and two mandate checks; the control
+            # adds one close-blocker check when it discards the reused checks.
+            self.assertEqual(c4["lifecycle_current_check_calls_with_reuse"], 4)
+            self.assertEqual(c4["lifecycle_current_check_calls_without_reuse"], 5)
             self.assertIn("patched evospec.lifecycle.continuity_current_checks", c4[
                 "current_check_measurement_scope"
             ])
