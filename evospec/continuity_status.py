@@ -1222,9 +1222,9 @@ def _project_status(
             feature_view["unaccepted_scope"] = True
         if closure_history:
             latest_closure = max(closure_history, key=lambda item: item["cycle"])
-            binding = next((item.get("outcome_digest") for item in state.get("acceptances", [])
-                            if item["id"] == latest_closure.get("acceptance_id")), None)
-            if binding is None:
+            closed_acceptance = next((item for item in state.get("acceptances", [])
+                                      if item["id"] == latest_closure.get("acceptance_id")), None)
+            if closed_acceptance is None or _accepted_outcome_digest(state, closed_acceptance) is None:
                 feature_view["historical_outcome_unknown"] = True
             elif current_status == "CLOSED":
                 feature_view["unaccepted_scope"] = False

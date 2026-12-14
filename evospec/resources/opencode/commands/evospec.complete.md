@@ -1,3 +1,3 @@
 ---
-description: Complete the session-selected Feature with current evidence. No arguments; confirm with status if needed.
+description: Accept and close the session-selected Feature when current evidence supports it. Run without arguments; inspect status if the result is uncertain.
 ---

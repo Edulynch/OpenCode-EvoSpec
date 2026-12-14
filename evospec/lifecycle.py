@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from hashlib import sha256
 from typing import NotRequired, TypedDict
 
-from .domain import continuity_attempt_success_attributed
+from .domain import _continuity_mandate_evidence_in_window, continuity_attempt_success_attributed
 
 class _ContinuityCriterion(TypedDict):
     id: str
@@ -548,7 +548,7 @@ def _continuity_evidence_scope_unchanged(
     started_revision: int, reported_revision: int, *, require_criterion_digests: bool,
 ) -> bool:
     chain = _continuity_mandate_chain(state, feature_id, prior_mandate_id, current_mandate_id)
-    if chain is None or reported_revision > chain[-1]["source_revision"]:
+    if chain is None:
         return False
     source, current = chain[0], chain[-1]
     if prior_mandate_id is None:
@@ -561,7 +561,9 @@ def _continuity_evidence_scope_unchanged(
         ):
             return False
     elif (
-        started_revision <= source["recorded_revision"]
+        not _continuity_mandate_evidence_in_window(
+            started_revision, reported_revision, source["recorded_revision"], chain[1]["source_revision"],
+        )
         or not _continuity_mandate_covers_task(source, task)
         or not _continuity_partial_task_matches(source, task, _continuity_digest(task))
     ):

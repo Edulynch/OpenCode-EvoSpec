@@ -220,8 +220,11 @@ def _constitution_list(value: object) -> bool:
 
 
 def constitution_update(value: object, current: ContinuityConstitution | None) -> ContinuityConstitution:
-    if type(value) is not dict or not value or set(value) - {"principles", CONSTITUTION_STACK}:
-        raise ContinuityError("INVALID_REQUEST", "supply principles or technology_stack as lists of concise terms")
+    if (
+        type(value) is not dict or not value
+        or set(value) - {*CONSTITUTION_TEXT_FIELDS, *CONSTITUTION_LIST_FIELDS, CONSTITUTION_STACK}
+    ):
+        raise ContinuityError("INVALID_REQUEST", "supply at least one supported Constitution term")
     merged: dict[str, object] = dict(current or {})
     merged.update(value)
     if merged.get(CONSTITUTION_STACK) == []:
@@ -230,7 +233,8 @@ def constitution_update(value: object, current: ContinuityConstitution | None) -
         return constitution_markdown_terms(merged)
     except ContinuityError as error:
         raise ContinuityError(
-            "INVALID_REQUEST", "use one to five distinct lines (240 bytes each) per section; a new Constitution needs principles",
+            "INVALID_REQUEST", "use a single line for identity and purpose and one to five distinct lines for list terms "
+            "(240 bytes each); a new Constitution needs principles",
         ) from error
 
 
@@ -288,6 +292,13 @@ class ContinuityMandate(TypedDict):
     task_ids: NotRequired[list[str]]
     increment_ids: NotRequired[list[str]]
     task_scope: NotRequired[list[ContinuityMandateTaskReference]]
+
+
+def _continuity_mandate_evidence_in_window(
+    started_revision: int, reported_revision: int, source_recorded_revision: int, successor_source_revision: int,
+) -> bool:
+    # The successor reads the last revision of the old mandate and replaces it at the next one.
+    return source_recorded_revision < started_revision <= reported_revision <= successor_source_revision
 
 
 class ContinuityTaskEvent(TypedDict):
@@ -1345,28 +1356,24 @@ def validate_continuity_state(
     }
 
     def mandate_chain(
-        feature_id: str, source_id: str, current_id: str,
+        feature_id: str, source_id: str, acceptance_mandate_id: str, acceptance_revision: int,
     ) -> list[dict[str, object]] | None:
-        history_for_feature = [
+        # A receipt is bound to the mandate active when it was recorded.
+        chain_at_acceptance = [
             cast(dict[str, object], record)
-            for record in mandate_history
+            for record in (*mandate_history, current_mandates.get(feature_id))
             if type(record) is dict and record.get("feature_id") == feature_id
+            and cast(int, record["recorded_revision"]) < acceptance_revision
         ]
+        if not chain_at_acceptance or chain_at_acceptance[-1].get("id") != acceptance_mandate_id:
+            return None
         source_indexes = [
-            index for index, record in enumerate(history_for_feature)
+            index for index, record in enumerate(chain_at_acceptance[:-1])
             if record.get("id") == source_id
         ]
-        current = current_mandates.get(feature_id)
-        if (
-            len(source_indexes) != 1
-            or type(current) is not dict
-            or current.get("id") != current_id
-        ):
+        if len(source_indexes) != 1:
             return None
-        chain = [
-            *history_for_feature[source_indexes[0]:],
-            cast(dict[str, object], current),
-        ]
+        chain = chain_at_acceptance[source_indexes[0]:]
         outcome_digest = chain[0].get("outcome_digest")
         previous_revision = -1
         for item in chain:
@@ -1453,7 +1460,7 @@ def validate_continuity_state(
         check: dict[str, object],
         feature_id: str,
         cycle: int,
-        current_mandate_id: str | None,
+        acceptance_mandate_id: str | None,
         task_id: str,
         task_digest: str,
         criterion_id: str,
@@ -1464,9 +1471,9 @@ def validate_continuity_state(
         recorded_revision = check.get("recorded_revision")
         source_id = check.get("mandate_id")
         if (
-            not isinstance(current_mandate_id, str)
+            not isinstance(acceptance_mandate_id, str)
             or not isinstance(source_id, str)
-            or source_id == current_mandate_id
+            or source_id == acceptance_mandate_id
             or check.get("feature_id") != feature_id
             or not evidence_cycle_matches(feature_id, cycle, check.get("feature_cycle"))
             or check.get("task_id") != task_id
@@ -1478,15 +1485,15 @@ def validate_continuity_state(
             or type(recorded_revision) is not int
         ):
             return False
-        chain = mandate_chain(feature_id, source_id, current_mandate_id)
-        source = None if chain is None else chain[0]
-        latest_source_revision = (
-            None if chain is None else chain[-1].get("source_revision")
-        )
+        chain = mandate_chain(feature_id, source_id, acceptance_mandate_id, acceptance_revision)
+        if chain is None:
+            return False
+        source = chain[0]
         if (
-            chain is None or source is None
-            or recorded_revision <= cast(int, source["recorded_revision"])
-            or cast(int, latest_source_revision) < recorded_revision
+            not _continuity_mandate_evidence_in_window(
+                recorded_revision, recorded_revision,
+                cast(int, source["recorded_revision"]), cast(int, chain[1]["source_revision"]),
+            )
             or not source_mandate_contains_task(source, task_id, task_digest)
             or not chain_keeps_criterion(chain, criterion_id, criterion_digest)
         ):
@@ -1536,12 +1543,15 @@ def validate_continuity_state(
             )
         ):
             return False
-        chain = mandate_chain(feature_id, source_id, mandate_id)
-        source = None if chain is None else chain[0]
+        chain = mandate_chain(feature_id, source_id, mandate_id, cast(int, acceptance["revision"]))
+        if chain is None:
+            return False
+        source = chain[0]
         if (
-            chain is None or source is None
-            or started_revision <= cast(int, source["recorded_revision"])
-            or cast(int, chain[-1]["source_revision"]) < reported_revision
+            not _continuity_mandate_evidence_in_window(
+                started_revision, reported_revision,
+                cast(int, source["recorded_revision"]), cast(int, chain[1]["source_revision"]),
+            )
             or not source_mandate_contains_task(source, task_id, task_digest)
         ):
             return False

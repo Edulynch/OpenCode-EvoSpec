@@ -308,26 +308,28 @@ def constitution_publication(
         value = terms.get(key)
         if value is None:
             continue
-        heading = "Technology Stack" if key == CONSTITUTION_STACK else key.replace("_", " ").capitalize()
-        rows.extend(("", f"## {heading}", ""))
-        rows.extend(
-            [_render_constitution_term(value)] if isinstance(value, str)
-            else [f"- {_render_constitution_term(item)}" for item in value]
-        )
+        rows.extend(("", *_constitution_section(key, value)))
     rows.extend(("", _NOTES_START, _NOTES_END))
     return ("\n".join(rows) + "\n").encode("utf-8")
 
 
+def _constitution_section(key: str, value: str | list[str]) -> list[str]:
+    heading = "Technology Stack" if key == CONSTITUTION_STACK else key.replace("_", " ").capitalize()
+    rows = [_render_constitution_term(value)] if isinstance(value, str) else [
+        f"- {_render_constitution_term(item)}" for item in value
+    ]
+    return [f"## {heading}", "", *rows]
+
+
 def _amend_constitution(previous: bytes, identity: str, terms: ContinuityConstitution) -> bytes:
     old_terms = read_constitution_markdown(previous)
-    old = old_terms["principles"]
     text = previous.decode("utf-8")
     body = _without_block(text, _NOTES_START, _NOTES_END, PROJECT_CONSTITUTION_PATH)
     notes_start = text.find(_NOTES_START)
     notes_length = len(text) - len(body)
     edits: list[tuple[int, int, str]] = []
-    bullets: list[tuple[int, int, str]] = []
-    in_principles = False
+    sections: dict[str, list[tuple[int, int, str]]] = {}
+    section: list[tuple[int, int, str]] | None = None
     end = 0
     for row in body.splitlines(keepends=True):
         start, end = end, end + len(row)
@@ -337,34 +339,48 @@ def _amend_constitution(previous: bytes, identity: str, terms: ContinuityConstit
             if match := re.match(r"Approved Decision: `(D-[0-9a-f]{32})`", row):
                 edits.append((start + match.start(1), start + match.end(1), identity))
         elif heading := _SECTION_HEADING.fullmatch(row.splitlines()[0]):
-            in_principles = heading[1].lower() == "principles"
-        elif in_principles and row.strip():
-            bullets.append((start, end, row))
+            section = [(start, end, row)]
+            sections[heading[1].lower().replace(" ", "_")] = section
+        elif section is not None and row.strip():
+            section.append((start, end, row))
 
-    def bullet(value: str) -> str:
-        return f"- {_render_constitution_term(value)}"
-
-    new = terms["principles"]
-    for tag, i, j, k, stop in SequenceMatcher(None, old, new).get_opcodes():
-        if tag == "equal":
+    additions: list[str] = []
+    for key in (*CONSTITUTION_TEXT_FIELDS, *CONSTITUTION_LIST_FIELDS, CONSTITUTION_STACK):
+        old, new = old_terms.get(key), terms.get(key)
+        if old == new:
             continue
-        for offset, (start, end, row) in enumerate(bullets[i:j]):
-            if k + offset < stop:
-                # Replace only the bullet content, leaving its indentation and line ending.
-                edits.append((start + len(row) - len(row.lstrip()), start + len(row.rstrip()), bullet(new[k + offset])))
-            else:
-                edits.append((start, end, ""))
-        extra = new[k + j - i:stop]
-        if extra:
-            start, end, row = bullets[min(j, len(bullets) - 1)]
-            ending = row[len(row.splitlines()[0]):]
-            newline = ending or "\n"
-            indent = row[:len(row) - len(row.lstrip())]
-            lines = newline.join(indent + bullet(value) for value in extra)
-            if j < len(bullets):
-                edits.append((start, start, lines + newline))
-            else:
-                edits.append((end, end, lines + ending if ending else newline + lines))
+        if old is None:
+            assert new is not None
+            additions.extend((*_constitution_section(key, new), ""))
+            continue
+        section_rows = sections[key]
+        if new is None:
+            edits.extend((start, end, "") for start, end, _ in section_rows)
+            continue
+        rows = section_rows[1:]
+        old_values = [old] if isinstance(old, str) else old
+        new_rows = _constitution_section(key, new)[2:]
+        new_values = [new] if isinstance(new, str) else new
+        for tag, i, j, k, stop in SequenceMatcher(None, old_values, new_values).get_opcodes():
+            if tag == "equal":
+                continue
+            for offset, (start, end, row) in enumerate(rows[i:j]):
+                if k + offset < stop:
+                    # Preserve the existing term's indentation, trailing spaces, and line ending.
+                    edits.append((start + len(row) - len(row.lstrip()), start + len(row.rstrip()), new_rows[k + offset]))
+                else:
+                    edits.append((start, end, ""))
+            extra = new_rows[k + j - i:stop]
+            if extra:
+                start, end, row = rows[min(j, len(rows) - 1)]
+                ending = row[len(row.splitlines()[0]):]
+                newline = ending or ("\r\n" if "\r\n" in text else "\n")
+                indent = row[:len(row) - len(row.lstrip())]
+                lines = newline.join(indent + value for value in extra)
+                if j < len(rows):
+                    edits.append((start, start, lines + newline))
+                else:
+                    edits.append((end, end, lines + ending if ending else newline + lines))
 
     # Translate the governed text's offsets back without editing the notes block.
     for start, end, value in sorted(edits, reverse=True):
@@ -376,30 +392,14 @@ def _amend_constitution(previous: bytes, identity: str, terms: ContinuityConstit
                 start += notes_length
             end += notes_length
         text = text[:start] + value + text[end:]
-    if old_terms.get(CONSTITUTION_STACK) != terms.get(CONSTITUTION_STACK):
-        # Find the section again after the Principles edits; leave notes byte-for-byte.
+    if additions:
         body = _without_block(text, _NOTES_START, _NOTES_END, PROJECT_CONSTITUTION_PATH)
-        match = re.search(r"(?im)^## Technology Stack[ \t]*\r?$", body)
+        notes_start = text.find(_NOTES_START)
+        offset = notes_start if notes_start >= 0 and not body[notes_start:].strip() else len(text)
         newline = "\r\n" if "\r\n" in text else "\n"
-        items = terms.get(CONSTITUTION_STACK)
-        section = newline.join(("## Technology Stack", "", *(bullet(item) for item in items), "", "")) if items else ""
-        if match:
-            following = re.search(r"(?m)^## ", body[match.end():])
-            end = match.end() + following.start() if following else len(body)
-            notes_start = text.find(_NOTES_START)
-            notes_length = len(text) - len(body)
-            start = match.start()
-            if 0 <= notes_start <= start:
-                start += notes_length
-                end += notes_length
-            elif 0 <= notes_start < end:
-                section += text[notes_start:notes_start + notes_length]
-                end += notes_length
-            text = text[:start] + section + text[end:]
-        elif section:
-            notes_start = text.find(_NOTES_START)
-            offset = len(text) if notes_start < 0 else notes_start
-            text = text[:offset].rstrip("\r\n") + newline * 2 + section + text[offset:]
+        before = text[:offset]
+        separator = "" if before.endswith(newline * 2) else newline if before.endswith(newline) else newline * 2
+        text = before + separator + newline.join((*additions, "")) + text[offset:]
     result = text.encode("utf-8")
     if read_constitution_markdown(result) != terms:
         raise ContinuityError("DOCUMENT_DIVERGED", "Constitution amendment would change unrelated terms")
@@ -462,15 +462,8 @@ def admitted_constitutions(
         elif entry["source"] == "OPENCODE_TOOL_PERMISSION" and "adoption_digest" not in entry:
             previous = history[-1] if history else None
             previous_terms = {} if previous is None else previous["terms"]
-            if (
-                any(
-                    terms.get(key) != previous_terms.get(key)
-                    for key in (*CONSTITUTION_TEXT_FIELDS, "invariants", "boundaries", "success_conditions")
-                )
-                or terms == previous_terms
-                or rationale != (None if previous is None else previous.get("rationale"))
-            ):
-                raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution tool admission must change only Principles or Technology Stack")
+            if terms == previous_terms or rationale != (None if previous is None else previous.get("rationale")):
+                raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution tool admission must change terms without changing rationale")
         elif (rationale is None) != (entry["source"] == "OPENCODE_NATIVE_COMMAND"):
             raise ContinuityError("DOCUMENT_DIVERGED", "Constitution terms do not match their admission route")
         version: ConstitutionVersion = {

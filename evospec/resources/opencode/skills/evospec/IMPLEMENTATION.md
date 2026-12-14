@@ -54,7 +54,8 @@ blocks another Task start or mandate start across the worktree.
 
 `/evospec.adopt` and explicit natural-language adoption use the same
 `evospec_continuity` `adopt` operation. Begin with `decision_phase: "discover"`
-and no selected sources. It probes fixed structure and local Git identity
+and no selected sources. Do this directly, without routine discovery delegation.
+It probes fixed structure and local Git identity
 only; Spec Kit layout gives candidate mappings, not approval. A custom or
 unknown framework remains original evidence. Ask for source-scope clarification
 only when access or a material boundary is unresolved. Do not use
@@ -137,15 +138,18 @@ create: `/evospec.constitution aplicación de ventas` supplies exactly
 `principles: ["aplicación de ventas"]`. Go directly from consult to permissioned
 apply in the same turn, without questions, a separate user-facing proposal,
 or a second request.
-For an explicit amendment, consult, copy the current principles exactly, and
-change only what the user asks. Keep each supplied principle separate; do not
+For an explicit amendment, consult and send only the fields the user wants
+changed. For a changed list, include the full intended list and retain unchanged
+entries verbatim. Omitted fields stay unchanged. Do not
 invent a purpose, rationale, governance or approval. Ask once only if a
 foundational choice materially changes the terms (for example, whether Casio
 or Cassio is the intended brand if the distinction is unresolved). Do not ask
 for duplicate confirmation or expose flags, IDs, codes or structured input.
-Use `decision_phase: "apply"` with `terms: { principles: [...] }` or
-`terms: { technology_stack: [...] }`, the exact
-consultation revision and `supersedes` (omit it for creation). The tool
+Use `decision_phase: "apply"`, `terms`, the exact consultation revision and
+`supersedes` (omit it for creation). `identity` and `purpose` are single lines;
+`principles`, `invariants`, `boundaries`, `success_conditions` and
+`technology_stack` are lists of one to five distinct lines. New Constitutions
+need `principles`; only `technology_stack` accepts `[]` to remove its section. The tool
 checks host permission and revalidates the proposal. Report actual returned
 terms and `constitution_version` as v1, v2, etc. once; use a read-only consult
 after an uncertain outcome, not a retry. A no-op leaves the version alone.
@@ -188,7 +192,9 @@ does not implement another intake method.
 
 ## Controlled technical English
 
-Use American English for new EvoSpec technical statements. Use the same
+This profile is for newly authored technical records, not the user reply:
+follow the skill's presentation language for all replies. Use American English
+for new EvoSpec technical statements unless preserving user-supplied terms. Use the same
 canonical term for the same concept. State the actor, applicable condition,
 and action in active voice. Put one requirement per statement. Use observable
 outcomes, concrete verbs, and short sentences. Define specialist terms when
@@ -204,7 +210,7 @@ option. Reserve these words for normative statements.
 | Term | Meaning |
 | --- | --- |
 | Project | Repository-scoped context in which EvoSpec coordinates work. |
-| Constitution | Current admitted project-wide principles; historical records may include additional fields. |
+| Constitution | Current admitted project-wide terms, including principles and any applicable purpose, boundaries, success conditions, or other supported terms. |
 | Feature | Agreed outcome and its observable acceptance criteria. |
 | Increment | A coherent portion of a Feature outcome. |
 | Task | A bounded unit of work linked to current Feature scope. |
@@ -250,7 +256,7 @@ IDs, revision and paths with current values and observed project details.
 ```
 
 ```json
-{"operation":"constitution","expected_revision":7,"data":{"decision_phase":"apply","supersedes":"D-11111111111111111111111111111111","terms":{"technology_stack":["Use SQLite for local persistence"]}}}
+{"operation":"constitution","expected_revision":7,"data":{"decision_phase":"apply","supersedes":"D-11111111111111111111111111111111","terms":{"purpose":"Support Casio and HP sales.","success_conditions":["Operators can record sales of Casio and HP calculators."]}}}
 ```
 
 ```json
@@ -258,8 +264,12 @@ IDs, revision and paths with current values and observed project details.
 ```
 
 ```json
-{"operation":"adopt","data":{"decision_phase":"discover","adoption":{"sources":[{"kind":"LOCAL","role":"DOCUMENT","disposition":"SELECTED","path":"README.md"}]}}}
+{"operation":"adopt","data":{"decision_phase":"discover"}}
 ```
+
+After source scope is established, add `adoption.sources` to discovery, e.g.
+`{"kind":"LOCAL","role":"DOCUMENT","disposition":"SELECTED","path":"README.md"}` as a list entry.
+Use the resulting snapshot and selected source IDs for source reads and the permissioned proposal.
 
 ```json
 {"operation":"plan","expected_revision":7,"data":{"feature_id":"F-11111111111111111111111111111111","increments":[{"title":"Local receipts","outcome":"Operators can print a receipt from the register."}],"tasks":[{"title":"Render the receipt","increment_index":0,"criteria_ids":["C-11111111111111111111111111111111"],"depends_on":[]}]}}
@@ -271,6 +281,9 @@ existing Increment. Add an `id` to an Increment or pending Task row to refine
 only supplied fields. Unspecified Tasks, dependencies and criterion links
 are retained. The dependencies in a Plan name existing Task IDs. For new
 linked rows in a single human edit, use typed aliases in managed Markdown.
+With no requested delta, inspect with `review`. A `criterion_bindings` entry
+adds `criterion_id`, `check_kind` and `check_target` for an unbound criterion;
+planning does not run that check.
 
 ```json
 {"operation":"change","expected_revision":8,"data":{"feature_id":"F-11111111111111111111111111111111","criteria":[{"id":"C-11111111111111111111111111111111","description":"The receipt shows its total in local currency."}]}}
@@ -505,6 +518,9 @@ another Feature.
 It does not rerun checks, implement, or decide subjective evidence. Resolve
 real blockers before invoking it. Reconcile any unknown outcome through
 supported recovery before retrying; if Core confirms closure, report it and stop.
+The native result turn presents only its bounded facts without tools. Localize
+the reply from the conversation; report historical scope separately from
+current evidence and never treat an unconfirmed result as a prompt to retry.
 
 - If Core shows `READY` with an exact `CURRENT` acceptance, the command closes
   against that receipt. Do not record another `accept`, including when fresh

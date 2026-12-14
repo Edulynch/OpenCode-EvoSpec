@@ -1,6 +1,7 @@
 ---
 description: Show authoritative EvoSpec status without mutation.
 ---
-/evospec.status — Summarize current work, evidence and next action; read-only.
+Invoked command: `/evospec.status`. Follow the EvoSpec skill. Summarize current work, evidence and any useful next action; read-only.
 
+Original arguments (the rest of this message):
 $ARGUMENTS

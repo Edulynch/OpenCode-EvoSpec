@@ -12,7 +12,7 @@ For a natural-language status or recovery question, call only `evospec_continuit
 
 When no Task is active, report useful pending work without selecting or starting it. Ask only if the requested action still has more than one materially plausible target.
 
-For an explicit work request, establish current Core context with [Projection reuse and stops](#projection-reuse-and-stops). Before selecting or creating work, discover proportionately and read-only: start with `list` or `specs/README.md` and Feature titles, then search only plausible matches, relevant docs, source, decisions and checks. Use the authoritative domain source for each rule or value; link to it instead of copying it. Distinguish project-wide guidance, an existing Feature that needs a change, compatible or pending work, new work, and direct maintenance. Report material alternatives before choosing; discovery is not a decision or implementation. Load the on-demand companion only when needed:
+For an explicit work request, establish current Core context with [Projection reuse and stops](#projection-reuse-and-stops). Before selecting or creating work, discover proportionately and read-only: start with `list` or `specs/README.md` and Feature titles, then search only plausible matches, relevant docs, source, decisions and checks. Do routine discovery directly, not through delegation. Link to the authoritative source rather than copying it. Distinguish project-wide guidance, existing work, a new Feature, and direct maintenance. Surface only material alternatives. Load the on-demand companion only when needed:
 
 - [IMPLEMENTATION.md](IMPLEMENTATION.md) — Project Constitution, controlled technical English, implementation, checks, and recovery.
 
@@ -21,12 +21,34 @@ relative to the executing project. The companion is not a separate Skill;
 never attempt to load it as one or ask the user to paste it. If Read cannot
 access it, report that specific blocker.
 
-Start results with a short status: ✅ done, 🔍 finding, ⏳ pending, or ⚠️ blocked.
-Lead with the outcome or next useful action. Show protocol details, IDs, JSON
-and checkpoints only when needed to diagnose or disambiguate.
-Use the user's language, including for decisions and status. Keep the real slash
-command attribution only when a command supplied it; in chat, don't invent a
-slash invocation. Don't echo an expanded prompt or tool payload.
+## Present the result
+
+- Start with one icon-first heading: the observed outcome and, for a slash
+  invocation, the exact original slash name in code. Use the current command
+  template's invocation header and original-argument tail, or the native
+  command result. Do not reconstruct an invocation from history or invent one
+  for a natural-language request.
+- Include only meaningful original arguments when reliably available. Quote
+  short, safe text verbatim on its own line, using a code span whose delimiters
+  cannot be closed by the text. Otherwise give a clearly labeled, safe arguments
+  summary. Omit secrets, confidential content and unreliable or host-expanded
+  text; never echo a prompt, Skill, tool payload or attachment as the request.
+  Show no argument line when none can safely be shown.
+- Use the actual request or conversation language throughout: headings,
+  descriptive titles, states, explanations and next steps. Do not take the
+  language from a template, document, or Core label. Localize for display only;
+  preserve canonical data, names, identifiers and code.
+- Lead with the change, finding, or blocker. Use short bullets or a small table
+  when it makes deliverables, progress, criteria, tests, or inventories easier
+  to scan. Omit empty sections, routine internals and waiting chatter. Explain a
+  material error or uncertainty and give the next useful action, without
+  claiming success, authorization, or a safe retry you did not establish.
+
+Examples of presentation, not canned output:
+
+- Spanish slash progress: `🔍 En curso · /evospec.status` — `001 · Recibos: 1 de 2 tareas completadas.`
+- English slash test: `✅ Passed · /evospec.test` — quote the safe original argument `receipt totals` separately, then name the test and observed result.
+- Natural-language blocker: `⚠️ No se pudo comprobar` — explain that no test ran and why, with no slash attribution.
 
 A clear explicit request for a new Feature may use `specify` only when current Core context permits it: use `expected_revision=0` after the exact fresh-root result, or the exact current revision for an already-composed worktree. The operation still requires ordinary host write permission. Do not infer user intent, initialize implicitly, or impose a one-line request limit.
 
@@ -51,9 +73,8 @@ ordinary status neither starts adoption nor loads historical originals.
 
 ## Common interaction rules
 
-`list` shows code, title, state and session selection. For `status`, use the
-user's language and one icon-first heading with the Feature's code (if available),
-title and state. Use short bullets: named Tasks and criteria with truthful
+`list` shows code, title, state and session selection. For `status`, show the
+Feature's code (if available), title and state. Use short bullets: named Tasks and criteria with truthful
 counters, actual named Increments or Slices only if present, grouped warnings,
 material blockers and a useful pending action if any. Omit empty sections and
 routine disclaimers. No administrative tables, internal IDs, revisions, cycles,
@@ -137,7 +158,7 @@ disposable, isolated data after checking that the tool won't target real data.
 Do not execute when isolation or permission is uncertain.
 
 For each requested behavior, report the observed outcome, method and useful
-evidence: **PASS** or **FAIL** only when exercised; **NOT_IMPLEMENTED** when
+evidence. Localize the display of the canonical states: **PASS** or **FAIL** only when exercised; **NOT_IMPLEMENTED** when
 inspection establishes the behavior is absent; **OUT_OF_SCOPE** for different
 work; **NOT_TESTED** when unavailable, unsafe, unrun or inconclusive. Distinguish
 existing undocumented behavior, other Features, pending work and missing

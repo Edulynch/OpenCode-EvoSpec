@@ -179,8 +179,8 @@ Use the returned `constitution_next_offset` and the same revision for
 subsequent pages; each page includes `constitution_total`. History is not
 part of ordinary current status or the generic decision pages.
 
-OpenCode's model-facing tool accepts typed principles or Technology Stack for a standalone
-update. The user supplies natural-language intent, never this payload:
+Core accepts typed terms for a standalone Constitution update. In OpenCode,
+the user supplies natural-language intent, never this payload:
 
 ```json
 {
@@ -195,10 +195,14 @@ update. The user supplies natural-language intent, never this payload:
 }
 ```
 
-Each populated section allows one to five distinct lines (240 UTF-8 bytes each).
-`terms.technology_stack: []` removes the optional section. Use the
-exact consulted revision and `supersedes` head for amendments. Core preserves
-omitted terms and existing rationale. The adapter first calls read-only
+`identity` and `purpose` are single lines. `principles`, `invariants`,
+`boundaries`, `success_conditions`, and `technology_stack` are lists of one to
+five distinct lines. Each line is at most 240 UTF-8 bytes; a new Constitution
+needs `principles`. `terms.technology_stack: []` removes the optional section.
+Use the exact consulted revision and `supersedes` head for amendments. For
+example, patch only the affected sections with
+`"terms": {"purpose": "Support Casio and HP.", "success_conditions": ["Run on Casio and HP."]}`.
+Core preserves omitted terms and existing rationale. The adapter first calls read-only
 `preview`, asserts the applicable write permission, and rechecks the exact
 proposal, requester and location. It then sends `apply` through the trusted
 local boundary with `decision_observation` (`binding`, actual tool `message_id`).

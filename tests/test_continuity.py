@@ -1436,6 +1436,88 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(len(_selected_feature(again)["closure_history"]), 2)
             self.assertEqual([task["attempts"] for task in _selected_feature(again)["tasks"]], [1, 1])
 
+    def test_agile_change_after_completing_with_reused_evidence(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            described = self.call(root, "specify", 0, data={
+                "title": "Print receipts", "outcome": "Operators can print receipts.",
+                "criteria": [
+                    {"description": f"Show the {field}.", "check_kind": "python-unittest",
+                     "check_target": "tests.test_receipt"}
+                    for field in ("total", "date")
+                ],
+            })
+            feature = _selected_feature(described)
+            feature_id = feature["id"]
+            clarified = self.call(root, "clarify", described["revision"], data={
+                "feature_id": feature_id, "question": "Which date?", "decision": "The sale date.",
+            })
+            planned = self.call(root, "plan", clarified["revision"], data={
+                "feature_id": feature_id,
+                "increments": [
+                    {"title": f"Print the {field}", "outcome": f"Show the {field}."}
+                    for field in ("total", "date")
+                ],
+                "tasks": [
+                    {"title": f"Print the {field}", "increment_index": index, "criteria_ids": [criterion["id"]]}
+                    for index, (field, criterion) in enumerate(zip(("total", "date"), feature["criteria"], strict=True))
+                ],
+            })
+            first, second = _selected_feature(planned)["tasks"]
+            total, date = feature["criteria"]
+            start = {"feature_id": feature_id, "phase": "start"}
+            partial = self.call(root, "implement", planned["revision"], data={
+                **start, "increment_ids": [_selected_feature(planned)["increments"][0]["id"]],
+            })
+            first_mandate = _mandate_id(partial)
+            reported = self.report_success(root, partial, first, mandate_id=first_mandate)
+            checked = self.record_check(root, reported["revision"], first, total, mandate_id=first_mandate)
+            self.assertEqual(_mandate(checked)["status"], "FINISHED")
+
+            continued = self.call(root, "implement", checked["revision"], data=start)
+            completion_mandate = _mandate_id(continued)
+            self.assertNotEqual(completion_mandate, first_mandate)
+            self.assertEqual(_mandate(continued)["next_task"], second["id"])
+            reported = self.report_success(root, continued, second, mandate_id=completion_mandate)
+            checked = self.record_check(root, reported["revision"], second, date, mandate_id=completion_mandate)
+            accepted = self.accept_feature(root, checked, mandate_id=completion_mandate)
+            closed = self.close_accepted(root, accepted, mandate_id=completion_mandate)
+            self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
+            state_path = root / ".evospec" / "continuity.json"
+            historical = json.loads(state_path.read_bytes())
+            receipt = historical["acceptances"][0]
+            self.assertEqual(receipt["mandate_id"], completion_mandate)
+            self.assertEqual(receipt["tasks"][0]["attempt_mandate_id"], first_mandate)
+            self.assertEqual(receipt["tasks"][0]["check_refs"], [historical["checks"][0]["evidence_ref"]])
+
+            changed = self.call(root, "change", closed["revision"], data={
+                "feature_id": feature_id, "criteria": [{"id": date["id"], "description": "Show the local date."}],
+            })
+            renewed = self.call(root, "implement", changed["revision"], data=start)
+            self.assertNotEqual(_mandate_id(renewed), completion_mandate)
+            current = _selected_feature(renewed)
+            self.assertEqual([task["attempts"] for task in current["tasks"]], [1, 1])
+            self.assertEqual([task["status"] for task in current["tasks"]], ["COMPLETED", "REPORTED"])
+            revised = json.loads(state_path.read_bytes())
+            for key in ("acceptances", "closures", "attempts", "checks"):
+                self.assertEqual(revised[key], historical[key])
+            self.assertEqual(revised["mandate_history"][-1], historical["mandates"][feature_id])
+            self.assertNotEqual(current["criteria"][1].get("evidence_status"), "VERIFIED")
+
+            for tamper in ("future_mandate", "scope", "attempt"):
+                with self.subTest(tamper=tamper):
+                    invalid = json.loads(state_path.read_bytes())
+                    historical_receipt = invalid["acceptances"][0]
+                    if tamper == "future_mandate":
+                        historical_receipt["mandate_id"] = _mandate_id(renewed)
+                    elif tamper == "scope":
+                        invalid["mandate_history"][-1]["criteria"][0]["digest"] = "f" * 64
+                    else:
+                        historical_receipt["tasks"][0]["evidence_ref"] = "fixture: unrecorded attempt evidence"
+                    with self.assertRaisesRegex(ContinuityError, "does not identify its exact") as rejected:
+                        validate_continuity_state(invalid)
+                    self.assertEqual(rejected.exception.code, "CORRUPT_CONTINUITY")
+
     def test_technology_stack_updates_preserve_principles_and_history(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -1457,6 +1539,60 @@ class ContinuityTests(unittest.TestCase):
             cleared = execute(root, "constitution", 3, "s1", draft, opencode_observed=True)
             self.assertEqual(cleared["constitution_version"], 3)
             self.assertEqual(read_constitution_markdown(path.read_bytes()), _tool_constitution_request()["terms"])
+
+    def test_constitution_tool_updates_purpose_and_success_conditions_in_place(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data=spec_request())
+            path = root / "specs" / "constitution.md"
+            original = (
+                b"# Team charter\r\n\r\n## Purpose  \r\n\r\n  Support Casio.  \r\n\r\n"
+                b"## Principles\r\n\r\n- Keep it simple.\r\n\r\n"
+                b"## Boundaries\r\n\r\n- Do not publish externally.\r\n\r\n"
+                b"## Success conditions\r\n\r\n  - Run on Casio.  \r\n\r\n"
+                b"## Technology Stack\r\n\r\n- Python.\r\n\r\n"
+                b"<!-- evospec-notes:start -->\r\nHuman notes.\r\n<!-- evospec-notes:end -->\r\n"
+            )
+            _ = path.write_bytes(original)
+            consulted = execute(root, "constitution", None, "s1", {"decision_phase": "consult"})
+            head = cast(dict[str, object], consulted["constitution"])
+            before = _tree_snapshot(root)
+            for invalid_terms in ({"purpose": ["Not text"]}, {"success_conditions": []}, {"rationale": "Not a term"}):
+                with self.subTest(terms=invalid_terms):
+                    with self.assertRaises(ContinuityError) as rejected:
+                        execute(root, "constitution", created["revision"], "s1", {
+                            "decision_phase": "preview", "supersedes": head["id"], "terms": invalid_terms,
+                        })
+                    self.assertEqual(rejected.exception.code, "INVALID_REQUEST")
+            self.assertEqual(_tree_snapshot(root), before)
+            changes = {"purpose": "Support Casio and HP.", "success_conditions": ["Run on Casio and HP."]}
+            payload = self.scoped_record_data(
+                root, created["revision"], "s1", "tool-update", "constitution", terms=changes, supersedes=head["id"],
+            )
+            with self.assertRaises(ContinuityError) as forbidden:
+                execute(root, "constitution", created["revision"], "s1", payload)
+            self.assertEqual(forbidden.exception.code, "DECISION_AGREEMENT_REQUIRED")
+            self.assertEqual(_tree_snapshot(root), before)
+
+            saved = execute(root, "constitution", created["revision"], "s1", payload, opencode_observed=True)
+            current = cast(dict[str, object], saved["constitution"])
+            self.assertEqual(current["terms"], {**read_constitution_markdown(original), **changes})
+            self.assertEqual((current["source"], current["supersedes"]), ("OPENCODE_TOOL_PERMISSION", head["id"]))
+            self.assertEqual(path.read_bytes(), original.replace(b"Casio.", b"Casio and HP."))
+            history = execute(root, "constitution", None, "observer", {"decision_phase": "history"})
+            (prior,) = cast(list[dict[str, object]], history["constitution_history"])
+            self.assertEqual((prior["id"], prior["source"], prior["terms"]), (
+                head["id"], "MARKDOWN", read_constitution_markdown(original),
+            ))
+            revision = cast(int, saved["revision"])
+            additions = {"identity": "MiniPOS", "invariants": ["Keep existing records."]}
+            payload = self.scoped_record_data(
+                root, revision, "s1", "tool-add", "constitution", terms=additions, supersedes=current["id"],
+            )
+            amended = execute(root, "constitution", revision, "s1", payload, opencode_observed=True)
+            updated = cast(dict[str, object], amended["constitution"])
+            self.assertEqual(updated["terms"], {**read_constitution_markdown(original), **changes, **additions})
+            self.assertIn(b"\r\nHuman notes.\r\n", path.read_bytes())
 
     def test_agile_use_switch_does_not_admit_edits_or_repeat_running_task(self) -> None:
         with self._temp() as temporary:
@@ -3754,6 +3890,51 @@ class ContinuityTests(unittest.TestCase):
                     ("IDENTITY_CONFLICT", "DOCUMENT_DIVERGED"),
                 )
 
+    def test_closed_status_distinguishes_archived_outcome_from_current_scope(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, data={
+                **spec_request("Archived outcome"), "increments": [],
+                "tasks": [{"title": "Implement current behavior", "criteria": [0]}], "plan": "",
+            })
+            feature = _selected_feature(initial)
+            started = self.call(root, "implement", initial["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+            })
+            mandate_id = _mandate_id(started)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            reported = self.report_success(root, started, task, mandate_id=mandate_id)
+            verified = self.record_check(root, reported["revision"], task, criterion, mandate_id=mandate_id)
+            closed = self.close_accepted(root, self.accept_feature(root, verified, mandate_id=mandate_id),
+                                        mandate_id=mandate_id)
+            ledger = root / ".evospec" / "continuity.json"
+            historical = json.loads(ledger.read_bytes())
+            mandate = historical["mandates"].pop(feature["id"])
+            historical["mandate_history"] = [mandate]
+            del historical["acceptances"][0]["outcome_digest"]
+            _ = ledger.write_text(json.dumps(historical), encoding="utf-8")
+            archived = cast(dict[str, object], execute(root, "status", None, "reader", compact=True)["feature"])
+            self.assertEqual(archived["status"], "CLOSED")
+            self.assertNotIn("historical_outcome_unknown", archived)
+
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            _ = spec.write_bytes(spec.read_bytes().replace(
+                b"Deliver the complete user-visible outcome.", b"Deliver a revised Outcome.",
+            ))
+            for bound in (True, False):
+                with self.subTest(bound=bound):
+                    if not bound:
+                        del mandate["outcome_digest"]
+                        _ = ledger.write_text(json.dumps(historical), encoding="utf-8")
+                    before = _tree_snapshot(root)
+                    status = execute(root, "status", None, "reader", compact=True)
+                    projected = cast(dict[str, object], status["feature"])
+                    self.assertEqual((projected["status"], projected["outcome"]), ("OPEN", "Deliver a revised Outcome."))
+                    self.assertIs(projected["unaccepted_scope"], True)
+                    self.assertEqual(projected.get("historical_outcome_unknown"), None if bound else True)
+                    self.assertEqual(status["revision"], closed["revision"])
+                    self.assertEqual(_tree_snapshot(root), before)
+
     def test_closed_history_survives_editorial_and_new_scope_edits(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -5194,6 +5375,49 @@ class ContinuityTests(unittest.TestCase):
                 mandate_id=mandate_all, feature_id=feature["id"],
             )
             self.assertEqual(_mandate(completed_remaining)["status"], "FINISHED")
+
+            state_path = root / ".evospec" / "continuity.json"
+
+            def misdated(source: bytes, evidence: str, offset: int) -> dict[str, Any]:
+                state: dict[str, Any] = json.loads(source)
+                later = partial_b["revision"] + offset
+                # Keep evidence links exact while moving A's evidence into B's window.
+                if evidence == "check":
+                    check = state["checks"][0]
+                    ref = check["evidence_ref"]
+                    moved = f"{ref.rsplit(':', 1)[0]}:{later}"
+                    check.update(recorded_revision=later, evidence_ref=moved)
+                    for record in state.get("acceptances", []):
+                        for item in record["criteria"]:
+                            if item["check_ref"] == ref:
+                                item.update(check_revision=later, check_ref=moved)
+                        for item in record["tasks"]:
+                            item["check_refs"] = [moved if value == ref else value for value in item["check_refs"]]
+                else:
+                    state["attempts"][0]["reported_revision"] = later
+                    for record in state.get("acceptances", []):
+                        for item in record["tasks"]:
+                            if item["task_id"] == first["id"]:
+                                item["reported_revision"] = later
+                return state
+
+            before_acceptance = state_path.read_bytes()
+            self.assertEqual(json.loads(before_acceptance)["checks"][0]["recorded_revision"], partial_b["revision"] - 1)
+            for evidence in ("check", "attempt"):
+                for offset in (0, 1):
+                    with self.subTest(basis="live", evidence=evidence, offset=offset):
+                        try:
+                            _ = state_path.write_text(
+                                json.dumps(misdated(before_acceptance, evidence, offset)), encoding="utf-8",
+                            )
+                            before_rejection = _tree_snapshot(root)
+                            with self.assertRaises(ContinuityError) as rejected:
+                                self.accept_feature(root, completed_remaining, mandate_id=mandate_all)
+                            self.assertEqual(rejected.exception.code, "ACCEPTANCE_BLOCKED")
+                            self.assertEqual(_tree_snapshot(root), before_rejection)
+                        finally:
+                            _ = state_path.write_bytes(before_acceptance)
+
             accepted = self.accept_feature(
                 root, completed_remaining, mandate_id=mandate_all,
             )
@@ -5239,6 +5463,24 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(accepted_tasks[0]["attempt_status"], "RECONCILED_COMPLETE")
             self.assertEqual(accepted_tasks[0]["reported_by_session_id"], "recovery-session")
             self.assertEqual(accepted_tasks[0]["evidence_ref"], observation)
+
+            closed_state = state_path.read_bytes()
+            changed = self.call(root, "change", closed["revision"], data={
+                "feature_id": feature["id"], "criteria": [{"id": criterion["id"], "description": "Check a revised result."}],
+            })
+            renewed = self.call(root, "implement", changed["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+            })
+            self.assertNotEqual(_mandate_id(renewed), mandate_all)
+            archived_state = state_path.read_bytes()
+            self.assertEqual(json.loads(archived_state)["acceptances"], saved["acceptances"])
+            for basis, snapshot in (("current", closed_state), ("archived", archived_state)):
+                for evidence in ("check", "attempt"):
+                    for offset in (0, 1):
+                        with self.subTest(basis=basis, evidence=evidence, offset=offset):
+                            with self.assertRaises(ContinuityError) as rejected:
+                                validate_continuity_state(misdated(snapshot, evidence, offset))
+                            self.assertEqual(rejected.exception.code, "CORRUPT_CONTINUITY")
 
     def test_mandate_queues_later_prerequisite_inside_active_increment(self) -> None:
         for mode in ("ALL", "PARTIAL"):
