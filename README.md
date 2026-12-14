@@ -16,9 +16,9 @@ New session ≠ start from zero.
 
 ## 🎯 Your First Task
 
-This guide describes **v0.8.0**. [Install the wheel](#fast-install) once the stable release is available, or try the [isolated source trial](docs/opencode.md#try-the-source-candidate). Still on v0.7.0? Use the [v0.7.0 guide](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.7.0).
+This guide describes **v0.9.0**. [Install the wheel](#fast-install) once the stable release is available, or try the [isolated source trial](docs/opencode.md#try-the-source-candidate). Still on v0.8.0? Use the [v0.8.0 guide](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.8.0).
 
-🧭 **Optional project direction.** Run `/evospec.constitution` for product terms and `/evospec.stack` for separately agreed technology choices. Describe changes in plain language. For an existing project, `/evospec.adopt` brings forward history without replacing originals.
+🧭 **Optional project direction.** Use `/evospec.constitution` for product vision and principles and `/evospec.stack` to consult agreed technology choices in an optional, human-editable `specs/stack.md`. Describe changes in plain language. For an existing project, `/evospec.adopt` brings forward history without replacing originals.
 
 🎯 **Specify.** Describe the behavior with `/evospec.specify`; checks, plan, and Tasks can wait:
 
@@ -50,18 +50,18 @@ EvoSpec keeps the agreed outcome, decisions and progress with your project. Open
 
 **Requirements:** [uv](https://docs.astral.sh/uv/getting-started/installation/) and OpenCode V2. EvoSpec uses Python 3.11+ internally; uv can manage the interpreter.
 
-**1. Download and verify.** Once the [stable v0.8.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.8.0) is publicly available, download `evospec-0.8.0-py3-none-any.whl` and `SHA256SUMS` from that release. If it is not available, use the [v0.7.0 guide](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.7.0) for the earlier release. In the download directory, compute the wheel's digest.
+**1. Download and verify.** Once the [stable v0.9.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.9.0) is publicly available, download `evospec-0.9.0-py3-none-any.whl` and `SHA256SUMS` from that release. If it is not available, use the [v0.8.0 guide](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.8.0) for the previous release. In the download directory, compute the wheel's digest.
 
 **Windows (PowerShell):**
 
 ```powershell
-Get-FileHash -Algorithm SHA256 ./evospec-0.8.0-py3-none-any.whl
+Get-FileHash -Algorithm SHA256 ./evospec-0.9.0-py3-none-any.whl
 ```
 
 **Linux:**
 
 ```sh
-sha256sum evospec-0.8.0-py3-none-any.whl
+sha256sum evospec-0.9.0-py3-none-any.whl
 ```
 
 Compare with the wheel's exact entry in `SHA256SUMS`. Stop if the digest is missing, ambiguous or different.
@@ -69,7 +69,7 @@ Compare with the wheel's exact entry in `SHA256SUMS`. Stop if the digest is miss
 **2. Install as your ordinary user (both platforms):**
 
 ```sh
-uv tool install --no-index --python 3.11 ./evospec-0.8.0-py3-none-any.whl
+uv tool install --no-index --python 3.11 ./evospec-0.9.0-py3-none-any.whl
 ```
 
 ✅ Open a fresh terminal and run:
@@ -79,7 +79,7 @@ evospec version
 evospec doctor
 ```
 
-The version should be 0.8.0. If the command is missing, use `uv tool update-shell` and open a fresh terminal. If another installation takes precedence, resolve it before integrating; never force an unrelated launcher overwrite. [Installation and troubleshooting →](docs/standalone-cli.md#uv-distribution)
+The version should be 0.9.0. If the command is missing, use `uv tool update-shell` and open a fresh terminal. If another installation takes precedence, resolve it before integrating; never force an unrelated launcher overwrite. [Installation and troubleshooting →](docs/standalone-cli.md#uv-distribution)
 
 **3. Connect your project.** From its root:
 
@@ -121,7 +121,7 @@ Speak naturally or use a command when you want a direct control point. You do no
 
 | When | Commands |
 | --- | --- |
-| 🧭 Set up a project | `constitution` or `adopt` |
+| 🧭 Set project direction or adopt history | `constitution`, `stack`, `adopt` |
 | 🎯 Define, build and finish | `specify` → `implement` → `complete` |
 | 🔍 Optional controls | `clarify`, `plan`, `review`, `test`, `converge` |
 | 🔄 Manage ongoing work | `list`, `status`, `use`, `change` |
@@ -149,10 +149,10 @@ Prefix each with `/evospec.` in OpenCode. Complete is always an explicit command
 
 ## 🔄 Update
 
-Once the new stable release is available, [verify its wheel](#fast-install) and install the local copy. For v0.8.0:
+Once the new stable release is available, [verify its wheel](#fast-install) and install the local copy. For v0.9.0:
 
 ```sh
-uv tool install --no-index --python 3.11 ./evospec-0.8.0-py3-none-any.whl
+uv tool install --no-index --python 3.11 ./evospec-0.9.0-py3-none-any.whl
 evospec version
 ```
 
@@ -161,6 +161,8 @@ EvoSpec's `update` and `upgrade` commands print guidance; they do not replace th
 ```text
 evospec integrate --refresh
 ```
+
+Refresh does not move technology choices out of a v0.8.0 Constitution. [Consult and separate them explicitly →](docs/opencode.md#technology-stack)
 
 [Update and batch refresh guide →](docs/standalone-cli.md#update-or-uninstall) · [Refresh enrolled projects →](docs/opencode.md#refresh-enrolled-projects)
 

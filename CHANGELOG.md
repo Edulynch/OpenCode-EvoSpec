@@ -2,6 +2,13 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.9.0 — Independent Technology Stack & Transparent Decisions
+
+- **Independent Technology Stack:** `/evospec.stack` is the fifteenth native OpenCode command. Consult without arguments; use plain language to define or amend agreed choices in optional, human-editable `specs/stack.md`. The Constitution keeps the product vision and principles.
+- **Upgrade from v0.8.0:** Explicitly separate legacy Stack choices from the Constitution and reconcile both sources if they coexist. This preserves Constitution versions, adoption history and Feature acceptance. Neither separation nor an agreed Stack choice installs, migrates or implements technology.
+- **Transparent decisions:** Recommend only materially useful dependencies, development and test tools, MCP servers, or external services. Explain trade-offs, distinguish agreed, detected, proposed and actually used tooling, and ask in ordinary conversation when a material choice is unresolved. Name conflicts with product principles before acting and hold the affected work.
+- **Distribution:** Once the stable release is available, [install the verified wheel and explicitly refresh each integration](docs/standalone-cli.md#update-or-uninstall). [#130](https://github.com/Edulynch/OpenCode-EvoSpec/issues/130) tracks release evidence; full native OpenCode E2E and performance gains are not claimed.
+
 ## 0.8.0 — Agile & Human-First
 
 - **Workflow:** Specify an outcome, implement and verify agreed work, then explicitly complete with current evidence. Increments, Tasks, and check bindings can be planned as needed. Living Features evolve in place without losing accepted history.

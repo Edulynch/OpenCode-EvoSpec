@@ -1,6 +1,6 @@
 # OpenCode V2 integration
 
-> **v0.8.0 workflow.** See [project status](../ROADMAP.md#current-focus)
+> **v0.9.0 workflow.** See [project status](../ROADMAP.md#current-focus)
 > and [release readiness](release-readiness.md) for the current evidence and
 > remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
 > workflow. For release availability, see [uv distribution](standalone-cli.md#uv-distribution).
@@ -13,7 +13,7 @@ fifteen Composed slash commands:
 | Command | Operation | Use |
 | --- | --- | --- |
 | `/evospec.constitution` | `constitution` | Consult, create or amend in plain language. |
-| `/evospec.stack` | `stack` | Consult agreed technology choices, or explicitly define or amend them in plain language. |
+| `/evospec.stack` | `stack` | Consult agreed technology choices, or explicitly define, amend or separate them in plain language. |
 | `/evospec.adopt` | `adopt` | Discover an existing project's sources, adopt bounded history, or consult it. |
 | `/evospec.specify` | `specify` | Initialize Composed continuity on a fresh root or add a Feature. |
 | `/evospec.clarify` | `clarify` | Record a material decision against current Core state. |
@@ -78,7 +78,7 @@ CI results apply only to their recorded SHAs;
 the complete current native workflow remains `NATIVE_E2E=NOT_QUALIFIED`.
 See [release readiness](release-readiness.md) for exact-snapshot evidence.
 
-Install the verified [v0.8.0 uv wheel](standalone-cli.md#uv-distribution) once
+Install the verified [v0.9.0 uv wheel](standalone-cli.md#uv-distribution) once
 the stable release is available. For development, [install from source](standalone-cli.md#install-from-source).
 Existing v0.6.0 portable users can follow the [transition guide](standalone-cli.md#switch-from-v060).
 Connect the target project with the intended runtime:
@@ -126,7 +126,8 @@ Keep the host's selected model. This standard-library trial does not need
 an activated virtual environment. In the trial session:
 
 ```text
-/evospec.constitution Maintain simple code, use the Python standard library, and verify behavior with unittest.
+/evospec.constitution Build a small, offline calculator and keep it simple.
+/evospec.stack Use the Python standard library and unittest.
 /evospec.specify Add calculator.clamp(value, low, high): return low or high outside the interval and the value inside it.
 /evospec.implement
 /evospec.complete
@@ -254,9 +255,10 @@ and the [packaged procedure](../evospec/resources/opencode/skills/evospec/IMPLEM
 ### Project Constitution
 
 Run `/evospec.constitution` without context or ask to see the current terms
-and version. Ask for history separately. To create or amend, describe the
-change after the command or in ordinary chat, for example, “Add that the
-application focuses on calculator sales.” Both use the same tool: the model
+and version. The Constitution captures product vision, principles and
+constraints, not technology choices. Ask for history separately. To create or
+amend, describe the change after the command or in ordinary chat, for example,
+“Add that the application focuses on calculator sales.” Both use the same tool: the model
 interprets intent, Core validates the exact change, and OpenCode enforces
 write permission. No flags, IDs or second confirmation are needed for a clear
 request. Unrelated principles and existing structured terms are preserved.
@@ -271,16 +273,15 @@ the amendment once, without claiming to know who edited the file.
 Use `/evospec.stack` without arguments to consult the optional independent
 `specs/stack.md`. To define or amend it, add a plain-language request or ask
 in ordinary chat. The file is yours to edit directly; use Git for history.
-The Feature index links to the published file. A detected package or tool is
-not an agreed choice. No setup phase, template or Feature 000 is required.
+The Feature index links to the published file. No setup phase, template or
+Feature 000 is required.
 
-If an older Constitution has an embedded Technology Stack, consultation
-does not move it. Ask to separate the current section explicitly. If both
-sources already exist, review and explicitly reconcile the choices before
-proceeding. Separation leaves Constitution versions and adoption history
-intact. Compare choices against relevant product restrictions before acting;
-for example, hold a mandatory remote dependency that conflicts with offline
-operation. Stack changes do not install, migrate or implement anything.
+If a v0.8.0 Constitution has an embedded Technology Stack, neither consultation
+nor integration refresh moves it. Ask to separate the current section
+explicitly. If both sources already exist, review and explicitly reconcile the
+choices before proceeding. Separation leaves Constitution versions, adoption
+history and Feature acceptance intact. Stack changes do not install, migrate
+or implement anything.
 
 Edit Living Feature Markdown directly too. Current valid definitions appear in
 reads and are admitted with an authorized continuation. Keep existing references
@@ -298,6 +299,24 @@ effects and use explicit amendment, replan/revalidation, or hold. The
 defines the permission and active-work procedure and links to the controlled
 technical English profile. Deterministic adapter tests do not establish native
 execution or that a permission prompt was displayed.
+
+### Transparent technical decisions
+
+When defining the Stack, planning or implementing, proactively suggest
+dependencies, development or test tools, MCP servers, and external services
+only when they offer a concrete benefit. Explain material trade-offs, including
+data access or recurring costs where relevant, and a simpler alternative when
+useful. Optional suggestions do not block otherwise clear work.
+
+Distinguish what was agreed, detected, proposed and actually used in the
+relevant plan or result. A detected tool is not an agreement, and a proposal is
+not evidence of use. When a new material choice is unresolved, ask one concise
+question in ordinary conversation. Do not install or configure tooling, connect
+a new server, or send data to a new service on the strength of a suggestion.
+If a proposal conflicts with a Constitution principle (for example, a
+mandatory remote service in an offline product), explain the conflict and
+hold the affected action; unaffected authorized work may continue. See the
+[packaged guidance](../evospec/resources/opencode/skills/evospec/SKILL.md#proactive-and-transparent-technical-decisions).
 
 ### Scoped decisions
 
