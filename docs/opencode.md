@@ -39,12 +39,12 @@ An unbound, missing, stale, or insufficient check does not pass. Implementation
 can prepare a direct Task automatically; Increment Tasks need explicit links
 to their own criteria.
 The former `tasks`, `verify`, `pause`, and `close` slash commands have no aliases.
-An explicit request to persist a workflow pause still works; a request just
-to stop does not change workflow state. The plugin has no State-era
-dispatcher or fallback. Status and
-clarification always use Composed authority. A fresh root can start with
-`/evospec.specify` or the first approved Constitution; reads never initialize,
-select, resume, or recovery-write.
+A request to stop does not change workflow state or persist a pause. New pauses
+and detours are not created. Recover an existing legacy pause or detour only
+through internal recovery for its saved checkpoint. The plugin has no State-era
+dispatcher or fallback. Status and clarification always use Composed authority.
+A fresh root can start with `/evospec.specify` or the first approved
+Constitution; reads never initialize, select, resume, or recovery-write.
 Missing, corrupt, mixed, diverged, cross-root, or ambiguous state is a stop,
 not a reason to use another authority model.
 

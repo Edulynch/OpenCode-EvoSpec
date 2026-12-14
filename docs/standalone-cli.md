@@ -29,8 +29,8 @@ update, or uninstall the runtime. Project integration is a separate operation.
 
 There is no standalone CLI mutation parity for Composed workflow operations.
 Use the installed OpenCode Composed integration for authority changes.
-Status and doctor do not initialize or recover state. The old `ui` command
-and embedded dashboard are not part of the v0.7.0 runtime.
+Status and doctor do not initialize or recover state. The `ui` command and
+embedded dashboard, already absent in v0.7.0, are retired in the current CLI.
 In v0.8.0, a ready integration on a fresh project may report
 `Authority: UNINITIALIZED` and still be ready to start. This is not a failure.
 In OpenCode, Constitution consultation or history does not initialize
