@@ -16,7 +16,7 @@ New session ≠ start from zero.
 
 ## 🎯 Your First Task
 
-For the **unpublished v0.8.0 candidate**, follow the [isolated source trial](docs/opencode.md#try-the-source-candidate). The published wheel below still uses the [v0.7.0 workflow](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.7.0).
+This guide describes **v0.8.0**. [Install the wheel](#fast-install) once the stable release is available, or try the [isolated source trial](docs/opencode.md#try-the-source-candidate). Still on v0.7.0? Use the [v0.7.0 guide](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.7.0).
 
 🧭 **Optional project direction.** Run `/evospec.constitution` to see the current version and agreed Technology Stack, or describe what to change. For an existing project, `/evospec.adopt` brings forward history without replacing originals.
 
@@ -26,16 +26,17 @@ For the **unpublished v0.8.0 candidate**, follow the [isolated source trial](doc
 
 > ✨ **Improve:** Add dark mode to the dashboard. Keep it accessible and consistent with the current design.
 
-🚀 **Implement.** Use `/evospec.implement` when you are ready to authorize the agreed work. EvoSpec prepares what's missing, and the agent implements and verifies within scope.
+🚀 **Implement.** Ask to implement the agreed work or use `/evospec.implement`. EvoSpec prepares what's missing, and the agent implements and verifies within scope and host permissions.
 
-✅ **Complete.** Run `/evospec.complete` for the selected Feature when its evidence is ready. Chat text alone does not complete work.
+✅ **Complete.** Run `/evospec.complete` yourself, without arguments, for the selected Feature when its evidence is ready. The command checks recorded evidence; it does not run tests or rely on chat to complete work.
 
 Already have an agreed Feature? Use `/evospec.implement` to continue it instead of creating a new one:
 
-> 🔄 **Resume:** Pick up the agreed work from the previous session. Show me what remains.
+> 🔄 **Continue:** Pick up the agreed work from the previous session.
 
-If the implementation was already reported, Implement can verify the pending
-check without repeating the work.
+There is no separate Resume command. If implementation was already reported,
+Implement can run the pending check without repeating the work. If you only
+want to see what remains, use `/evospec.status`.
 
 Want to exercise existing behavior without changing it? Use `/evospec.test`
 or ask in chat. For changed requirements, evolve the same Feature with
@@ -47,20 +48,20 @@ EvoSpec keeps the agreed outcome, decisions and progress with your project. Open
 
 <a id="fast-install"></a>
 
-**Requirements:** [uv](https://docs.astral.sh/uv/getting-started/installation/) and OpenCode V2. EvoSpec uses Python 3.11+ internally; uv can manage the interpreter. The v0.7.0 package lifecycle is qualified on hosted Windows and Linux.
+**Requirements:** [uv](https://docs.astral.sh/uv/getting-started/installation/) and OpenCode V2. EvoSpec uses Python 3.11+ internally; uv can manage the interpreter.
 
-**1. Download and verify.** Get the [v0.7.0 wheel](https://github.com/Edulynch/OpenCode-EvoSpec/releases/download/v0.7.0/evospec-0.7.0-py3-none-any.whl) and [SHA256SUMS](https://github.com/Edulynch/OpenCode-EvoSpec/releases/download/v0.7.0/SHA256SUMS) from the same release. In the download directory, compute the wheel's digest.
+**1. Download and verify.** Once the [stable v0.8.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.8.0) is publicly available, download `evospec-0.8.0-py3-none-any.whl` and `SHA256SUMS` from that release. If it is not available, use the [v0.7.0 guide](https://github.com/Edulynch/OpenCode-EvoSpec/tree/v0.7.0) for the earlier release. In the download directory, compute the wheel's digest.
 
 **Windows (PowerShell):**
 
 ```powershell
-Get-FileHash -Algorithm SHA256 ./evospec-0.7.0-py3-none-any.whl
+Get-FileHash -Algorithm SHA256 ./evospec-0.8.0-py3-none-any.whl
 ```
 
 **Linux:**
 
 ```sh
-sha256sum evospec-0.7.0-py3-none-any.whl
+sha256sum evospec-0.8.0-py3-none-any.whl
 ```
 
 Compare with the wheel's exact entry in `SHA256SUMS`. Stop if the digest is missing, ambiguous or different.
@@ -68,7 +69,7 @@ Compare with the wheel's exact entry in `SHA256SUMS`. Stop if the digest is miss
 **2. Install as your ordinary user (both platforms):**
 
 ```sh
-uv tool install --no-index --python 3.11 ./evospec-0.7.0-py3-none-any.whl
+uv tool install --no-index --python 3.11 ./evospec-0.8.0-py3-none-any.whl
 ```
 
 ✅ Open a fresh terminal and run:
@@ -78,7 +79,7 @@ evospec version
 evospec doctor
 ```
 
-The version should be 0.7.0. If the command is missing, use `uv tool update-shell` and open a fresh terminal. If another installation takes precedence, resolve it before integrating; never force an unrelated launcher overwrite. [Installation and troubleshooting →](docs/standalone-cli.md#uv-distribution)
+The version should be 0.8.0. If the command is missing, use `uv tool update-shell` and open a fresh terminal. If another installation takes precedence, resolve it before integrating; never force an unrelated launcher overwrite. [Installation and troubleshooting →](docs/standalone-cli.md#uv-distribution)
 
 **3. Connect your project.** From its root:
 
@@ -108,7 +109,7 @@ Open or reload OpenCode in an idle session. Installing the CLI does not change y
 Specify → Implement and verify → Complete
 ```
 
-🧠 You own the Constitution and Feature Markdown. EvoSpec preserves continuity and targeted evidence; OpenCode provides reasoning and execution. Checking a box, permission to act, observed verification, and explicit closure are different things.
+🧠 You own the Constitution, optional Technology Stack, and Living Feature Markdown. Add Increments and Tasks only where planning helps. When the outcome changes, evolve the same Feature without losing its accepted history. Checking a box, permission to act, observed verification, and explicit closure are different things.
 
 [Learn the methodology →](docs/methodology.md)
 
@@ -148,9 +149,14 @@ Prefix each with `/evospec.` in OpenCode. Complete is always an explicit command
 
 ## 🔄 Update
 
-Choose and verify the newer wheel from [GitHub Releases](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest), then install it with `uv tool install --no-index` using the verified local file. EvoSpec's `update` and `upgrade` commands print guidance; they do not replace the runtime. A fixed wheel source does not automatically follow new releases.
+Once the new stable release is available, [verify its wheel](#fast-install) and install the local copy. For v0.8.0:
 
-Refresh each project explicitly after verifying the new version:
+```sh
+uv tool install --no-index --python 3.11 ./evospec-0.8.0-py3-none-any.whl
+evospec version
+```
+
+EvoSpec's `update` and `upgrade` commands print guidance; they do not replace the runtime. A fixed wheel source does not automatically follow new releases. After verifying the new version, refresh from the root of each integrated project:
 
 ```text
 evospec integrate --refresh
@@ -189,6 +195,6 @@ Only owned integration resources are removed by the project command. Specificati
 
 EvoSpec is a local specification and continuity framework, not a sandbox or an agent orchestrator. OpenCode and its permissions govern what agents can execute. Review material decisions and relevant evidence before accepting work.
 
-The published uv distribution is qualified on hosted Windows and Linux. Full model-driven OpenCode end-to-end execution is not yet qualified. [Qualification boundaries →](docs/release-readiness.md#product-and-platform-qualification-boundaries)
+Hosted Windows/Linux distribution evidence is specific to the tested release revision. It does not qualify full model-driven OpenCode end-to-end execution. [Qualification boundaries →](docs/release-readiness.md#product-and-platform-qualification-boundaries)
 
 EvoSpec is provided under the [MIT License](LICENSE), without warranty.
