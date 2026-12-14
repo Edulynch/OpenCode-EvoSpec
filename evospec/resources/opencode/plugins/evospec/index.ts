@@ -7,8 +7,8 @@ import { isDeepStrictEqual } from "node:util"
 
 const AGENT_COMMAND = __EVOSPEC_AGENT_COMMAND__
 const MAX_PROTOCOL_RESPONSE_CHARACTERS = 262144
-// Core allows 512 KiB of Stack Markdown; JSON can use six characters per input byte.
-const MAX_STACK_CONSULT_RESPONSE_CHARACTERS = 6 * 512 * 1024 + 16 * 1024 // Includes product terms, legacy choices and envelope.
+// Read-only governance responses can carry complete 512 KiB documents; ASCII JSON uses up to six characters per byte.
+const MAX_GOVERNANCE_READ_CHARACTERS = 6 * 512 * 1024 + 16 * 1024
 const COMPLETE_NAME = "evospec.complete"
 const COMPLETE_COMMAND = `/${COMPLETE_NAME}`
 const COMMANDS = [
@@ -201,12 +201,26 @@ async function rawExecuteRequest(runtime, request, context, rootOverride, openco
   const payload = typeof request === "string" ? request : JSON.stringify(request)
   const stackConsult = typeof request !== "string" && request.operation === "stack" &&
     (request.data?.decision_phase === undefined || request.data.decision_phase === "consult")
+  const governanceRead = typeof request !== "string" && (
+    request.operation === "constitution" && ["consult", "history"].includes(request.data?.decision_phase) ||
+    request.operation === "adopt" && request.data?.decision_phase === "history"
+  )
   const result = await spawnCommand(
     [...AGENT_COMMAND, "--root", root, ...(opencodeObserved ? ["--opencode-observed-decision"] : []),
       ...(view ? [`--opencode-${view}`] : [])],
     dirname(executable), context, payload,
-    isolatedProcessEnvironment(), stackConsult ? MAX_STACK_CONSULT_RESPONSE_CHARACTERS : MAX_PROTOCOL_RESPONSE_CHARACTERS,
+    isolatedProcessEnvironment(), stackConsult ? 2 * MAX_GOVERNANCE_READ_CHARACTERS :
+      governanceRead ? MAX_GOVERNANCE_READ_CHARACTERS : MAX_PROTOCOL_RESPONSE_CHARACTERS,
   )
+  if (opencodeObserved && ["constitution", "stack", "clarify", "adopt"].includes(request?.operation) &&
+      result.exitStatus !== 0) {
+    try {
+      if (coreError(JSON.parse(result.output))) return result.output
+    } catch {
+      // A failed subprocess without a structured Core error cannot confirm the outcome.
+    }
+    return ""
+  }
   const text = outcome(result)
   if (text.endsWith("\n[diagnostics truncated]")) {
     return JSON.stringify({ error: {
@@ -245,6 +259,11 @@ function continuityValue(text) {
     throw new Error("EvoSpec did not return canonical continuity state")
   }
   return response.continuity
+}
+
+function coreError(response) {
+  const error = response?.error
+  return typeof error?.code === "string" && !!error.code && typeof error?.detail === "string" ? error : null
 }
 
 async function preflightSpecify(runtime, context, root, expectedRevision) {
@@ -512,17 +531,24 @@ async function applyDecision(runtime, operation, revision, data, context, root) 
     throw new Error("Core decision preflight is incomplete; no write was attempted")
   }
   const { binding, adoption, legacy_stack_markdown, ...effect } = proposal
+  const matchesMarkdown = (value, digest) => typeof value === "string" && /^[0-9a-f]{64}$/.test(digest ?? "") &&
+    createHash("sha256").update(value, "utf8").digest("hex") === digest
+  const hasConstitution = operation === "constitution" || operation === "adopt"
+  if (hasConstitution && !matchesMarkdown(data.constitution_markdown, proposal.constitution_sha256) ||
+      adoption && !matchesMarkdown(data.rationale, proposal.rationale_sha256)) {
+    throw new Error("Core Constitution preflight did not confirm the exact proposed bytes; no write was attempted")
+  }
   const stackMarkdown = data.stack_markdown ?? legacy_stack_markdown
-  if (hasStack && (proposal.stack_basis !== data.stack_basis || typeof stackMarkdown !== "string" ||
-      createHash("sha256").update(stackMarkdown, "utf8").digest("hex") !== proposal.stack_sha256)) {
+  if (hasStack && (proposal.stack_basis !== data.stack_basis || !matchesMarkdown(stackMarkdown, proposal.stack_sha256))) {
     throw new Error("Core Stack preflight did not confirm the exact proposed bytes; no write was attempted")
   }
   const requester = await authorizeContinuityWrite(
     runtime, context, root, operation, proposal, "evospec_continuity_write", {
       ...effect,
       expected_revision: revision,
+      ...(hasConstitution ? { constitution_markdown: data.constitution_markdown } : {}),
       ...(hasStack ? { stack_markdown: stackMarkdown } : {}),
-      ...(adoption ? { snapshot_id: adoption.history.snapshot.id, archive_sha256: adoption.archive_sha256 } : {}),
+      ...(adoption ? { rationale: data.rationale, snapshot_id: adoption.history.snapshot.id, archive_sha256: adoption.archive_sha256 } : {}),
     },
   )
   context.signal?.throwIfAborted()
@@ -534,17 +560,28 @@ async function applyDecision(runtime, operation, revision, data, context, root) 
     throw new Error("STALE_REVISION: the decision basis, session, or repository changed; no write was attempted")
   }
   context.signal?.throwIfAborted()
-  const result = await request({
-    ...data, decision_phase: "apply", decision_observation: { binding, message_id: requester.messageID },
-  }, true)
-  const committed = continuityValue(result)
-  if (committed.revision !== revision + 1 ||
+  const unknown = "DECISION_OUTCOME_UNKNOWN: consult current authority before another write; do not replay"
+  let result, response
+  try {
+    result = await request({
+      ...data, decision_phase: "apply", decision_observation: { binding, message_id: requester.messageID },
+    }, true)
+    response = JSON.parse(result)
+  } catch {
+    throw new Error(unknown)
+  }
+  const explicit = coreError(response)
+  if (explicit && explicit.code !== "PROTOCOL_RESPONSE_TOO_LARGE") {
+    throw new Error(`${explicit.code}: ${explicit.detail}`)
+  }
+  const committed = response?.continuity
+  if (explicit || committed?.revision !== revision + 1 ||
       (operation === "stack" ? committed.stack_changed !== true ||
          committed.stack_sha256 !== proposal.stack_sha256 || committed.legacy_stack !== null
         : !decisionIdentity(committed.recorded_decision_id)) ||
       (operation === "constitution" && (committed.constitution_changed !== true ||
-        committed.constitution?.id !== committed.recorded_decision_id))) {
-    throw new Error("DECISION_OUTCOME_UNKNOWN: inspect current authority before issuing another write")
+         committed.constitution_id !== committed.recorded_decision_id))) {
+    throw new Error(unknown)
   }
   return result
 }
@@ -883,32 +920,31 @@ const continuityCriterion = object({
   check_kind: { type: "string", enum: ["python-unittest", "node-test", "artifact-present", "review"] },
   check_target: string,
 }, [])
-const constitutionLine = { type: "string", minLength: 1, maxLength: 240 }
-const constitutionList = { type: "array", items: constitutionLine, minItems: 1, maxItems: 5 }
+const adoptionLine = { type: "string", minLength: 1, maxLength: 240 }
 const adoptionSource = object({
   kind: { type: "string", enum: ["LOCAL", "GIT_FILE", "GIT_COMMIT", "PUBLIC_COPY"] },
   disposition: { type: "string", enum: ["SELECTED", "EXCLUDED", "NOT_OBSERVED"] },
   role: { type: "string", enum: ["DOCUMENT", "CODE", "TEST", "HISTORY", "ISSUE", "PR"] },
-  path: constitutionLine, revision: string, url: constitutionLine, note: constitutionLine,
+  path: adoptionLine, revision: string, url: adoptionLine, note: adoptionLine,
 }, ["kind", "disposition", "role"])
 const adoptionData = object({
   sources: { type: "array", items: adoptionSource, maxItems: 16 },
   snapshot_id: string, source_id: string, offset: nonnegativeInteger,
   view: { type: "string", enum: ["summary", "sources", "mappings", "gaps", "source"] },
-  paths: { type: "array", items: constitutionLine, maxItems: 32 },
+  paths: { type: "array", items: adoptionLine, maxItems: 32 },
   mappings: { type: "array", maxItems: 24, items: object({
     key: string, source: string, anchor: string, target: string, classification: string,
     summary: string, original_id: string, supersedes: string,
   }, ["key", "source", "anchor", "target", "classification", "summary"]) },
   gaps: { type: "array", maxItems: 12, items: object({
     question: string,
-    paths: { type: "array", items: constitutionLine, maxItems: 8 },
+    paths: { type: "array", items: adoptionLine, maxItems: 8 },
     assessments: { type: "array", maxItems: 5, items: object({
       status: string, sources: { type: "array", items: string, maxItems: 8 },
       findings: string, missing: string,
     }) },
   }) },
-  limitations: { type: "array", items: constitutionLine, maxItems: 8 },
+  limitations: { type: "array", items: adoptionLine, maxItems: 8 },
 }, [])
 const continuityData = object({
   title: string,
@@ -937,21 +973,12 @@ const continuityData = object({
   decision_scope: { type: "string", enum: ["PROJECT", "FEATURE"] },
   decision_phase: { type: "string", enum: ["consult", "history", "apply", "discover", "source", "impact"] },
   adoption: adoptionData,
-  adoption_paths: { type: "array", items: constitutionLine, maxItems: 32 },
+  adoption_paths: { type: "array", items: adoptionLine, maxItems: 32 },
   stack_markdown: string,
   stack_basis: sha256,
   separate_stack: { type: "boolean" },
-  terms: object({
-    identity: constitutionLine,
-    vision: constitutionLine,
-    purpose: constitutionLine,
-    goals: constitutionList,
-    principles: constitutionList,
-    invariants: constitutionList,
-    boundaries: constitutionList,
-    success_conditions: constitutionList,
-  }, []),
-  rationale: { type: "string", minLength: 1, maxLength: 512 },
+  constitution_markdown: string,
+  rationale: string,
   constitution_review: object({
     id: string,
     status: { type: "string", enum: ["COMPATIBLE", "CONFLICT"] },
@@ -993,7 +1020,7 @@ const continuityOperations = ["adopt", "constitution", "stack", "specify", "clar
 const tools = [
   protocolTool(
     "evospec_continuity",
-    "EvoSpec workflow; see the skill's IMPLEMENTATION.md. Constitution consults or applies product terms at the exact revision and supersedes head. Stack and adoption technology writes use the stack_basis returned by Stack consultation and exact agreed Markdown through permission. Adopt starts with discover, then authorized adoption.sources. Plan refines pending increments, tasks or criterion_bindings without dispatching. Host permission is not Feature acceptance.",
+    "EvoSpec workflow; see IMPLEMENTATION.md. Constitution uses complete Markdown and the exact revision and supersedes head. Stack writes use the consulted stack_basis. Adopt starts with discover. Host permission is not Feature acceptance.",
     object({
       operation: { type: "string", enum: continuityOperations },
       expected_revision: { type: ["integer", "null"], minimum: 0 },

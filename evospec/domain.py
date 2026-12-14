@@ -223,23 +223,6 @@ def _constitution_list(value: object) -> bool:
     )
 
 
-def constitution_update(value: object, current: ContinuityConstitution | None) -> ContinuityConstitution:
-    if (
-        type(value) is not dict or not value
-        or set(value) - {*CONSTITUTION_TEXT_FIELDS, *CONSTITUTION_LIST_FIELDS}
-    ):
-        raise ContinuityError("INVALID_REQUEST", "supply at least one supported Constitution term")
-    merged: dict[str, object] = dict(product_constitution(current) if current is not None else {})
-    merged.update(value)
-    try:
-        return constitution_markdown_terms(merged)
-    except ContinuityError as error:
-        raise ContinuityError(
-            "INVALID_REQUEST", "use a single line for identity, vision and purpose and one to five distinct lines for list terms "
-            "(240 bytes each); a new Constitution needs principles",
-        ) from error
-
-
 def product_constitution(terms: ContinuityConstitution) -> ContinuityConstitution:
     """Keep legacy Stack terms readable in history, never in current product terms."""
     product = terms.copy()
@@ -267,7 +250,7 @@ def constitution_markdown_terms(value: object, *, publication: bool = False) -> 
 
 
 def constitution_terms(value: object, rationale: object) -> tuple[ContinuityConstitution, str]:
-    """Validate full historical and adoption terms without changing their representation."""
+    """Validate historical terms and rationale without changing their representation."""
     if (
         type(value) is not dict or not _ADOPTION_CONSTITUTION_FIELDS <= set(value)
         or set(value) - {*CONSTITUTION_TEXT_FIELDS, *CONSTITUTION_LIST_FIELDS, CONSTITUTION_STACK}
@@ -2430,19 +2413,28 @@ def _validate_continuity_journal(
     if prior_constitutions != next_constitutions:
         appended = next_admissions[len(prior_admissions):]
         manual = [item for item in appended if item.get("source") == "MARKDOWN"]
+        manual_then_tool = bool(manual) and len(appended) == 2
         if next_constitutions and "adoption_digest" in next_constitutions[-1]:
             governance_paths.add(PROJECT_ADOPTION_PATH)
             if PROJECT_STACK_PATH in write_digests:
                 governance_paths.update((PROJECT_STACK_PATH, "specs/README.md"))
                 if write_bases[PROJECT_STACK_PATH] is not None:
                     invalid("adoption cannot overwrite an independent Stack")
-        if not prior_constitutions and "specs/README.md" in document_map and "specs/README.md" in write_digests:
+        if not prior_constitutions and "specs/README.md" in document_map and (
+            manual_then_tool or "specs/README.md" in write_digests
+        ):
             governance_paths.add("specs/README.md")
         if manual and (
             len(manual) != 1 or not 1 <= len(appended) <= 2
             or next_admissions[:len(prior_admissions)] != prior_admissions
             or next_constitutions[:len(prior_constitutions)] != prior_constitutions
             or any(item.get("revision") != revision + 1 for item in appended)
+            or manual_then_tool and (
+                appended != next_constitutions[len(prior_constitutions):]
+                or appended[0] != manual[0]
+                or appended[1].get("source") != "OPENCODE_TOOL_PERMISSION"
+                or "adoption_digest" in appended[1]
+            )
             or not governance_paths <= write_digests.keys()
             or write_bases.get(PROJECT_CONSTITUTION_PATH) is None
             or read_set_value.get(PROJECT_CONSTITUTION_PATH) != write_bases[PROJECT_CONSTITUTION_PATH]
@@ -2452,10 +2444,10 @@ def _validate_continuity_journal(
             )
         ):
             invalid("a Markdown Constitution admission must journal the exact observed document and history")
-        if not manual and (
-            not next_constitutions or next_constitutions[:-1] != prior_constitutions
-            or next_admissions[:-1] != prior_admissions
-            or next_admissions[-1:] != next_constitutions[-1:]
+        if (not manual or manual_then_tool) and (
+            not next_constitutions or next_constitutions != [*prior_constitutions, *appended]
+            or next_admissions != [*prior_admissions, *appended]
+            or not manual and len(appended) != 1
             or next_constitutions[-1].get("revision") != revision + 1
             or write_digests.keys() != governance_paths
             or any(
@@ -2464,21 +2456,21 @@ def _validate_continuity_journal(
                 if path != "specs/README.md" or PROJECT_STACK_PATH not in write_digests
             )
             # Notes may change outside Core; still require the exact observed write basis.
-            or (read_set_value.get(PROJECT_CONSTITUTION_PATH) is None)
+            or not manual and (read_set_value.get(PROJECT_CONSTITUTION_PATH) is None)
             != (PROJECT_CONSTITUTION_PATH not in document_map)
             or any(
                 cast(dict[str, object], item)["before"] != read_set_value.get(cast(dict[str, str], item)["path"])
                 for item in writes
             )
         ):
-            invalid("a Constitution journal must append one admission and publish both project documents")
+            invalid("a Constitution journal must append only the authorized admissions and publish the exact project targets")
         expected = {
             **state, "revision": revision + 1, "pending": None,
-            "decision_admissions": [*prior_admissions, next_constitutions[-1]],
-            "ids": [*ids, next_constitutions[-1]["id"]],
+            "decision_admissions": [*prior_admissions, *appended],
+            "ids": [*ids, *(item["id"] for item in appended)],
             "documents": {**document_map, **{path: digest for path, digest in write_digests.items() if path != PROJECT_STACK_PATH}},
         }
-        if not manual and next_state != expected:
+        if (not manual or manual_then_tool) and next_state != expected:
             invalid("a Constitution journal must not change unrelated Composed state")
     elif PROJECT_CONSTITUTION_PATH in write_digests or (
         next_documents.get(PROJECT_CONSTITUTION_PATH)

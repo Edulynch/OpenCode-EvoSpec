@@ -23,7 +23,7 @@ import evospec.persistence as persistence
 import evospec.continuity_status as continuity_status
 from evospec.continuity import ContinuityError, execute
 from evospec.continuity_documents import parse_all as parse_all_documents
-from evospec.continuity_documents import read_constitution_markdown, render_document
+from evospec.continuity_documents import ConstitutionVersion, render_document
 from evospec.domain import (
     CONTINUITY_INPUT_POLICY_DIGEST,
     CONTINUITY_INPUT_POLICY_ID,
@@ -747,18 +747,13 @@ def spec_request(title: str = "Three increment Feature") -> dict[str, object]:
 
 def constitution_request() -> dict[str, object]:
     return {
-        "terms": {
-            "identity": "Example project", "purpose": "Preserve project records.",
-            "principles": ["Use plain language."], "invariants": ["Keep historical receipts."],
-            "boundaries": ["Do not publish externally."],
-            "success_conditions": ["Readers can recover the agreed history."],
-        },
+        "constitution_markdown": "# Example project\n\nPreserve project records.\n",
         "rationale": "Establish limits before implementation.",
     }
 
 
 def _tool_constitution_request() -> dict[str, object]:
-    return {"terms": {"principles": ["Use plain language."]}}
+    return {"constitution_markdown": "# Project Charter\n\nUse plain language.\n"}
 
 
 def _rewrite_as_legacy_fixture(root: Path) -> ContinuityStateData:
@@ -1526,16 +1521,16 @@ class ContinuityTests(unittest.TestCase):
             first = execute(root, "constitution", feature["revision"], "s1", creation, opencode_observed=True)
             self.assertIn("](constitution.md)", (root / "specs" / "README.md").read_text(encoding="utf-8"))
             before = _tree_snapshot(root)
-            for proposed in (["SQLite for local persistence"], []):
+            for extra in ({"terms": {"technology_stack": ["SQLite"]}}, {"stack_markdown": "SQLite"}):
                 with self.assertRaises(ContinuityError) as rejected:
                     execute(root, "constitution", 2, "s1", {
+                        **_tool_constitution_request(), **extra,
                         "decision_phase": "preview", "supersedes": first["recorded_decision_id"],
-                        "terms": {"technology_stack": proposed},
                     })
                 self.assertEqual(rejected.exception.code, "INVALID_REQUEST")
             self.assertEqual(_tree_snapshot(root), before)
 
-    def test_constitution_tool_updates_purpose_and_success_conditions_in_place(self) -> None:
+    def test_constitution_replaces_exact_markdown_and_records_pending_human_text(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
             created = self.call(root, "specify", 0, data=spec_request())
@@ -1545,24 +1540,26 @@ class ContinuityTests(unittest.TestCase):
                 b"## Principles\r\n\r\n- Keep it simple.\r\n\r\n"
                 b"## Boundaries\r\n\r\n- Do not publish externally.\r\n\r\n"
                 b"## Success conditions\r\n\r\n  - Run on Casio.  \r\n\r\n"
-                b"## Technology Stack\r\n\r\n- Python.\r\n\r\n"
+                b"## Everyday examples\r\n\r\n- Retail checkout.\r\n\r\n"
                 b"<!-- evospec-notes:start -->\r\nHuman notes.\r\n<!-- evospec-notes:end -->\r\n"
             )
             _ = path.write_bytes(original)
             consulted = execute(root, "constitution", None, "s1", {"decision_phase": "consult"})
             head = cast(dict[str, object], consulted["constitution"])
+            self.assertEqual(head["constitution_markdown"], original.decode())
             before = _tree_snapshot(root)
-            for invalid_terms in ({"purpose": ["Not text"]}, {"success_conditions": []}, {"rationale": "Not a term"}):
-                with self.subTest(terms=invalid_terms):
-                    with self.assertRaises(ContinuityError) as rejected:
-                        execute(root, "constitution", created["revision"], "s1", {
-                            "decision_phase": "preview", "supersedes": head["id"], "terms": invalid_terms,
-                        })
-                    self.assertEqual(rejected.exception.code, "INVALID_REQUEST")
+            for invalid in (None, {"purpose": ["Not text"]}, " \n", "text\x00", "\ud800", "x" * (512 * 1024 + 1)):
+                with self.subTest(kind=type(invalid)), self.assertRaises(ContinuityError) as rejected:
+                    execute(root, "constitution", created["revision"], "s1", {
+                        "decision_phase": "preview", "supersedes": head["id"], "constitution_markdown": invalid,
+                    })
+                code = "LIMIT_EXCEEDED" if isinstance(invalid, str) and len(invalid) > 512 * 1024 else "INVALID_REQUEST"
+                self.assertEqual(rejected.exception.code, code)
             self.assertEqual(_tree_snapshot(root), before)
-            changes = {"purpose": "Support Casio and HP.", "success_conditions": ["Run on Casio and HP."]}
+            changes = original.replace(b"Casio.", b"Casio and HP.")
             payload = self.scoped_record_data(
-                root, created["revision"], "s1", "tool-update", "constitution", terms=changes, supersedes=head["id"],
+                root, created["revision"], "s1", "tool-update", "constitution",
+                constitution_markdown=changes.decode(), supersedes=head["id"],
             )
             with self.assertRaises(ContinuityError) as forbidden:
                 execute(root, "constitution", created["revision"], "s1", payload)
@@ -1570,25 +1567,27 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(_tree_snapshot(root), before)
 
             saved = execute(root, "constitution", created["revision"], "s1", payload, opencode_observed=True)
-            current = cast(dict[str, object], saved["constitution"])
-            product = {key: value for key, value in read_constitution_markdown(original).items() if key != "technology_stack"}
-            self.assertEqual(current["terms"], {**product, **changes})
+            current = cast(dict[str, object], execute(root, "constitution", None, "s1", {"decision_phase": "consult"})["constitution"])
+            self.assertEqual(current["constitution_markdown"], changes.decode())
+            self.assertNotIn("constitution_markdown", json.dumps(saved))
             self.assertEqual((current["source"], current["supersedes"]), ("OPENCODE_TOOL_PERMISSION", head["id"]))
-            self.assertEqual(path.read_bytes(), original.replace(b"Casio.", b"Casio and HP."))
+            self.assertEqual(path.read_bytes(), changes)
             history = execute(root, "constitution", None, "observer", {"decision_phase": "history"})
             (prior,) = cast(list[dict[str, object]], history["constitution_history"])
-            self.assertEqual((prior["id"], prior["source"], prior["terms"]), (
-                head["id"], "MARKDOWN", product,
+            self.assertEqual((prior["id"], prior["source"], prior["constitution_markdown"]), (
+                head["id"], "MARKDOWN", original.decode(),
             ))
             revision = cast(int, saved["revision"])
-            additions = {"identity": "MiniPOS", "invariants": ["Keep existing records."]}
-            payload = self.scoped_record_data(
-                root, revision, "s1", "tool-add", "constitution", terms=additions, supersedes=current["id"],
+            approved = self.scoped_record_data(
+                root, revision, "s1", "stale-amendment", "constitution",
+                constitution_markdown=changes.decode() + "\nAgent draft.", supersedes=current["id"],
             )
-            amended = execute(root, "constitution", revision, "s1", payload, opencode_observed=True)
-            updated = cast(dict[str, object], amended["constitution"])
-            self.assertEqual(updated["terms"], {**product, **changes, **additions})
-            self.assertIn(b"\r\nHuman notes.\r\n", path.read_bytes())
+            _ = path.write_bytes(changes + b"\nHuman edit after approval.")
+            human = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as stale:
+                execute(root, "constitution", revision, "s1", approved, opencode_observed=True)
+            self.assertEqual(stale.exception.code, "INVALID_DECISION_REFERENCE")
+            self.assertEqual(_tree_snapshot(root), human)
 
     def test_agile_use_switch_does_not_admit_edits_or_repeat_running_task(self) -> None:
         with self._temp() as temporary:
@@ -1648,7 +1647,7 @@ class ContinuityTests(unittest.TestCase):
                 self.assertNotIn("constitution_history", projected)
                 admitted = execute(root, "constitution", None, "s2", {"decision_phase": "consult"})
                 self.assertEqual(admitted["constitution"], {
-                    "id": identity, "terms": terms["terms"],
+                     "id": identity, "constitution_markdown": terms["constitution_markdown"],
                     "source": "OPENCODE_TOOL_PERMISSION", "message_id": "m1", "session_id": "s1",
                     "supersedes": None, "revision": 1,
                 })
@@ -1670,11 +1669,12 @@ class ContinuityTests(unittest.TestCase):
     def test_constitution_tool_amendment_keeps_legacy_terms_and_rationale(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
-            legacy = constitution_request()
-            cast(dict[str, object], legacy["terms"])["principles"] = [
-                "Use plain language.", "Keep A & B.", "Remove this rule.",
-            ]
-            legacy_terms, rationale = constitution_terms(legacy["terms"], legacy["rationale"])
+            legacy_terms, rationale = constitution_terms({
+                "identity": "Example project", "purpose": "Preserve project records.",
+                "principles": ["Use plain language.", "Keep A & B.", "Remove this rule."],
+                "invariants": ["Keep historical receipts."], "boundaries": ["Do not publish externally."],
+                "success_conditions": ["Readers can recover the agreed history."],
+            }, "Establish limits before implementation.")
             store = ContinuityPersistence(root)
             # Seed old bytes without restoring the retired public admission route.
             with store.transaction():
@@ -1691,28 +1691,22 @@ class ContinuityTests(unittest.TestCase):
                     "revision": 1, "kind": "CONSTITUTION", "content_digest": continuity._digest(record),
                 }]
                 writes = continuity._write_project_decision(None, candidate, record)
-                writes["specs/constitution.md"] = (continuity.constitution_publication(old_id, legacy_terms), None)
+                original = (
+                    b"# Our team charter\r\n\r\n## Identity\r\n\r\nExample project\r\n\r\n"
+                    b"## Purpose  \r\n\r\n  Preserve project records.  \r\n\r\n"
+                    b"## PRINCIPLES  \r\n\r\n  - Use plain language.  \r\n\r\n"
+                    b"<!-- evospec-notes:start -->\r\n## Human context\r\n\r\nKeep `this exact prose`.\r\n<!-- evospec-notes:end -->\r\n"
+                    b"- Keep A &#38; B.  \r\n- Remove this rule.\r\n\r\n"
+                    b"## Invariants\r\n\r\n- Keep historical receipts.\r\n\r\n"
+                    b"## Boundaries\r\n\r\n- Do not publish externally.\r\n\r\n"
+                    b"## Success conditions\r\n\r\n- Readers can recover the agreed history.\r\n"
+                )
+                writes["specs/constitution.md"] = (original, None)
                 _ = continuity._publish_mutation(store, state, candidate, writes, "legacy", decision_id=old_id)
             constitution_path = root / "specs" / "constitution.md"
-            notes = b"<!-- evospec-notes:start -->\r\n## Human context\r\n\r\nKeep `this exact prose`.\r\n<!-- evospec-notes:end -->"
-            original = constitution_path.read_bytes().replace(
-                b"# Project Constitution", b"# Our team charter",
-            ).replace(
-                b"## Principles\n\n- Use plain language.\n- Keep A &amp; B.\n- Remove this rule.",
-                b"## PRINCIPLES  \n\n  - Use plain language.  \n\n" + notes.replace(b"\r\n", b"\n")
-                + b"\n- Keep A &#38; B.  \n- Remove this rule.",
-            ).replace(
-                b"## Purpose\n\nPreserve project records.", b"## Purpose  \n\n\n  Preserve project records.  ",
-            ).replace(
-                b"<!-- evospec-notes:start -->\n<!-- evospec-notes:end -->\n", b"",
-            ).replace(b"\n", b"\r\n")
-            _ = constitution_path.write_bytes(original)
-            new_principles = [
-                "Verify behavior with unittest.", "Use plain language.", "Keep A & B.",
-                "Record the result.", "Share the outcome.",
-            ]
+            updated = original.replace(b"- Remove this rule.", b"- Record the result.\r\n- Share the outcome.")
             payload = self.scoped_record_data(root, 1, "new", "tool-message", "constitution",
-                                              terms={"principles": new_principles}, supersedes=old_id)
+                                               constitution_markdown=updated.decode(), supersedes=old_id)
             snapshot = _tree_snapshot(root)
             with self.assertRaises(ContinuityError) as forbidden:
                 execute(root, "constitution", 1, "new", payload)
@@ -1736,18 +1730,12 @@ class ContinuityTests(unittest.TestCase):
             current = execute(root, "constitution", None, "reader", {"decision_phase": "consult"})
             head = cast(dict[str, object], current["constitution"])
             self.assertEqual(head["id"], recorded_id)
-            self.assertEqual(head["terms"], {**legacy_terms, "principles": new_principles})
+            self.assertEqual(head["constitution_markdown"], updated.decode())
             self.assertEqual(head["supersedes"], old_id)
             self.assertEqual(head["source"], "OPENCODE_TOOL_PERMISSION")
             self.assertEqual(head["rationale"], rationale)
             self.assertEqual(current["constitution_version"], 2)
-            self.assertEqual(constitution_path.read_bytes(), original.replace(
-                b"Approved Decision: `" + old_id.encode(), b"Approved Decision: `" + recorded_id.encode(),
-            ).replace(
-                b"  - Use plain language.  ", b"  - Verify behavior with unittest.\r\n  - Use plain language.  ",
-            ).replace(
-                b"- Remove this rule.\r\n", b"- Record the result.\r\n- Share the outcome.\r\n",
-            ))
+            self.assertEqual(constitution_path.read_bytes(), updated)
 
     def test_constitution_reads_legacy_native_admission_without_rewriting_it(self) -> None:
         with self._temp() as temporary:
@@ -1757,8 +1745,20 @@ class ContinuityTests(unittest.TestCase):
             execute(root, "constitution", 0, "legacy", payload, opencode_observed=True)
             marker = root / ".evospec/continuity.json"
             state = json.loads(marker.read_bytes())
+            identity = state["decision_admissions"][0]["id"]
+            publication = b"# Charter\n\n## Principles\n\n- Use plain language.\n"
+            record: ContinuityDecisionDocument = {
+                "id": identity, "question": continuity.CONSTITUTION_QUESTION,
+                "decision": continuity.constitution_decision({"principles": ["Use plain language."]}, None),
+            }
+            decisions, _ = continuity._write_project_decision(None, state, record)["specs/decisions.md"]
+            for name, content in (("constitution", publication), ("decisions", decisions)):
+                relative = f"specs/{name}.md"
+                _ = (root / relative).write_bytes(content)
+                state["documents"][relative] = sha256(content).hexdigest()
             state["decision_admissions"][0].update(
                 source="OPENCODE_NATIVE_COMMAND", message_id="native-constitution:" + "a" * 64,
+                content_digest=continuity._digest(record),
             )
             marker.write_text(json.dumps(state), encoding="utf-8")
             before = _tree_snapshot(root)
@@ -1805,12 +1805,12 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(rejected.exception.code, code)
                 self.assertEqual(_tree_snapshot(root), before)
 
-            new_terms = {"principles": ["Explain how project records are kept."]}
-            amendment = {"terms": new_terms, "supersedes": old}
+            new_markdown = "# Record keeping\n\nExplain how project records are kept.\n"
+            amendment = {"constitution_markdown": new_markdown, "supersedes": old}
             new_request = self.scoped_record_data(root, revision, "s2", "m2", "constitution", **amendment)
             with self.assertRaises(ContinuityError) as changed:
                 execute(root, "constitution", revision, "s2", {
-                    **new_request, "terms": {"principles": ["Change after permission."]},
+                    **new_request, "constitution_markdown": "Change after permission.",
                 }, opencode_observed=True)
             self.assertEqual(changed.exception.code, "DECISION_AGREEMENT_REQUIRED")
             self.assertEqual(_tree_snapshot(root), before)
@@ -1841,13 +1841,13 @@ class ContinuityTests(unittest.TestCase):
             self.assertIn(first_document.split(b"<!-- evospec-notes:start -->")[0].rstrip(), decision_path.read_bytes())
             history = execute(root, "constitution", revision + 1, "s3", {"decision_phase": "history"})
             original = cast(list[dict[str, object]], history["constitution_history"])[0]
-            self.assertEqual((original["id"], original["terms"]), (old, terms["terms"]))
+            self.assertEqual((original["id"], original["constitution_markdown"]), (old, terms["constitution_markdown"]))
             self.assertEqual(history["constitution_total"], 2)
             current = execute(root, "constitution", revision + 1, "s3", {
                 "decision_phase": "history", "decision_offset": history["constitution_next_offset"],
             })
             head = cast(list[dict[str, object]], current["constitution_history"])[0]
-            self.assertEqual((head["id"], head["supersedes"], head["terms"]), (saved["constitution_id"], old, new_terms))
+            self.assertEqual((head["id"], head["supersedes"], head["constitution_markdown"]), (saved["constitution_id"], old, new_markdown))
             status = execute(root, "status", None, "s3")
             self.assertEqual(status["current_decisions"], [])
             self.assertNotIn("Clarify the purpose.", json.dumps(status))
@@ -1880,7 +1880,7 @@ class ContinuityTests(unittest.TestCase):
             acceptance = cast(dict[str, object], _selected_feature(accepted)["acceptance"])
             self.assertEqual(acceptance["status"], "CURRENT")
             amend = self.scoped_record_data(root, revision, "s1", "m2", "constitution", **{
-                "terms": {"principles": ["Keep these terms for the next review."]}, "supersedes": head,
+                "constitution_markdown": "Keep these terms for the next review.", "supersedes": head,
             })
             execute(root, "constitution", revision, "s1", amend, opencode_observed=True)
             current = self.call(root, "status", None)
@@ -1905,10 +1905,7 @@ class ContinuityTests(unittest.TestCase):
                     (root / "specs").mkdir()
                     (root / path).write_bytes(b"Foreign governance text\n")
                 before = _tree_snapshot(root)
-                if not claim and path == "specs/constitution.md":
-                    with self.assertRaisesRegex(ContinuityError, "Constitution needs a title"):
-                        execute(root, "constitution", None, "s1", {"decision_phase": "consult"})
-                else:
+                if claim or path != "specs/constitution.md":
                     self.assertIsNone(execute(root, "constitution", None, "s1", {"decision_phase": "consult"})["constitution"])
                 with self.assertRaises(ContinuityError) as collision:
                     execute(root, "constitution", revision, "s1", {**_tool_constitution_request(), "decision_phase": "preview"})
@@ -1953,7 +1950,7 @@ class ContinuityTests(unittest.TestCase):
             changed["documents"]["specs/constitution.md"] = sha256(projected.read_bytes()).hexdigest()
             marker.write_text(json.dumps(changed), encoding="utf-8")
             self.assertEqual(execute(root, "status", None, "s2")["status"], "DOCUMENT_CONFLICT")
-            with self.assertRaisesRegex(ContinuityError, "Constitution needs a title"):
+            with self.assertRaisesRegex(ContinuityError, "does not match the recorded version"):
                 execute(root, "constitution", None, "s2", {"decision_phase": "history"})
             del changed["decision_admissions"][0]["kind"]
             marker.write_text(json.dumps(changed), encoding="utf-8")
@@ -2051,7 +2048,7 @@ class ContinuityTests(unittest.TestCase):
                 self.assertIsNone(status["execution"])
                 mandate_id = cast(dict[str, object], status["mandate"])["id"]
                 self.scoped_record_data(root, revision + 1, "s1", "m2", "constitution", **{
-                    "terms": {"principles": ["Keep the input scope small."]}, "supersedes": head,
+                    "constitution_markdown": "Keep the input scope small.", "supersedes": head,
                 })
                 self.assertEqual(_tree_snapshot(root), before)
                 task = feature["tasks"][0]
@@ -2076,7 +2073,7 @@ class ContinuityTests(unittest.TestCase):
             root = Path(temporary)
             marker = root / ".evospec/continuity.json"
             payload = self.scoped_record_data(root, 0, "s1", "m1", "constitution",
-                                              terms={"principles": ["Verify behavior."]})
+                                              constitution_markdown="Verify behavior.")
             head = execute(root, "constitution", 0, "s1", payload, opencode_observed=True)["recorded_decision_id"]
             review = {"constitution_review": {"id": head, "status": "COMPATIBLE"}}
             created = self.call(root, "specify", 1, "s1", {
@@ -2163,7 +2160,7 @@ class ContinuityTests(unittest.TestCase):
                 **spec_request(), "constitution_review": {"id": head, "status": "COMPATIBLE"},
             })
             amend = self.scoped_record_data(root, 2, "s1", "m2", "constitution", **{
-                "terms": {"principles": ["Clarify the existing governance record."]}, "supersedes": head,
+                "constitution_markdown": "Clarify the existing governance record.", "supersedes": head,
             })
             with self.assertRaises(ContinuityError) as interrupted:
                 execute(root, "constitution", 2, "s1", amend, FailReplace(2), opencode_observed=True)
@@ -2181,6 +2178,87 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(_tree_snapshot(root), before)
             marker.write_bytes(prepared)
             self.assertEqual(execute(root, "resume", 2, "s1")["revision"], 3)
+
+    def test_constitution_human_then_tool_recovery_only_publishes_its_approved_transition(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            store = ContinuityPersistence(root)
+            marker = root / ".evospec/continuity.json"
+            creation = self.scoped_record_data(root, 0, "s1", "create", "constitution", **_tool_constitution_request())
+            execute(root, "constitution", 0, "s1", creation, opencode_observed=True)
+            self.call(root, "specify", 1, "s1", spec_request())
+            publication = root / "specs/constitution.md"
+            human = "Human addition.\n"
+            _ = publication.write_bytes(human.encode())
+            reviewed = execute(root, "constitution", 2, "s1", {"decision_phase": "consult"})
+            head = cast(dict[str, object], reviewed["constitution"])
+            updated = human + "\nApproved amendment."
+            amend = self.scoped_record_data(root, 2, "s1", "amend", "constitution",
+                                           constitution_markdown=updated, supersedes=head["id"])
+            with self.assertRaises(ContinuityError) as interrupted:
+                execute(root, "constitution", 2, "s1", amend, FailReplace(2), opencode_observed=True)
+            self.assertEqual(interrupted.exception.code, "RECOVERY_INCOMPLETE")
+            prepared = marker.read_bytes()
+            for defect in ("unexpected target", "changed selection"):
+                with self.subTest(defect=defect):
+                    journal = json.loads(prepared)
+                    pending = journal["pending"]
+                    if defect == "unexpected target":
+                        relative = "specs/README.md"
+                        digest = journal["documents"][relative]
+                        pending["read_set"][relative] = digest
+                        pending["writes"].append({
+                            "path": relative, "before": digest, "sha256": digest,
+                            "content": (root / relative).read_bytes().decode(),
+                        })
+                    else:
+                        pending["next_state"]["session_features"] = {}
+                    validate_continuity_state(pending["next_state"], repository_id=store.repository_id, pending_state=True)
+                    _ = marker.write_text(json.dumps(journal), encoding="utf-8")
+                    before = _tree_snapshot(root)
+                    with self.assertRaises(ContinuityError) as rejected:
+                        execute(root, "resume", 2, "s1")
+                    self.assertEqual(rejected.exception.code, "CORRUPT_CONTINUITY")
+                    self.assertEqual(_tree_snapshot(root), before)
+            _ = marker.write_bytes(prepared)
+            self.assertEqual(execute(root, "resume", 2, "s1")["revision"], 3)
+            self.assertEqual(publication.read_bytes().decode(), updated)
+            page = execute(root, "constitution", 3, "s1", {"decision_phase": "history", "decision_offset": 1})
+            (prior,) = cast(list[dict[str, object]], page["constitution_history"])
+            self.assertEqual((prior["id"], prior["source"], prior["constitution_markdown"]), (head["id"], "MARKDOWN", human))
+
+    def test_constitution_assessment_rejects_edit_after_review_before_staging(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            create = self.scoped_record_data(root, 0, "s1", "create", "constitution", **_tool_constitution_request())
+            execute(root, "constitution", 0, "s1", create, opencode_observed=True)
+            self.call(root, "specify", 1, "s1", spec_request())
+            path = root / "specs/constitution.md"
+            assessed, drifted = b"Assessed human edit.", b"Different human edit."
+            _ = path.write_bytes(assessed)
+            viewed = execute(root, "constitution", 2, "s1", {"decision_phase": "consult"})
+            head = cast(dict[str, object], viewed["constitution"])
+            before = _tree_snapshot(root)
+            snapshot = continuity._constitution_snapshot
+
+            def edit_after_read(
+                store: ContinuityPersistence, state: ContinuityStateData,
+            ) -> tuple[list[ConstitutionVersion], bytes | None]:
+                seen = snapshot(store, state)
+                _ = path.write_bytes(drifted)
+                return seen
+
+            with patch("evospec.continuity._constitution_snapshot", side_effect=edit_after_read):
+                with self.assertRaises(ContinuityError) as rejected:
+                    execute(root, "plan", 2, "s1", {
+                        "plan": "Do not admit the unassessed edit.",
+                        "constitution_review": {"id": head["id"], "status": "COMPATIBLE"},
+                    })
+            self.assertEqual(rejected.exception.code, "STALE_CONSTITUTION")
+            after = _tree_snapshot(root)
+            self.assertEqual(path.read_bytes(), drifted)
+            self.assertEqual({path for path in before if before[path] != after[path]}, {Path("specs/constitution.md")})
+            self.assertEqual(before.keys(), after.keys())
 
     def test_scoped_decisions_travel_across_sessions_without_leaking_other_features(self) -> None:
         with self._temp() as temporary:
@@ -2866,7 +2944,7 @@ class ContinuityTests(unittest.TestCase):
             current = cast(dict[str, object], consult()["constitution"])
             proposal = self.scoped_record_data(
                 root, unchanged["revision"], "tool", "amend-pending", "constitution",
-                supersedes=current["id"], terms={"principles": ["Preserve it by hand.", "Keep a receipt."]},
+                supersedes=current["id"], constitution_markdown=manual.decode() + "\n- Keep a receipt.",
             )
             result = execute(root, "constitution", unchanged["revision"], "tool", proposal, opencode_observed=True)
             self.assertEqual(result["constitution_version"], 4)
@@ -2877,13 +2955,13 @@ class ContinuityTests(unittest.TestCase):
                 "decision_phase": "history", "decision_offset": 2,
             })
             (prior,) = cast(list[dict[str, object]], pending_page["constitution_history"])
-            self.assertEqual((prior["id"], prior["source"], prior["terms"]), (
-                current["id"], "MARKDOWN", {"principles": ["Preserve it by hand."]},
+            self.assertEqual((prior["id"], prior["source"], prior["constitution_markdown"]), (
+                current["id"], "MARKDOWN", manual.decode(),
             ))
             revision = cast(int, result["revision"])
             removal = self.scoped_record_data(
                 root, revision, "tool", "remove-one", "constitution",
-                supersedes=result["recorded_decision_id"], terms={"principles": ["Keep a receipt."]},
+                supersedes=result["recorded_decision_id"], constitution_markdown="# Human charter\n\n## Principles\n\n- Keep a receipt.",
             )
             removed = execute(root, "constitution", revision, "tool", removal, opencode_observed=True)
             self.assertEqual(removed["constitution_version"], 5)

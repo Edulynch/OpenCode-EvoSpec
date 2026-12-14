@@ -221,7 +221,7 @@ publish them.
    authorized local copies of public issues and PRs. A URL identifies a copy,
    not a Core fetch or authentication. Keep sensitive material out. Limit a
    proposal to 16 selectors, 64 KiB per original, 192 KiB total and 8 KiB of
-   proposal metadata besides Constitution terms. Narrow the selection rather
+    proposal metadata besides Constitution Markdown and rationale. Narrow the selection rather
    than truncate originals.
 2. **Map and review.** Separate source claims, observations, gaps and proposed
    current terms. Retain exact locators, conflicting evidence, exclusions
@@ -260,13 +260,14 @@ constraints, not technology choices. Ask for history separately. To create or
 amend, describe the change after the command or in ordinary chat, for example,
 “Add that the application focuses on calculator sales.” Both use the same tool: the model
 interprets intent, Core validates the exact change, and OpenCode enforces
-write permission. No flags, IDs or second confirmation are needed for a clear
-request. Unrelated principles and existing structured terms are preserved.
-The first committed Constitution is v1; only an effective committed change
-advances its version. Approved initial adoption can separately publish its agreed
-Constitution. You can also edit `specs/constitution.md` directly. Consultation
-shows current valid terms without writing; a later authorized change records
-the amendment once, without claiming to know who edited the file.
+write permission. The Constitution is a human Markdown document with no
+required sections. Amendments preserve unrelated text. Clear requests need no
+flags, IDs or second confirmation. The first committed Constitution is v1;
+an identical submission does not advance it. Creation makes no Stack or Feature.
+Approved initial adoption can publish its agreed Constitution. You can also
+edit `specs/constitution.md` directly. Consultation shows the complete text
+without writing; an authorized continuation records pending human edits
+without attributing them to an editor.
 
 ### Technology Stack
 
@@ -278,8 +279,9 @@ Feature 000 is required.
 
 If a v0.8.0 Constitution has an embedded Technology Stack, neither consultation
 nor integration refresh moves it. Ask to separate the current section
-explicitly. If both sources already exist, review and explicitly reconcile the
-choices before proceeding. Separation leaves Constitution versions, adoption
+explicitly before replacing the Constitution as free-form Markdown. If human
+edits make separation unsafe or both sources already exist, reconcile them
+explicitly before proceeding. Separation leaves Constitution versions, adoption
 history and Feature acceptance intact. Stack changes do not install, migrate
 or implement anything.
 

@@ -53,12 +53,12 @@ class AgentProtocolTests(unittest.TestCase):
     def test_plain_protocol_cannot_apply_permission_gated_constitution(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
-            data: dict[str, JsonValue] = {"terms": {"principles": ["Keep tests simple."]}}
+            data: dict[str, JsonValue] = {"constitution_markdown": "Keep tests simple."}
             base: dict[str, JsonValue] = {
                 "operation": "constitution", "session_id": "tool-session", "expected_revision": 0,
             }
             preview = json.loads(execute(root, request("continuity", **base, data={**data, "decision_phase": "preview"})))
-            self.assertEqual(preview["continuity"]["decision_proposal"]["terms"], data["terms"])
+            self.assertRegex(preview["continuity"]["decision_proposal"]["constitution_sha256"], "^[0-9a-f]{64}$")
             direct = json.loads(execute(root, request("continuity", **base, data={**data, "decision_phase": "apply"})))
             self.assertEqual(direct["error"]["code"], "DECISION_AGREEMENT_REQUIRED")
             self.assertEqual(list(root.iterdir()), [])
@@ -66,7 +66,7 @@ class AgentProtocolTests(unittest.TestCase):
     def test_constitution_apply_requires_exact_root_session_and_tool_message(self) -> None:
         with TemporaryDirectory() as temporary, TemporaryDirectory() as other:
             root = Path(temporary)
-            terms: dict[str, JsonValue] = {"principles": ["Prefer simple records."]}
+            markdown = "Prefer simple records.\n"
             base: dict[str, JsonValue] = {"operation": "constitution", "session_id": "s1", "expected_revision": 0}
             consult: dict[str, JsonValue] = {"decision_phase": "consult"}
             result = json.loads(execute(root, request("continuity", **base, data=consult)))
@@ -74,11 +74,11 @@ class AgentProtocolTests(unittest.TestCase):
             observed_read = json.loads(execute(root, request("continuity", **base, data=consult), opencode_observed=True))
             self.assertEqual(observed_read["error"]["code"], "INVALID_REQUEST")
             for retired in ("propose", "record"):
-                payload = request("continuity", **base, data={"decision_phase": retired, "terms": terms})
+                payload = request("continuity", **base, data={"decision_phase": retired, "constitution_markdown": markdown})
                 for observed in (False, True):
                     self.assertEqual(json.loads(execute(root, payload, opencode_observed=observed))["error"]["code"],
                                      "INVALID_REQUEST")
-            proposal: dict[str, JsonValue] = {"decision_phase": "preview", "terms": terms}
+            proposal: dict[str, JsonValue] = {"decision_phase": "preview", "constitution_markdown": markdown}
             reply = json.loads(execute(root, request("continuity", **base, data=proposal)))
             record: dict[str, JsonValue] = {
                 **proposal, "decision_phase": "apply", "decision_observation": {
@@ -96,7 +96,38 @@ class AgentProtocolTests(unittest.TestCase):
             approved = json.loads(execute(root, request("continuity", **base, data=record), opencode_observed=True))
             self.assertEqual(approved["continuity"]["revision"], 1)
             self.assertEqual(approved["continuity"]["constitution_version"], 1)
-            self.assertEqual(approved["continuity"]["constitution"]["message_id"], "m1")
+            self.assertEqual(approved["continuity"]["constitution_id"], approved["continuity"]["recorded_decision_id"])
+            current = json.loads(execute(root, request("continuity", **{**base, "expected_revision": 1}, data=consult)))
+            self.assertEqual(current["continuity"]["constitution"]["message_id"], "m1")
+            self.assertEqual(current["continuity"]["constitution"]["constitution_markdown"], markdown)
+
+    def test_constitution_wire_limits_measure_serialized_history_without_echoing_writes(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            base: dict[str, JsonValue] = {"operation": "constitution", "session_id": "s1", "expected_revision": 0}
+            markdown = "# Exact Markdown\n\n<!-- evospec-notes:start -->\n" + "\x01" * (50 * 1024) + "\u2028"
+            preview: dict[str, JsonValue] = {"decision_phase": "preview", "constitution_markdown": markdown}
+            proposed = json.loads(execute(root, request("continuity", **base, data=preview)))["continuity"]["decision_proposal"]
+            receipt = execute(root, request("continuity", **base, data={
+                **preview, "decision_phase": "apply",
+                "decision_observation": {"binding": proposed["binding"], "message_id": "m1"},
+            }), opencode_observed=True)
+            self.assertLess(len(receipt), 1024)
+            head = json.loads(receipt)["continuity"]["constitution_id"]
+            current = {**base, "expected_revision": 1}
+            for phase, field in (("consult", "constitution"), ("history", "constitution_history")):
+                text = execute(root, request("continuity", **current, data={"decision_phase": phase}))
+                self.assertGreater(len(text), 262144)
+                version = json.loads(text)["continuity"][field]
+                if phase == "history":
+                    version = version[0]
+                self.assertEqual(version["constitution_markdown"], markdown)
+            oversized = execute(root, request("continuity", **current, data={
+                **preview, "constitution_markdown": markdown + "amend", "supersedes": head,
+            }))
+            self.assertEqual(json.loads(oversized)["error"]["code"], "LIMIT_EXCEEDED")
+            self.assertIn("specs/decisions.md", oversized)
+            self.assertEqual((root / "specs" / "constitution.md").read_bytes().decode(), markdown)
 
     def test_feature_codes_resolve_managed_prefixes_not_positions_and_reads_preserve_state(self) -> None:
         with TemporaryDirectory() as temporary:

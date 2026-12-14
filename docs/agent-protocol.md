@@ -108,7 +108,7 @@ Set `data.decision_phase` and pass the fields below as `data.adoption`.
 | --- | --- | --- |
 | `discover` | Optional `sources` list; omit to probe only fixed structure and local Git HEAD. | `null` or exact current revision |
 | `source` | `sources`, `snapshot_id`, `source_id`, `offset` (byte offset). | Exact inventory revision |
-| `apply` | `sources`, `snapshot_id`, `mappings`, `gaps`, `limitations`; also supply `data.terms` and `data.rationale`. Optional `data.stack_markdown` plus the consulted `data.stack_basis` publishes explicitly agreed technology choices separately. The adapter calls the read-only `preview` internally. | `0`, fresh continuity only |
+| `apply` | `sources`, `snapshot_id`, `mappings`, `gaps`, `limitations`; also supply `data.constitution_markdown` and `data.rationale`. Optional `data.stack_markdown` plus the consulted `data.stack_basis` publishes explicitly agreed technology choices separately. The adapter calls the read-only `preview` internally. | `0`, fresh continuity only |
 | `history` | Optional `view: "summary"`, `"sources"`, `"mappings"`, `"gaps"` or `"source"`, and `offset`; `"source"` additionally requires `source_id`. | Exact current revision |
 | `impact` | `paths`: exact repository-relative relevance paths. | Exact current revision |
 
@@ -171,15 +171,17 @@ Use the same `action: "continuity"` envelope. For example, consult with:
 An uninitialized root returns revision `0` and `constitution: null` without
 initializing anything; legacy fresh `status` still returns
 `CONTINUITY_NOT_INITIALIZED`. An initialized root with no approved Constitution
-also returns `null`, at its current revision. A published head includes its
-ID, typed terms, historical rationale when present, provenance, revision, and direct supersession link.
+also returns `null`, at its current revision. A current head includes its ID,
+complete `constitution_markdown`, rationale when present, provenance, revision
+and direct supersession link. An unrecorded human edit is marked `pending`.
 Consult also returns `constitution_version`, independent of the global revision.
 For `decision_phase: "history"` the first page may omit `decision_offset`.
 Use the returned `constitution_next_offset` and the same revision for
 subsequent pages; each page includes `constitution_total`. History is not
-part of ordinary current status or the generic decision pages.
+part of ordinary current status or the generic decision pages. Historical
+versions retain the admitted `constitution_markdown` or legacy `terms`.
 
-Core accepts typed terms for a standalone Constitution update. In OpenCode,
+Core accepts complete Markdown for a standalone Constitution update. In OpenCode,
 the user supplies natural-language intent, never this payload:
 
 ```json
@@ -190,21 +192,18 @@ the user supplies natural-language intent, never this payload:
   "session_id": "<host session>",
   "data": {
     "decision_phase": "apply",
-    "terms": {"principles": ["Keep records easy to inspect."]}
+    "constitution_markdown": "# Project charter\n\nKeep records easy to inspect.\n"
   }
 }
 ```
 
-`identity`, `vision` and `purpose` are single lines. `goals`, `principles`,
-`invariants`, `boundaries` and `success_conditions` are lists of one to five
-distinct lines. Each line is at most 240 UTF-8 bytes; a new Constitution
-needs `principles`. Embedded `technology_stack` is legacy history, not a
-writable Constitution field.
-Use the exact consulted revision and `supersedes` head for amendments. For
-example, patch only the affected sections with
-`"terms": {"purpose": "Support Casio and HP.", "success_conditions": ["Run on Casio and HP."]}`.
-Core preserves omitted terms and existing rationale. The adapter first calls read-only
-`preview`, asserts the applicable write permission, and rechecks the exact
+Markdown is nonblank UTF-8, without NUL or a required layout. It is written
+verbatim. Amendments pass the exact consulted revision and `supersedes` head.
+Send the entire document, preserving unrelated text. Core retains existing
+rationale. Embedded legacy technology choices require explicit Stack separation
+before replacing the document. Constitution creation never creates Stack or a Feature.
+The adapter calls read-only `preview`, verifies `constitution_sha256` against
+the draft, passes the exact Markdown to host permission, and rechecks the
 proposal, requester and location. It then sends `apply` through the trusted
 local boundary with `decision_observation` (`binding`, actual tool `message_id`).
 The admission's `OPENCODE_TOOL_PERMISSION` source does not attest to a human
@@ -214,10 +213,14 @@ permissioned boundary. For ordinary provider-neutral Clarify, send `question`,
 `decision`, and the applicable `decision_scope` and `feature_id`. Core records
 `CALLER_SUPPLIED` without a host message or binding.
 
-The receipt returns the current Constitution, its version, and
-`constitution_changed`; an effective commit also returns `recorded_decision_id`
-and advances the global revision. No-op preview returns the current version
-without requesting a write. Denial and failure do not advance a version; an
+The receipt returns `constitution_id`, `constitution_version`, and
+`constitution_changed` without echoing the document; an effective commit also
+returns `recorded_decision_id` and advances the revision. A byte-identical
+no-op returns the current version without requesting a write. Each document
+and the encoded decision history must fit the 512 KiB document limit; JSON
+escaping counts toward the latter. The serialized state and recovery journal
+each have a 4 MiB limit. Invalid drafts return `INVALID_REQUEST`; size limits
+return `LIMIT_EXCEEDED`. Denial and failure do not advance a version; an
 unconfirmed outcome requires consultation before another effect. The subprocess
 flag is not authentication against code running as the same OS user.
 
@@ -250,7 +253,8 @@ for source and recovery constraints.
 
 Use `operation: "stack"` with omitted `data` or `decision_phase: "consult"`.
 The read returns the revision, `stack_path`, current `stack_markdown` or null,
-`legacy_stack` or null, product `constitution_terms` or null, and
+`legacy_stack` or null, the full `constitution_markdown` or null, legacy product
+`constitution_terms` when applicable, and
 `stack_status` (`ABSENT`, `INDEPENDENT`, `LEGACY` or `CONFLICT` for coexistence).
 It also returns an opaque `stack_basis` for the exact Stack and Constitution
 bytes (including absence) in this session and revision. Reads never create,

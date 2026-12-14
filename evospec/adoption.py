@@ -314,13 +314,15 @@ def _refs(value: object, selected: set[str]) -> list[str]:
 
 def material(
     snapshot: dict[str, object], originals: dict[str, str], proposal: dict[str, object],
-    terms: object, rationale: str, stack: bytes | None = None,
+    markdown: str, rationale: str, stack: bytes | None = None,
 ) -> dict[str, object]:
     """Validate the assessor's non-authoritative mapping and documented gap transitions."""
     selected = set(originals)
     if not selected:
         raise ContinuityError("INVALID_REQUEST", "adoption requires at least one selected original")
-    if _SECRET.search(encode([terms, rationale])) or (stack is not None and _SECRET.search(stack)):
+    if any(_SECRET.search(text.encode("utf-8")) for text in (markdown, rationale)) or (
+        stack is not None and _SECRET.search(stack)
+    ):
         raise ContinuityError("ADOPTION_SENSITIVE_SOURCE", "proposed governance contains credential-like material")
     targets: list[str] = list(TARGETS)
     if stack is not None:
@@ -393,7 +395,7 @@ def material(
     return {
         "version": 1, "snapshot": snapshot, "mappings": mappings, "gaps": gaps, "limitations": limits,
         "selected_unmapped_sources": sorted(selected - mapped_sources),
-        "targets": targets, "terms": terms, "rationale": rationale,
+        "targets": targets, "constitution_markdown": markdown, "rationale": rationale,
     }
 
 

@@ -127,9 +127,10 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         for name in NATIVE_COMMANDS:
             self.assertIn(f"| `{name}` |", skill)
         self.assertIn("Consult by default", skill)
-        self.assertIn('`principles: ["aplicación de ventas"]`', implementation)
-        self.assertIn("without questions, a separate user-facing proposal, or a second request", implementation)
-        self.assertIn("whether Casio or Cassio is the intended brand", implementation)
+        self.assertIn("constitution_markdown: string", plugin)
+        self.assertIn('Send `decision_phase: "apply"` and the complete agreed `constitution_markdown`', implementation)
+        self.assertIn("with the consulted revision and exact `supersedes` head (omit for creation)", implementation)
+        self.assertIn("No headings or fixed sections are required.", implementation)
         self.assertIn("Choose routine implementation details within the agreed outcome and constraints", implementation)
         self.assertIn("Technology Stack", skill)
         for outcome in ("PASS", "FAIL", "NOT_IMPLEMENTED", "OUT_OF_SCOPE", "NOT_TESTED"):
@@ -675,8 +676,8 @@ const invoke = async (operation, data = {}, revision = null, overrides = {}) =>
     sessionID, agent: "build", messageID: `tool-message-${++seq}`, id: `call-${seq}`, ...overrides,
   })).content).continuity
 const consult = () => invoke("constitution", { decision_phase: "consult" })
-const apply = (principles, revision, head, overrides) => invoke("constitution", {
-  decision_phase: "apply", terms: { principles }, ...(head ? { supersedes: head } : {}),
+const apply = (markdown, revision, head, overrides) => invoke("constitution", {
+  decision_phase: "apply", constitution_markdown: markdown, ...(head ? { supersedes: head } : {}),
 }, revision, overrides)
 // Deterministic stand-ins for the model's interpretation, not native prompt execution.
 const supplied = [
@@ -685,6 +686,8 @@ const supplied = [
   "agrega a la constitucion que solo venderemos calculadores cassio",
 ]
 const principles = [supplied[0], "Será enfocado en ventas de calculadoras.", "Solo venderemos calculadores cassio."]
+const purpose = "# Propósito\n\n" + principles[0] + "\n"
+const update = purpose + "\n" + principles[1] + "\n"
 const ledger = Bun.file(".evospec/continuity.json")
 const uninitialized = await consult()
 assert.equal(uninitialized.constitution, null)
@@ -695,62 +698,68 @@ await commands.get("evospec.constitution").execute({
 assert.equal(prompts[0].text, `/evospec.constitution ${supplied[0]}`)
 assert.equal(permissions.length, 0)
 assert.equal(await ledger.exists(), false)
-await assert.rejects(() => apply([principles[0]], 0, null, { messageID: undefined }), /permission context/)
+await assert.rejects(() => apply(purpose, 0, null, { messageID: undefined }), /permission context/)
 await assert.rejects(() => invoke("constitution", {
-  decision_phase: "apply", terms: { principles: [principles[0]] }, decision_observation: {},
+  decision_phase: "apply", constitution_markdown: purpose, decision_observation: {},
 }, 0), /not supplied by the caller/)
 await assert.rejects(() => invoke("constitution", {
-  decision_phase: "record", terms: { principles: [principles[0]] },
+  decision_phase: "record", constitution_markdown: purpose,
 }, 0), /INVALID_REQUEST/)
 assert.equal(permissions.length, 0)
 deny = true
-await assert.rejects(() => apply(principles.slice(0, 1), 0), (error) => error === denial)
+await assert.rejects(() => apply(purpose, 0), (error) => error === denial)
 assert.equal(await ledger.exists(), false)
 deny = false
 drift = true
-await assert.rejects(() => apply(principles.slice(0, 1), 0), /no write was attempted/)
+await assert.rejects(() => apply(purpose, 0), /no write was attempted/)
 assert.equal(await ledger.exists(), false)
 drift = false
 agent = "build"
 const beforeCreate = permissions.length
-const created = await apply(principles.slice(0, 1), uninitialized.revision)
-const initial = created.constitution
+const created = await apply(purpose, uninitialized.revision)
+const writeSeq = seq
+const initial = (await consult()).constitution
 assert.equal(created.constitution_version, 1)
+assert.equal(created.constitution_id, initial.id)
+assert.equal(Object.hasOwn(created, "constitution"), false)
 assert.equal(permissions.length, beforeCreate + 1)
 assert.equal(notices.length, 0)
 const scope = JSON.parse(permissions.at(-1).resources[0])
 assert.equal(permissions.at(-1).sessionID, sessionID)
-assert.deepEqual(permissions.at(-1).source, { type: "tool", messageID: initial.message_id, id: `call-${seq}` })
+assert.deepEqual(permissions.at(-1).source, { type: "tool", messageID: initial.message_id, id: `call-${writeSeq}` })
 assert.equal(scope.repository_root, root)
 assert.equal(scope.expected_revision, 0)
-assert.deepEqual(scope.terms, { principles: principles.slice(0, 1) })
+assert.equal(scope.constitution_markdown, purpose)
 assert.deepEqual(scope.target_paths, [".evospec/continuity.json", "specs/constitution.md", "specs/decisions.md"])
-assert.deepEqual(initial.terms, scope.terms)
+assert.equal(initial.constitution_markdown, scope.constitution_markdown)
 assert.equal(initial.source, "OPENCODE_TOOL_PERMISSION")
 assert.equal(Object.hasOwn(initial, "rationale"), false)
 const before = await ledger.text()
 const count = permissions.length
-await assert.rejects(() => apply(principles.slice(0, 2), 0, initial.id), /STALE_REVISION/)
-await assert.rejects(() => apply(principles.slice(0, 2), 1, "D-stale"), /INVALID_DECISION_REFERENCE/)
-await assert.rejects(() => apply([principles[0], principles[0]], 1, initial.id), /INVALID_REQUEST/)
-assert.equal((await apply(principles.slice(0, 1), 1, initial.id)).constitution_changed, false)
+await assert.rejects(() => apply(update, 0, initial.id), /STALE_REVISION/)
+await assert.rejects(() => apply(update, 1, "D-stale"), /INVALID_DECISION_REFERENCE/)
+await assert.rejects(() => apply(" ", 1, initial.id), /INVALID_REQUEST/)
+await assert.rejects(() => apply("x".repeat(512 * 1024 + 1), 1, initial.id), /LIMIT_EXCEEDED/)
+assert.equal((await apply(purpose, 1, initial.id)).constitution_changed, false)
 assert.equal(permissions.length, count)
 assert.equal(await ledger.text(), before)
-const amended = await apply(principles.slice(0, 2), 1, initial.id)
+const amended = await apply(update, 1, initial.id)
 assert.equal(amended.constitution_version, 2)
-assert.equal(amended.constitution.supersedes, initial.id)
-const salesTerms = { purpose: "Vender calculadoras Casio y HP.", success_conditions: ["Registrar ventas de Casio y HP."] }
-const ordinary = await invoke("constitution", {
-  decision_phase: "apply", terms: { principles, ...salesTerms }, supersedes: amended.constitution.id,
-}, 2)
+assert.equal((await consult()).constitution.supersedes, initial.id)
+const salesMarkdown = update + "\n## Principios y decisiones\n\n" + ["Registrar ventas de Casio y HP.", principles[2],
+  "Verificar resultados observables.", "Mantener la historia.", "Proteger los datos.", "Minimizar dependencias.",
+  "Documentar excepciones.", "Revisar errores."].map(line => "- " + line).join("\n") +
+  "\n\n## Decisiones pendientes\n\n" + "Las ventas y los registros deben permanecer disponibles sin conexión. ".repeat(40) + "\n"
+assert.ok(Buffer.byteLength(salesMarkdown, "utf8") > 2048)
+const ordinary = await apply(salesMarkdown, 2, amended.constitution_id)
 assert.equal(ordinary.constitution_version, 3)
 const current = await consult()
 assert.equal(current.constitution_version, 3)
-assert.deepEqual(current.constitution.terms, { principles, ...salesTerms })
-assert.deepEqual(JSON.parse(permissions.at(-1).resources[0]).terms, current.constitution.terms)
+assert.equal(current.constitution.constitution_markdown, salesMarkdown)
+assert.equal(JSON.parse(permissions.at(-1).resources[0]).constitution_markdown, salesMarkdown)
 assert.deepEqual((await invoke("constitution", { decision_phase: "history" }, 3)).constitution_history, [initial])
 assert.equal(notices.length, 0, "the model turn gets the result directly; no second notice")
-assert.ok((await Bun.file("specs/decisions.md").text()).includes(principles[0]))
+assert.ok((await Bun.file("specs/decisions.md").text()).includes(initial.id))
 await invoke("specify", {
   title: "Ventas", outcome: "Mostrar ventas.", criteria: [{ description: "Las ventas son visibles." }],
   constitution_review: { id: current.constitution.id, status: "COMPATIBLE" },
@@ -758,7 +767,7 @@ await invoke("specify", {
 const later = await consult()
 assert.equal(later.revision, 4)
 assert.equal(later.constitution_version, 3)
-assert.deepEqual(later.constitution.terms, { principles, ...salesTerms })
+assert.equal(later.constitution.constitution_markdown, salesMarkdown)
 for (const principle of principles) {
   assert.ok((await Bun.file("specs/constitution.md").text()).includes(principle))
 }
@@ -814,6 +823,54 @@ stackPermissionEdit = "Human edit while permission was pending.\n"
 await assert.rejects(() => amendStack("Do not publish.\n", 7), /STALE_STACK/)
 assert.equal(await Bun.file("specs/stack.md").text(), stackPermissionEdit)
 assert.equal((await invoke("stack")).revision, 7)
+const escaped = salesMarkdown + "\n<!-- evospec-notes:start -->\n" + "\x01".repeat(50 * 1024)
+assert.ok(JSON.stringify(escaped).length > 262144, "exercise the actual escaped protocol size")
+const escapedReceipt = await apply(escaped, 7, current.constitution.id)
+assert.ok(JSON.stringify(escapedReceipt).length < 1024)
+assert.equal((await consult()).constitution.constitution_markdown, escaped)
+assert.equal((await invoke("stack")).constitution_markdown, escaped)
+assert.equal((await invoke("constitution", { decision_phase: "history", decision_offset: 3 }, 8))
+  .constitution_history[0].constitution_markdown, escaped)
+const beforeOversized = await ledger.text(), beforeOversizedPermissions = permissions.length
+await assert.rejects(() => apply(escaped, 8, "D-stale"), /INVALID_DECISION_REFERENCE/)
+await assert.rejects(() => apply(escaped + "more", 8, escapedReceipt.constitution_id), /LIMIT_EXCEEDED.*decisions\.md/)
+assert.equal(await ledger.text(), beforeOversized)
+assert.equal(permissions.length, beforeOversizedPermissions)
+
+const spawn = Bun.spawn.bind(Bun)
+const faultDraft = "# Receipt test\n\nRead the committed text after an uncertain reply."
+let fault = "core-error", observedCalls = 0
+const stream = text => new Response(text).body
+Object.defineProperty(Bun, "spawn", { value(command, options) {
+  if (!command.includes("--opencode-observed-decision")) return spawn(command, options)
+  observedCalls++
+  if (fault === "core-error") return {
+    stdout: stream('{"error":{"code":"INVALID_RUNTIME_IDENTITY","detail":"fixture Core error"}}'),
+    stderr: stream(""), exited: Promise.resolve(2),
+  }
+  if (fault === "unreadable") return {
+    stdout: stream("not JSON"), stderr: stream(""), exited: Promise.resolve(0),
+  }
+  if (fault === "spawn-failure") throw new Error("fixture subprocess failure")
+  const child = spawn(command, options)
+  const drained = new Response(child.stdout).text()
+  return { stdout: stream(""), stderr: child.stderr, exited: Promise.all([child.exited, drained]).then(([exit]) => exit) }
+} })
+try {
+  await assert.rejects(() => apply(faultDraft, 8, escapedReceipt.constitution_id), /INVALID_RUNTIME_IDENTITY: fixture Core error/)
+  for (fault of ["unreadable", "spawn-failure"]) {
+    await assert.rejects(() => apply(faultDraft, 8, escapedReceipt.constitution_id), /DECISION_OUTCOME_UNKNOWN: consult.*do not replay/)
+  }
+  assert.equal((await consult()).revision, 8)
+  fault = "lost-reply"
+  await assert.rejects(() => apply(faultDraft, 8, escapedReceipt.constitution_id), /DECISION_OUTCOME_UNKNOWN: consult.*do not replay/)
+  const afterLostReply = await consult()
+  assert.equal(afterLostReply.revision, 9)
+  assert.equal(afterLostReply.constitution.constitution_markdown, faultDraft)
+  assert.equal(observedCalls, 4, "the adapter dispatched once per request, with no replay")
+} finally {
+  Object.defineProperty(Bun, "spawn", { value: spawn })
+}
 ''',
                 encoding="utf-8",
             )
@@ -943,18 +1000,14 @@ const request = (phase, data = {}) => ({
 const consult = { ...request("consult"), operation: "constitution" }
 const state = Bun.file(".evospec/continuity.json")
 assert.equal(JSON.parse(await invoke(consult, "read")).continuity.constitution, null)
-const terms = {
-  identity: "Example", purpose: "Preserve records.", principles: ["Keep records simple."],
-  invariants: ["Keep original receipts."], boundaries: ["Keep records local."],
-  success_conditions: ["Users can review records."],
-}
+const markdown = "# Example\\n\\nPreserve records.\\n\\n## Boundaries\\n\\nKeep records local."
 const original = "Historical source.\\r\\n"
 await Bun.write("README.md", original)
 const sources = [{ kind: "LOCAL", path: "README.md", disposition: "SELECTED", role: "DOCUMENT" }]
 const inventory = JSON.parse(await invoke(request("discover", { adoption: { sources } }), "discover")).continuity.adoption_inventory
 const [source] = inventory.sources
 const data = {
-  terms, rationale: "Retain the selected original and document its limits.",
+  constitution_markdown: markdown, rationale: "Retain the selected original and document its limits.",
   adoption: {
     sources, snapshot_id: inventory.id, limitations: ["Only this original was observed."],
     gaps: [{
@@ -989,7 +1042,8 @@ await Bun.write("README.md", original)
 drift = false
 const saved = JSON.parse(await invoke(record, "record")).continuity
 assert.equal(saved.revision, 1)
-assert.deepEqual(permissions.at(-1).terms, terms)
+assert.equal(permissions.at(-1).constitution_markdown, markdown)
+assert.equal(permissions.at(-1).rationale, data.rationale)
 assert.equal(permissions.at(-1).operation, operation)
 assert.equal(permissions.at(-1).snapshot_id, data.adoption.snapshot_id)
 assert.ok(permissions.at(-1).target_paths.includes("specs/adoption-history.json"))
@@ -1095,10 +1149,10 @@ const issue = (owner = sessionID, text = "") => commands.get("evospec.complete")
 })
 const principles = "Maintain simple code, use the Python standard library, and verify behavior with unittest."
 await call("constitution", 0, {
-  decision_phase: "apply", terms: { principles: [principles] },
+  decision_phase: "apply", constitution_markdown: principles,
 })
 const governance = (await call("constitution", null, { decision_phase: "consult" })).continuity
-assert.deepEqual(governance.constitution.terms, { principles: [principles] })
+assert.equal(governance.constitution.constitution_markdown, principles)
 const constitution_review = { id: governance.constitution.id, status: "COMPATIBLE" }
 const behavior = "Return the lower or upper bound outside the interval; otherwise return the original value."
 const specified = (await call("specify", governance.revision, {
