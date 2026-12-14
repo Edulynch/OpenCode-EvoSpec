@@ -21,11 +21,12 @@ The CLI is not a second Composed lifecycle writer. The retained commands are:
   resources while preserving unowned or modified files.
 - `evospec version`, `evospec --version`, and `evospec -v` - print the same
   normalized version offline.
-- `evospec update` and `evospec upgrade` - print runtime upgrade guidance
-  without checking the network or changing anything.
+- `evospec update` — check the official GitHub repository for its latest
+  stable release and print manual commands if a newer release is available.
+  The check is read-only and does not take `--project`.
 
-EvoSpec is not a package manager: it does not look up releases, install,
-update, or uninstall the runtime. Project integration is a separate operation.
+Version, status, and doctor do not check for updates. Runtime installation and
+project integration refresh are separate actions.
 
 There is no standalone CLI mutation parity for Composed workflow operations.
 Use the installed OpenCode Composed integration for authority changes.
@@ -93,7 +94,7 @@ cd <repository>
 evospec integrate opencode
 ```
 
-After an EvoSpec upgrade, refresh all providers that were set up for this repository:
+To refresh only this repository rather than [the projects in the per-user index](#update-or-uninstall):
 
 ```text
 cd <repository>
@@ -156,13 +157,24 @@ No project integration is installed or modified by these steps.
 
 ### Update or uninstall
 
-- **Update:** Run the same `uv tool install` command above with the newer
-  verified local wheel. Plain `uv tool upgrade evospec` retains a fixed wheel
-  source; it does not find a newer GitHub Release. Confirm the runtime with
-  `evospec --version`, then run `evospec integrate --refresh` from the root
-  of each existing project (or `evospec --project <project> integrate --refresh`).
-  `evospec update` and `evospec upgrade` only print guidance. Refresh does not
-  move [legacy Stack choices](opencode.md#technology-stack) out of the Constitution.
+- **Check:** Run `evospec update` from any working directory. It compares the
+  installed version with the official repository's latest published stable
+  release as designated by GitHub. It reports whether you are up to date or
+  ahead, and exits `2` if the release cannot be checked. It does not install
+  anything or change projects.
+- **Install manually:** If a newer release is available, close running EvoSpec
+  processes and run the printed `uv tool install` command for the exact Git tag
+  if you use the Git-tag route. For a wheel, verify the newer official wheel
+  and use the [wheel installation steps](#uv-distribution); for other installs,
+  use your original installer.
+- **Refresh indexed integrations:** After installation succeeds, confirm the
+  new runtime with `evospec --version`, then run the printed
+  `evospec integrate update` command from any working directory. It visits only
+  projects in the per-user index. Use `evospec integrate list` to see them; for
+  a locally registered project not listed, run `evospec integrate --refresh`
+  in that project. See [batch refresh](opencode.md#refresh-enrolled-projects)
+  for per-project results and dry run. Refresh does not move
+  [embedded Stack choices](opencode.md#technology-stack).
 - **Uninstall:** Before removing the runtime, refresh enrolled projects to a
   different working runtime or explicitly remove their integrations with
   `evospec --project <project> integrate opencode --remove`. Then run

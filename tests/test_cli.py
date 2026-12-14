@@ -66,14 +66,14 @@ class CliTests(unittest.TestCase):
     def test_cli_exposes_only_retained_standalone_commands(self) -> None:
         parser = _parser()
         action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
-        self.assertEqual(set(action.choices), {"status", "doctor", "integrate", "version", "update", "upgrade"})
+        self.assertEqual(set(action.choices), {"status", "doctor", "integrate", "version", "update"})
 
         with TemporaryDirectory(prefix="evospec-retired-cli-") as temporary:
             root = Path(temporary)
             before = _files(root)
             for command in (
                 "init", "new", "change", "clarify", "continue", "review",
-                "accept-slice", "upgrade-e1-schema", "uninstall", "ui",
+                "accept-slice", "upgrade-e1-schema", "upgrade", "uninstall", "ui",
             ):
                 with self.subTest(command=command):
                     with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
@@ -148,28 +148,30 @@ class CliTests(unittest.TestCase):
             self.assertIn("Readiness: BLOCKED", output.getvalue())
             self.assertEqual(_files(root), before)
 
-    def test_update_aliases_only_print_guidance(self) -> None:
-        root = Path(self.enterContext(TemporaryDirectory()))
+    def test_update_dispatches_runtime_only_without_a_project(self) -> None:
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        _ = (root / "project.txt").write_bytes(b"keep")
+        before = _files(root)
         with (
-            patch("subprocess.run") as run,
-            patch("socket.getaddrinfo") as resolve,
+            patch("evospec.update._latest_version", return_value="999.0.0") as lookup,
             patch("evospec.cli.WorkflowService.open") as project,
+            patch("evospec.cli.load_integration_index") as index,
         ):
-            messages: list[str] = []
-            for alias in ("update", "upgrade"):
-                output = io.StringIO()
-                self.assertEqual(main((alias,), output), 0)
-                messages.append(output.getvalue())
+            output = io.StringIO()
+            prior = Path.cwd()
+            try:
+                os.chdir(root)
+                self.assertEqual(main(("update",), output), 0)
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
-                    main(("--project", str(root), alias), io.StringIO())
-                self.assertEqual(exited.exception.code, 2)
-            self.assertEqual(messages[0], messages[1])
-            self.assertIn("uv tool install --no-index <newer-wheel-URL>", messages[0])
-            self.assertIn("evospec integrate --refresh", messages[0])
-            run.assert_not_called()
-            resolve.assert_not_called()
+                    main(("--project", str(root), "update"), io.StringIO())
+            finally:
+                os.chdir(prior)
+            self.assertEqual(exited.exception.code, 2)
+            self.assertIn(f"EvoSpec {source_version(Path(__file__).resolve().parents[1])} is installed.", output.getvalue())
+            lookup.assert_called_once_with()
             project.assert_not_called()
-        self.assertEqual(list(root.iterdir()), [])
+            index.assert_not_called()
+        self.assertEqual(_files(root), before)
 
     def test_version_aliases_are_exact_and_offline_from_consumer_directory(self) -> None:
         expected = source_version(Path(__file__).resolve().parents[1]) + "\n"

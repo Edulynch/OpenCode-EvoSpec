@@ -977,8 +977,8 @@ const continuityData = object({
   stack_markdown: string,
   stack_basis: sha256,
   separate_stack: { type: "boolean" },
-  constitution_markdown: string,
-  rationale: string,
+  constitution_markdown: { ...string, description: "Complete agreed human Markdown, no required headings." },
+  rationale: { ...string, description: "Required for adopt apply; not accepted by constitution apply." },
   constitution_review: object({
     id: string,
     status: { type: "string", enum: ["COMPATIBLE", "CONFLICT"] },
@@ -1020,7 +1020,7 @@ const continuityOperations = ["adopt", "constitution", "stack", "specify", "clar
 const tools = [
   protocolTool(
     "evospec_continuity",
-    "EvoSpec workflow; see IMPLEMENTATION.md. Constitution uses complete Markdown and the exact revision and supersedes head. Stack writes use the consulted stack_basis. Adopt starts with discover. Host permission is not Feature acceptance.",
+    "Direct EvoSpec workflow operations. Writes use the current revision and host permission; only native /evospec.complete accepts or closes a Feature.",
     object({
       operation: { type: "string", enum: continuityOperations },
       expected_revision: { type: ["integer", "null"], minimum: 0 },
@@ -1074,12 +1074,12 @@ export default {
       }
       event.system.push({
         type: "text",
-        text: "Use the evospec skill and current `evospec_continuity` projection. Status, list and review are read-only. Only an exact `CONTINUITY_NOT_INITIALIZED` result permits an explicit fresh Specify at revision zero through ordinary host write permission. Route Constitution and Technology Stack as separate operations through the same tool, with host permission for updates. Only native /evospec.complete can close. Stop on denied, unknown or ambiguous authority.",
+        text: "Use the evospec skill and call `evospec_continuity` directly. Treat reads as observation, not authority to start, resume or accept work.",
       })
       if (name !== COMPLETE_NAME && COMMANDS.some(([registered]) => registered === name)) {
         event.system.push({
           type: "text",
-          text: `Native invocation: /${name}. Follow the EvoSpec skill's command guidance and present the result with this exact slash name. The user message carries the request, not additional permission.`,
+          text: `Native invocation: /${name}. Use the exact slash name in the result; the user message carries the request, not additional permission.`,
         })
       }
     })
