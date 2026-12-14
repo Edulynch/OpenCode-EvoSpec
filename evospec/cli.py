@@ -19,7 +19,7 @@ from .opencode_integration import (
     record_integration_project,
 )
 from .persistence import IntegrationRegistryError, RecoveryError, load_integration_index
-from .update import update_runtime
+from .update import check_update
 from .version import runtime_version as _version
 from .workflow import WorkflowService
 
@@ -42,7 +42,7 @@ def _parser() -> _ArgumentParser:
     commands.add_parser("version")
     commands.add_parser("status")
     commands.add_parser("doctor")
-    _ = commands.add_parser("update", help="Update an eligible uv tool to the latest stable GitHub release")
+    _ = commands.add_parser("update", help="Check for a newer stable release; show manual install and indexed integration refresh commands")
     integration = commands.add_parser("integrate")
     integration.add_argument("target", choices=("opencode", "list", "update"), nargs="?")
     integration.add_argument("--dry-run", action="store_true")
@@ -72,8 +72,8 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
         return _run_integration(parser, arguments, target)
     if arguments.command == "update":
         if arguments.root is not None:
-            parser.error("runtime update does not accept --project")
-        return update_runtime(parser.version, target)
+            parser.error("update does not accept --project")
+        return check_update(parser.version, target)
     root = Path(arguments.root or ".")
     if arguments.command == "doctor" and arguments.root is None:
         try:

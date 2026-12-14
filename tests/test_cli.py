@@ -149,19 +149,29 @@ class CliTests(unittest.TestCase):
             self.assertEqual(_files(root), before)
 
     def test_update_dispatches_runtime_only_without_a_project(self) -> None:
-        root = Path(self.enterContext(TemporaryDirectory()))
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        _ = (root / "project.txt").write_bytes(b"keep")
+        before = _files(root)
         with (
-            patch("evospec.cli.update_runtime", return_value=3) as update,
+            patch("evospec.update._latest_version", return_value="999.0.0") as lookup,
             patch("evospec.cli.WorkflowService.open") as project,
+            patch("evospec.cli.load_integration_index") as index,
         ):
             output = io.StringIO()
-            self.assertEqual(main(("update",), output), 3)
-            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
-                main(("--project", str(root), "update"), io.StringIO())
+            prior = Path.cwd()
+            try:
+                os.chdir(root)
+                self.assertEqual(main(("update",), output), 0)
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
+                    main(("--project", str(root), "update"), io.StringIO())
+            finally:
+                os.chdir(prior)
             self.assertEqual(exited.exception.code, 2)
-            update.assert_called_once_with(source_version(Path(__file__).resolve().parents[1]), output)
+            self.assertIn(f"EvoSpec {source_version(Path(__file__).resolve().parents[1])} is installed.", output.getvalue())
+            lookup.assert_called_once_with()
             project.assert_not_called()
-        self.assertEqual(list(root.iterdir()), [])
+            index.assert_not_called()
+        self.assertEqual(_files(root), before)
 
     def test_version_aliases_are_exact_and_offline_from_consumer_directory(self) -> None:
         expected = source_version(Path(__file__).resolve().parents[1]) + "\n"

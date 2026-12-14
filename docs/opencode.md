@@ -146,8 +146,8 @@ source trial does not qualify the installed wheel or full native execution.
 
 Run `evospec integrate --refresh` in a project (or use `--project <path>`)
 with the runtime the project should use. Successful explicit integration
-or refresh enrolls that physical directory in the per-user locator; successful
-removal unregisters it when the optional locator is available.
+or refresh enrolls that physical directory in the per-user locator when it
+can be updated; successful removal unregisters it under the same condition.
 [Locator warnings](standalone-cli.md#opencode-installation-utility) do not undo
 a successful local operation. A branch switch in the same directory keeps the
 integration. Integrate each separate worktree explicitly; this does not copy
@@ -400,14 +400,17 @@ native qualification; see [release readiness](release-readiness.md).
 ## Refresh after an EvoSpec update
 
 After [updating and verifying the runtime](standalone-cli.md#update-or-uninstall),
-refresh every provider previously registered for the repository:
+refresh registered integrations in the per-user index from any working directory:
 
 ```text
-cd <path>
-evospec integrate --refresh
+evospec integrate update
 ```
 
-The V2 manifest records exact resource paths and hashes. Refresh updates only bytes that still match the last recorded ownership hash, restores missing resources named in the manifest, and stops on unknown edits. It never replaces, migrates, or deletes an unmanifested V1 installation automatically.
+Use `evospec integrate list` to see which projects are indexed. If a locally
+registered project is missing, run `evospec integrate --refresh` in that
+project and check for inventory warnings. See
+[refresh enrolled projects](#refresh-enrolled-projects) for dry run,
+per-project results, and ownership checks.
 
 ## Existing V1 integration
 

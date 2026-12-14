@@ -17,7 +17,7 @@ class AcceptanceTests(unittest.TestCase):
         # When: runtime modules are enumerated
         actual = {item.name for item in package.glob("*.py")}
 
-        # Then: the workflow remains local with only the provider-neutral adapter boundary
+        # Then: only the planned workflow, adapter, and release-check modules ship
         self.assertEqual(
             actual,
             {
@@ -34,6 +34,7 @@ class AcceptanceTests(unittest.TestCase):
                 "domain.py",
                 "lifecycle.py",
                 "persistence.py",
+                "update.py",
                 "version.py",
                 "workflow.py",
             },
