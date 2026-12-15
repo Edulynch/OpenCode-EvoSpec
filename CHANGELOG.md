@@ -2,6 +2,13 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.11.0 — Autonomous Implement & Explicit Complete
+
+- **Implement:** Continue eligible, agreed work without routine confirmations, even when subjective review or future criteria are pending. Explicit scope limits, actual host permissions, and blockers for dependent work still apply.
+- **Objective evidence:** Reuse an attributable terminal foreground result from the exact Task checkpoint without replaying implementation. A result does not transfer between Tasks.
+- **Review and Complete:** Explicit Review shows the exact Task and criterion and uses native Yes/No without copying a token. Explicit human Complete checks the existing host permissions before recording fresh acceptance and closure in one Core transaction. Existing review bindings are not rewritten automatically.
+- **Compatibility and evidence:** All 15 native commands remain. [#145](https://github.com/Edulynch/OpenCode-EvoSpec/pull/145) records source and hosted CI evidence; live native OpenCode qualification was unavailable and is not claimed.
+
 ## 0.10.0 — Lean Skills, Zero Legacy & Read-Only Update
 
 - **Lean Skills:** The packaged skill and its companion shrink from 53,686 to 15,381 bytes (71.4% fewer bytes), with all 15 native commands retained. Routine guidance stays in the primary skill; advanced implementation and recovery use the relevant companion section only. Token savings were not measured.
