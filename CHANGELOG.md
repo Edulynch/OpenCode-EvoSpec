@@ -2,6 +2,13 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.14.0 — Evidence Reuse & Grouped Acceptance
+
+- **Objective evidence:** EvoSpec automatically reuses sufficient, attributable evidence for the current Task without rerunning a valid check. Stale artifacts, shell results invalidated by later observed effects, and evidence from another Task or outside the current mandate do not count. Existing host permissions still apply to writes.
+- **Subjective acceptance:** Review can group several reports. The model presents its recommendations and ends the turn. Only an explicit subsequent human reply in ordinary chat can accept or reject selected reports; undecided reports stay pending. Workflow decisions use no native question dialogs or deterministic parser for reply meaning. Host permission approval is not acceptance.
+- **Integrity and continuity:** The model interprets natural language and can misunderstand it. The adapter and Core enforce message provenance, scope, report eligibility, freshness, and replay protection, and record a group of decisions in one transaction. They do not verify the model's interpretation. Task Markdown still shows progress, and prior valid acceptance and historical provenance are preserved. Explicit human Complete remains a separate action, and all 15 commands remain.
+- **Evidence:** [#156](https://github.com/Edulynch/OpenCode-EvoSpec/pull/156) records the implementation and review. Live native OpenCode qualification was not performed.
+
 ## 0.13.0 — Technical Markdown & Task Progress
 
 - **Specification and planning:** The Skill guides agents to write concise technical English that reads well in raw and rendered Markdown. Specs state observable outcomes and acceptance criteria; optional plans explain the approach, milestones, dependencies, and verification. Existing authored content and stable IDs are preserved.
