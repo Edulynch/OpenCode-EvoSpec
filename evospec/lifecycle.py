@@ -135,10 +135,14 @@ class ContinuityIncrementCoverage(TypedDict):
     task_ids: list[str]
 
 
+_CurrentChecks = dict[str, dict[str, object]]
+
+
 class ContinuityObjectiveCoverage(TypedDict):
     task_statuses: dict[str, str]
     task_implemented: dict[str, bool]
     task_eligibility: dict[str, bool]
+    reported_task_checks: dict[str, _CurrentChecks]
     increments: list[ContinuityIncrementCoverage]
     missing_increment_task_ids: list[str]
 
@@ -759,6 +763,7 @@ def continuity_task_status(
 def _continuity_task_progress(
     state: ContinuityStateView, feature: ContinuityFeatureView,
     task: ContinuityTaskView, tasks: Sequence[ContinuityTaskView] | None,
+    *, reported_task_checks: dict[str, _CurrentChecks] | None = None,
 ) -> tuple[str, bool]:
     """Distinguish completion from successful work that can unblock a dependent Task."""
     execution = state["execution"]
@@ -801,9 +806,10 @@ def _continuity_task_progress(
         return "REPORTED", False
     if last["status"] not in ("REPORTED", "RECONCILED_COMPLETE"):
         return "READY", False
-    checks = continuity_current_checks(
+    current_checks = continuity_current_checks(
         state, feature, tasks=tasks, task_id=task["id"],
     )
+    checks = current_checks
     if latest_event is not None and latest_event["event"] == "REOPENED":
         checks = {
             identity: check for identity, check in checks.items()
@@ -835,6 +841,9 @@ def _continuity_task_progress(
             state, feature, tasks=tasks, task_id=task["id"], _reviewed_since=start,
         )
         implemented = all(check.get("review_verdict") != "REJECTED" for check in reviewed.values())
+    if reported_task_checks is not None:
+        # Pending verification applies its own reopen cutoff to these checks.
+        reported_task_checks[task["id"]] = current_checks
     return "REPORTED", implemented
 
 
@@ -890,6 +899,7 @@ def continuity_task_eligible(
 def continuity_pending_verifications(
     state: ContinuityStateView, feature: ContinuityFeatureView,
     tasks: Sequence[ContinuityTaskView], task: ContinuityTaskView,
+    *, _current_checks: _CurrentChecks | None = None,
 ) -> Iterator[str]:
     """Yield missing bound receipts for this reported Task, without borrowing from another."""
     attempt = next((
@@ -903,7 +913,10 @@ def continuity_pending_verifications(
         )
     ):
         return
-    checks = continuity_current_checks(state, feature, tasks=tasks, task_id=task["id"])
+    checks = (
+        continuity_current_checks(state, feature, tasks=tasks, task_id=task["id"])
+        if _current_checks is None else _current_checks
+    )
     reopened = next((
         item["recorded_revision"] for item in reversed(state.get("task_events", ()))
         if item["task_id"] == task["id"] and item["event"] == "REOPENED"
@@ -927,8 +940,11 @@ def continuity_objective_coverage(
     tasks: Sequence[ContinuityTaskView],
 ) -> ContinuityObjectiveCoverage:
     """Derive current Increment-to-Task coverage and operational Task states once."""
+    reported_task_checks: dict[str, _CurrentChecks] = {}
     progress = {
-        task["id"]: _continuity_task_progress(state, feature, task, tasks)
+        task["id"]: _continuity_task_progress(
+            state, feature, task, tasks, reported_task_checks=reported_task_checks,
+        )
         for task in tasks
     }
     task_statuses = {identity: status for identity, (status, _) in progress.items()}
@@ -970,6 +986,7 @@ def continuity_objective_coverage(
         "task_statuses": task_statuses,
         "task_implemented": {identity: implemented for identity, (_, implemented) in progress.items()},
         "task_eligibility": task_eligibility,
+        "reported_task_checks": reported_task_checks,
         "increments": increments,
         "missing_increment_task_ids": [
             item["id"] for item in increments if not item["task_ids"]
