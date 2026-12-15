@@ -2,6 +2,15 @@
 
 ## Current distribution and decision
 
+**v0.13.0 release preparation:** [#152](https://github.com/Edulynch/OpenCode-EvoSpec/issues/152)
+tracks technical Markdown guidance and checkpoint-based progress.
+[#153](https://github.com/Edulynch/OpenCode-EvoSpec/pull/153) integrated
+the reviewed tree at `703da6712dba5e3ae31d81145a3471c229590976`.
+[Ordinary Windows/Linux push CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49614795016)
+passed for that commit; it did not qualify release artifacts. Live native
+OpenCode and editor qualification was not performed. The
+[publication checklist](#future-release-checklist) applies to the exact final candidate.
+
 **v0.12.0 release preparation:** [#146](https://github.com/Edulynch/OpenCode-EvoSpec/issues/146)
 tracks the human-first document improvements. [#149](https://github.com/Edulynch/OpenCode-EvoSpec/pull/149)
 integrated the reviewed tree at `92868720494dd56ce10e3f73d2b5c075de508333`.

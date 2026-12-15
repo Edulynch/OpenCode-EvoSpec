@@ -2,6 +2,13 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.13.0 — Technical Markdown & Task Progress
+
+- **Specification and planning:** The Skill guides agents to write concise technical English that reads well in raw and rendered Markdown. Specs state observable outcomes and acceptance criteria; optional plans explain the approach, milestones, dependencies, and verification. Existing authored content and stable IDs are preserved.
+- **Progress in `tasks.md`:** A compact summary separates completed Tasks from reports awaiting verification and shows which acceptance criteria have verified evidence or accepted review. Core updates it automatically at authorized, committed Task publication checkpoints. Governed preparation or state-only recovery can leave a labeled snapshot until the next permitted publication; consult Core status for current progress. Generated checkmarks are display only and cannot verify or accept work.
+- **Evidence and compatibility:** Changes to a criterion can invalidate evidence for current progress without erasing history. Legacy criteria without anchors link to the Spec; Task or index documents may stay in their existing format if a format-only refresh would exceed the document limit. Autonomous Implement, explicit human Complete, the flexible Constitution, the independent optional Stack, and all 15 commands remain.
+- **Existing projects:** After updating, [explicitly request a Composed Markdown refresh](docs/standalone-cli.md#update-or-uninstall) for existing documents. Installing or reading does not refresh them. [#153](https://github.com/Edulynch/OpenCode-EvoSpec/pull/153) records the implementation and evidence; live native OpenCode and editor qualification was not performed.
+
 ## 0.12.0 — Readable Feature Documents & Project Decisions
 
 - **Feature documents:** Specs, plans, Tasks, and the Feature index use readable titles and links while preserving durable identities. Task snapshots distinguish completed work from reported work awaiting verification. They link attributable evidence to criteria and revisions; Core status still shows current progress.
