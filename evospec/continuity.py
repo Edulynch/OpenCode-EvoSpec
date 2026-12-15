@@ -32,6 +32,7 @@ from .continuity_documents import (
     refresh_project_decisions,
     refresh_task_progress,
     separate_constitution,
+    spec_criterion_anchors,
     stack_index,
 )
 from .continuity_documents import (
@@ -209,10 +210,13 @@ def _initial_documents(
 def _render_task_write(
     root: Path, state: ContinuityStateData, feature_id: str,
     tasks: list[ContinuityTaskDocument], feature: ContinuityFeatureDocument,
+    writes: dict[str, tuple[bytes, str | None]],
     aliases: dict[str, str] | None = None,
 ) -> dict[str, tuple[bytes, str | None]]:
+    spec = writes.get(f"specs/{state['features'][feature_id]['directory']}/spec.md")
     return _write_tasks(
         root, state, feature_id, tasks, _plain_record(feature), aliases,
+        staged_spec=None if spec is None else spec[0],
     )
 
 
@@ -1461,7 +1465,7 @@ def _mutate(
         if "criterion_bindings" in data or "increments" in data:
             writes.update(_render_spec_write(root, candidate, feature_id, feature, aliases))
         if "tasks" in data and tasks:
-            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, writes, aliases))
         if "plan" in data:
             plan = _text(data["plan"], "plan", maximum=16_384, multiline=True, allow_empty=True)
             writes.update(_render_plan_write(root, candidate, feature_id, feature, plan))
@@ -1502,7 +1506,7 @@ def _mutate(
         ):
             raise ContinuityError("MANDATE_SCOPE", "new work and dependencies must stay within the active mandate")
         _record_mandate_task(mandate, new_task)
-        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, writes, aliases))
 
     elif operation == "implement":
         _keys(data, {
@@ -1594,7 +1598,7 @@ def _mutate(
                     }
                     tasks.append(prepared_task)
                     candidate["task_states"][prepared_task["id"]] = {"attempts": 0}
-                    writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+                    writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, writes, aliases))
                 selected_tasks = tasks
                 criteria_scope = feature["criteria"]
                 increment_scope = feature["increments"]
@@ -1814,7 +1818,7 @@ def _mutate(
                 "status": "OUTCOME_UNKNOWN",
             }
             candidate["execution"] = execution_record
-            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, writes, aliases))
         elif phase == "report":
             execution = candidate["execution"]
             if execution is None or execution["task_id"] != task["id"]:
@@ -1840,7 +1844,7 @@ def _mutate(
                 _end_observation_window(entry)
                 entry["reported_revision"] = state["revision"] + 1
                 entry["reported_by_session_id"] = session_id
-            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, writes, aliases))
         else:
             raise ContinuityError("INVALID_REQUEST", "implement phase must be start, queue, begin, or report")
 
@@ -1973,7 +1977,7 @@ def _mutate(
         if mandate is not None:
             check["mandate_id"] = mandate["id"]
         candidate["checks"].append(check)
-        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, writes, aliases))
 
     elif operation == "review_decision":
         _keys(data, {
@@ -2051,7 +2055,7 @@ def _mutate(
         if observed_message_id is not None:
             review["verdict_message_id"] = observed_message_id
         candidate.setdefault("review_decisions", []).append(review)
-        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, writes, aliases))
 
     elif operation in ("accept", "close", "complete"):
         if operation != "accept":
@@ -2150,7 +2154,7 @@ def _mutate(
             receipt["observed_message_id"] = observed_message_id
         candidate["closures"].append(receipt)
         feature_state["status"] = "CLOSED"
-        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, writes, aliases))
         writes.update(_index_write_selected(root, candidate, feature_id, feature["title"]))
 
     elif operation == "resume":
@@ -2214,7 +2218,7 @@ def _mutate(
             entry["reported_revision"] = state["revision"] + 1
             entry["reported_by_session_id"] = session_id
             candidate["execution"] = None
-            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+            writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, writes, aliases))
         elif reconcile is not None:
             raise ContinuityError("NO_ACTIVE_ATTEMPT", "there is no unresolved Task attempt to reconcile")
         if pending_detour is not None:
@@ -2280,7 +2284,7 @@ def _mutate(
         tasks.append(task)
         candidate["task_states"][task["id"]] = {"attempts": 0}
         writes.update(_render_spec_write(root, candidate, feature_id, changed, aliases))
-        writes.update(_render_task_write(root, candidate, feature_id, tasks, changed, aliases))
+        writes.update(_render_task_write(root, candidate, feature_id, tasks, changed, writes, aliases))
         feature = changed
 
     else:
@@ -2356,8 +2360,10 @@ def _publish_mutation(
                     writes.update(updated)
             tasks_path = f"specs/{entry['directory']}/tasks.md"
             generated = cast(Mapping[str, bool], parsed["generated_current"])
-            # Governed preparation does not grant a separate write for generated progress.
-            if not governed_preparation and (reopened or spec_path in writes and generated.get(tasks_path) is False):
+            # Refresh an authorized Task publication; governed preparation grants no extra Task write.
+            progress_stale = generated.get(tasks_path) is False
+            if (not governed_preparation and (reopened or spec_path in writes and progress_stale)
+                    or tasks_path in writes and progress_stale):
                 _stage_task_progress(
                     store, candidate, feature, tasks, writes,
                     cast(Mapping[str, str | None], parsed["bytes_digests"]), force=reopened,
@@ -2382,7 +2388,15 @@ def _stage_task_progress(
     observed: Mapping[str, str | None], *, force: bool = False,
 ) -> None:
     feature_id = feature["id"]
-    relative = f"specs/{state['features'][feature_id]['directory']}/tasks.md"
+    directory = f"specs/{state['features'][feature_id]['directory']}"
+    spec_path = f"{directory}/spec.md"
+    if spec_path in writes:
+        spec = writes[spec_path][0]
+    else:
+        spec = store.read_document_bytes(spec_path)
+        if spec is None or sha256(spec).hexdigest() != observed[spec_path]:
+            raise ContinuityError("DOCUMENT_DIVERGED", f"{spec_path} changed while it was being read")
+    relative = f"{directory}/tasks.md"
     if relative in writes:
         content, before = writes[relative]
     else:
@@ -2392,6 +2406,7 @@ def _stage_task_progress(
             raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} changed while it was being read")
     progress = refresh_task_progress(
         content.decode("utf-8"), state, feature_id, _plain_record(feature), tasks,
+        anchors=spec_criterion_anchors(spec.decode("utf-8"), spec_path),
     ).encode("utf-8")
     if force or progress != content:
         writes[relative] = (progress, before)

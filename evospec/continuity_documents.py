@@ -128,6 +128,7 @@ def refresh_feature_documents(
         raise ContinuityError("DOCUMENT_DIVERGED", "Feature Markdown changed during refresh")
     feature = cast(dict[str, object], parsed["spec"])
     tasks = cast(list[ContinuityTaskDocument], parsed["tasks"])
+    anchors = cast(set[str], parsed["criterion_anchors"])
     values: dict[str, dict[str, object]] = {
         "spec": feature,
         "plan": cast(dict[str, object], parsed["plan"]),
@@ -150,15 +151,17 @@ def refresh_feature_documents(
         else:
             old_layout = original.startswith(f"# {name.title()} for `{feature_id}`")
         if old_layout:
-            rendered = _preserve_notes(original, render_document(name, value, state, feature_id, feature))
+            rendered = _preserve_notes(
+                original, render_document(name, value, state, feature_id, feature, anchors=anchors),
+            )
             if name == "tasks":
                 rendered = refresh_task_progress(
-                    rendered, state, feature_id, feature, tasks, checked=markdown_progress(original),
+                    rendered, state, feature_id, feature, tasks, anchors=anchors, checked=markdown_progress(original),
                 )
         elif name == "tasks" and _generated_content(original) is not None:
             marked = markdown_progress(original)
             rendered = refresh_task_progress(
-                original, state, feature_id, feature, tasks, checked=marked, generated_only=True,
+                original, state, feature_id, feature, tasks, anchors=anchors, checked=marked, generated_only=True,
             )
             if markdown_progress(rendered) != marked:
                 raise ContinuityError("UPGRADE_UNSAFE", f"{relative} would change its manual progress marks")
@@ -166,9 +169,15 @@ def refresh_feature_documents(
             continue
         if rendered == original:
             continue
+        content = rendered.encode("utf-8")
+        # A format-only refresh must not replace clean admitted bytes with an oversized document.
+        if old_layout and len(content) > 512 * 1024:
+            continue
         if _parse_markdown_document(rendered, relative, feature_id, name) != value:
             raise ContinuityError("UPGRADE_UNSAFE", f"{relative} would change its admitted definition")
-        writes[relative] = (rendered.encode("utf-8"), digest)
+        writes[relative] = (content, digest)
+        if name == "spec":
+            anchors = spec_criterion_anchors(rendered, relative)
     return writes
 
 
@@ -207,13 +216,21 @@ def plan_write(
 def tasks_write(
     root: Path, state: ContinuityStateData, feature_id: str,
     tasks: list[ContinuityTaskDocument], feature: dict[str, object],
-    aliases: dict[str, str] | None = None,
+    aliases: dict[str, str] | None = None, *, staged_spec: bytes | None = None,
 ) -> dict[str, tuple[bytes, str | None]]:
     relative = f"specs/{state['features'][feature_id]['directory']}/tasks.md"
+    spec_path = _relative(state, feature_id, "spec")
+    if staged_spec is None:
+        spec = _read_optional(root, spec_path)
+        if spec is None or sha256(spec.encode("utf-8")).hexdigest() != state["documents"].get(spec_path):
+            raise ContinuityError("DOCUMENT_DIVERGED", f"{spec_path} changed while it was being read")
+    else:
+        spec = staged_spec.decode("utf-8")
+    anchors = spec_criterion_anchors(spec, spec_path)
     value: dict[str, object] = {"feature_id": feature_id, "tasks": tasks}
     original = _read_optional(root, relative)
     if original is None:
-        rendered = render_document("tasks", value, state, feature_id, feature)
+        rendered = render_document("tasks", value, state, feature_id, feature, anchors=anchors)
     else:
         original = replace_aliases(original.encode("utf-8"), aliases or {}, name="tasks").decode("utf-8")
         current = cast(list[ContinuityTaskDocument], _parse_markdown_or_legacy(
@@ -223,9 +240,11 @@ def tasks_write(
             additions = tasks[len(current):]
             rendered = _append_task_definitions(original, additions)
         else:
-            rendered = render_document("tasks", value, state, feature_id, feature)
+            rendered = render_document("tasks", value, state, feature_id, feature, anchors=anchors)
             rendered = _preserve_notes(original, rendered)
-        rendered = refresh_task_progress(rendered, state, feature_id, feature, tasks, checked=markdown_progress(original))
+        rendered = refresh_task_progress(
+            rendered, state, feature_id, feature, tasks, anchors=anchors, checked=markdown_progress(original),
+        )
     return {relative: (rendered.encode("utf-8"), state["documents"].get(relative))}
 
 
@@ -766,7 +785,7 @@ def stack_index(content: bytes | None, *, include_constitution: bool) -> bytes:
 
 def render_document(
     name: str, value: dict[str, object], state: ContinuityStateData,
-    feature_id: str, feature: dict[str, object],
+    feature_id: str, feature: dict[str, object], *, anchors: set[str] | None = None,
 ) -> str:
     identity = f"<!-- evospec-feature: {feature_id} -->"
     notes = f"{_NOTES_START}\n{_NOTES_END}\n"
@@ -800,7 +819,9 @@ def render_document(
         rows = [f"# Tasks: {feature['title']}", "", identity, "", _TASKS_LINKS, "", "## Tasks", ""]
         rows.extend(_task_definition(task) for task in tasks)
         rows.extend(("", _GENERATED_START, _GENERATED_END, "", "", notes))
-        return refresh_task_progress("\n".join(rows), state, feature_id, feature, tasks)
+        if anchors is None:
+            anchors = {item["id"] for item in cast(list[ContinuityCriterionDocument], feature["criteria"])}
+        return refresh_task_progress("\n".join(rows), state, feature_id, feature, tasks, anchors=anchors)
     if name == "decisions":
         rows = [f"# Decisions: {feature['title']}", "", identity, "", _FEATURE_LINK, "", "## Decisions", ""]
         for decision in cast(list[ContinuityDecisionDocument], value["decisions"]):
@@ -1001,6 +1022,7 @@ def parse_all(
     bytes_digests: dict[str, str | None] = {}
     semantic_digests: dict[str, str | None] = {}
     generated: dict[str, bool] = {}
+    anchors = spec_criterion_anchors(texts["spec"], relative_paths["spec"])
     for name, relative in relative_paths.items():
         text = texts[name]
         if text is None:
@@ -1016,12 +1038,13 @@ def parse_all(
             expected = refresh_task_progress(
                 text,
                 state, feature_id, cast(dict[str, object], values["spec"]),
-                task_documents,
+                task_documents, anchors=anchors,
             )
             generated[relative] = _generated_content(text) == _generated_content(expected)
     values["bytes_digests"] = bytes_digests
     values["semantic_digests"] = semantic_digests
     values["generated_current"] = generated
+    values["criterion_anchors"] = anchors
     values["legacy_format"] = any(
         text is not None and (_DATA_START in text or _DATA_END in text)
         for text in texts.values()
@@ -1660,6 +1683,21 @@ _RECORD_IDENTITY = re.compile(r"### " + _MARKDOWN_IDENTITY)
 _TASK_REFERENCE = re.compile(r"- (Increment|Criteria|Depends on):\s*(.*)")
 
 
+def spec_criterion_anchors(text: str, relative: str) -> set[str]:
+    if not text or _DATA_START in text and _DATA_END in text:
+        return set()
+    body = _without_block(text, _GENERATED_START, _GENERATED_END, relative)
+    body = _without_block(body, _NOTES_START, _NOTES_END, relative)
+    lines = body.splitlines()
+    if (metadata := _spec_kind_marker(lines)) is not None:
+        del lines[metadata[0]]
+    sections = _sections(lines, relative, fenced_section=_INCREMENTS_SECTION)
+    return {
+        record["identity"] for line in sections.get("Acceptance criteria", [])
+        if (record := _BULLET_IDENTITY.fullmatch(line)) is not None and record["anchor"] is not None
+    }
+
+
 def _bullet_groups(
     lines: list[str], relative: str, kind: str,
 ) -> list[tuple[str, str, list[str]]]:
@@ -1877,16 +1915,17 @@ def _read_legacy_document(content: str, relative: str, feature_id: str) -> dict[
 
 def refresh_task_progress(
     text: str, state: ContinuityStateData, feature_id: str, feature: dict[str, object],
-    tasks: Sequence[ContinuityTaskDocument], *, checked: set[str] | None = None, generated_only: bool = False,
+    tasks: Sequence[ContinuityTaskDocument], *, anchors: set[str],
+    checked: set[str] | None = None, generated_only: bool = False,
 ) -> str:
     marked = markdown_progress(text) if checked is None else checked
     projected = _replace_generated(text, _generated_checklist(
-        state, feature_id, feature, tasks, marked, legacy=not generated_only and _legacy_checklist(text),
+        state, feature_id, feature, tasks, marked, anchors=anchors, legacy=not generated_only and _legacy_checklist(text),
     ))
     if len(projected.encode("utf-8")) <= 512 * 1024:
         return projected
     compact = _replace_generated(text, _generated_checklist(
-        state, feature_id, feature, tasks, marked, compact=True,
+        state, feature_id, feature, tasks, marked, anchors=anchors, compact=True,
     ))
     if len(compact.encode("utf-8")) <= 512 * 1024:
         return compact
@@ -1916,7 +1955,7 @@ def _generated_checklist(
     state: ContinuityStateData, feature_id: str, feature: dict[str, object],
     tasks: Sequence[ContinuityTaskDocument],
     checked: set[str] | None = None,
-    *, legacy: bool = False, compact: bool = False,
+    *, anchors: set[str], legacy: bool = False, compact: bool = False,
 ) -> str:
     legacy_mandate = state.get("mandate")
     view_state = cast(ContinuityStateView, cast(object, {
@@ -1963,41 +2002,80 @@ def _generated_checklist(
     coverage = continuity_objective_coverage(view_state, view_feature, view_tasks)
     statuses = coverage["task_statuses"]
     lines = [_GENERATED_START]
-    acceptance = (
-        "Feature acceptance and closure recorded."
-        if state["features"][feature_id]["status"] == "CLOSED"
-        else "Feature remains open; task reports and checks do not close it."
-    )
-    if not legacy:
-        lines.extend((
-            '<a name="evospec-progress"></a>', "### Progress", "",
-            "Snapshot from the last Task publication. Core status reflects later mandate changes.", "",
-        ))
     if legacy:
         lines.extend(("## Checklist (checkboxes record human progress, not verification or acceptance)", ""))
         for task in view_tasks:
             identity = task["id"]
             lines.append(f"- [{'x' if checked and identity in checked else ' '}] `{identity}` — {statuses[identity]}")
-    elif compact:
-        completed = sum(status == "COMPLETED" for status in statuses.values())
-        reported = sum(status == "REPORTED" for status in statuses.values())
-        lines.append(f"{completed} of {len(tasks)} tasks complete; {reported} reported but not complete.")
-        lines.extend(("", "See Core status for pending evidence and task details.", "", acceptance))
+        return "\n".join((*lines, _GENERATED_END, ""))
+
+    acceptance = (
+        "Feature acceptance and closure recorded."
+        if state["features"][feature_id]["status"] == "CLOSED"
+        else "Feature remains open; an acceptance was recorded. See Core status for its validity."
+        if any(item["feature_id"] == feature_id and item["cycle"] == state["features"][feature_id]["cycle"]
+               for item in state.get("acceptances", ()))
+        else "Feature remains open; task reports and checks do not close it."
+    )
+    completed = sum(status == "COMPLETED" for status in statuses.values())
+    reported = sum(status == "REPORTED" for status in statuses.values())
+    labels = {item["id"]: f"C{index:02}" for index, item in enumerate(criteria, 1)}
+    links = {identity: f"spec.md#{identity}" if identity in anchors else "spec.md" for identity in labels}
+    reopened = {
+        item["task_id"]: item["recorded_revision"]
+        for item in state.get("task_events", ()) if item["event"] == "REOPENED"
+    }
+    feature_checks = continuity_current_checks(view_state, view_feature, tasks=view_tasks)
+    criterion_rows: list[str] = []
+    satisfied = 0
+    for criterion in criteria:
+        identity = criterion["id"]
+        check = feature_checks.get(identity, {})
+        task_id = check.get("task_id")
+        revision = check.get("recorded_revision")
+        if isinstance(task_id, str) and type(revision) is int and revision <= reopened.get(task_id, 0):
+            check = {}
+        review = _review_decision_current(view_state, view_feature, identity, check)
+        verdict = None if review is None else review["decision"]
+        done = check.get("passed") is True or verdict == "ACCEPTED"
+        satisfied += done
+        if not compact:
+            label = _link_label(_description_line(criterion["description"]))
+            detail = _criterion_progress(check, verdict)
+            revision = check.get("recorded_revision") if review is None else review["revision"]
+            if type(revision) is int:
+                detail += f" at revision {revision}"
+            evidence = _check_summary(check, verdict)
+            criterion_rows.append(
+                f"- [{'x' if done else ' '}] [{labels[identity]}: {label}]({links[identity]}) — {detail}{evidence}."
+            )
+    lines.extend((
+        '<a name="evospec-progress"></a>', "### Progress", "",
+        "Snapshot from the last Task publication. Core status may be newer. Checkmarks are display only.",
+        "",
+        f"{completed} of {len(tasks)} tasks complete; {reported} reported but not complete.",
+        f"{satisfied} of {len(criteria)} criteria verified or review accepted.", "",
+    ))
+    if compact:
+        lines.extend(("See Core status for pending evidence and task details.", "", acceptance))
         if checked:
             lines.append(_manual_progress_marker(checked))
     else:
+        lines.extend(("#### Criteria", "", *criterion_rows, "", "#### Tasks", ""))
         if not tasks:
             lines.append("No tasks yet.")
-        criteria_by_id = {item["id"]: item for item in criteria}
         task_titles = {item["id"]: _link_label(item["title"]) for item in tasks}
         attempts = {item["task_id"]: item for item in state["attempts"]}
-        groups = [(item["id"], item["title"]) for item in increments]
-        for group_id, group_title in [*groups, (None, "Feature work")]:
-            group = [task for task in view_tasks if task["increment_id"] == group_id]
+        latest_events = {item["task_id"]: item for item in state.get("task_events", ())}
+        groups: dict[str | None, list[ContinuityTaskView]] = {}
+        for task in view_tasks:
+            groups.setdefault(task["increment_id"], []).append(task)
+        for group_id, group_title in [*((item["id"], item["title"]) for item in increments), (None, "Feature work")]:
+            group = groups.get(group_id, ())
             if not group:
                 continue
             if increments:
-                lines.extend((f"#### {group_title}", ""))
+                lines.extend((f"##### {group_title}", ""))
             for task in group:
                 identity = task["id"]
                 status = statuses[identity]
@@ -2007,29 +2085,29 @@ def _generated_checklist(
                     "OUTCOME_UNKNOWN": "Execution outcome not yet recorded",
                     "BLOCKED": "Blocked",
                     "CANCELED": "Canceled",
-                    "READY": "Not started",
+                    "READY": "Ready",
                 }[status]
                 if status == "READY" and not coverage["task_eligibility"][identity]:
                     waiting = [dep for dep in task["depends_on"] if not coverage["task_implemented"][dep]]
                     label = "Waiting for " + ", ".join(
                         f"[{task_titles[dep]}](#{dep})" for dep in waiting
                     ) if waiting else "Not eligible to start"
-                lines.append(f"- [{task_titles[identity]}](#{identity}) — {label}.")
+                lines.append(f"- [{'x' if status == 'COMPLETED' else ' '}] [{task_titles[identity]}](#{identity}) — {label}.")
                 if status == "BLOCKED":
-                    event = next((
-                        item for item in reversed(state.get("task_events", ())) if item["task_id"] == identity
-                    ), None)
+                    event = latest_events.get(identity)
                     attempt = attempts.get(identity)
                     if event is not None and event["event"] == "BLOCKED" and event["reason"]:
-                        lines.append("  - A blocker was recorded; see Core status for details.")
+                        lines.append("  - Blocker recorded. Read Core status before resuming.")
                     elif attempt is not None and attempt.get("result_status") == "BLOCKED":
-                        lines.append(f"  - Task attempt {attempt['attempt']} reported a blocker; see Core status for details.")
+                        lines.append(f"  - Attempt {attempt['attempt']} reported a blocker. Read Core status before resuming.")
+                    else:
+                        lines.append("  - No blocker details available here. Read Core status before resuming.")
                 if status in ("COMPLETED", "REPORTED"):
                     attempt = attempts.get(identity)
                     if attempt is not None and attempt.get("result_status") == "SUCCEEDED":
                         report_revision = attempt.get("reported_revision")
                         receipt = f" at revision {report_revision}" if type(report_revision) is int else ""
-                        lines.append(f"  - Task attempt {attempt['attempt']} reported success{receipt}; this is not verification.")
+                        lines.append(f"  - Attempt {attempt['attempt']} reported success{receipt}; not verification.")
                     elif attempt is not None and attempt["status"] == "RECONCILED_COMPLETE":
                         lines.append(f"  - Task attempt {attempt['attempt']} was reconciled as complete.")
                     checks = coverage["reported_task_checks"].get(identity)
@@ -2041,7 +2119,6 @@ def _generated_checklist(
                     omitted = 0
                     omitted_pending = 0
                     for index, criterion_id in enumerate(task["criteria_ids"]):
-                        criterion = criteria_by_id[criterion_id]
                         check = checks.get(criterion_id)
                         review = (
                             None if check is None or criterion_id in pending
@@ -2055,36 +2132,34 @@ def _generated_checklist(
                                 or check["status"] != "VERIFIED" and verdict != "ACCEPTED"
                             )
                             continue
-                        detail = (
-                            "Evidence pending" if check is None or criterion_id in pending else
-                            {"VERIFIED": "Verified", "FAILED": "Check failed", "REPORTED": "Review pending"}
-                            .get(str(check["status"]), "Evidence recorded")
-                        )
-                        if check is not None and criterion_id not in pending:
-                            if verdict == "ACCEPTED":
-                                detail = "Review accepted"
-                            elif verdict == "REJECTED":
-                                detail = "Review rejected"
-                            revision = check.get("recorded_revision") if review is None else review["revision"]
-                            if type(revision) is int:
-                                detail += f" at revision {revision}"
-                        description = _link_label(_description_line(criterion["description"]))
-                        evidence = "" if check is None or criterion_id in pending else _check_summary(check, verdict)
-                        lines.append(f"  - {detail}: [{description}](spec.md#{criterion_id}){evidence}")
+                        detail = _criterion_progress({} if check is None or criterion_id in pending else check, verdict)
+                        lines.append(f"  - {detail}: [{labels[criterion_id]}]({links[criterion_id]})")
                     if omitted:
                         lines.append(
                             f"  - {omitted} more criteria not shown; {omitted_pending} still need verification or review."
                         )
             lines.append("")
-        lines.append(acceptance)
+        lines.extend((acceptance, "", "See Core review for full evidence and attribution."))
         if checked:
             lines.extend(("", "Previously marked by hand (not evidence):"))
             lines.extend(
                 f"- [{task_titles[identity]}](#{identity}) <!-- evospec-manual-progress: {identity} -->"
                 for identity in task_titles if identity in checked
             )
+            if retired_marks := checked.difference(task_titles):
+                lines.append(_manual_progress_marker(retired_marks))
     lines.extend((_GENERATED_END, ""))
     return "\n".join(lines)
+
+
+def _criterion_progress(check: dict[str, object], verdict: str | None) -> str:
+    if verdict == "ACCEPTED":
+        return "Review accepted"
+    if verdict == "REJECTED":
+        return "Review rejected"
+    return {"VERIFIED": "Verified", "FAILED": "Check failed", "REPORTED": "Review pending"}.get(
+        str(check.get("status")), "Evidence pending",
+    )
 
 
 def _check_summary(check: dict[str, object], verdict: str | None) -> str:
@@ -2115,16 +2190,6 @@ def _check_summary(check: dict[str, object], verdict: str | None) -> str:
         and re.search(r"(?i)(?:secret|token|credential|password|private|\.env\b|\.pem\b|\.key\b)", target) is None
     ):
         outcome += f" (`{target}`)"
-    if method in ("observed-shell", "review"):
-        reference = check.get("evidence_ref")
-        expected = (
-            f"continuity:{check.get('feature_id')}:{check.get('feature_cycle')}:"
-            f"{check.get('criterion_id')}:{check.get('recorded_revision')}"
-        )
-        if isinstance(reference, str) and reference == expected and re.fullmatch(
-            r"continuity:F-[0-9a-f]{32}:[0-9]{1,20}:C-[0-9a-f]{32}:[0-9]{1,20}", reference,
-        ):
-            outcome += f" · receipt `{reference}`"
     return f" — {outcome}"
 
 
@@ -2246,7 +2311,7 @@ def _legacy_checklist(text: str) -> bool:
 
 def _description_line(description: str) -> str:
     line = description.splitlines()[0]
-    return line if len(line) <= 140 else line[:137] + "..."
+    return line if len(line) <= 64 else line[:61] + "..."
 
 
 def _link_label(value: str) -> str:

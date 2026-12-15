@@ -1277,6 +1277,23 @@ class ContinuityTests(unittest.TestCase):
             self.assertIn(b"**Calculate the total**", (root / folder / "spec.md").read_bytes())
             self.assertEqual(plan.read_bytes(), published)
             self.assertNotIn(b"First milestone", published)
+            renamed_spec = (root / folder / "spec.md").read_bytes()
+            self.assertNotIn(f'<a name="{criterion}"></a>'.encode(), renamed_spec)
+            added = self.call(root, "plan", renamed["revision"], data={
+                "tasks": [{"title": "Compute the total", "criteria_ids": [criterion]}],
+            })
+            task = _selected_feature(added)["tasks"][0]
+            reported = self.report_success(root, added, task)
+            progress = (root / folder / "tasks.md").read_bytes()
+            self.assertIn(b"[C01: The summary includes the total.](spec.md)", progress)
+            self.assertIn(b"Evidence pending: [C01](spec.md)", progress)
+            self.assertNotIn(f"spec.md#{criterion}".encode(), progress)
+            self.assertEqual((root / folder / "spec.md").read_bytes(), renamed_spec)
+            _ = self.call(root, "upgrade_markdown", reported["revision"])
+            self.assertIn(f'<a name="{criterion}"></a>'.encode(), (root / folder / "spec.md").read_bytes())
+            refreshed = (root / folder / "tasks.md").read_bytes()
+            self.assertIn(f"[C01: The summary includes the total.](spec.md#{criterion})".encode(), refreshed)
+            self.assertIn(f"Evidence pending: [C01](spec.md#{criterion})".encode(), refreshed)
 
     def test_plan_increment_title_edit_preserves_admitted_outcome_field_bytes(self) -> None:
         for separator in (b"\n  ", b" "):
@@ -2970,7 +2987,7 @@ class ContinuityTests(unittest.TestCase):
             parsed = parse_all_documents(root, state, feature_id)
             feature = cast(ContinuityFeatureDocument, parsed["spec"])
             tasks = cast(list[ContinuityTaskDocument], parsed["tasks"])
-            writes = continuity._render_task_write(root, candidate, feature_id, tasks, feature)
+            writes = continuity._render_task_write(root, candidate, feature_id, tasks, feature, {})
             if "detour_kind" in options:
                 identity = continuity._new_id("D", candidate)
                 kind = options["detour_kind"]
@@ -4482,7 +4499,7 @@ class ContinuityTests(unittest.TestCase):
             self.assertIn("Feature remains open; task reports and checks do not close it.", task_document)
             self.assertNotIn("Feature acceptance and closure recorded.", task_document)
             self.assertIn(
-                f"[Implement the follow-up](#{reopened_feature['tasks'][1]['id']}) — Not started.",
+                f"- [ ] [Implement the follow-up](#{reopened_feature['tasks'][1]['id']}) — Ready.",
                 task_document,
             )
             self.assertIn(
@@ -4592,13 +4609,13 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(_selected_feature(refreshed)["tasks"][0]["status"], "COMPLETED")
             tasks = (root / folder / "tasks.md").read_text(encoding="utf-8")
             self.assertIn(f"[Resume the draft](#{second['id']}) — Result reported", tasks)
-            self.assertIn(f"Task attempt 1 reported success at revision {result['revision']}; this is not verification.", tasks)
+            self.assertIn(f"Attempt 1 reported success at revision {result['revision']}; not verification.", tasks)
             self.assertIn(
-                f"Verified at revision {verified['revision']}: [Store the draft.](spec.md#{saved['id']})"
-                " — artifact found (`draft.txt`)",
+                f"- [x] [C01: Store the draft.](spec.md#{saved['id']})"
+                f" — Verified at revision {verified['revision']} — artifact found (`draft.txt`).",
                 tasks,
             )
-            self.assertIn(f"Evidence pending: [Restore the draft.](spec.md#{restored['id']})", tasks)
+            self.assertIn(f"Evidence pending: [C02](spec.md#{restored['id']})", tasks)
             self.assertNotIn("artifact found (`restored.txt`)", tasks)
             self.assertIn(f'<a name="{restored["id"]}"></a>', spec.read_text(encoding="utf-8"))
             self.assertIn(notes, tasks)
@@ -4617,8 +4634,8 @@ class ContinuityTests(unittest.TestCase):
                 "check_kind": "artifact-present", "check_target": "restored.txt",
             })
             self.assertIn(
-                f"Check failed at revision {failed['revision']}: [Restore the draft.](spec.md#{restored['id']})"
-                " — artifact missing (`restored.txt`)",
+                f"- [ ] [C02: Restore the draft.](spec.md#{restored['id']})"
+                f" — Check failed at revision {failed['revision']} — artifact missing (`restored.txt`).",
                 (root / folder / "tasks.md").read_text(encoding="utf-8"),
             )
 
@@ -4833,7 +4850,10 @@ class ContinuityTests(unittest.TestCase):
             old_detail = (
                 f"Verified at revision {verified['revision']}: [Store the draft.](spec.md#{criterion['id']})"
             ).encode()
-            new_detail = old_detail + " — artifact found (`draft.txt`)".encode()
+            new_detail = (
+                f"- [x] [C01: Store the draft.](spec.md#{criterion['id']})"
+                f" — Verified at revision {verified['revision']} — artifact found (`draft.txt`)."
+            ).encode()
             old = tasks_path.read_bytes().replace(new_detail, old_detail).replace(
                 end, f"- [x] `{task['id']}`\n".encode() + end,
             ).replace(
@@ -4909,9 +4929,28 @@ class ContinuityTests(unittest.TestCase):
                 state = store.load()
                 assert state is not None
                 state["documents"][relative] = sha256(original).hexdigest()
+                spec = document.with_name("spec.md")
+                legacy_spec = spec.read_bytes().replace(b"<!-- evospec-kind: FEATURE -->", b"## Kind\n\n- Kind: `FEATURE`")
+                legacy_spec += b"\n## Increments (optional Slices)\n\n_No increments; Tasks belong directly to this Feature._\n"
+                _ = spec.write_bytes(legacy_spec)
+                spec_relative = spec.relative_to(root).as_posix()
+                state["documents"][spec_relative] = sha256(legacy_spec).hexdigest()
                 _ = (root / ".evospec/continuity.json").write_text(json.dumps(state), encoding="utf-8")
 
-                result = self.report_success(root, created, task)
+                operations = TrackReplacements()
+                upgraded = self.call(root, "upgrade_markdown", created["revision"], operations=operations)
+                self.assertEqual(upgraded["revision"], created["revision"] + 1)
+                self.assertEqual(document.read_bytes(), original)
+                self.assertNotIn(relative, {p.relative_to(root.resolve()).as_posix() for p in operations.targets})
+                self.assertIn(b"<!-- evospec-kind: FEATURE -->", spec.read_bytes())
+                upgraded_state = store.load()
+                assert upgraded_state is not None
+                self.assertEqual(upgraded_state["documents"][relative], state["documents"][relative])
+                original_tree = _tree_snapshot(root)
+                self.assertEqual(self.call(root, "upgrade_markdown", upgraded["revision"])["revision"], upgraded["revision"])
+                self.assertEqual(_tree_snapshot(root), original_tree)
+
+                result = self.report_success(root, upgraded, task)
                 saved = store.load()
                 assert saved is not None
                 self.assertIsNone(saved["execution"])
@@ -4926,6 +4965,101 @@ class ContinuityTests(unittest.TestCase):
                     projected = cast(dict[str, object], compact["feature"])
                     (task_view,) = cast(list[dict[str, object]], projected["tasks"])
                     self.assertIs(task_view.get("markdown_checked"), True)
+
+    def test_live_markdown_tracks_committed_evidence_without_trusting_checkmarks(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data={
+                "title": "Restore a saved draft",
+                "outcome": "Editors recover the last saved draft after restart.",
+                "criteria": [
+                    {"description": "Keep the draft on disk.", "check_kind": "artifact-present", "check_target": "draft.txt"},
+                    {"description": "Make recovery feedback clear.", "check_kind": "review", "check_target": "recovery message"},
+                ],
+                "tasks": [
+                    {"title": "Save the draft", "criteria": [0]},
+                    {"title": "Explain recovery", "criteria": [1], "depends_on": [0]},
+                    {"title": "Exercise recovery", "criteria": [0], "depends_on": [0]},
+                ],
+                "plan": (
+                    "## Approach\n\nSave the draft locally. The editor reads it at startup.\n\n"
+                    "## Sequence and verification\n\n"
+                    "1. Write the draft before testing startup. Check that the file exists.\n"
+                    "2. Show the recovery message. Review whether it identifies the recovered draft."
+                ),
+            })
+            feature = _selected_feature(created)
+            first, second, third = feature["tasks"]
+            saved, feedback = feature["criteria"]
+            document = root / "specs" / feature["directory"] / "tasks.md"
+
+            def snapshot(tasks: int, criteria: int) -> str:
+                text = document.read_text(encoding="utf-8")
+                self.assertIn(f"{tasks} of 3 tasks complete;", text)
+                self.assertIn(f"{criteria} of 2 criteria verified or review accepted.", text)
+                return text
+
+            initial = snapshot(0, 0)
+            first_label = f"[Save the draft](#{first['id']})"
+            saved_label = f"[C01: Keep the draft on disk.](spec.md#{saved['id']})"
+            self.assertIn(f"- [ ] {first_label} — Ready.", initial)
+            reported = self.report_success(root, created, first)
+            text = snapshot(0, 0)
+            self.assertIn(f"- [ ] {first_label} — Result reported; verification not complete.", text)
+            forged = text.replace(f"- [ ] {first_label}", f"- [x] {first_label}").replace(
+                f"- [ ] {saved_label}", f"- [x] {saved_label}",
+            )
+            self.assertNotEqual(forged, text)
+            _ = document.write_text(forged, encoding="utf-8")
+            before = _tree_snapshot(root)
+            current = self.call(root, "status", None)
+            self.assertEqual(_selected_feature(current)["tasks"][0]["status"], "REPORTED")
+            self.assertIs(_selected_feature(current)["tasks"][0].get("markdown_checked"), False)
+            with self.assertRaises(ContinuityError) as refused:
+                self.accept_feature(root, current)
+            self.assertEqual(refused.exception.code, "ACCEPTANCE_BLOCKED")
+            self.assertEqual(_tree_snapshot(root), before)
+
+            _ = (root / "draft.txt").write_text("A saved draft.", encoding="utf-8")
+            verified = self.call(root, "verify", reported["revision"], data={
+                "task_id": first["id"], "criterion_id": saved["id"],
+                "check_kind": "artifact-present", "check_target": saved["check_target"],
+            })
+            text = snapshot(1, 1)
+            self.assertIn(f"- [x] {first_label} — Work complete;", text)
+            self.assertIn(f"- [x] {saved_label} — Verified", text)
+            self.assertNotIn("Previously marked by hand", text)
+            review_task = self.report_success(root, verified, second)
+            pending = self.call(root, "verify", review_task["revision"], data={
+                "task_id": second["id"], "criterion_id": feedback["id"], "check_kind": "review",
+                "check_target": feedback["check_target"], "report": "Recovery text names the saved draft.",
+            })
+            self.assertIn("— Review pending", snapshot(1, 1))
+            reference = _criterion_check(_selected_feature(pending)["criteria"][1]).get("evidence_ref")
+            assert isinstance(reference, str)
+            reviewed = self.observed_review(root, pending["revision"], "fixture-review-verdict", {
+                "feature_id": feature["id"], "criterion_id": feedback["id"], "evidence_ref": reference,
+                "decision": "ACCEPTED",
+            })
+            self.assertIn("— Review accepted", snapshot(2, 2))
+            self.assertIsNone(_selected_feature(reviewed)["acceptance"])
+
+            begun = self.call(root, "implement", reviewed["revision"], data={"phase": "begin", "task_id": third["id"]})
+            self.assertIn("Execution outcome not yet recorded", snapshot(2, 2))
+            blocked = self.call(root, "implement", begun["revision"], data={
+                "phase": "report", "task_id": third["id"], "result": "BLOCKED",
+                "report": "Fixture-only diagnostic, not safe for automatic projection.",
+            })
+            text = snapshot(2, 2)
+            self.assertIn("reported a blocker. Read Core status before resuming.", text)
+            self.assertNotIn("Fixture-only diagnostic", text)
+            changed = self.call(root, "change", blocked["revision"], data={
+                "feature_id": feature["id"],
+                "criteria": [{"id": feedback["id"], "description": "Name the draft and state when it was saved."}],
+            })
+            self.assertIn("C02: Name the draft and state when it was saved.", snapshot(1, 1))
+            self.assertIsNone(_selected_feature(changed)["acceptance"])
+            self.assertIn(reference, json.dumps(ContinuityPersistence(root).load()))
 
     def test_open_outcome_change_refreshes_task_progress_and_declares_clarify_effect(self) -> None:
         for clarify in (False, True):
@@ -6138,7 +6272,7 @@ class ContinuityTests(unittest.TestCase):
                 root / "specs" / feature["directory"] / "tasks.md"
             ).read_text(encoding="utf-8")
             self.assertIn(f"(#{first['id']}) — Work complete; required evidence recorded.", task_document)
-            self.assertIn(f"(#{second['id']}) — Not started.", task_document)
+            self.assertIn(f"(#{second['id']}) — Ready.", task_document)
 
             partial_b = self.call(root, "implement", completed_a["revision"], data={
                 "feature_id": feature["id"], "phase": "start",
@@ -6164,7 +6298,7 @@ class ContinuityTests(unittest.TestCase):
             ).read_text(encoding="utf-8")
             self.assertIn(f"(#{first['id']}) — Work complete; required evidence recorded.", task_document)
             self.assertIn(f"(#{second['id']}) — Work complete; required evidence recorded.", task_document)
-            self.assertIn(f"(#{remaining['id']}) — Not started.", task_document)
+            self.assertIn(f"(#{remaining['id']}) — Ready.", task_document)
 
             all_started = self.call(root, "implement", completed_b["revision"], data={
                 "feature_id": feature["id"], "phase": "start", "mode": "ALL",
@@ -11370,7 +11504,13 @@ if __name__ == "__main__":
             self.assertEqual((check["source"], check["status"]), ("OPENCODE_SHELL_OBSERVED", "VERIFIED"))
             self.assertEqual(check["shell_observation"], observation)
             preview = (root / "specs" / feature["directory"] / "tasks.md").read_text(encoding="utf-8")
-            self.assertIn(f"host-observed shell, exit 0 · receipt `{check['evidence_ref']}`", preview)
+            self.assertIn("host-observed shell, exit 0", preview)
+            reference = check["evidence_ref"]
+            self.assertIsInstance(reference, str)
+            assert isinstance(reference, str)
+            self.assertNotIn(reference, preview)
+            review = execute(root, "review", verified["revision"], recovered_session, {"feature_id": feature_id})
+            self.assertIn(reference, json.dumps(review))
             self.assertNotIn("npm run browser-probe", preview)
             self.assertNotIn("observed-call", preview)
             self.assertNotIn("host:recorded-browser-run", preview)
@@ -11574,7 +11714,9 @@ if __name__ == "__main__":
             tasks_path = root / "specs" / feature["directory"] / "tasks.md"
             preview = tasks_path.read_text(encoding="utf-8")
             self.assertIn("Review pending at revision", preview)
-            self.assertIn(f"review report recorded · receipt `{reference}`", preview)
+            self.assertIn("review report recorded", preview)
+            assert isinstance(reference, str)
+            self.assertNotIn(reference, preview)
             self.assertNotIn("Readability was inspected; no executable check ran.", preview)
             self.assertNotIn("Review accepted", preview)
             decided = self.observed_review(root, reported["revision"], "partial-verdict", {
@@ -11585,7 +11727,8 @@ if __name__ == "__main__":
             self.assertEqual(_mandate(decided)["status"], "FINISHED")
             preview = tasks_path.read_text(encoding="utf-8")
             self.assertIn("Review accepted at revision", preview)
-            self.assertIn(f"review report recorded at revision {reported['revision']} · receipt `{reference}`", preview)
+            self.assertIn(f"review report recorded at revision {reported['revision']}", preview)
+            self.assertEqual(_criterion_check(_selected_feature(decided)["criteria"][0]).get("evidence_ref"), reference)
             self.assertIn("Feature remains open; task reports and checks do not close it.", preview)
             marker = root / ".evospec" / "continuity.json"
             legacy = json.loads(marker.read_bytes())
