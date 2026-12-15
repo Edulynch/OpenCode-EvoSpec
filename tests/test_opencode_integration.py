@@ -1784,17 +1784,23 @@ assert.match(legacyStatus.next_action, /Historical Task scope is unknown/)
 await complete()
 assert.deepEqual(lastResult().historical_scope, { task_count: null, criterion_count: 1 })
 assert.equal(lastResult().unaccepted_scope, false)
-await Bun.write(closedSpecPath, originalSpec.replace("— Confirm the result",
-  "— Receipt contains the initial values").replace("## Acceptance criteria\n\n",
+const originalCriterionId = closedSummary.criteria[0].id
+const criterionAnchor = `- <a name="${originalCriterionId}"></a>`
+const revisedDescription = "Receipt contains the initial values"
+await Bun.write(closedSpecPath, originalSpec.replace(`${criterionAnchor} Confirm the result\n`,
+  `${criterionAnchor} ${revisedDescription}\n`).replace("## Acceptance criteria\n\n",
   "## Acceptance criteria\n\n- `C-follow-up` — A separate requirement\n"))
 const changedLegacy = (await call("status", null, {}, userSession)).view
+const changed = changedLegacy.feature.criteria.find((item) => item.id === originalCriterionId)
+assert.equal(changed?.description, revisedDescription)
+assert.equal(changedLegacy.feature.criteria.find((item) => item.id === "C-follow-up")?.description,
+  "A separate requirement")
 assert.equal(changedLegacy.feature.unaccepted_scope, true)
 assert.equal(changedLegacy.feature.progress.criteria_total, 2)
 assert.equal(changedLegacy.feature.progress.criteria_verified, 0)
 assert.equal(changedLegacy.feature.progress.criteria_accepted_at_close, undefined)
 assert.equal(changedLegacy.feature.pending_evolution, true)
 assert.ok(changedLegacy.feature.criteria.every((item) => item.accepted_at_close === undefined))
-const changed = changedLegacy.feature.criteria.find((item) => item.id === closedSummary.criteria[0].id)
 assert.equal(changed.historical_evidence.historical_passed, true)
 blocked = await blockedBeforeWrite(() => complete(), "FEATURE_NOT_READY_TO_CLOSE")
 assert.equal(blocked.historical_completion_retained, true)
