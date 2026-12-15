@@ -59,7 +59,9 @@ class ReleaseIdentityTests(unittest.TestCase):
             self.assertIsNone(validate_release_identity(repository))
 
     def test_version_authority_rejects_missing_malformed_and_second_declaration(self) -> None:
-        self.assertEqual((ROOT / ".project-version").read_bytes(), b"v0.9.2")
+        marker = (ROOT / ".project-version").read_bytes()
+        self.assertRegex(marker, rb"\Av(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}\Z")
+        self.assertEqual(source_version(ROOT), marker[1:].decode("ascii"))
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             with self.assertRaisesRegex(ValueError, "missing or invalid"):
@@ -108,8 +110,9 @@ class ReleaseIdentityTests(unittest.TestCase):
                         version.runtime_version()
 
     def test_tag_validation_requires_exact_committed_version_authority(self) -> None:
+        repository = self._repository(Path(self.enterContext(TemporaryDirectory())), "1.2.3")
         commit = "a" * 40
-        tag = f"v{source_version(ROOT)}".encode("ascii")
+        tag = b"v1.2.3"
         reference = f"refs/tags/{tag.decode('ascii')}"
         marker = ".project-version"
         regular = f"100644 blob {'b' * 40}\t{marker}\n".encode("ascii")
@@ -133,7 +136,7 @@ class ReleaseIdentityTests(unittest.TestCase):
                 self.subTest(entry=entry, blob=blob),
                 patch("scripts.validate_release_identity._git", side_effect=lambda _, *args: replies[args]),
             ):
-                result = validate_release_identity(ROOT)
+                result = validate_release_identity(repository)
                 if error is None:
                     self.assertIsNone(result)
                 else:
