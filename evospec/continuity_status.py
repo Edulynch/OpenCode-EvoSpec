@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Mapping
 from hashlib import sha256
 from pathlib import Path
-from typing import NotRequired, TypedDict, cast
+from typing import cast
 
 from .continuity_documents import (
     _ALIAS,
@@ -29,7 +29,6 @@ from .domain import (
     ContinuityAcceptanceIncrement,
     ContinuityAcceptanceTask,
     ContinuityAttempt,
-    ContinuityCheck,
     ContinuityClosure,
     ContinuityCriterionDocument,
     ContinuityDecisionDocument,
@@ -46,8 +45,11 @@ from .lifecycle import (
     ContinuityObjectiveCoverage,
     ContinuityStateView,
     ContinuityTaskView,
+    _completion_basis_digest,
     _continuity_digest as _digest,
-    _continuity_mandate_scope_matches,
+    _mandate_scope_matches,
+    _mandate_task_ids,
+    _mandate_task_scope_matches,
     continuity_close_blockers,
     continuity_current_checks,
     continuity_objective_coverage,
@@ -59,37 +61,12 @@ from .lifecycle import (
 from .persistence import ContinuityPersistence
 
 
-class _ContinuityCheckView(TypedDict):
-    criterion_id: str
-    criterion_digest: str
-    check_kind: str
-    check_target: str
-    task_id: str | None
-    reported_by_session_id: str
-    recorded_revision: int
-    exit_code: NotRequired[int]
-    output_sha256: NotRequired[str]
-    task_digest: NotRequired[str]
-    mandate_id: NotRequired[str]
-    feature_id: NotRequired[str]
-    feature_cycle: NotRequired[int]
-    purpose: NotRequired[str]
-    evidence_status: NotRequired[str]
-    source: NotRequired[str]
-    evidence_ref: NotRequired[str]
-    outcome_digest: NotRequired[str]
-    increment_digest: NotRequired[str]
-    artifact_present: NotRequired[bool]
-    artifact_sha256: NotRequired[str]
-    report: NotRequired[str]
-
-
 def _continuity_state_view(
     state: ContinuityStateData,
 ) -> ContinuityStateView:
     execution = state["execution"]
     view: ContinuityStateView = {
-        "checks": tuple(_continuity_check_view(check) for check in state["checks"]),
+        "checks": tuple(state["checks"]),
         "attempts": (),
         "execution": None if execution is None else {"task_id": execution["task_id"]},
         "paused_features": tuple(state["paused_features"]),
@@ -147,10 +124,6 @@ def _continuity_task_view(task: ContinuityTaskDocument) -> ContinuityTaskView:
     }
 
 
-def _continuity_check_view(check: ContinuityCheck) -> _ContinuityCheckView:
-    return cast(_ContinuityCheckView, cast(object, dict(check)))
-
-
 def _current_review_decision(
     state: ContinuityStateData,
     feature_id: str,
@@ -174,6 +147,11 @@ def _current_review_decision(
     return None
 
 
+_AcceptanceBasis = tuple[
+    list[ContinuityAcceptanceCriterion], list[ContinuityAcceptanceTask], list[ContinuityAcceptanceIncrement],
+]
+
+
 def _acceptance_basis(
     state: ContinuityStateData,
     feature_id: str,
@@ -181,11 +159,8 @@ def _acceptance_basis(
     tasks: list[ContinuityTaskDocument],
     mandate_id: str | None,
     coverage: ContinuityObjectiveCoverage | None = None,
-) -> tuple[
-    list[ContinuityAcceptanceCriterion],
-    list[ContinuityAcceptanceTask],
-    list[ContinuityAcceptanceIncrement],
-]:
+    *, require_observed_reviews: bool = False,
+) -> _AcceptanceBasis:
     feature_view = _continuity_feature_view(feature, state, tasks)
     state_view = _continuity_state_view(state)
     task_views = tuple(_continuity_task_view(task) for task in tasks)
@@ -228,6 +203,8 @@ def _acceptance_basis(
                 "ACCEPTANCE_BLOCKED",
                 f"criterion {criterion['id']} is not verified or explicitly accepted as a review",
             )
+        if require_observed_reviews and evidence_status == "REPORTED":
+            _require_observed_review(review_decision)
         check_ref = check.get("evidence_ref")
         check_revision = check.get("recorded_revision")
         task_id = check.get("task_id")
@@ -263,6 +240,7 @@ def _acceptance_basis(
         })
 
     accepted_tasks: list[ContinuityAcceptanceTask] = []
+    criteria_by_id = {item["id"]: item for item in feature["criteria"]}
     task_statuses = objective_coverage["task_statuses"]
     for task, _ in zip(tasks, task_views, strict=True):
         if task_statuses.get(task["id"]) != "COMPLETED":
@@ -303,10 +281,7 @@ def _acceptance_basis(
             review_decision = (
                 None if check is None else _current_review_decision(
                     state, feature_id, state["features"][feature_id]["cycle"],
-                    next(
-                        item for item in feature["criteria"]
-                        if item["id"] == criterion_id
-                    ),
+                    criteria_by_id[criterion_id],
                     check,
                     mandate_id,
                 )
@@ -323,6 +298,8 @@ def _acceptance_basis(
                     "ACCEPTANCE_BLOCKED",
                     f"Task {task['id']} criterion {criterion_id} has no current passing evidence",
                 )
+            if require_observed_reviews and check.get("status") == "REPORTED":
+                _require_observed_review(review_decision)
             check_ref = check.get("evidence_ref")
             if not isinstance(check_ref, str):
                 raise ContinuityError(
@@ -381,6 +358,15 @@ def _latest_acceptance(
     )
 
 
+def _review_is_observed(review: ContinuityReviewDecision | None) -> bool:
+    return review is not None and review["decision"] == "ACCEPTED" and bool(review.get("verdict_message_id"))
+
+
+def _require_observed_review(review: ContinuityReviewDecision | None) -> None:
+    if not _review_is_observed(review):
+        raise ContinuityError("ATTRIBUTABLE_REVIEW_DECISION_REQUIRED", "subjective evidence needs the exact host-bound decision")
+
+
 def _acceptance_matches_current(
     state: ContinuityStateData,
     acceptance: ContinuityAcceptance,
@@ -389,6 +375,7 @@ def _acceptance_matches_current(
     tasks: list[ContinuityTaskDocument],
     mandate_id: str | None,
     coverage: ContinuityObjectiveCoverage | None = None,
+    *, basis: _AcceptanceBasis | None = None,
 ) -> bool:
     if (
         acceptance["feature_id"] != feature_id
@@ -398,7 +385,7 @@ def _acceptance_matches_current(
     ):
         return False
     try:
-        criteria, accepted_tasks, increment_coverage = _acceptance_basis(
+        criteria, accepted_tasks, increment_coverage = basis or _acceptance_basis(
             state, feature_id, feature, tasks, mandate_id, coverage,
         )
     except ContinuityError:
@@ -525,59 +512,6 @@ def _current_mandates(
     return current
 
 
-def _mandate_task_ids(
-    mandate: ContinuityMandate,
-    tasks: list[ContinuityTaskDocument],
-) -> list[str]:
-    if mandate["mode"] != "PARTIAL":
-        return [task["id"] for task in tasks]
-    explicit_task_ids = set(mandate.get("task_ids", []))
-    increment_ids = set(mandate.get("increment_ids", []))
-    return [
-        task["id"] for task in tasks
-        if task["id"] in explicit_task_ids
-        or task["increment_id"] in increment_ids
-    ]
-
-
-def _mandate_task_scope_matches(
-    mandate: ContinuityMandate,
-    tasks: list[ContinuityTaskDocument],
-) -> bool:
-    criteria = {item["id"] for item in mandate["criteria"]}
-    increments = {item["id"] for item in mandate["increments"]}
-    if mandate["mode"] != "PARTIAL":
-        return all(
-            (
-                task["increment_id"] is None
-                or task["increment_id"] in increments
-            )
-            and set(task["criteria_ids"]) <= criteria
-            for task in tasks
-        )
-    task_scope = mandate.get("task_scope")
-    if task_scope is None:
-        return False
-    scoped_tasks = {
-        task["id"]: task for task in tasks
-        if task["id"] in _mandate_task_ids(mandate, tasks)
-    }
-    references = {item["id"]: item["digest"] for item in task_scope}
-    return (
-        set(scoped_tasks) == set(references)
-        and set(mandate.get("task_ids", [])) <= set(scoped_tasks)
-        and all(
-            references[identity] == _digest(task)
-            and set(task["criteria_ids"]) <= criteria
-            and (
-                task["increment_id"] is None
-                or task["increment_id"] in increments
-            )
-            for identity, task in scoped_tasks.items()
-        )
-    )
-
-
 def _file_digest(path: Path) -> str | None:
     if not path.exists():
         return None
@@ -587,20 +521,6 @@ def _file_digest(path: Path) -> str | None:
         return sha256(path.read_bytes()).hexdigest()
     except OSError as error:
         raise ContinuityError("DOCUMENT_UNREADABLE", f"{path.name} cannot be read") from error
-
-
-def _mandate_scope_matches(
-    mandate: ContinuityMandate, feature: ContinuityFeatureDocument,
-) -> bool:
-    if (
-        feature["id"] != mandate["feature_id"]
-        or mandate.get("outcome_digest") != _digest(feature["outcome"])
-    ):
-        return False
-    return _continuity_mandate_scope_matches(
-        mandate["mode"], mandate["criteria"], mandate["increments"],
-        feature["criteria"], feature["increments"],
-    )
 
 
 def _implementation_projection(
@@ -957,7 +877,6 @@ def _project_status(
             ),
         }
     feature_views: list[dict[str, object]] = []
-    feature_coverage: dict[str, ContinuityObjectiveCoverage] = {}
     result: dict[str, object] = {
         "mode": "COMPOSED", "revision": state["revision"],
         "default_feature_id": state["default_feature_id"],
@@ -1011,7 +930,6 @@ def _project_status(
         objective_coverage = continuity_objective_coverage(
             continuity_state, continuity_feature, task_views,
         )
-        feature_coverage[feature_id] = objective_coverage
         acceptance = _latest_acceptance(
             state, feature_id, feature_state["cycle"],
         )
@@ -1059,6 +977,9 @@ def _project_status(
         else:
             close_status = "READY"
         task_projection: list[dict[str, object]] = []
+        criteria_by_id = {item["id"]: item for item in feature["criteria"]}
+        reviews_observed = True
+        pending_review_decisions: list[dict[str, object]] = []
         markdown_checked = cast(set[str], parsed["markdown_progress"])
         for task in tasks:
             status = objective_coverage["task_statuses"][task["id"]]
@@ -1077,14 +998,30 @@ def _project_status(
                 "eligible": objective_coverage["task_eligibility"][task["id"]],
                 **({"latest_event": latest_event} if latest_event is not None else {}),
             }
+            review_ids = [identity for identity in task["criteria_ids"] if criteria_by_id[identity]["check_kind"] == "review"]
+            task_checks = continuity_current_checks(
+                continuity_state, continuity_feature, tasks=task_views, task_id=task["id"],
+            ) if status == "COMPLETED" or review_ids else {}
+            for identity in review_ids:
+                criterion = criteria_by_id[identity]
+                check = task_checks.get(identity)
+                decision = None if check is None else _current_review_decision(
+                    state, feature_id, feature_state["cycle"], criterion, check, mandate_id,
+                )
+                if not _review_is_observed(decision):
+                    reviews_observed = False
+                    if current_status == "OPEN" and check is not None and check.get("status") == "REPORTED":
+                        pending_review_decisions.append({
+                            "criterion_id": identity, "task_id": task["id"], "evidence_ref": check.get("evidence_ref"),
+                            "description": criterion["description"], "report": check.get("report"),
+                            "reported_by_session_id": check.get("reported_by_session_id"), "decision_required": True,
+                            **({"decision": decision["decision"], "review_decision_id": decision["id"]}
+                               if decision is not None else {}),
+                        })
             if status == "COMPLETED":
                 attempt = next(
                     item for item in reversed(state["attempts"])
                     if item["task_id"] == task["id"]
-                )
-                task_checks = continuity_current_checks(
-                    continuity_state, continuity_feature,
-                    tasks=task_views, task_id=task["id"],
                 )
                 task_projection_item["completion_evidence"] = {
                     "implementation_attempt": {
@@ -1105,7 +1042,6 @@ def _project_status(
                 }
             task_projection.append(task_projection_item)
         criterion_projection: list[dict[str, object]] = []
-        pending_review_decisions: list[dict[str, object]] = []
         for criterion in feature["criteria"]:
             check = current_checks.get(criterion["id"])
             review_decision = (
@@ -1115,25 +1051,8 @@ def _project_status(
                     mandate_id,
                 )
             )
-            if (
-                criterion["check_kind"] == "review"
-                and check is not None
-                and check.get("status") == "REPORTED"
-                and (
-                    review_decision is None
-                    or review_decision["decision"] != "ACCEPTED"
-                )
-            ):
-                pending_review: dict[str, object] = {
-                    "criterion_id": criterion["id"],
-                    "evidence_ref": check.get("evidence_ref"),
-                    "reported_by_session_id": check.get("reported_by_session_id"),
-                    "decision_required": True,
-                }
-                if review_decision is not None:
-                    pending_review["decision"] = review_decision["decision"]
-                    pending_review["review_decision_id"] = review_decision["id"]
-                pending_review_decisions.append(pending_review)
+            if criterion["check_kind"] == "review":
+                reviews_observed = reviews_observed and _review_is_observed(review_decision)
             historical_check = None
             if check is None:
                 historical_check = _continuity_historical_check(
@@ -1211,6 +1130,11 @@ def _project_status(
                 if item["feature_id"] == feature_id
             ],
             "pending_review_decisions": pending_review_decisions,
+            "reviews_observed": reviews_observed,
+            "completion_basis": _completion_basis_digest(
+                feature_id, feature_state["cycle"],
+                cast(dict[str, str | None], parsed["bytes_digests"]),
+            ),
             "close_readiness": {
                 "status": close_status,
                 "blockers": close_blockers,
@@ -1239,29 +1163,14 @@ def _project_status(
         (feature for feature in feature_views if feature["id"] == selected), None
     )
     result["selected_feature"] = selected_feature
-    selected_mandate = (
-        None if selected is None else _feature_mandate(state, selected)
-    )
-    if selected_mandate is None:
+    implementation = None if selected_feature is None else cast(dict[str, object] | None, selected_feature.get("mandate"))
+    if selected_feature is None and selected is not None and (mandate := _feature_mandate(state, selected)) is not None:
+        implementation = _implementation_projection(state, mandate, None, None)
+    if implementation is None:
         result["next_task"] = _next_task(selected_feature) if state["execution"] is None else None
     else:
-        mandate_documents = parsed_documents.get(selected_mandate["feature_id"])
-        implementation = _implementation_projection(
-            state, selected_mandate,
-            None if mandate_documents is None else cast(
-                ContinuityFeatureDocument, mandate_documents["spec"],
-            ),
-            None if mandate_documents is None else cast(
-                list[ContinuityTaskDocument], mandate_documents["tasks"],
-            ),
-            feature_coverage.get(selected_mandate["feature_id"]),
-        )
         result["mandate"] = implementation
-        result["next_task"] = (
-            implementation["next_task"]
-            if selected == selected_mandate["feature_id"]
-            and state["execution"] is None else None
-        )
+        result["next_task"] = implementation["next_task"] if state["execution"] is None else None
     return result
 
 
@@ -1306,7 +1215,7 @@ def _compact_criterion(criterion: dict[str, object]) -> dict[str, object]:
     decision = cast(dict[str, object] | None, criterion.get("review_decision"))
     if decision is not None:
         item["review_decision"] = {
-            key: decision[key] for key in ("id", "decision", "reason", "observed_message_id", "tool_message_id")
+            key: decision[key] for key in ("id", "decision", "reason", "observed_message_id", "tool_message_id", "verdict_message_id")
             if key in decision
         }
     return item
@@ -1611,23 +1520,16 @@ def completion_continuity_result(result: dict[str, object]) -> dict[str, object]
         closed = _closed_acceptance(feature, closure)
         task_count = None if closed is None else len(closed["tasks"])
         criterion_count = None if closure is None else len(closure["criteria"])
-    reviews = (
-        cast(dict[str, object], criterion.get("review_decision", {}))
-        for criterion in criteria if criterion["check_kind"] == "review"
-    )
     response["feature"] = {
         "id": feature["id"], "cycle": feature["cycle"], "status": feature["status"],
         "code": feature["code"], "title": feature["title"],
         "task_count": task_count, "criterion_count": criterion_count,
         "unaccepted_scope": feature.get("unaccepted_scope", False),
         **({"historical_outcome_unknown": True} if feature.get("historical_outcome_unknown") else {}),
-        "basis_digest": _digest(feature),
+        "basis_digest": feature["completion_basis"],
         "mandate_id": None if mandate is None else mandate["id"],
         "close_readiness": feature["close_readiness"],
-        "reviews_observed": all(
-            review.get("decision") == "ACCEPTED" and bool(review.get("tool_message_id") or review.get("observed_message_id"))
-            for review in reviews
-        ),
+        "reviews_observed": feature["reviews_observed"],
         "acceptance": (
             None if acceptance is None else {key: acceptance[key] for key in ("id", "status")}
         ),

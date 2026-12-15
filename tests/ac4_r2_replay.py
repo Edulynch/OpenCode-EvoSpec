@@ -201,7 +201,10 @@ def _run(
             if data is not None:
                 fields["data"] = data
             payload = request("continuity", **fields)
-            response_wire = protocol.execute(workflow_root, payload)
+            response_wire = protocol.execute(
+                workflow_root, payload, opencode_observed=operation in ("review_decision", "complete"),
+                completion=operation == "complete" or label == "completion-basis",
+            )
             events.append({
                 "scenario": label,
                 "operation": operation,
@@ -571,32 +574,23 @@ def _run(
                 "decision": "ACCEPTED",
                 "reason": "The exact current review report is accepted for this fixture.",
                 "mandate_id": all_mandate_id,
+                "verdict_message_id": "fixture-human-verdict",
             },
         ), "explicit-review-decision")
         checkpoints["after_review_decision"] = _managed_snapshot(workflow_root, feature_directory)
 
-        accepted = _continuity(call(
-            "explicit-feature-acceptance", "accept",
+        completion = _continuity(call("completion-basis", "status"), "completion-basis")
+        closed = _continuity(call(
+            "explicit-feature-completion", "complete",
             expected_revision=_revision(decided),
             data={
                 "feature_id": feature_id,
                 "mandate_id": all_mandate_id,
-                "reason": "Both current criterion records and the completed Task are explicit.",
+                "acceptance_id": "D-" + "f" * 32,
+                "record_acceptance": True,
+                "basis_digest": _object_field(completion, "feature")["basis_digest"],
             },
-        ), "explicit-feature-acceptance")
-        acceptance = _object_field(
-            _object_field(accepted, "selected_feature"),
-            "acceptance",
-        )
-        closed = _continuity(call(
-            "explicit-feature-close", "close",
-            expected_revision=_revision(accepted),
-            data={
-                "feature_id": feature_id,
-                "mandate_id": all_mandate_id,
-                "acceptance_id": acceptance["id"],
-            },
-        ), "explicit-feature-close")
+        ), "explicit-feature-completion")
         checkpoints["after_close"] = _managed_snapshot(workflow_root, feature_directory)
 
         before_closed_read = _tree_snapshot(workflow_root)

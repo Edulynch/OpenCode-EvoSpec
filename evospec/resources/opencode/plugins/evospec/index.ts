@@ -322,17 +322,30 @@ function sameRequester(context, requester) {
 }
 
 function reviewPresentations(feature) {
-  return (feature.criteria ?? []).flatMap((criterion) => {
-    const check = criterion.check
-    return criterion.check_kind === "review" && check?.fresh === true &&
-      typeof check.report === "string" && typeof check.evidence_ref === "string" &&
-      !(criterion.review_decision?.decision === "ACCEPTED" &&
-        (criterion.review_decision.tool_message_id || criterion.review_decision.observed_message_id))
-      ? [{
-        criterion_id: criterion.id, evidence_ref: check.evidence_ref,
-        text: `🔍 Review decision for ${feature.title}\nCriterion: ${criterion.description}\nReport:\n${check.report}`,
-      }] : []
+  return (feature.pending_review_decisions ?? []).flatMap((review) => {
+    if (typeof review.report !== "string" || typeof review.evidence_ref !== "string") return []
+    const text = `🔍 Review decision for ${feature.title}\nCriterion: ${review.description}\nReport:\n${review.report}`
+    return [{
+      criterion_id: review.criterion_id, evidence_ref: review.evidence_ref, task_id: review.task_id, text,
+      verdict_token: createHash("sha256").update(JSON.stringify([feature.id, review.task_id, review.evidence_ref, text])).digest("hex"),
+    }]
   })
+}
+
+async function humanReviewVerdict(runtime, context, card, data) {
+  const history = await runtime.session.context({ sessionID: context.sessionID })
+  const userIndex = history.findLastIndex(({ type }) => type === "user")
+  const user = history[userIndex]
+  const invocation = history.findIndex((message) => message.type === "assistant" && message.id === context.messageID &&
+    message.content?.some((part) => part.type === "tool" && part.name === "evospec_continuity" && part.id === context.id))
+  if (!decisionIdentity(user?.id) || invocation <= userIndex ||
+      [user.files, user.agents, user.skills].some((items) => items?.length) ||
+      !["ACCEPTED", "REJECTED"].includes(data.decision) || typeof data.reason !== "string" ||
+      !data.reason.trim() || /[\r\n]/.test(data.reason) ||
+      user.text !== `EVOSPEC REVIEW ${data.decision} ${card.verdict_token} ${data.reason}`) {
+    throw decisionAgreementRequired("the current user must send the exact review verdict, token, and reason")
+  }
+  return user.id
 }
 
 async function executeReviewDecision(runtime, args, context, root) {
@@ -355,16 +368,18 @@ async function executeReviewDecision(runtime, args, context, root) {
     return card
   }
   const card = await read()
+  const verdictID = await humanReviewVerdict(runtime, context, card, data)
   context.signal?.throwIfAborted()
   const requester = await authorizeContinuityWrite(runtime, context, root, operation, data,
     "evospec_continuity_write", { expected_revision: args.expected_revision, report: card.text, reason: data.reason })
-  if (!isDeepStrictEqual(await read(), card) || !sameRequester(context, requester) ||
+  if (!isDeepStrictEqual(await read(), card) || await humanReviewVerdict(runtime, context, card, data) !== verdictID ||
+      !sameRequester(context, requester) ||
       resolve(await sessionRoot(runtime, requester)) !== resolve(root) || realpathSync(root) !== canonicalRoot) {
     throw decisionAgreementRequired("the review report, requester, or repository changed while permission was pending")
   }
   context.signal?.throwIfAborted()
   return rawExecuteRequest(runtime, continuityRequest(operation, args.expected_revision, requester.sessionID, {
-    ...data, tool_message_id: requester.messageID,
+    ...data, verdict_message_id: verdictID,
   }), context, root, true, "compact")
 }
 
@@ -396,14 +411,15 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
   const session = await runtime.session.get(context)
   const root = session.location.directory
   if (!isAbsolute(root)) return report({ outcome: "BLOCKED", reason: "SESSION_REPOSITORY_UNAVAILABLE" })
-  const request = async (operation, revision, data) => continuityValue(await rawExecuteRequest(
-    runtime, continuityRequest(operation, revision, sessionID, data), context, root, false, "completion",
-  ))
+  const canonicalRoot = realpathSync(root)
+  const request = (operation, revision, data) => rawExecuteRequest(
+    runtime, continuityRequest(operation, revision, sessionID, data), context, root, operation === "complete", "completion",
+  )
   const validBasis = (feature) => /^[0-9a-f]{64}$/.test(feature?.basis_digest) &&
     [feature.task_count, feature.criterion_count].every((count) =>
       (feature.status === "CLOSED" && count === null) || (Number.isSafeInteger(count) && count >= 0))
   const read = async () => {
-    const snapshot = await request("status", null)
+    const snapshot = continuityValue(await request("status", null))
     if (!Number.isSafeInteger(snapshot.revision) || Object.hasOwn(snapshot, "status") ||
         (snapshot.feature && !validBasis(snapshot.feature))) {
       throw decisionAgreementRequired(`${COMPLETE_COMMAND}: current continuity is incomplete`)
@@ -451,55 +467,58 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
       feature: subject, next: "/evospec.review" })
   }
   const target = { feature_id: feature.id, ...(feature.mandate_id ? { mandate_id: feature.mandate_id } : {}) }
-  const commit = async (operation, basis, expectedFeature, fields) => {
-    const readBound = async () => {
-      const fresh = await read()
-      const currentMessages = await runtime.session.context(context)
-      const current = await runtime.session.get(context)
-      if (current.agent !== session.agent || resolve(current.location.directory) !== resolve(root) ||
-          !isDeepStrictEqual(currentMessages, messages) ||
-          fresh.revision !== basis || fresh.selection_scope !== "session" ||
-          fresh.feature?.id !== feature.id ||
-          !isDeepStrictEqual(fresh.feature, expectedFeature)) {
-        // Do not steer a session whose authority or pending user request changed.
-        throw new Error(`STALE_REVISION: ${COMPLETE_COMMAND} stopped; inspect /evospec.status`)
-      }
+  const readBound = async () => {
+    const fresh = await read()
+    const currentMessages = await runtime.session.context(context)
+    const current = await runtime.session.get(context)
+    if (current.agent !== session.agent || resolve(current.location.directory) !== resolve(root) ||
+        realpathSync(root) !== canonicalRoot || !isDeepStrictEqual(currentMessages, messages) ||
+        !isDeepStrictEqual(fresh, snapshot)) {
+      // Do not steer a session whose authority or pending user request changed.
+      throw new Error(`STALE_REVISION: ${COMPLETE_COMMAND} stopped; inspect /evospec.status`)
     }
-    await readBound()
+  }
+  const recordAcceptance = feature.acceptance?.status !== "CURRENT"
+  const acceptanceID = recordAcceptance ? `D-${createHash("sha256").update(JSON.stringify(
+    [canonicalRoot, sessionID, feature.id, snapshot.revision, feature.basis_digest],
+  )).digest("hex").slice(0, 32)}` : feature.acceptance.id
+  const assertPermission = async (operation, basis, fields = {}) => {
     await runtime.permission.assert({
       sessionID, agent: session.agent,
       action: operation === "close" ? "evospec_continuity_close" : "evospec_continuity_write",
+      metadata: { basis_digest: feature.basis_digest },
       resources: [JSON.stringify({ repository_root: resolve(root), operation, ...target,
-        expected_revision: basis, feature_cycle: feature.cycle,
-        ...(fields.acceptance_id ? { acceptance_id: fields.acceptance_id } : {}) })],
+        expected_revision: basis, feature_cycle: feature.cycle, ...fields })],
     })
     await readBound()
-    let next
-    try {
-      next = await request(operation, basis, { ...target, ...fields })
-    } catch {
-      return null
-    }
-    const updated = next.feature
-    return next.revision === basis + 1 && updated?.id === feature.id && updated.cycle === feature.cycle &&
-      validBasis(updated) ? updated : null
   }
-  const reportUnknown = (operation) => report({
-    outcome: "UNKNOWN", operation, feature: subject, acceptance_confirmed: operation === "close",
+  await readBound()
+  if (recordAcceptance) await assertPermission("accept", snapshot.revision)
+  // Match the existing close policy resource for the planned acceptance, without publishing it.
+  await assertPermission("close", snapshot.revision + Number(recordAcceptance), { acceptance_id: acceptanceID })
+  const reportUnknown = () => report({
+    outcome: "UNKNOWN", operation: "complete", feature: subject, acceptance_confirmed: !recordAcceptance,
     next: "/evospec.status", do_not_replay: true,
   })
-  let current = feature
-  let revision = snapshot.revision
-  if (current.acceptance?.status !== "CURRENT") {
-    current = await commit("accept", revision, current, { reason: `Requested through ${COMPLETE_COMMAND}.` })
-    revision++
+  let response
+  try {
+    response = JSON.parse(await request("complete", snapshot.revision, {
+      ...target, acceptance_id: acceptanceID, record_acceptance: recordAcceptance, basis_digest: feature.basis_digest,
+    }))
+  } catch {
+    return reportUnknown()
   }
-  if (current?.acceptance?.status !== "CURRENT") {
-    return reportUnknown("accept")
+  const error = coreError(response)
+  if (["STALE_REVISION", "ACCEPTANCE_STALE", "ACCEPTANCE_BLOCKED", "RECOVERY_REQUIRED",
+    "ATTRIBUTABLE_REVIEW_DECISION_REQUIRED"].includes(error?.code)) {
+    return report({ outcome: "BLOCKED", reason: error.code, feature: subject, next: "/evospec.status" })
   }
-  const closed = await commit("close", revision, current, { acceptance_id: current.acceptance.id })
-  if (closed?.status !== "CLOSED" || closed.acceptance?.status !== "CONSUMED") {
-    return reportUnknown("close")
+  const next = response?.continuity ?? {}
+  const closed = next.feature
+  if (next.revision !== snapshot.revision + 1 || closed?.id !== feature.id || closed.cycle !== feature.cycle ||
+      closed.status !== "CLOSED" || !validBasis(closed) ||
+      closed.acceptance?.status !== "CONSUMED" || closed.acceptance.id !== acceptanceID) {
+    return reportUnknown()
   }
   await reportClosed(closed, false)
 }
@@ -637,7 +656,7 @@ function implementationStartPermission(snapshot, data, expectedRevision) {
   const hasTaskBounds = Object.hasOwn(data, "task_ids")
   const hasIncrementBounds = Object.hasOwn(data, "increment_ids")
   const inheritPartial = mandate?.mode === "PARTIAL" && !hasTaskBounds && !hasIncrementBounds &&
-    (data.mode === "PARTIAL" || (data.mode === undefined && mandate.status !== "FINISHED"))
+    data.mode !== "ALL"
   const mode = data.mode ?? (hasTaskBounds || hasIncrementBounds || inheritPartial ? "PARTIAL" : "ALL")
   const taskIDs = hasTaskBounds
     ? data.task_ids
@@ -645,6 +664,7 @@ function implementationStartPermission(snapshot, data, expectedRevision) {
   const incrementIDs = hasIncrementBounds
     ? data.increment_ids
     : inheritPartial ? mandate.increment_ids : []
+  const replaceID = data.replace_mandate_id ?? (mode === "ALL" && mandate?.mode === "PARTIAL" ? mandate.id : null)
   return {
     expected_revision: expectedRevision,
     mode,
@@ -652,7 +672,77 @@ function implementationStartPermission(snapshot, data, expectedRevision) {
     increment_ids: incrementIDs,
     close_feature: Object.hasOwn(data, "close_feature") ? data.close_feature : false,
     current_mandate_id: mandate?.id ?? null,
-    replace_mandate_id: data.replace_mandate_id ?? null,
+    replace_mandate_id: replaceID,
+    ...(replaceID !== null ? { mandate_id: replaceID } : {}),
+  }
+}
+
+async function observedShellResult(runtime, sessionID, root, requested) {
+  const [attempt, origin, window] = requested.observation_attempt ?? []
+  if (!Number.isSafeInteger(attempt) || attempt < 1 || !decisionIdentity(origin)) {
+    throw new Error("OBSERVATION_REQUIRED: Core did not bind an attributable observation attempt")
+  }
+  const frames = []
+  const readFrames = async (id) => {
+    const session = await runtime.session.get({ sessionID: id })
+    if (!isAbsolute(session.location.directory) || realpathSync(session.location.directory) !== root) {
+      throw new Error("OBSERVATION_REQUIRED: the observation session no longer has this repository")
+    }
+    const messages = await runtime.session.context({ sessionID: id })
+    for (const message of messages) {
+      if (message.type !== "assistant") continue
+      for (const part of message.content ?? []) {
+        if (part.type === "tool" && Number.isSafeInteger(part.time?.ran)) {
+          frames.push({ id, message, part, time: part.time.ran })
+        }
+      }
+    }
+  }
+  await readFrames(sessionID)
+  const marker = frames.findLast(({ id, part }) => id === sessionID &&
+    part.name === "evospec_continuity" && part.state?.input?.operation === "verify" &&
+    part.state.input.data?.phase === "prepare")
+  let prepared = false
+  if (marker?.part.state.status === "completed" && marker.part.executed !== false &&
+      Number.isSafeInteger(marker.part.time.completed)) {
+    try {
+      prepared = isDeepStrictEqual(JSON.parse(marker.part.state.content[0].text).observation_prepared, requested)
+    } catch {
+      // A failed or incomplete preparation cannot bind a subsequent result.
+    }
+  }
+  if (!prepared && window && origin !== sessionID) await readFrames(origin)
+  const [source, start, end] = prepared ? [sessionID, marker.part.time.completed, Infinity] :
+    [origin, ...(window ?? [Infinity, -Infinity])]
+  const matches = frames.filter(({ id, part, time }) =>
+    id === source && time >= start && time < end &&
+    part.name === "shell" && part.state?.input?.command === requested.check_target &&
+    typeof part.state.input.workdir === "string" && isAbsolute(part.state.input.workdir) &&
+    realpathSync(part.state.input.workdir) === root,
+  )
+  const observed = matches[0]
+  if (matches.length !== 1 || frames.some(({ part, time }) =>
+    part !== observed.part && time >= (prepared ? start : observed.time) &&
+    !["read", "glob", "grep", "evospec_continuity"].includes(part.name),
+  )) {
+    throw new Error("OBSERVATION_REQUIRED: no unambiguous current host shell result for this exact check")
+  }
+  const { id, message, part, time } = observed
+  const completed = part.time.completed
+  const { metadata, content, status } = part.state
+  if (!decisionIdentity(message.id) || !decisionIdentity(part.id) || part.executed === false ||
+      !Number.isSafeInteger(completed) || completed < time || completed >= end ||
+      status !== "completed" || metadata?.status !== "completed" || metadata.truncated !== false ||
+      metadata.timeout || metadata.killed || metadata.signal ||
+      !Number.isInteger(metadata.exit) || metadata.exit < 0 || metadata.exit > 255 ||
+      !Array.isArray(content) || !content.length || content.some((item) => item.type !== "text" || typeof item.text !== "string")) {
+    throw new Error("OBSERVATION_REQUIRED: the shell result is not a complete terminal outcome")
+  }
+  return {
+    exit_code: metadata.exit,
+    output_sha256: createHash("sha256").update(JSON.stringify(content.map((item) => item.text))).digest("hex"),
+    shell_observation: { session_id: id, message_id: message.id, call_id: part.id, started_ms: time,
+      completed_ms: completed, attempt, ...(prepared ? { prepared_revision: requested.revision } : {}) },
   }
 }
 
@@ -663,14 +753,15 @@ async function executeContinuity(runtime, args, context) {
     throw new Error("OpenCode V2 did not provide an absolute continuity repository root")
   }
   const operation = args.operation
-  if (operation === "accept" || operation === "close") {
+  if (["accept", "close", "complete"].includes(operation)) {
     throw decisionAgreementRequired("completion requires the user's native /evospec.complete command")
   }
   if (!continuityOperations.includes(operation)) {
     throw new Error("INVALID_OPERATION: unsupported EvoSpec operation")
   }
   let data = args.data ?? {}
-  if (["decision_observation", "decision_issuance", "observed_message_id", "tool_message_id", "implementation_basis"].some((key) => Object.hasOwn(data, key))) {
+  if (["decision_observation", "decision_issuance", "observed_message_id", "tool_message_id", "verdict_message_id",
+    "implementation_basis", "shell_observation"].some((key) => Object.hasOwn(data, key))) {
     throw new Error("OpenCode decision provenance is observed by the adapter, not supplied by the caller")
   }
   if (data.constitution_review?.status === "CONFLICT") {
@@ -735,10 +826,6 @@ async function executeContinuity(runtime, args, context) {
             phase: "preflight", feature_id: data.feature_id,
           }), context, root))
         const before = await preflight()
-        if (data.mode === "ALL" && !Object.hasOwn(data, "replace_mandate_id") &&
-            before.mandate?.mode === "PARTIAL" && before.mandate.status !== "FINISHED") {
-          data = { ...data, replace_mandate_id: before.mandate.id }
-        }
         const requester = await authorizeContinuityWrite(
           runtime, context, root, operation, data, action, {
             ...implementationStartPermission(before, data, args.expected_revision),
@@ -806,6 +893,27 @@ async function executeContinuity(runtime, args, context) {
     criterion_digest: requested.criterion_digest,
     outcome_digest: requested.outcome_digest,
     ...(Object.hasOwn(requested, "increment_digest") ? { increment_digest: requested.increment_digest } : {}),
+  }
+  if (data.phase !== undefined && (check_kind !== "observed-shell" || data.phase !== "prepare")) {
+    throw new Error("Observation preparation applies only to an observed-shell criterion")
+  }
+  if (check_kind === "observed-shell") {
+    if (["report", "exit_code", "output_sha256"].some((key) => Object.hasOwn(data, key))) {
+      throw new Error("A host observation does not accept caller-supplied outcomes")
+    }
+    if (data.phase === "prepare") return JSON.stringify({ observation_prepared: requested })
+    const result = await observedShellResult(runtime, context.sessionID, canonicalRoot, requested)
+    const requester = await authorizeContinuityWrite(runtime, context, root, operation, evidence,
+      "evospec_continuity_verify", { expected_revision: revision, ...result })
+    if (!isDeepStrictEqual(await readVerification(revision, requester.sessionID, target), requested) ||
+        !isDeepStrictEqual(await observedShellResult(runtime, requester.sessionID, canonicalRoot, requested), result) ||
+        !sameRequester(context, requester) || realpathSync(await sessionRoot(runtime, context)) !== canonicalRoot) {
+      throw new Error("STALE_OBSERVATION: verification scope or the host result changed")
+    }
+    context.signal?.throwIfAborted()
+    return rawExecuteRequest(runtime, continuityRequest("verify", revision, requester.sessionID, {
+      ...evidence, verification_basis, ...result,
+    }), context, root, true, "compact")
   }
   const executable = ["python-unittest", "node-test"].includes(check_kind)
   const command = executable
@@ -917,7 +1025,7 @@ async function executeContinuity(runtime, args, context) {
 const continuityCriterion = object({
   id: nullableString,
   description: string,
-  check_kind: { type: "string", enum: ["python-unittest", "node-test", "artifact-present", "review"] },
+  check_kind: { type: "string", enum: ["python-unittest", "node-test", "artifact-present", "observed-shell", "review"] },
   check_target: string,
 }, [])
 const adoptionLine = { type: "string", minLength: 1, maxLength: 240 }
@@ -994,7 +1102,7 @@ const continuityData = object({
   criteria_ids: stringArray,
   depends_on: stringArray,
   task_id: string,
-  phase: { type: "string", enum: ["start", "queue", "begin", "report"] },
+  phase: { type: "string", enum: ["start", "queue", "begin", "report", "prepare"] },
   mode: { type: "string", enum: ["ALL", "PARTIAL"] },
   task_ids: stringArray,
   increment_ids: stringArray,
@@ -1004,7 +1112,7 @@ const continuityData = object({
   report: string,
   result: { type: "string", enum: ["SUCCEEDED", "BLOCKED", "UNKNOWN"] },
   criterion_id: string,
-  check_kind: { type: "string", enum: ["python-unittest", "node-test", "artifact-present", "review"] },
+  check_kind: { type: "string", enum: ["python-unittest", "node-test", "artifact-present", "observed-shell", "review"] },
   check_target: string,
   exit_code: { type: "integer", minimum: 0, maximum: 255 },
   output_sha256: sha256,

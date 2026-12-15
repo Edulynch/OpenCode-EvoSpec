@@ -1469,7 +1469,7 @@ class ContinuityTests(unittest.TestCase):
             checked = self.record_check(root, reported["revision"], first, total, mandate_id=first_mandate)
             self.assertEqual(_mandate(checked)["status"], "FINISHED")
 
-            continued = self.call(root, "implement", checked["revision"], data=start)
+            continued = self.call(root, "implement", checked["revision"], data={**start, "mode": "ALL"})
             completion_mandate = _mandate_id(continued)
             self.assertNotEqual(completion_mandate, first_mandate)
             self.assertEqual(_mandate(continued)["next_task"], second["id"])
@@ -2848,6 +2848,18 @@ class ContinuityTests(unittest.TestCase):
         return _continuity_view(
             execute(root, operation, revision, session, payload, operations),
         )
+
+    def completion_view(self, root: Path, session: str = "ses_ac0_primary_123") -> dict[str, object]:
+        from evospec.continuity_status import completion_continuity_result
+
+        return cast(dict[str, object], completion_continuity_result(execute(root, "status", None, session))["feature"])
+
+    def observed_review(
+        self, root: Path, revision: int, verdict_id: str, data: Mapping[str, object], session: str = "ses_ac0_primary_123",
+    ) -> _ContinuityView:
+        return _continuity_view(execute(
+            root, "review_decision", revision, session, {**data, "verdict_message_id": verdict_id}, opencode_observed=True,
+        ))
 
     def _specify_without_state_lock(
         self, root: Path, request: dict[str, object] | None = None,
@@ -5292,11 +5304,6 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(_mandate(continued)["mode"], "PARTIAL")
             with self.assertRaises(ContinuityError) as raised:
                 self.call(root, "implement", partial["revision"], data={
-                    "feature_id": feature["id"], "phase": "start", "mode": "ALL",
-                })
-            self.assertEqual(raised.exception.code, "MANDATE_ACTIVE")
-            with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "implement", partial["revision"], data={
                     "feature_id": feature["id"], "task_id": other_task["id"],
                     "phase": "begin", "mandate_id": mandate_id,
                 })
@@ -5846,17 +5853,16 @@ class ContinuityTests(unittest.TestCase):
             narrowed_id = _mandate_id(narrowed)
             self.assertNotEqual(narrowed_id, original_all)
             self.assertEqual(_mandate(narrowed)["task_ids"], [task["id"]])
-            before_missing_id = (
+            before_continuation = (
                 root / ".evospec" / "continuity.json"
             ).read_bytes()
-            with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "implement", narrowed["revision"], data={
-                    "feature_id": feature["id"], "phase": "start", "mode": "ALL",
-                })
-            self.assertEqual(raised.exception.code, "MANDATE_ACTIVE")
+            continued = self.call(root, "implement", narrowed["revision"], data={
+                "feature_id": feature["id"], "phase": "start",
+            })
+            self.assertEqual(_mandate_id(continued), narrowed_id)
             self.assertEqual(
                 (root / ".evospec" / "continuity.json").read_bytes(),
-                before_missing_id,
+                before_continuation,
             )
 
             paused = self.seed_legacy_pause(root, narrowed["revision"], data={
@@ -5879,7 +5885,6 @@ class ContinuityTests(unittest.TestCase):
             })
             restored = self.call(root, "implement", resumed["revision"], data={
                 "feature_id": feature["id"], "phase": "start", "mode": "ALL",
-                "replace_mandate_id": narrowed_id,
             })
             restored_id = _mandate_id(restored)
             self.assertNotIn(restored_id, (original_all, narrowed_id))
@@ -6292,9 +6297,12 @@ class ContinuityTests(unittest.TestCase):
             continued = self.call(root, "implement", completed["revision"], data={
                 "feature_id": feature["id"], "phase": "start",
             })
-            self.assertEqual(continued["revision"], completed["revision"] + 1)
-            self.assertNotEqual(_mandate_id(continued), mandate_id)
-            all_started = continued
+            self.assertEqual(continued["revision"], completed["revision"])
+            self.assertEqual(_mandate_id(continued), mandate_id)
+            all_started = self.call(root, "implement", continued["revision"], data={
+                "feature_id": feature["id"], "phase": "start", "mode": "ALL",
+            })
+            self.assertNotEqual(_mandate_id(all_started), mandate_id)
             self.assertEqual(_mandate(all_started)["mode"], "ALL")
             self.assertEqual(
                 _mandate(all_started)["increment_ids"],
@@ -8777,9 +8785,10 @@ if __name__ == "__main__":
                     attempt_history[-1].get("evidence_ref"),
                 )
 
-                closed = self.close_accepted(
-                    root, accepted, mandate_id=mandate_id,
-                )
+                closed = _continuity_view(execute(root, "complete", accepted["revision"], "ses_ac0_primary_123", {
+                    "feature_id": feature["id"], "mandate_id": mandate_id, "acceptance_id": acceptance["id"],
+                    "basis_digest": self.completion_view(root)["basis_digest"],
+                }, opencode_observed=True))
                 closed_feature = _selected_feature(closed)
                 self.assertEqual(closed_feature["status"], "CLOSED")
                 closed_acceptance = closed_feature["acceptance"]
@@ -8792,6 +8801,7 @@ if __name__ == "__main__":
                 self.assertEqual(persisted["mandates"][feature["id"]]["id"], mandate_id)
                 self.assertEqual(persisted["mandates"][feature["id"]]["close_feature"], close_feature)
                 self.assertEqual(len(persisted.get("mandate_history", [])), 0)
+                self.assertEqual(len(persisted["acceptances"]), 1)
                 self.assertEqual(persisted["task_states"][task["id"]]["attempts"], 1)
                 closure = persisted["closures"][-1]
                 self.assertEqual(closure["acceptance_id"], acceptance["id"])
@@ -9898,13 +9908,15 @@ if __name__ == "__main__":
             verified = self.record_check(
                 root, reported["revision"], task, criterion,
             )
-            accepted = self.accept_feature(root, verified)
-            acceptance = _selected_feature(accepted)["acceptance"]
-            if not _record(acceptance):
-                self.fail("expected the exact accepted decision")
+            acceptance_id = "D-" + "f" * 32
+            command: dict[str, object] = {
+                "feature_id": feature["id"], "acceptance_id": acceptance_id, "record_acceptance": True,
+                "basis_digest": self.completion_view(root)["basis_digest"],
+            }
             operations = DriftAfterJournalAdmission(input_path)
             with self.assertRaises(ContinuityError) as raised:
-                self.close_accepted(root, accepted, operations=operations)
+                execute(root, "complete", verified["revision"], "ses_ac0_primary_123",
+                        command, operations=operations, opencode_observed=True)
             self.assertEqual(raised.exception.code, "PUBLICATION_UNCERTAIN")
             self.assertEqual(operations.journal_replacements, 2)
             self.assertEqual(input_path.read_text(encoding="utf-8"), "changed after journal admission\n")
@@ -9917,11 +9929,13 @@ if __name__ == "__main__":
             self.assertEqual(
                 admitted["features"][feature["id"]]["status"], "CLOSED",
             )
-            self.assertEqual(admitted["acceptances"][-1]["id"], acceptance["id"])
+            self.assertEqual(journal.get("acceptances", []), [])
+            self.assertEqual(admitted["acceptances"][-1]["id"], acceptance_id)
+            self.assertEqual(admitted["closures"][-1]["revision"], admitted["acceptances"][-1]["revision"])
             completed_document_replacements = operations.document_replacements
 
             recovered = self.call(
-                root, "resume", accepted["revision"], operations=operations,
+                root, "resume", verified["revision"], operations=operations,
             )
             closed_feature = _selected_feature(recovered)
             self.assertEqual(closed_feature["status"], "CLOSED")
@@ -9935,11 +9949,11 @@ if __name__ == "__main__":
             self.assertEqual(closed_acceptance["status"], "CONSUMED")
             self.assertEqual(len(closed_feature["acceptance_history"]), 1)
             self.assertEqual(
-                closed_feature["acceptance_history"][0]["id"], acceptance["id"],
+                closed_feature["acceptance_history"][0]["id"], acceptance_id,
             )
             self.assertEqual(len(closed_feature["closure_history"]), 1)
             self.assertEqual(
-                closed_feature["closure_history"][0]["acceptance_id"], acceptance["id"],
+                closed_feature["closure_history"][0]["acceptance_id"], acceptance_id,
             )
             self.assertEqual(
                 operations.document_replacements, completed_document_replacements,
@@ -10136,14 +10150,14 @@ if __name__ == "__main__":
                 self.accept_feature(root, reported)
             self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
             with self.assertRaises(ContinuityError) as raised:
-                self.call(root, "review_decision", reported["revision"], data={
+                self.observed_review(root, reported["revision"], "wrong-report-verdict", {
                     "feature_id": feature["id"], "criterion_id": criterion["id"],
                     "evidence_ref": "not-the-current-review",
                     "decision": "ACCEPTED", "reason": "Wrong report.",
                 })
             self.assertEqual(raised.exception.code, "REVIEW_EVIDENCE_STALE")
 
-            rejected = self.call(root, "review_decision", reported["revision"], data={
+            rejected = self.observed_review(root, reported["revision"], "reject-verdict", {
                 "feature_id": feature["id"], "criterion_id": criterion["id"],
                 "evidence_ref": report.get("evidence_ref"),
                 "decision": "REJECTED", "reason": "The report does not resolve the concern.",
@@ -10153,7 +10167,7 @@ if __name__ == "__main__":
                 self.accept_feature(root, rejected)
             self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
 
-            decided = self.call(root, "review_decision", rejected["revision"], data={
+            decided = self.observed_review(root, rejected["revision"], "accept-verdict", {
                 "feature_id": feature["id"], "criterion_id": criterion["id"],
                 "evidence_ref": report.get("evidence_ref"),
                 "decision": "ACCEPTED", "reason": "The subjective review is explicitly accepted.",
@@ -10189,6 +10203,228 @@ if __name__ == "__main__":
             self.assertEqual(progress["criteria_accepted_at_close"], 1)
             self.assertEqual(progress["criteria_checks_passed_at_close"], 0)
 
+    def test_observed_shell_result_survives_checkpoint_reconciliation_and_completes_once(self) -> None:
+        from evospec.agent_protocol import execute as protocol
+
+        with self._temp() as temporary:
+            root = Path(temporary)
+            recovered_session = "recovery-session"
+            created = self.call(root, "specify", 0, data={
+                "title": "Check deployed behavior", "outcome": "The running app responds.",
+                "criteria": [
+                    {"description": "The browser probe succeeds", "check_kind": "observed-shell",
+                     "check_target": "npm run browser-probe"},
+                    {"description": "The dashboard is clear", "check_kind": "review", "check_target": "Dashboard"},
+                ],
+            })
+            feature_id = _selected_feature(created)["id"]
+            selected = self.call(root, "implement", created["revision"], data={
+                "phase": "start", "feature_id": feature_id,
+            })
+            feature = _selected_feature(selected)
+            selection: dict[str, object] = {
+                "feature_id": feature_id, "task_id": feature["tasks"][0]["id"], "mandate_id": _mandate_id(selected),
+            }
+            began = self.call(root, "implement", selected["revision"], data={**selection, "phase": "begin"})
+            recovered = self.call(root, "resume", began["revision"], recovered_session, {
+                **selection, "reconcile": "COMPLETE", "evidence_ref": "host:recorded-browser-run",
+            })
+            current = self.call(root, "use", recovered["revision"], recovered_session, {"feature_id": feature_id})
+            target = {**selection, "criterion_id": feature["criteria"][0]["id"]}
+            preflight = execute(root, "verify_preflight", current["revision"], recovered_session, target)
+            attempt, origin, (started, ended) = cast(tuple[int, str, tuple[int, int]], preflight["observation_attempt"])
+            basis = {key: preflight[key] for key in ("feature_cycle", "criterion_digest", "task_digest", "outcome_digest")}
+            observation = {"attempt": attempt, "started_ms": started, "session_id": origin,
+                           "completed_ms": started, "message_id": "observed-message", "call_id": "observed-call"}
+            data = {
+                **target, "check_kind": "observed-shell", "check_target": "npm run browser-probe",
+                "exit_code": 0, "output_sha256": "a" * 64, "verification_basis": basis,
+            }
+            snapshot = _tree_snapshot(root)
+            for observed, proof in (
+                (False, observation), (True, None),
+                (True, {**observation, "started_ms": started - 1}),
+                (True, {**observation, "started_ms": ended, "completed_ms": ended}),
+            ):
+                with self.subTest(observed=observed, proof=proof), self.assertRaises(ContinuityError):
+                    _ = execute(root, "verify", current["revision"], recovered_session,
+                                {**data, "shell_observation": proof}, opencode_observed=observed)
+            self.assertEqual(_tree_snapshot(root), snapshot)
+            observed_data = {**data, "shell_observation": observation}
+            request = {"action": "continuity", "session_id": recovered_session, "expected_revision": current["revision"]}
+            forged = json.loads(protocol(root, json.dumps({**request, "operation": "verify", "data": observed_data})))
+            self.assertEqual(forged["error"]["code"], "OBSERVATION_REQUIRED")
+            verified = _continuity_view(execute(root, "verify", current["revision"], recovered_session,
+                                               observed_data, opencode_observed=True))
+            check: dict[str, object] = dict(_criterion_check(_selected_feature(verified)["criteria"][0]))
+            self.assertEqual((check["source"], check["status"]), ("OPENCODE_SHELL_OBSERVED", "VERIFIED"))
+            self.assertEqual(check["shell_observation"], observation)
+            with self.assertRaises(ContinuityError) as replay:
+                _ = execute(root, "verify", verified["revision"], recovered_session,
+                            observed_data, opencode_observed=True)
+            self.assertEqual(replay.exception.code, "STALE_OBSERVATION")
+            changed = self.call(root, "change", verified["revision"], recovered_session, {
+                "feature_id": feature_id, "criteria": [{
+                    "id": target["criterion_id"], "description": "The browser probe checks the agreed page.",
+                }],
+            })
+            renewed = self.call(root, "implement", changed["revision"], recovered_session, {
+                "phase": "start", "feature_id": feature_id,
+            })
+            selection["mandate_id"] = target["mandate_id"] = _mandate_id(renewed)
+            preflight = execute(root, "verify_preflight", renewed["revision"], recovered_session, target)
+            self.assertEqual(preflight["observation_attempt"], (attempt, origin, None))
+            self.assertEqual(_selected_feature(renewed)["tasks"][0]["status"], "REPORTED")
+            data = {**data, **target, "verification_basis": {key: preflight[key] for key in basis}}
+            with self.assertRaises(ContinuityError) as stale:
+                _ = execute(root, "verify", renewed["revision"], recovered_session,
+                            {**data, "shell_observation": observation}, opencode_observed=True)
+            self.assertEqual(stale.exception.code, "OBSERVATION_REQUIRED")
+            verified = _continuity_view(execute(root, "verify", renewed["revision"], recovered_session, {
+                **data, "shell_observation": {
+                    **observation, "call_id": "prepared-new-call", "session_id": recovered_session,
+                    "started_ms": ended, "completed_ms": ended, "prepared_revision": renewed["revision"],
+                },
+            }, opencode_observed=True))
+            review = feature["criteria"][1]
+            reported_review = self.call(root, "verify", verified["revision"], recovered_session, {
+                **selection, "criterion_id": review["id"], "check_kind": "review", "check_target": review["check_target"],
+                "report": "The rendered dashboard was inspected; visual clarity needs a human judgment.",
+            })
+            decision = {
+                "feature_id": feature_id, "mandate_id": selection["mandate_id"], "criterion_id": review["id"],
+                "evidence_ref": _criterion_check(_selected_feature(reported_review)["criteria"][1]).get("evidence_ref"),
+                "decision": "ACCEPTED", "reason": "The dashboard is clear.",
+            }
+            with self.assertRaises(ContinuityError) as unobserved:
+                self.call(root, "review_decision", reported_review["revision"], recovered_session, decision)
+            self.assertEqual(unobserved.exception.code, "DECISION_AGREEMENT_REQUIRED")
+            command = {"feature_id": feature_id, "mandate_id": selection["mandate_id"],
+                       "record_acceptance": True, "acceptance_id": "D-" + "f" * 32,
+                       "basis_digest": self.completion_view(root, recovered_session)["basis_digest"]}
+            with self.assertRaises(ContinuityError) as review_required:
+                _ = execute(root, "complete", reported_review["revision"], recovered_session, command, opencode_observed=True)
+            self.assertEqual(review_required.exception.code, "ACCEPTANCE_BLOCKED")
+            decided = self.observed_review(root, reported_review["revision"], "host-review-message", decision, recovered_session)
+            request["expected_revision"] = decided["revision"]
+            command["basis_digest"] = self.completion_view(root, recovered_session)["basis_digest"]
+            for operation in ("accept", "close", "complete"):
+                rejected = json.loads(protocol(root, json.dumps({**request, "operation": operation, "data": command})))
+                self.assertEqual(rejected["error"]["code"], "INVALID_REQUEST")
+            reply = json.loads(protocol(
+                root, json.dumps({**request, "operation": "complete", "data": command}),
+                opencode_observed=True, completion=True,
+            ))
+            self.assertEqual(reply["continuity"]["feature"]["status"], "CLOSED")
+            completed = self.call(root, "status", None, recovered_session)
+            self.assertEqual(completed["revision"], decided["revision"] + 1)
+            closed = _selected_feature(completed)
+            self.assertEqual(closed["status"], "CLOSED")
+            self.assertEqual(closed["tasks"][0]["attempts"], 1)
+            self.assertEqual(len(closed["acceptance_history"]), 1)
+            self.assertEqual(len(closed["closure_history"]), 1)
+
+    def test_complete_binds_each_task_review_and_rejects_unadmitted_task_removal(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            session = "ses_ac0_primary_123"
+            current = self.call(root, "specify", 0, data={
+                "title": "Shared review", "outcome": "Both views are clear.",
+                "criteria": [{"description": "The view is clear", "check_kind": "review", "check_target": "View"}],
+                "tasks": [{"title": title, "criteria": [0]} for title in ("First view", "Second view")],
+            })
+            feature = _selected_feature(current)
+            feature_id = feature["id"]
+            criterion = feature["criteria"][0]["id"]
+            decisions: list[dict[str, object]] = []
+            for index, task in enumerate(feature["tasks"]):
+                current = self.report_success(root, current, task)
+                report = self.call(root, "verify", current["revision"], data={
+                    "feature_id": feature_id, "task_id": task["id"], "criterion_id": criterion,
+                    "check_kind": "review", "check_target": "View", "report": f"View {index + 1} inspected.",
+                })
+                decision: dict[str, object] = {
+                    "feature_id": feature_id, "criterion_id": criterion,
+                    "evidence_ref": _criterion_check(_selected_feature(report)["criteria"][0]).get("evidence_ref"),
+                    "decision": "ACCEPTED", "reason": "This view is clear.",
+                }
+                decisions.append(decision)
+                current = self.observed_review(root, report["revision"], f"verdict-{index}", decision)
+            # A retired tool-attributed receipt is retained, but is not proof of a human verdict.
+            marker = root / ".evospec" / "continuity.json"
+            legacy = json.loads(marker.read_bytes())
+            legacy["review_decisions"][0]["tool_message_id"] = legacy["review_decisions"][0].pop("verdict_message_id")
+            _ = marker.write_text(json.dumps(legacy), encoding="utf-8")
+            initial = self.completion_view(root)
+            self.assertFalse(initial["reviews_observed"])
+            pending = _selected_feature(self.call(root, "status", None))["pending_review_decisions"]
+            self.assertEqual([row["evidence_ref"] for row in pending], [decisions[0]["evidence_ref"]])
+            command = {"feature_id": feature_id, "basis_digest": initial["basis_digest"],
+                       "acceptance_id": "D-" + "f" * 32, "record_acceptance": True}
+            with self.assertRaises(ContinuityError) as unobserved:
+                _ = execute(root, "complete", current["revision"], session, command, opencode_observed=True)
+            self.assertEqual(unobserved.exception.code, "ATTRIBUTABLE_REVIEW_DECISION_REQUIRED")
+            with self.assertRaises(ContinuityError) as tool_only:
+                _ = execute(root, "review_decision", current["revision"], session,
+                            {**decisions[0], "tool_message_id": "new-tool-call"}, opencode_observed=True)
+            self.assertEqual(tool_only.exception.code, "DECISION_AGREEMENT_REQUIRED")
+            current = _continuity_view(execute(
+                root, "review_decision", current["revision"], session,
+                {**decisions[0], "verdict_message_id": "review-first"}, opencode_observed=True,
+            ))
+            approved = self.completion_view(root)
+            self.assertTrue(approved["reviews_observed"])
+            command["basis_digest"] = approved["basis_digest"]
+            tasks = root / "specs" / feature["directory"] / "tasks.md"
+            before = tasks.read_bytes()
+            first, second = feature["tasks"]
+            change = before[:before.index(f"### `{first['id']}`".encode())] + before[before.index(f"### `{second['id']}`".encode()):]
+            _ = tasks.write_bytes(change)
+            snapshot = _tree_snapshot(root)
+            self.assertNotEqual(self.completion_view(root)["basis_digest"], command["basis_digest"])
+            for payload in (command, {key: value for key, value in command.items() if key != "basis_digest"}):
+                with self.assertRaises(ContinuityError) as stale:
+                    _ = execute(root, "complete", current["revision"], session, payload, opencode_observed=True)
+                self.assertEqual(stale.exception.code, "STALE_REVISION")
+            self.assertEqual(_tree_snapshot(root), snapshot)
+            _ = tasks.write_bytes(before)
+            closed = _continuity_view(execute(root, "complete", current["revision"], session, command, opencode_observed=True))
+            self.assertEqual(len(_selected_feature(closed)["tasks"]), 2)
+
+    def test_shell_attempt_numbers_are_task_local_when_recorded_in_reverse_order(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            session = "ses_ac0_primary_123"
+            current = self.call(root, "specify", 0, data={
+                "title": "Shared probe", "outcome": "Both lanes verify.",
+                "criteria": [{"description": "Probe succeeds", "check_kind": "observed-shell", "check_target": "bun --version"}],
+                "tasks": [{"title": title, "criteria": [0]} for title in ("Lane A", "Lane B")],
+            })
+            feature = _selected_feature(current)
+            cases: list[dict[str, object]] = []
+            for index, task in enumerate(feature["tasks"], 1):
+                started = 1_000 * index
+                with patch.object(continuity, "time_ns", side_effect=[started * 1_000_000, (started + 10) * 1_000_000]):
+                    current = self.report_success(root, current, task)
+                target: dict[str, object] = {
+                    "feature_id": feature["id"], "task_id": task["id"], "criterion_id": feature["criteria"][0]["id"],
+                }
+                checked = execute(root, "verify_preflight", current["revision"], session, target)
+                self.assertEqual(checked["observation_attempt"], (1, session, (started, started + 10)))
+                cases.append({
+                    **target, "check_kind": checked["check_kind"], "check_target": checked["check_target"],
+                    "verification_basis": {key: checked[key] for key in ("feature_cycle", "task_digest", "criterion_digest", "outcome_digest")},
+                    "exit_code": 0, "output_sha256": "a" * 64,
+                    "shell_observation": {"attempt": 1, "session_id": session, "message_id": f"message-{index}",
+                                          "call_id": f"probe-{index}", "started_ms": started, "completed_ms": started + 1},
+                })
+            for case in reversed(cases):
+                current = _continuity_view(execute(root, "verify", current["revision"], session, case, opencode_observed=True))
+            self.assertEqual([task["status"] for task in _selected_feature(current)["tasks"]], ["COMPLETED", "COMPLETED"])
+            with self.assertRaises(ContinuityError) as replay:
+                _ = execute(root, "verify", current["revision"], session, cases[0], opencode_observed=True)
+            self.assertEqual(replay.exception.code, "STALE_OBSERVATION")
+
     def test_accepted_review_finishes_partial_and_carries_without_a_passing_check(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -10217,14 +10453,18 @@ if __name__ == "__main__":
             reference = evidence.get("evidence_ref")
             self.assertIsInstance(reference, str)
             self.assertEqual(_mandate(reported)["status"], "REPORTED")
-            decided = self.call(root, "review_decision", reported["revision"], data={
+            decided = self.observed_review(root, reported["revision"], "partial-verdict", {
                 "feature_id": feature["id"], "mandate_id": partial,
                 "criterion_id": criterion["id"], "evidence_ref": reference,
                 "decision": "ACCEPTED", "reason": "The user approved this specific report.",
             })
             self.assertEqual(_mandate(decided)["status"], "FINISHED")
+            marker = root / ".evospec" / "continuity.json"
+            legacy = json.loads(marker.read_bytes())
+            legacy["review_decisions"][-1]["tool_message_id"] = legacy["review_decisions"][-1].pop("verdict_message_id")
+            _ = marker.write_text(json.dumps(legacy), encoding="utf-8")
             continued = self.call(root, "implement", decided["revision"], data={
-                "phase": "start", "feature_id": feature["id"],
+                "phase": "start", "feature_id": feature["id"], "mode": "ALL",
             })
             mandate = _mandate(continued)
             self.assertEqual((mandate["mode"], mandate["status"]), ("ALL", "FINISHED"))
@@ -10232,10 +10472,26 @@ if __name__ == "__main__":
             self.assertEqual((coverage["criteria_passing"], coverage["criteria_review_accepted"]), (0, 1))
             current = _selected_feature(continued)
             self.assertEqual(current["tasks"][0]["attempts"], 1)
+            self.assertEqual([row["evidence_ref"] for row in current["pending_review_decisions"]], [reference])
             carried = _criterion_check(current["criteria"][0])
             self.assertEqual(carried.get("evidence_ref"), reference)
             self.assertFalse(carried["passed"])
             self.assertEqual(carried.get("status"), "REPORTED")
+            reauthorization = {
+                "feature_id": feature["id"], "criterion_id": criterion["id"], "evidence_ref": reference,
+                "decision": "ACCEPTED", "reason": "The human agrees with the carried report.",
+                "verdict_message_id": "human-carried-review",
+            }
+            with self.assertRaises(ContinuityError) as stale:
+                _ = execute(root, "review_decision", continued["revision"], "ses_ac0_primary_123",
+                            {**reauthorization, "mandate_id": partial}, opencode_observed=True)
+            self.assertEqual(stale.exception.code, "MANDATE_MISMATCH")
+            continued = _continuity_view(execute(root, "review_decision", continued["revision"], "ses_ac0_primary_123",
+                {**reauthorization, "mandate_id": _mandate_id(continued)}, opencode_observed=True))
+            latest = json.loads((root / ".evospec" / "continuity.json").read_bytes())["review_decisions"][-1]
+            self.assertEqual((latest["mandate_id"], latest["feature_cycle"], latest["evidence_ref"]),
+                             (partial, evidence.get("feature_cycle"), reference))
+            self.assertTrue(self.completion_view(root)["reviews_observed"])
             accepted = self.accept_feature(root, continued, mandate_id=_mandate_id(continued))
             self.assertEqual(
                 _selected_feature(self.close_accepted(root, accepted, mandate_id=_mandate_id(continued)))["status"],

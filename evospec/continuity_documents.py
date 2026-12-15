@@ -16,7 +16,6 @@ from .domain import (
     CONSTITUTION_TEXT_FIELDS,
     PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
-    ContinuityCheck,
     ContinuityConstitution,
     ContinuityError,
     ContinuityCriterionDocument,
@@ -38,7 +37,8 @@ from .lifecycle import (
     ContinuityStateView,
     ContinuityTaskView,
     _continuity_digest,
-    _continuity_mandate_scope_matches,
+    _mandate_scope_matches,
+    _mandate_task_scope_matches,
     _definition_prose,
     continuity_task_status,
 )
@@ -57,34 +57,6 @@ _NOTES_END = "<!-- evospec-notes:end -->"
 _FEATURE = re.compile(r"^<!-- evospec-feature: (F-[0-9a-f]{32}) -->\r?$", re.M)
 _DOCUMENT_NAMES = {"spec": "spec", "plan": "plan", "tasks": "tasks", "decisions": "decisions"}
 CONSTITUTION_QUESTION = "Project Constitution"
-
-
-class _ContinuityCheckView(TypedDict):
-    criterion_id: str
-    criterion_digest: str
-    check_kind: str
-    check_target: str
-    task_id: str | None
-    reported_by_session_id: str
-    recorded_revision: int
-    exit_code: NotRequired[int]
-    output_sha256: NotRequired[str]
-    task_digest: NotRequired[str]
-    mandate_id: NotRequired[str]
-    feature_id: NotRequired[str]
-    feature_cycle: NotRequired[int]
-    purpose: NotRequired[str]
-    evidence_status: NotRequired[str]
-    source: NotRequired[str]
-    evidence_ref: NotRequired[str]
-    outcome_digest: NotRequired[str]
-    artifact_present: NotRequired[bool]
-    artifact_sha256: NotRequired[str]
-    report: NotRequired[str]
-
-
-def _continuity_check_view(check: ContinuityCheck) -> _ContinuityCheckView:
-    return cast(_ContinuityCheckView, cast(object, dict(check)))
 
 
 def initial_documents(
@@ -1599,7 +1571,7 @@ def _generated_checklist(
 ) -> str:
     legacy_mandate = state.get("mandate")
     view_state = cast(ContinuityStateView, cast(object, {
-        "checks": tuple(_continuity_check_view(check) for check in state["checks"]),
+        "checks": tuple(state["checks"]),
         "attempts": tuple(state["attempts"]),
         "execution": None if state["execution"] is None else {"task_id": state["execution"]["task_id"]},
         "paused_features": tuple(state["paused_features"]),
@@ -1612,10 +1584,7 @@ def _generated_checklist(
     }))
     criteria = cast(list[ContinuityCriterionDocument], feature["criteria"])
     increments = cast(list[ContinuityIncrementDocument], feature["increments"])
-    mandate = cast(
-        dict[str, object] | None,
-        state.get("mandates", {}).get(feature_id, state.get("mandate")),
-    )
+    mandate = state.get("mandates", {}).get(feature_id, state.get("mandate"))
     if mandate is not None and mandate.get("feature_id") != feature_id:
         mandate = None
     view_feature = cast(ContinuityFeatureView, cast(object, {
@@ -1626,9 +1595,10 @@ def _generated_checklist(
         "outcome_digest": _continuity_digest(feature["outcome"]),
         "cycle": state["features"][feature_id]["cycle"],
         "evidence_cycle_floor": continuity_evidence_cycle_floor(state["reopens"], feature_id),
-        "mandate_id": None if mandate is None else cast(str, mandate["id"]),
-        "mandate_scope_current": _mandate_scope_current(
-            mandate, feature, tasks,
+        "mandate_id": None if mandate is None else mandate["id"],
+        "mandate_scope_current": mandate is None or (
+            _mandate_scope_matches(mandate, cast(ContinuityFeatureDocument, cast(object, feature)))
+            and _mandate_task_scope_matches(mandate, tasks)
         ),
     }))
     view_tasks: tuple[ContinuityTaskView, ...] = tuple(
@@ -1646,84 +1616,12 @@ def _generated_checklist(
         "## Checklist (checkboxes record human progress, not verification or acceptance)",
         "",
     ]
-    for item in tasks:
-        view_task: ContinuityTaskView = {
-            "id": item["id"], "title": item["title"], "description": item["description"],
-            "increment_id": item["increment_id"], "criteria_ids": tuple(item["criteria_ids"]),
-            "depends_on": tuple(item["depends_on"]),
-        }
+    for view_task in view_tasks:
         status = continuity_task_status(view_state, view_feature, view_task, view_tasks)
-        lines.append(f"- [{'x' if checked and item['id'] in checked else ' '}] `{item['id']}` — {status}")
+        identity = view_task["id"]
+        lines.append(f"- [{'x' if checked and identity in checked else ' '}] `{identity}` — {status}")
     lines.extend((_GENERATED_END, ""))
     return "\n".join(lines)
-
-
-def _mandate_scope_current(
-    mandate: dict[str, object] | None,
-    feature: dict[str, object],
-    tasks: Sequence[ContinuityTaskDocument],
-) -> bool:
-    if mandate is None:
-        return True
-    criteria = cast(list[dict[str, object]], feature["criteria"])
-    increments = cast(list[dict[str, object]], feature["increments"])
-
-    mandate_criteria = cast(
-        list[dict[str, object]], mandate.get("criteria", []),
-    )
-    mandate_increments = cast(
-        list[dict[str, object]], mandate.get("increments", []),
-    )
-    criterion_ids = {item.get("id") for item in mandate_criteria}
-    increment_ids = {item.get("id") for item in mandate_increments}
-    if mandate.get("outcome_digest") != _continuity_digest(feature["outcome"]):
-        return False
-    if mandate.get("mode") == "ALL":
-        if not _continuity_mandate_scope_matches(
-            "ALL", mandate_criteria, mandate_increments, criteria, increments,
-        ):
-            return False
-        return all(
-            (task["increment_id"] is None or task["increment_id"] in increment_ids)
-            and set(task["criteria_ids"]) <= criterion_ids
-            for task in tasks
-        )
-    if mandate.get("mode") != "PARTIAL":
-        return False
-    if not _continuity_mandate_scope_matches(
-        "PARTIAL", mandate_criteria, mandate_increments, criteria, increments,
-    ):
-        return False
-    task_ids = mandate.get("task_ids")
-    selected_increment_ids = mandate.get("increment_ids")
-    task_scope = mandate.get("task_scope")
-    if (
-        type(task_ids) is not list or type(selected_increment_ids) is not list
-        or type(task_scope) is not list
-    ):
-        return False
-    scoped_tasks = [
-        task for task in tasks
-        if task["id"] in task_ids or task["increment_id"] in selected_increment_ids
-    ]
-    task_references = {
-        item.get("id"): item.get("digest")
-        for item in task_scope if type(item) is dict
-    }
-    return (
-        len(task_references) == len(task_scope)
-        and set(task_references) == {task["id"] for task in scoped_tasks}
-        and set(task_ids) <= set(task_references)
-        and all(
-            task_references[task["id"]] == _continuity_digest(task)
-            and set(task["criteria_ids"]) <= criterion_ids
-            and (
-                task["increment_id"] is None
-                or task["increment_id"] in increment_ids
-            )
-            for task in scoped_tasks
-        )
-    )
 
 
 def _task_definition(task: ContinuityTaskDocument) -> str:

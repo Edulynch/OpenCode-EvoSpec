@@ -23,15 +23,22 @@ request has this shape:
 ```
 
 The Composed operation set is `adopt`, `constitution`, `stack`, `specify`, `clarify`, `plan`, `tasks`,
-`implement`, `use`, `change`, `status`, `list`, `review`, `converge`, `verify`, `review_decision`, `accept`,
-`resume`, `close`, and `upgrade_markdown`. `resume` is internal recovery for a
+`implement`, `use`, `change`, `status`, `list`, `review`, `converge`, `verify`, `review_decision`,
+`resume`, and `upgrade_markdown`, plus the dedicated host-only `complete`.
+`resume` is internal recovery for a
 pending publication, checkpoint or previously persisted pause/detour; there
 are no new pause, detour, manual Task-status or reopen writes.
 The adapter's read-only `verify_preflight` resolves the exact Feature, Task,
 criterion, and mandate before host permission or execution. After a supported
 check, the adapter confirms the same targeted basis and submits the exit code
-and output digest against the current Core revision. There is no repository
-snapshot operation. Successful responses carry `continuity`; their shape
+and output digest against the current Core revision. An `observed-shell`
+criterion instead reuses a terminal OpenCode tool result. Its host-only
+`verify` call additionally carries `shell_observation` (source session,
+message and tool call IDs, start/end times and Task attempt). Core checks the
+originating Task's closed interval or the current revision prepared by the
+host for a fresh check. It rejects old or repeated observations and
+does not accept a prose report as an exit code. No repository snapshot or
+arbitrary result-import operation is provided. Successful responses carry `continuity`; their shape
 depends on the operation. Errors carry a
 structured `error`. Use exact IDs and the revision read from Core for every
 mutation; stale revisions are rejected, not rebound or automatically retried.
@@ -41,7 +48,7 @@ contains the relevant Feature and its current mandate without historical
 copies. An optional `next_verification` supplies `task_id` and `criterion_id`
 for the existing `verify` operation at the returned revision, under that
 Feature and mandate. Native completion uses the private `--opencode-completion`
-projection for status and acceptance/closure responses: only the selected
+projection for status and atomic completion responses: only the selected
 Feature's summary, readiness, receipt identity and basis digest cross the bridge.
 Explicit `review` or decision detail retains its full contract.
 Compact status and write replies can omit oversized work groups. The
@@ -225,20 +232,24 @@ return `LIMIT_EXCEEDED`. Denial and failure do not advance a version; an
 unconfirmed outcome requires consultation before another effect. The subprocess
 flag is not authentication against code running as the same OS user.
 
-The OpenCode adapter binds `review_decision` to the exact current report
-through host permission and records the real `tool_message_id`, not a claimed
-user message. Older receipts remain readable.
+The OpenCode adapter binds `review_decision` to the exact current report and
+the current user's explicit verdict containing the report's token and reason.
+Host write permission is still required; an assistant tool call or its
+permission approval is not a verdict. Core records `verdict_message_id` and
+keeps the report's original cycle and scope even when the current scope
+authorizes the decision. Older provenance stays historical, not a human verdict.
 
 **OpenCode commands.** Ordinary slash invocations submit one normal session
 prompt. Invocation metadata guides the presentation and does not authorize a
 tool call or a Core write. The agent uses the same protocol as for ordinary chat.
 
-**OpenCode completion.** The native `/evospec.complete` handler alone sends `accept` and `close` on
-behalf of OpenCode; the model-facing tool exposes neither. The argument-free
-handler pins the session-selected Feature ID, cycle, worktree and session
-before requesting permission and
-revalidates current authority for each write. It calls the ordinary Core
-protocol with the exact target and revision. OpenCode does not give the
+**OpenCode completion.** The native `/evospec.complete` handler alone sends
+`complete`. The model-facing tool cannot call it, and the older split
+`accept` and `close` routes are no longer admitted on the wire. The handler binds the session-selected
+Feature, cycle, worktree, revision and exact Markdown digest, then checks both existing host permissions
+before a single Core write (only the close permission for current acceptance).
+Denial advances neither receipt. Fresh acceptance and closure share one
+revision; older acceptance is consumed without replacing it. OpenCode does not give the
 command a user message ID or tool call source; the handler invents neither.
 A native dispatch is not authentication of the human behind a client.
 

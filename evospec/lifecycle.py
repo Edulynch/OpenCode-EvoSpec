@@ -9,7 +9,14 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from hashlib import sha256
 from typing import NotRequired, TypedDict
 
-from .domain import _continuity_mandate_evidence_in_window, continuity_attempt_success_attributed
+from .domain import (
+    ContinuityCheck,
+    ContinuityFeatureDocument,
+    ContinuityMandate,
+    ContinuityTaskDocument,
+    _continuity_mandate_evidence_in_window,
+    continuity_attempt_success_attributed,
+)
 
 class _ContinuityCriterion(TypedDict):
     id: str
@@ -69,30 +76,6 @@ class _ContinuityFeatureState(TypedDict):
     status: str
 
 
-class _ContinuityCheck(TypedDict):
-    criterion_id: str
-    criterion_digest: str
-    check_kind: str
-    check_target: str
-    task_id: str | None
-    reported_by_session_id: str
-    recorded_revision: int
-    exit_code: NotRequired[int]
-    output_sha256: NotRequired[str]
-    mandate_id: NotRequired[str]
-    feature_id: NotRequired[str]
-    feature_cycle: NotRequired[int]
-    purpose: NotRequired[str]
-    evidence_status: NotRequired[str]
-    source: NotRequired[str]
-    evidence_ref: NotRequired[str]
-    outcome_digest: NotRequired[str]
-    increment_digest: NotRequired[str]
-    artifact_present: NotRequired[bool]
-    artifact_sha256: NotRequired[str]
-    report: NotRequired[str]
-
-
 class _ContinuityReviewDecision(TypedDict):
     feature_id: str
     feature_cycle: int
@@ -135,7 +118,7 @@ class _ContinuityExecution(TypedDict):
 
 
 class ContinuityStateView(TypedDict):
-    checks: Sequence[_ContinuityCheck]
+    checks: Sequence[ContinuityCheck]
     attempts: Sequence[_ContinuityAttempt]
     execution: _ContinuityExecution | None
     paused_features: Sequence[str]
@@ -186,7 +169,7 @@ def continuity_increment_digest(
 
 def continuity_receipt_outcomes_current(
     state: ContinuityStateView, feature: ContinuityFeatureView,
-    task: ContinuityTaskView | None, receipt: _ContinuityCheck,
+    task: ContinuityTaskView | None, receipt: ContinuityCheck,
 ) -> bool:
     # Historical receipts without their own outcome binding can use only an
     # exact source mandate, never the current wording as proof of old scope.
@@ -250,9 +233,10 @@ def continuity_current_checks(
     reused_check_refs: set[str] = set()
     feature_id = feature.get("id")
     current_mandate = feature.get("mandate_id")
+    latest_attempts = {attempt["task_id"]: attempt["attempt"] for attempt in state["attempts"]}
 
     def current_receipt(
-        receipt: _ContinuityCheck, criterion_id: str, receipt_task_id: object,
+        receipt: ContinuityCheck, criterion_id: str, receipt_task_id: object,
     ) -> bool:
         criterion = criteria[criterion_id]
         criterion_check_kind = criterion.get("check_kind")
@@ -264,6 +248,8 @@ def continuity_current_checks(
             or not isinstance(receipt_task_id, str)
             or not continuity_receipt_outcomes_current(state, feature, tasks_by_id.get(receipt_task_id), receipt)
             or task_id is not None and receipt_task_id != task_id
+            or "shell_observation" in receipt
+            and receipt["shell_observation"]["attempt"] != latest_attempts.get(receipt_task_id)
             or (
                 task_digests is not None
                 and receipt.get("task_digest") != task_digests.get(receipt_task_id)
@@ -691,7 +677,7 @@ def _continuity_reusable_check(
     feature: ContinuityFeatureView,
     task: ContinuityTaskView,
     criterion: _ContinuityCriterion,
-    receipt: _ContinuityCheck,
+    receipt: ContinuityCheck,
 ) -> bool:
     feature_id = feature.get("id")
     cycle = receipt.get("feature_cycle")
@@ -714,7 +700,7 @@ def _continuity_reusable_check(
         or receipt.get("purpose") != criterion.get("description")
         or not (
             receipt.get("evidence_status") == "VERIFIED"
-            and receipt.get("source") in ("CALLER_FORWARDED_UNATTESTED", "CORE_OBSERVED")
+            and receipt.get("source") in ("CALLER_FORWARDED_UNATTESTED", "CORE_OBSERVED", "OPENCODE_SHELL_OBSERVED")
             or receipt.get("evidence_status") == "REPORTED"
             and (review := _review_decision_current(
                 state, feature, criterion["id"],
@@ -880,7 +866,7 @@ def continuity_pending_verification(
     for criterion in feature["criteria"]:
         identity = criterion["id"]
         if identity not in task["criteria_ids"] or criterion.get("check_kind") not in (
-            "python-unittest", "node-test", "artifact-present", "review",
+            "python-unittest", "node-test", "artifact-present", "observed-shell", "review",
         ):
             continue
         check = checks.get(identity)
@@ -1080,4 +1066,46 @@ def _continuity_mandate_scope_matches(
     return (
         mandate_criteria == criteria_scope
         and mandate_increments == increment_scope
+    )
+
+
+def _mandate_scope_matches(mandate: ContinuityMandate, feature: ContinuityFeatureDocument) -> bool:
+    return (
+        feature["id"] == mandate["feature_id"] and mandate.get("outcome_digest") == _continuity_digest(feature["outcome"])
+        and _continuity_mandate_scope_matches(
+            mandate["mode"], mandate["criteria"], mandate["increments"], feature["criteria"], feature["increments"],
+        )
+    )
+
+
+def _completion_basis_digest(
+    feature_id: str, cycle: int, documents: Mapping[str, str | None],
+) -> str:
+    return _continuity_digest((feature_id, cycle, documents))
+
+def _mandate_task_ids(mandate: ContinuityMandate, tasks: Sequence[ContinuityTaskDocument]) -> list[str]:
+    task_ids = set(mandate.get("task_ids", []))
+    increments = set(mandate.get("increment_ids", []))
+    return [
+        task["id"] for task in tasks
+        if mandate["mode"] == "ALL" or task["id"] in task_ids or task["increment_id"] in increments
+    ]
+
+
+def _mandate_task_scope_matches(mandate: ContinuityMandate, tasks: Sequence[ContinuityTaskDocument]) -> bool:
+    criteria = {item["id"] for item in mandate["criteria"]}
+    increments = {item["id"] for item in mandate["increments"]}
+    scoped = set(_mandate_task_ids(mandate, tasks))
+    selected = [task for task in tasks if task["id"] in scoped]
+    if mandate["mode"] == "PARTIAL":
+        references = {item["id"]: item["digest"] for item in mandate.get("task_scope", [])}
+        if (
+            references != {task["id"]: _continuity_digest(task) for task in selected}
+            or not set(mandate.get("task_ids", [])) <= scoped
+            or "task_scope" not in mandate
+        ):
+            return False
+    return all(
+        (task["increment_id"] is None or task["increment_id"] in increments) and set(task["criteria_ids"]) <= criteria
+        for task in selected
     )

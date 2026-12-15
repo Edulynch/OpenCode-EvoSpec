@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import PurePosixPath
-from typing import Literal, NewType, NoReturn, NotRequired, TypedDict, cast
+from typing import Literal, NewType, NoReturn, NotRequired, TypedDict, TypeGuard, cast
 
 
 RepositoryPathValue = NewType("RepositoryPathValue", str)
@@ -97,7 +97,7 @@ UNBOUND_CHECK = "unbound"
 
 CONTINUITY_CHECK_METHODS = frozenset((
     "python-unittest", "node-test", "artifact-present",
-    "build", "integration", "functional", "review",
+    "build", "integration", "functional", "observed-shell", "review",
 ))
 
 
@@ -129,7 +129,8 @@ def continuity_check_descriptor_valid(method: object, descriptor: object) -> boo
             and not any(ord(char) < 32 for char in descriptor)
         )
     return (
-        method in ("build", "integration", "functional", "review")
+        method in ("build", "integration", "functional", "observed-shell", "review")
+        and bool(descriptor.strip())
         and descriptor_size <= 512
         and not any(ord(char) < 32 for char in descriptor)
     )
@@ -328,6 +329,9 @@ class ContinuityAttempt(TypedDict):
     reported_revision: NotRequired[int]
     reported_by_session_id: NotRequired[str]
     reported_input_scope: NotRequired[ContinuityInputScope]
+    observation_start_ms: NotRequired[int]
+    observation_end_ms: NotRequired[int]
+    observation_criteria: NotRequired[dict[str, str]]
 
 
 class ContinuityExecution(TypedDict):
@@ -363,6 +367,29 @@ def continuity_attempt_success_attributed(attempt: Mapping[str, object]) -> bool
     )
 
 
+class ContinuityShellObservation(TypedDict):
+    session_id: str
+    message_id: str
+    call_id: str
+    started_ms: int
+    completed_ms: int
+    attempt: int
+    prepared_revision: NotRequired[int]
+
+
+def continuity_shell_observation_valid(value: object) -> TypeGuard[ContinuityShellObservation]:
+    return (
+        type(value) is dict
+        and set(value) - {"prepared_revision"} == {"session_id", "message_id", "call_id", "started_ms", "completed_ms", "attempt"}
+        and all(isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,256}", item) is not None
+                for item in (value["session_id"], value["message_id"], value["call_id"]))
+        and type(value["started_ms"]) is int and type(value["completed_ms"]) is int
+        and 0 < value["started_ms"] <= value["completed_ms"] < 2**53
+        and type(value["attempt"]) is int and value["attempt"] > 0
+        and ("prepared_revision" not in value or type(value["prepared_revision"]) is int and value["prepared_revision"] > 0)
+    )
+
+
 class ContinuityCheck(TypedDict):
     criterion_id: str
     criterion_digest: str
@@ -389,6 +416,7 @@ class ContinuityCheck(TypedDict):
     artifact_present: NotRequired[bool]
     artifact_sha256: NotRequired[str]
     report: NotRequired[str]
+    shell_observation: NotRequired[ContinuityShellObservation]
 
 
 class ContinuityCriterionDigest(TypedDict):
@@ -441,6 +469,7 @@ class ContinuityReviewDecision(TypedDict):
     session_id: str
     observed_message_id: NotRequired[str]
     tool_message_id: NotRequired[str]
+    verdict_message_id: NotRequired[str]
 
 
 class ContinuityAcceptanceCriterion(TypedDict):
@@ -826,6 +855,7 @@ def validate_continuity_state(
         optional_attempt_fields = {
             "mandate_id", "feature_id", "feature_cycle", "task_digest", "started_revision",
             "reported_revision", "reported_by_session_id", "reported_input_scope",
+            "observation_start_ms", "observation_end_ms", "observation_criteria",
         }
         if (
             type(attempt) is not dict
@@ -887,6 +917,25 @@ def validate_continuity_state(
                 )
             )
             or (
+                "observation_start_ms" in attempt or "observation_criteria" in attempt
+            ) and (
+                type(attempt.get("observation_start_ms")) is not int
+                or not 0 < cast(int, attempt["observation_start_ms"]) < 2**53
+                or not isinstance(criteria := attempt.get("observation_criteria"), dict) or not criteria
+                or any(not isinstance(key, str) or not valid_text(digest, 64)
+                       or re.fullmatch(r"[0-9a-f]{64}", cast(str, digest)) is None
+                       for key, digest in criteria.items())
+            )
+            or (
+                "observation_end_ms" in attempt and (
+                    type(attempt["observation_end_ms"]) is not int
+                    or "observation_start_ms" not in attempt
+                    or type(attempt["observation_start_ms"]) is not int
+                    or not attempt["observation_start_ms"] <= attempt["observation_end_ms"] < 2**53
+                    or attempt["status"] not in ("REPORTED", "RECONCILED_COMPLETE", "RECONCILED_INCOMPLETE")
+                )
+            )
+            or (
                 "reported_input_scope" in attempt
                 and (
                     "reported_revision" not in attempt
@@ -929,7 +978,7 @@ def validate_continuity_state(
         "mandate_id", "feature_id", "feature_cycle", "purpose",
         "evidence_status", "source", "evidence_ref", "input_snapshot_before",
         "input_snapshot_after", "artifact_present", "artifact_sha256", "report", "outcome_digest",
-        "increment_digest",
+        "increment_digest", "shell_observation",
     }
     check_mandate_ids: set[str] = set()
     # Each verification mutation advances one state revision and admits one receipt.
@@ -964,7 +1013,7 @@ def validate_continuity_state(
             or not isinstance(check["check_target"], str)
             or not continuity_check_descriptor_valid(kind, check["check_target"])
             or (
-                kind in ("python-unittest", "node-test")
+                kind in ("python-unittest", "node-test", "observed-shell")
                 and (
                     type(check.get("exit_code")) is not int
                     or not 0 <= cast(int, check["exit_code"]) <= 255
@@ -1009,7 +1058,13 @@ def validate_continuity_state(
             or (
                 kind in ("build", "integration", "functional")
                 or kind == "review" and not new_record
-                or kind == "artifact-present" and not new_record
+                or kind in ("artifact-present", "observed-shell") and not new_record
+            )
+            or ("shell_observation" in check) != (kind == "observed-shell")
+            or kind == "observed-shell" and (
+                not continuity_shell_observation_valid(check.get("shell_observation"))
+                or check.get("source") != "OPENCODE_SHELL_OBSERVED"
+                or check.get("evidence_status") != ("VERIFIED" if check.get("exit_code") == 0 else "FAILED")
             )
             or not isinstance(check["reported_by_session_id"], str)
             or not check["reported_by_session_id"]
@@ -1595,16 +1650,13 @@ def validate_continuity_state(
     for record in review_decisions:
         if (
             type(record) is not dict
-            or set(record) - {"observed_message_id", "tool_message_id"} != {
+            or set(record) - {"observed_message_id", "tool_message_id", "verdict_message_id"} != {
                 "id", "feature_id", "feature_cycle", "criterion_id",
                 "criterion_digest", "evidence_ref", "task_id", "task_digest",
                 "mandate_id", "decision", "reason", "revision", "session_id",
             }
-            or ("observed_message_id" in record and not valid_text(record["observed_message_id"], 256))
-            or (
-                "tool_message_id" in record
-                and ("observed_message_id" in record or not valid_text(record["tool_message_id"], 256))
-            )
+            or len(provenance := set(record) & {"observed_message_id", "tool_message_id", "verdict_message_id"}) > 1
+            or any(not valid_text(record[key], 256) for key in provenance)
             or not isinstance(record.get("id"), str)
             or _CONTINUITY_ID.fullmatch(cast(str, record.get("id"))) is None
             or cast(str, record.get("id"))[0] != "D"
@@ -2194,7 +2246,8 @@ def validate_continuity_state(
                 or item.get("mandate_id") != acceptance["mandate_id"]
                 or item["feature_id"] != acceptance["feature_id"]
                 or item["cycle"] != acceptance["cycle"]
-                or item["revision"] <= acceptance_revision
+                or item["revision"] < acceptance_revision
+                or item["revision"] == acceptance_revision and item["session_id"] != acceptance["session_id"]
                 or any(
                     other["feature_id"] == item["feature_id"]
                     and other["cycle"] == item["cycle"]
