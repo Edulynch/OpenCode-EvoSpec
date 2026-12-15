@@ -28,7 +28,7 @@ EvoSpec is a human-first specification and continuity framework for OpenCode. Ke
 
 ## ⚡ Fast Install
 
-**Release target: [v0.13.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.13.0)** · Windows / Linux
+**Release target: [v0.14.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.14.0)** · Windows / Linux
 
 **You'll need:** [uv](https://docs.astral.sh/uv/getting-started/installation/), [Git](https://git-scm.com/downloads) and OpenCode V2.
 
@@ -38,7 +38,7 @@ Use this tag once the linked release is available. Until then, use the
 [latest published stable release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest).
 
 ```sh
-uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.13.0
+uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.14.0
 ```
 
 **2. ✅ Check**
@@ -50,7 +50,7 @@ evospec version
 evospec doctor
 ```
 
-For the v0.13.0 install above, expect version `0.13.0`.
+For the v0.14.0 install above, expect version `0.14.0`.
 
 **3. 🔌 Connect your project**
 
@@ -102,7 +102,7 @@ Constitution and Stack are independent and optional. You can also start directly
 
 ## 🧠 How It Works
 
-You don't need to manage each Task or review each objective check. The agent can continue agreed work and reuse attributable results within your scope and host permissions. You decide subjective questions and complete the Feature yourself.
+The agent continues agreed work and automatically reuses sufficient, attributable objective evidence within your scope and host permissions. Review can group subjective decisions in one recommendation. Reply in ordinary chat to decide which results to accept; you still complete the Feature yourself with `/evospec.complete`.
 
 | | You stay in control |
 | --- | --- |
