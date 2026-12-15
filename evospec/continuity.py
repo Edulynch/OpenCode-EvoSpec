@@ -27,6 +27,10 @@ from .continuity_documents import (
     legacy_constitution_stack,
     legacy_stack_markdown,
     read_constitution_markdown,
+    refresh_feature_documents,
+    refresh_index,
+    refresh_project_decisions,
+    refresh_task_progress,
     separate_constitution,
     stack_index,
 )
@@ -1093,14 +1097,20 @@ def _scoped_clarify(
         "basis_revision": state["revision"],
     }
     if constitution is None:
-        affected = set(writes)
-        if feature is not None and _completed_scope_changed(
-            state, feature, cast(list[ContinuityTaskDocument], drafted["tasks"]), document_digests=read_set,
-        ):
-            index = store.read_document_bytes("specs/README.md")
-            read_set["specs/README.md"] = None if index is None else sha256(index).hexdigest()
-            affected.add("specs/README.md")
-        proposal.update(question=question, decision=decision, target_paths=[".evospec/continuity.json", *sorted(affected | {relative})])
+        extra_paths: set[str] = set()
+        if feature is not None:
+            tasks = cast(list[ContinuityTaskDocument], drafted["tasks"])
+            prefix = f"specs/{state['features'][feature['id']]['directory']}"
+            if _completed_scope_changed(state, feature, tasks, document_digests=read_set):
+                index = store.read_document_bytes("specs/README.md")
+                read_set["specs/README.md"] = None if index is None else sha256(index).hexdigest()
+                extra_paths.update(("specs/README.md", f"{prefix}/tasks.md"))
+            elif f"{prefix}/spec.md" in writes:
+                _stage_task_progress(store, candidate, feature, tasks, writes, read_set)
+        proposal.update(
+            question=question, decision=decision,
+            target_paths=[".evospec/continuity.json", *sorted(writes.keys() | extra_paths | {relative})],
+        )
         if gap_paths is not None:
             proposal["adoption_paths"] = gap_paths
     else:
@@ -2307,6 +2317,10 @@ def _publish_mutation(
     ):
         writes.update(_index_write(store.root, candidate, include_constitution=True))
         read_set["specs/README.md"] = state["documents"]["specs/README.md"]
+    governed_preparation = PROJECT_CONSTITUTION_PATH in state["documents"] and any(
+        mandate["recorded_revision"] == candidate["revision"]
+        for mandate in candidate.get("mandates", {}).values()
+    )
     changed_directories = {path.split("/")[1] for path in writes if path.count("/") == 2}
     for feature_id, entry in candidate["features"].items():
         if entry["directory"] in changed_directories:
@@ -2317,11 +2331,12 @@ def _publish_mutation(
             feature = cast(ContinuityFeatureDocument, parsed["spec"])
             tasks = cast(list[ContinuityTaskDocument], parsed["tasks"])
             spec_path = f"specs/{entry['directory']}/spec.md"
-            if prior["status"] == "CLOSED" and _completed_scope_changed(
+            reopened = prior["status"] == "CLOSED" and _completed_scope_changed(
                 state, feature, tasks,
                 document_digests=cast(dict[str, str | None], parsed["bytes_digests"]),
                 previous_spec=previous_spec if previous_spec is not None and previous_spec["id"] == feature_id else None,
-            ):
+            )
+            if reopened:
                 previous = next(
                     item for item in reversed(state["closures"])
                     if item["feature_id"] == feature_id and item["cycle"] == prior["cycle"]
@@ -2339,6 +2354,14 @@ def _publish_mutation(
                 content, before = updated["specs/README.md"]
                 if sha256(content).hexdigest() != before:
                     writes.update(updated)
+            tasks_path = f"specs/{entry['directory']}/tasks.md"
+            generated = cast(Mapping[str, bool], parsed["generated_current"])
+            # Governed preparation does not grant a separate write for generated progress.
+            if not governed_preparation and (reopened or spec_path in writes and generated.get(tasks_path) is False):
+                _stage_task_progress(
+                    store, candidate, feature, tasks, writes,
+                    cast(Mapping[str, str | None], parsed["bytes_digests"]), force=reopened,
+                )
     if approved_paths is not None and writes.keys() != approved_paths:
         raise ContinuityError("STALE_REVISION", "decision publication does not match the preflight targets")
     _refresh_document_metadata(candidate, writes)
@@ -2351,6 +2374,27 @@ def _publish_mutation(
     saved = store.load()
     assert saved is not None
     return _project(store, saved, session_id)
+
+
+def _stage_task_progress(
+    store: ContinuityPersistence, state: ContinuityStateData, feature: ContinuityFeatureDocument,
+    tasks: list[ContinuityTaskDocument], writes: dict[str, tuple[bytes, str | None]],
+    observed: Mapping[str, str | None], *, force: bool = False,
+) -> None:
+    feature_id = feature["id"]
+    relative = f"specs/{state['features'][feature_id]['directory']}/tasks.md"
+    if relative in writes:
+        content, before = writes[relative]
+    else:
+        before = observed[relative]
+        content = store.read_document_bytes(relative)
+        if content is None or sha256(content).hexdigest() != before:
+            raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} changed while it was being read")
+    progress = refresh_task_progress(
+        content.decode("utf-8"), state, feature_id, _plain_record(feature), tasks,
+    ).encode("utf-8")
+    if force or progress != content:
+        writes[relative] = (progress, before)
 
 
 def _stage_constitution(
@@ -3097,13 +3141,33 @@ def _upgrade_markdown(
 ) -> dict[str, object]:
     _keys(data, set())
     store.check_documents(state)
-    if not _has_legacy_documents(store.root, state):
-        if state.get("identity_metadata") and state.get("semantic_digests"):
-            return _project(store, state, session_id)
-        raise ContinuityError("UPGRADE_UNSAFE", "upgrade requires clean JSON-in-Markdown source documents")
     candidate = _copy_state(state)
     writes: dict[str, tuple[bytes, str | None]] = {}
-    for feature_id, feature_state in state["features"].items():
+    legacy = _has_legacy_documents(store.root, state)
+    if not legacy:
+        if state["features"] and not (state.get("identity_metadata") and state.get("semantic_digests")):
+            raise ContinuityError("UPGRADE_UNSAFE", "refresh requires admitted Feature identities and definitions")
+        for feature_id in state["features"]:
+            writes.update(refresh_feature_documents(store.root, state, feature_id))
+        if PROJECT_DECISIONS_PATH in state["documents"]:
+            decisions = store.read_document_bytes(PROJECT_DECISIONS_PATH)
+            if decisions is None:
+                raise ContinuityError("DOCUMENT_DIVERGED", "the admitted project decisions disappeared")
+            refreshed = refresh_project_decisions(decisions, state)
+            if refreshed != decisions:
+                writes[PROJECT_DECISIONS_PATH] = (refreshed, state["documents"][PROJECT_DECISIONS_PATH])
+        relative_index = "specs/README.md"
+        if relative_index in state["documents"]:
+            index = store.read_document_bytes(relative_index)
+            digest = state["documents"][relative_index]
+            if index is None or sha256(index).hexdigest() != digest:
+                raise ContinuityError("DOCUMENT_DIVERGED", "the admitted Feature index changed during refresh")
+            refreshed_index = refresh_index(index, state)
+            if refreshed_index != index:
+                writes[relative_index] = (refreshed_index, digest)
+        if not writes:
+            return _project(store, state, session_id)
+    for feature_id, feature_state in state["features"].items() if legacy else ():
         directory = feature_state["directory"]
         expected = {
             f"specs/{directory}/{name}.md"

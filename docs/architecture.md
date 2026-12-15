@@ -102,10 +102,10 @@ and adoption reads do not initialize or recovery-write.
 Corrupt, mixed, diverged, cross-root or ambiguous authority
 fails closed. An old `.evospec/state.json` tree is preserved byte-for-byte and
 is never read, recovered, converted or deleted by the Composed runtime. There
-is no migrator; historical inspection requires a manually preserved copy and
-a compatible old version run against that copy. `upgrade_markdown` is a
-separate explicit operation only for clean older Composed JSON-in-Markdown
-documents.
+is no State converter; historical inspection requires a manually preserved copy
+and a compatible old version run against that copy. For clean Composed
+projects, [explicit Markdown refresh](opencode.md#refreshing-composed-markdown)
+uses the existing publication journal, not a second authority model.
 
 `/evospec.adopt` and an explicit adoption request both route to read-only
 `adopt` discovery. A bounded adoption request uses the existing

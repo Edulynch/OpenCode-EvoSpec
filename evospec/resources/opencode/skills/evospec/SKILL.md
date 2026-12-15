@@ -34,6 +34,8 @@ Names below follow `/evospec.`; plain chat follows the same workflow without sla
 | `use` | No target: show selection. Otherwise pass the exact `feature_selector` (for example `001`, not a list position); ask if ambiguous. Selection doesn't start, stop or repeat work. |
 | `change` | Record the agreed change to work (for example, pass `feature_id` and a changed criterion row with existing `id` and `description`). Preserve identity and history; show what now needs reverification. |
 
+When a technical plan helps, write for the person doing the work: explain the approach and why, sequence meaningful milestones, and note real dependencies, open decisions and how you'll verify the outcome. Keep it proportional; skip irrelevant sections, leave planning optional, and preserve existing authored plans unless an agreed change calls for revision.
+
 Example: `{"operation":"constitution","expected_revision":0,"data":{"decision_phase":"apply","constitution_markdown":"Support calculator sales offline.\n"}}` after consulting an absent Constitution on a fresh root. The same apply operation amends using the current revision and `supersedes`. Adopt's `rationale` is not a Constitution field.
 
 For recording a requested review verdict, use only [Subjective review](IMPLEMENTATION.md#subjective-review).

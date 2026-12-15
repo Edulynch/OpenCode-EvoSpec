@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -23,7 +24,9 @@ import evospec.persistence as persistence
 import evospec.continuity_status as continuity_status
 from evospec.continuity import ContinuityError, execute
 from evospec.continuity_documents import parse_all as parse_all_documents
-from evospec.continuity_documents import ConstitutionVersion, render_document
+from evospec.continuity_documents import (
+    ConstitutionVersion, read_constitution_decision, read_project_decisions, refresh_project_decisions, render_document,
+)
 from evospec.domain import (
     CONTINUITY_INPUT_POLICY_DIGEST,
     CONTINUITY_INPUT_POLICY_ID,
@@ -1154,6 +1157,13 @@ class ContinuityTests(unittest.TestCase):
                     relative = "plan.md" if target == "feature" else "spec.md"
                     path = root / "specs" / current["directory"] / relative
                     _ = path.write_bytes(path.read_bytes() + b"\n## Unexpected section\n\nOutside the fence.\n")
+                    if target == "feature":
+                        adopted = self.call(root, "plan", planned["revision"], data={"feature_id": feature["id"]})
+                        self.assertEqual(
+                            _selected_feature(adopted)["plan"],
+                            f"{text}\n\n\n\n## Unexpected section\n\nOutside the fence.",
+                        )
+                        continue
                     before = _tree_snapshot(root)
                     with self.assertRaises(ContinuityError) as refused:
                         self.call(root, "plan", planned["revision"], data=data)
@@ -1196,7 +1206,7 @@ class ContinuityTests(unittest.TestCase):
                 self.assertRegex(summary["id"], r"^S-[0-9a-f]{32}$")
                 self.assertEqual(admitted["tasks"][1]["increment_id"], summary["id"])
                 self.assertIn(fence.encode(), spec.read_bytes())
-                self.assertIn(f"- `{summary['id']}` — **Summary**".encode(), spec.read_bytes())
+                self.assertIn(f'- <a name="{summary["id"]}"></a> **Summary**'.encode(), spec.read_bytes())
                 self.assertIn(f"- Increment: `{summary['id']}`".encode(), tasks.read_bytes())
 
     def test_plan_increment_title_edit_preserves_literal_fenced_code(self) -> None:
@@ -1218,6 +1228,55 @@ class ContinuityTests(unittest.TestCase):
             increment = _selected_feature(result)["increments"][0]
             self.assertEqual(increment["outcome"], outcome)
             self.assertEqual(spec.read_bytes(), before.replace(b"**First**", b"**Renamed**"))
+
+    def test_plan_links_to_current_legacy_documents_without_copying_milestone_titles(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data={
+                "title": "Daily report", "outcome": "Publish a useful summary.",
+                "criteria": [{"description": "The summary includes the total."}],
+                "increments": [{"title": "First milestone", "outcome": "Compute the total."}],
+            })
+            feature = _selected_feature(created)
+            identity = feature["id"]
+            folder = f"specs/{feature['directory']}"
+            increment = feature["increments"][0]["id"]
+            criterion = feature["criteria"][0]["id"]
+            marker = f"<!-- evospec-feature: {identity} -->"
+            legacy = {
+                f"{folder}/spec.md": (
+                    f"# Daily report\n\n{marker}\n\n## Kind\n\n- Kind: `FEATURE`\n\n"
+                    "## Outcome\n\nPublish a useful summary.\n\n## Acceptance criteria\n\n"
+                    f"- `{criterion}` — The summary includes the total.\n\n"
+                    f"## Increments (optional Slices)\n\n- `{increment}` — **First milestone**\n"
+                    "  Outcome: Compute the total.\n"
+                ).encode(),
+                f"{folder}/tasks.md": f"# Tasks for `{identity}`\n\n{marker}\n\n## Tasks\n".encode(),
+            }
+            state = ContinuityPersistence(root).load()
+            assert state is not None
+            for relative, content in legacy.items():
+                _ = (root / relative).write_bytes(content)
+                state["documents"][relative] = sha256(content).hexdigest()
+            _ = (root / ".evospec/continuity.json").write_text(json.dumps(state), encoding="utf-8")
+            planned = self.call(root, "plan", created["revision"], data={
+                "plan": "Compute the total before publishing the report.",
+            })
+            plan = root / folder / "plan.md"
+            published = plan.read_bytes()
+            self.assertIn(b"[Feature specification](spec.md)", published)
+            self.assertIn(b"[Tasks and progress](tasks.md)", published)
+            for relative, content in legacy.items():
+                self.assertEqual((root / relative).read_bytes(), content)
+            self.assertNotIn(b"spec.md#", published)
+            self.assertNotIn(b"tasks.md#", published)
+            renamed = self.call(root, "plan", planned["revision"], data={
+                "increments": [{"id": increment, "title": "Calculate the total"}],
+            })
+            self.assertEqual(_selected_feature(renamed)["increments"][0]["title"], "Calculate the total")
+            self.assertIn(b"**Calculate the total**", (root / folder / "spec.md").read_bytes())
+            self.assertEqual(plan.read_bytes(), published)
+            self.assertNotIn(b"First milestone", published)
 
     def test_plan_increment_title_edit_preserves_admitted_outcome_field_bytes(self) -> None:
         for separator in (b"\n  ", b" "):
@@ -1691,6 +1750,21 @@ class ContinuityTests(unittest.TestCase):
                     "revision": 1, "kind": "CONSTITUTION", "content_digest": continuity._digest(record),
                 }]
                 writes = continuity._write_project_decision(None, candidate, record)
+                decisions = writes["specs/decisions.md"][0]
+                self.assertIn(b"\n- Keep A & B.\n", decisions)
+                self.assertNotIn(b"Keep A &amp; B.", decisions)
+                self.assertEqual(read_project_decisions(decisions), [record])
+                escaped = decisions.replace(b"Historical Constitution legacy terms", b"Historical Constitution terms")
+                escaped = re.sub(
+                    rb"(?ms)^```\n(.*?)\n```\n",
+                    lambda match: b"".join(b"    " + row + b"\n" if row else b"\n" for row in match[1].split(b"\n")),
+                    escaped.replace(b"Keep A & B.", b"Keep A &amp; B."),
+                )
+                self.assertIn(b"    - Keep A &amp; B.", escaped)
+                self.assertEqual(read_project_decisions(escaped), [record])
+                compatibility = continuity._copy_state(candidate)
+                compatibility["documents"]["specs/decisions.md"] = sha256(escaped).hexdigest()
+                self.assertEqual(refresh_project_decisions(escaped, compatibility), decisions)
                 original = (
                     b"# Our team charter\r\n\r\n## Identity\r\n\r\nExample project\r\n\r\n"
                     b"## Purpose  \r\n\r\n  Preserve project records.  \r\n\r\n"
@@ -2067,6 +2141,83 @@ class ContinuityTests(unittest.TestCase):
                 self.assertIsNone(saved["execution"])
                 self.assertEqual(saved["attempts"][-1]["status"], "REPORTED")
                 self.assertEqual(foreign.read_bytes(), b"unreconciled governance edit\n")
+
+    def test_governed_widening_binds_evidence_without_journaling_task_progress(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            session = "s1"
+            payload = self.scoped_record_data(
+                root, 0, session, "m1", "constitution", constitution_markdown="Verify behavior.",
+            )
+            head = execute(root, "constitution", 0, session, payload, opencode_observed=True)["recorded_decision_id"]
+            review = {"constitution_review": {"id": head, "status": "COMPATIBLE"}}
+            created = self.call(root, "specify", 1, session, {
+                "title": "Recover stored work", "outcome": "Saved work can be restored.",
+                "criteria": [
+                    {"description": "Store the work.", "check_kind": "artifact-present", "check_target": "saved.txt"},
+                    {"description": "Restore the work."},
+                ],
+                "tasks": [
+                    {"title": "Save work", "criteria": [0]},
+                    {"title": "Restore work", "criteria": [1]},
+                ],
+                **review,
+            })
+            feature = _selected_feature(created)
+            first, second = feature["tasks"]
+            partial = self.call(root, "implement", created["revision"], session, {
+                "phase": "start", "feature_id": feature["id"], "mode": "PARTIAL",
+                "task_ids": [first["id"]], **review,
+            })
+            partial_id = _mandate_id(partial)
+            begun = self.call(root, "implement", partial["revision"], session, {
+                "phase": "begin", "task_id": first["id"], "mandate_id": partial_id, **review,
+            })
+            blocked = self.call(root, "implement", begun["revision"], session, {
+                "phase": "report", "task_id": first["id"], "mandate_id": partial_id,
+                "result": "BLOCKED", "report": "The previous save route was blocked.",
+            })
+            self.assertEqual(_selected_feature(blocked)["tasks"][0]["status"], "BLOCKED")
+            tasks_path = f"specs/{feature['directory']}/tasks.md"
+            document = root / tasks_path
+            snapshot = document.read_bytes()
+            self.assertIn(" — Blocked.".encode(), snapshot)
+            store = ContinuityPersistence(root)
+            before = store.load()
+            assert before is not None
+
+            preparation = TrackReplacements()
+            widened = self.call(root, "implement", blocked["revision"], session, {
+                "phase": "start", "feature_id": feature["id"], "mode": "ALL",
+                "replace_mandate_id": partial_id,
+                "criterion_bindings": [{
+                    "criterion_id": feature["criteria"][1]["id"],
+                    "check_kind": "artifact-present", "check_target": "restored.txt",
+                }],
+                **review,
+            }, operations=preparation)
+            self.assertEqual(widened["revision"], blocked["revision"] + 1)
+            self.assertEqual(
+                {path.relative_to(root.resolve()).as_posix() for path in preparation.targets},
+                {".evospec/continuity.json", f"specs/{feature['directory']}/spec.md"},
+            )
+            self.assertEqual(document.read_bytes(), snapshot)
+            self.assertIn(b"Snapshot from the last Task publication", snapshot)
+            current = _selected_feature(widened)
+            self.assertEqual([task["status"] for task in current["tasks"]], ["READY", "READY"])
+            self.assertEqual(current["criteria"][1]["check_target"], "restored.txt")
+            self.assertIn(tasks_path, _document_changes(widened)["generated"])
+            after = store.load()
+            assert after is not None
+            self.assertEqual(after["attempts"], before["attempts"])
+            self.assertIsNone(after["pending"])
+
+            next_task = self.call(root, "implement", widened["revision"], session, {
+                "phase": "begin", "task_id": second["id"], "mandate_id": _mandate_id(widened), **review,
+            })
+            self.assertEqual(_execution(next_task)["task_id"], second["id"])
+            self.assertNotIn(" — Blocked.".encode(), document.read_bytes())
+            self.assertNotIn(tasks_path, _document_changes(next_task)["generated"])
 
     def test_governed_preparation_recovers_only_its_original_scope(self) -> None:
         with self._temp() as temporary:
@@ -2798,7 +2949,7 @@ class ContinuityTests(unittest.TestCase):
         path = root / "specs" / feature["directory"] / "decisions.md"
         _ = path.write_text(render_document("decisions", {
             "feature_id": feature_id, "decisions": [{"id": "D-history", "question": question, "decision": decision}],
-        }, state, feature_id, {}), encoding="utf-8")
+        }, state, feature_id, {"title": feature["title"]}), encoding="utf-8")
         return self.call(root, "change", result["revision"], session, {"feature_id": feature_id})
 
     def seed_legacy_pause(
@@ -2995,7 +3146,12 @@ class ContinuityTests(unittest.TestCase):
                 f"### `T-follow-up` — Follow-up\n\n- Increment: `none`\n- Criteria: `{criterion}`\n"
                 f"- Depends on: `{original}`\n- Description:\n  Review the agreed outcome.\n\n"
                 "<!-- evospec-generated:start -->",
-            ).replace(f"- [ ] `{original}`", f"- [x] `{original}`")
+            ).replace(
+                "<!-- evospec-generated:end -->",
+                f"\nPreviously marked by hand (not evidence):\n"
+                f"- [Original](#{original}) <!-- evospec-manual-progress: {original} -->\n"
+                "<!-- evospec-generated:end -->",
+            )
             path.write_bytes(text.encode("utf-8"))
             before = _tree_snapshot(root)
             preview = execute(root, "status", None, "ses_ac0_primary_123", compact=True)
@@ -3013,7 +3169,7 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(tasks[0]["id"], original)
             self.assertRegex(tasks[1]["id"], r"^T-[0-9a-f]{32}$")
             self.assertEqual(tasks[1]["depends_on"], [original])
-            self.assertIn(f"- [x] `{original}`".encode("utf-8"), path.read_bytes())
+            self.assertIn(f"<!-- evospec-manual-progress: {original} -->".encode(), path.read_bytes())
 
     def report_success(
         self, root: Path, result: _ContinuityView, task: _TaskView, *,
@@ -3148,7 +3304,7 @@ class ContinuityTests(unittest.TestCase):
                 {path.name for path in folder.iterdir()},
                 {"spec.md", "plan.md", "tasks.md"},
             )
-            self.assertIn("checkboxes record human progress", (folder / "tasks.md").read_text(encoding="utf-8"))
+            self.assertIn("### Progress", (folder / "tasks.md").read_text(encoding="utf-8"))
             self.assertFalse((root / ".evospec" / "state.json").exists())
 
             before = {
@@ -3438,7 +3594,7 @@ class ContinuityTests(unittest.TestCase):
             )
             spec_path.write_text(spec, encoding="utf-8")
             tasks = tasks_path.read_text(encoding="utf-8")
-            start = tasks.index(f"### `{old_task['id']}` — Implement the unfiltered list")
+            start = tasks.index(f'### <a name="{old_task["id"]}"></a> Implement the unfiltered list')
             end = tasks.index("<!-- evospec-generated:start -->", start)
             definition = (
                 "### `T-filter-task` — Implement filtered search\n"
@@ -3568,7 +3724,7 @@ class ContinuityTests(unittest.TestCase):
                 return matches[0]
 
             first_entry = index_entry(first_feature["id"])
-            self.assertIn(" — OPEN — worktree default", first_entry)
+            self.assertIn(" — Open · [Tasks]", first_entry)
             first_link = first_entry.split("](", 1)[1].split(")", 1)[0]
             self.assertTrue((root / "specs" / first_link).is_file())
 
@@ -3602,9 +3758,9 @@ class ContinuityTests(unittest.TestCase):
                 "plan": "",
             })
             second_feature = _selected_feature(second)
-            self.assertIn(" — OPEN", index_entry(first_feature["id"]))
+            self.assertIn(" — Open · [Tasks]", index_entry(first_feature["id"]))
             self.assertNotIn("worktree default", index_entry(first_feature["id"]))
-            self.assertIn(" — OPEN — worktree default", index_entry(second_feature["id"]))
+            self.assertIn(" — Open · [Tasks]", index_entry(second_feature["id"]))
             second_link = index_entry(second_feature["id"]).split("](", 1)[1].split(")", 1)[0]
             self.assertTrue((root / "specs" / second_link).is_file())
 
@@ -3614,7 +3770,10 @@ class ContinuityTests(unittest.TestCase):
             session_status = self.call(root, "status", None)
             self.assertEqual(session_status.get("selected_feature_id"), second_feature["id"])
             self.assertEqual(session_status.get("selection_scope"), "session")
-            self.assertIn(" — OPEN — worktree default", index_entry(first_feature["id"]))
+            state = ContinuityPersistence(root).load()
+            assert state is not None
+            self.assertEqual(state["default_feature_id"], first_feature["id"])
+            self.assertNotIn("worktree default", index_entry(first_feature["id"]))
             self.assertNotIn("worktree default", index_entry(second_feature["id"]))
 
             no_index_rewrite = TrackReplacements()
@@ -3648,7 +3807,7 @@ class ContinuityTests(unittest.TestCase):
             self.assertIn(readme.resolve(), {
                 path.resolve() for path in close_operations.targets
             })
-            self.assertIn(" — CLOSED — worktree default", index_entry(first_feature["id"]))
+            self.assertIn(" — Closed · [Tasks]", index_entry(first_feature["id"]))
             self.assertIn(before_note.strip(), readme.read_text(encoding="utf-8"))
             self.assertIn(after_note.strip(), readme.read_text(encoding="utf-8"))
             self.assertFalse(
@@ -3714,10 +3873,10 @@ class ContinuityTests(unittest.TestCase):
                 "  - Check: `python-unittest`\n"
                 "  - Target: `tests.test_continuity`\n"
             )
-            marker = "\n\n## Increments (optional Slices)"
+            marker = "<!-- evospec-notes:start -->"
             self.assertIn(marker, spec)
             spec_path.write_text(
-                spec.replace(marker, f"\n\n{criterion_definition}\n{marker[2:]}", 1),
+                spec.replace(marker, f"{criterion_definition}\n{marker}", 1),
                 encoding="utf-8",
             )
             tasks = tasks_path.read_text(encoding="utf-8")
@@ -3877,7 +4036,12 @@ class ContinuityTests(unittest.TestCase):
             task_id = _selected_feature(noted)["tasks"][0]["id"]
             tasks = tasks_path.read_text(encoding="utf-8")
             tasks_path.write_text(
-                tasks.replace(f"- [ ] `{task_id}`", f"- [x] `{task_id}`"),
+                tasks.replace(
+                    "<!-- evospec-generated:end -->",
+                    f"\nPreviously marked by hand (not evidence):\n"
+                    f"- [One task](#{task_id}) <!-- evospec-manual-progress: {task_id} -->\n"
+                    "<!-- evospec-generated:end -->",
+                ),
                 encoding="utf-8",
             )
             before_checkbox_status = {
@@ -3899,7 +4063,7 @@ class ContinuityTests(unittest.TestCase):
                 "feature_id": feature["id"],
             })
             self.assertEqual(_selected_feature(refreshed)["tasks"][0]["status"], "READY")
-            self.assertIn(f"- [x] `{task_id}`", tasks_path.read_text(encoding="utf-8"))
+            self.assertIn(f"<!-- evospec-manual-progress: {task_id} -->", tasks_path.read_text(encoding="utf-8"))
             self.assertEqual(
                 _document_changes(self.call(root, "status", None))["generated"],
                 [],
@@ -3939,7 +4103,7 @@ class ContinuityTests(unittest.TestCase):
                     start = content.index("## Acceptance criteria\n\n") + len(
                         "## Acceptance criteria\n\n",
                     )
-                    end = content.index("\n\n## Increments", start)
+                    end = content.index("\n\n<!-- evospec-notes:start -->", start)
                     block = content[start:end]
                     spec_path.write_text(
                         content[:end] + "\n\n" + block + content[end:],
@@ -4155,7 +4319,7 @@ class ContinuityTests(unittest.TestCase):
                 "criterion_changed",
             )
             self.assertIn(
-                f"`{feature['id']}` — OPEN — worktree default",
+                f" — Open · [Tasks]({feature['directory']}/tasks.md) <!-- `{feature['id']}` -->",
                 (root / "specs" / "README.md").read_text(encoding="utf-8"),
             )
             for path, content in legacy_files.items():
@@ -4314,10 +4478,598 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(len(reopened_feature["reopen_history"]), 1)
             self.assertEqual(len(reopened_feature["tasks"]), 2)
             self.assertEqual(reopened_feature["tasks"][1]["status"], "READY")
+            task_document = (root / "specs" / feature["directory"] / "tasks.md").read_text(encoding="utf-8")
+            self.assertIn("Feature remains open; task reports and checks do not close it.", task_document)
+            self.assertNotIn("Feature acceptance and closure recorded.", task_document)
             self.assertIn(
-                f"`{feature['id']}` — OPEN — worktree default",
+                f"[Implement the follow-up](#{reopened_feature['tasks'][1]['id']}) — Not started.",
+                task_document,
+            )
+            self.assertIn(
+                f" — Open · [Tasks]({feature['directory']}/tasks.md) <!-- `{feature['id']}` -->",
                 (root / "specs" / "README.md").read_text(encoding="utf-8"),
             )
+
+    def test_readable_markdown_refresh_preserves_admitted_v011_documents_and_history(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            session = "ses_ac0_primary_123"
+            proposal = self.scoped_record_data(
+                root, 0, session, "constitution", "constitution",
+                constitution_markdown="# Working agreement\n\nPreserve recoverable work.\n",
+            )
+            project = execute(root, "constitution", 0, session, proposal, opencode_observed=True)
+            created = self.call(root, "specify", 1, data={
+                "title": "Recover interactive work",
+                "outcome": "A resumed session restores the draft.",
+                "criteria": [
+                    {"description": "Store the draft.", "check_kind": "artifact-present", "check_target": "draft.txt"},
+                    {"description": "Restore the draft.", "check_kind": "artifact-present", "check_target": "restored.txt"},
+                ],
+                "tasks": [
+                    {"title": "Save the draft", "criteria": [0]},
+                    {"title": "Resume the draft", "criteria": [1]},
+                ],
+                "plan": "Save before switching sessions.",
+                "constitution_review": {"id": project["recorded_decision_id"], "status": "COMPATIBLE"},
+            })
+            feature = _selected_feature(created)
+            first, second = feature["tasks"]
+            saved, restored = feature["criteria"]
+            _ = (root / "draft.txt").write_text("Draft", encoding="utf-8")
+            reported = self.report_success(root, created, first)
+            verified = self.call(root, "verify", reported["revision"], data={
+                "task_id": first["id"], "criterion_id": saved["id"],
+                "check_kind": "artifact-present", "check_target": "draft.txt",
+            })
+            result = self.report_success(root, verified, second)
+            folder = f"specs/{feature['directory']}"
+            feature_id = feature["id"]
+            marker = f"<!-- evospec-feature: {feature_id} -->"
+            notes = (
+                "<!-- evospec-notes:start -->\nKeep this **human note**.\n"
+                "Example of an old marker:\n\n- Kind: `FEATURE`\n<!-- evospec-notes:end -->\n"
+            )
+            decisions_path = root / "specs/decisions.md"
+            (decision,) = read_project_decisions(decisions_path.read_bytes())
+            constitution = (root / "specs/constitution.md").read_bytes()
+            legacy = {
+                f"{folder}/spec.md": (
+                    f"# Recover interactive work\n\n{marker}\n\n## Kind\n\n- Kind: `FEATURE`\n\n"
+                    "## Outcome\n\nA resumed session restores the draft.\n\n## Acceptance criteria\n\n"
+                    f"- `{saved['id']}` — Store the draft.\n  - Check: `artifact-present`\n  - Target: `draft.txt`\n"
+                    f"- `{restored['id']}` — Restore the draft.\n  - Check: `artifact-present`\n  - Target: `restored.txt`\n\n"
+                    "## Increments (optional Slices)\n\n_No increments; Tasks belong directly to this Feature._\n\n"
+                    f"{notes}"
+                ),
+                f"{folder}/plan.md": f"# Plan for `{feature_id}`\n\n{marker}\n\n## Plan\n\nSave before switching sessions.\n\n{notes}",
+                f"{folder}/tasks.md": (
+                    f"# Tasks for `{feature_id}`\n\n{marker}\n\n## Tasks\n\n"
+                    f"### `{first['id']}` — Save the draft\n- Increment: `none`\n- Criteria: `{saved['id']}`\n"
+                    "- Depends on: none\n- Description:\n\n"
+                    f"### `{second['id']}` — Resume the draft\n- Increment: `none`\n- Criteria: `{restored['id']}`\n"
+                    "- Depends on: none\n- Description:\n\n"
+                    "<!-- evospec-generated:start -->\n## Checklist (checkboxes record human progress, not verification or acceptance)\n\n"
+                    f"- [ ] `{first['id']}` — COMPLETED\n- [x] `{second['id']}` — REPORTED\n"
+                    f"<!-- evospec-generated:end -->\n\n{notes}"
+                ),
+                "specs/decisions.md": (
+                    f"# Project decisions\n\n## Decisions\n\n### `{decision['id']}` — {decision['question']}\n\n"
+                    f"{decision['decision']}\n\n{notes}"
+                ),
+                "specs/README.md": (
+                    "<!-- evospec-index:start -->\n## EvoSpec Feature specifications\n\n"
+                    "[Project Constitution](constitution.md)\n\n"
+                    f"- [Recover interactive work]({feature['directory']}/spec.md) — `{feature_id}` — OPEN — worktree default\n"
+                    "<!-- evospec-index:end -->\n\nProject navigation note.\n"
+                ),
+            }
+            # Model a clean v0.11.0 publication: same definitions, different admitted bytes.
+            store = ContinuityPersistence(root)
+            old = store.load()
+            assert old is not None
+            for relative, text in legacy.items():
+                encoded = text.encode("utf-8")
+                _ = (root / relative).write_bytes(encoded)
+                old["documents"][relative] = sha256(encoded).hexdigest()
+            _ = (root / ".evospec/continuity.json").write_text(json.dumps(old), encoding="utf-8")
+            snapshot = _tree_snapshot(root)
+            self.assertEqual(self.call(root, "status", None)["revision"], result["revision"])
+            self.assertEqual(_tree_snapshot(root), snapshot)
+            spec = root / folder / "spec.md"
+            _ = spec.write_text(legacy[f"{folder}/spec.md"].replace("Store the draft.", "Store a copy."), encoding="utf-8")
+            conflicting = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as refused:
+                self.call(root, "upgrade_markdown", result["revision"])
+            self.assertEqual(refused.exception.code, "DOCUMENT_DIVERGED")
+            self.assertEqual(_tree_snapshot(root), conflicting)
+            _ = spec.write_bytes(legacy[f"{folder}/spec.md"].encode())
+            refreshed = self.call(root, "upgrade_markdown", result["revision"])
+            new = store.load()
+            assert new is not None
+            self.assertEqual(new, {**old, "documents": new["documents"], "revision": old["revision"] + 1})
+            self.assertEqual(_selected_feature(refreshed)["tasks"][1]["status"], "REPORTED")
+            self.assertEqual(_selected_feature(refreshed)["tasks"][0]["status"], "COMPLETED")
+            tasks = (root / folder / "tasks.md").read_text(encoding="utf-8")
+            self.assertIn(f"[Resume the draft](#{second['id']}) — Result reported", tasks)
+            self.assertIn(f"Task attempt 1 reported success at revision {result['revision']}; this is not verification.", tasks)
+            self.assertIn(
+                f"Verified at revision {verified['revision']}: [Store the draft.](spec.md#{saved['id']})"
+                " — artifact found (`draft.txt`)",
+                tasks,
+            )
+            self.assertIn(f"Evidence pending: [Restore the draft.](spec.md#{restored['id']})", tasks)
+            self.assertNotIn("artifact found (`restored.txt`)", tasks)
+            self.assertIn(f'<a name="{restored["id"]}"></a>', spec.read_text(encoding="utf-8"))
+            self.assertIn(notes, tasks)
+            self.assertIn("Project navigation note.", (root / "specs/README.md").read_text(encoding="utf-8"))
+            self.assertEqual(read_project_decisions(decisions_path.read_bytes()), [decision])
+            readable_history = decisions_path.read_text(encoding="utf-8")
+            self.assertIn("<summary>Historical Constitution Markdown</summary>", readable_history)
+            self.assertIn("\nPreserve recoverable work.\n", readable_history)
+            self.assertNotIn("constitution_markdown", readable_history)
+            self.assertEqual((root / "specs/constitution.md").read_bytes(), constitution)
+            snapshot = _tree_snapshot(root)
+            self.assertEqual(self.call(root, "upgrade_markdown", refreshed["revision"])["revision"], refreshed["revision"])
+            self.assertEqual(_tree_snapshot(root), snapshot)
+            failed = self.call(root, "verify", refreshed["revision"], data={
+                "task_id": second["id"], "criterion_id": restored["id"],
+                "check_kind": "artifact-present", "check_target": "restored.txt",
+            })
+            self.assertIn(
+                f"Check failed at revision {failed['revision']}: [Restore the draft.](spec.md#{restored['id']})"
+                " — artifact missing (`restored.txt`)",
+                (root / folder / "tasks.md").read_text(encoding="utf-8"),
+            )
+
+    def test_constitution_history_refresh_keeps_exact_source_and_ignores_quoted_delimiters(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            session = "ses_ac0_primary_123"
+            authored = (
+                "# Charter\r</details>\r\r## Outside\r\nBuild *readable* apps.  \r\n"
+                "## Decisions\n### <a name=\"D-0123456789abcdef0123456789abcdef\"></a> Not a decision\n"
+                "````markdown\n<!-- evospec-notes:start -->\n<!-- evospec-notes:end -->\n"
+                "</details>\n````\r~~~~~\n\n\tA literal separator: \u2028 and terminal CR\r"
+            )
+            proposal = self.scoped_record_data(
+                root, 0, session, "constitution", "constitution", constitution_markdown=authored,
+            )
+            first = execute(root, "constitution", 0, session, proposal, opencode_observed=True)
+            path = root / "specs" / "decisions.md"
+            fenced = path.read_bytes()
+            (decision,) = read_project_decisions(fenced)
+            self.assertEqual(read_constitution_decision(decision), (authored, None))
+            self.assertIn(b"\n`````\n" + authored.encode() + b"\n`````\n", fenced)
+            with self.assertRaises(ContinuityError) as collision:
+                read_project_decisions(fenced.replace(b"\r~~~~~\n", b"\r``````\n"))
+            self.assertEqual(collision.exception.code, "DOCUMENT_DIVERGED")
+            payload = json.dumps(decision["decision"], ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e")
+            notes = "<!-- evospec-notes:start -->\nA **human** note: `keep exact`.\n<!-- evospec-notes:end -->\n"
+            hidden = (
+                "# Project decisions\n\n## Decisions\n\n"
+                f'### <a name="{decision["id"]}"></a> Project Constitution\n\n'
+                "Version 1. See the [current Constitution](constitution.md). Earlier versions are retained in Constitution history.\n\n"
+                f"<!-- evospec-constitution: {payload} -->\n\n{notes}"
+            ).encode("utf-8")
+            self.assertEqual(read_project_decisions(hidden), [decision])
+            store = ContinuityPersistence(root)
+            state = store.load()
+            assert state is not None
+            state["documents"]["specs/decisions.md"] = sha256(hidden).hexdigest()
+            _ = path.write_bytes(hidden)
+            _ = (root / ".evospec" / "continuity.json").write_text(json.dumps(state), encoding="utf-8")
+
+            revision = first["revision"]
+            assert type(revision) is int
+            refreshed = self.call(root, "upgrade_markdown", revision)
+            readable = path.read_bytes()
+            self.assertIn(notes.encode(), readable)
+            self.assertIn(authored.encode(), readable)
+            self.assertNotIn(b"<!-- evospec-constitution:", readable)
+            self.assertEqual(read_project_decisions(readable), [decision])
+            self.assertEqual(self.call(root, "upgrade_markdown", refreshed["revision"])["revision"], refreshed["revision"])
+            self.assertEqual(path.read_bytes(), readable)
+
+            next_proposal = self.scoped_record_data(
+                root, refreshed["revision"], session, "amendment", "constitution",
+                constitution_markdown="Preserve agreed work.", supersedes=decision["id"],
+            )
+            _ = execute(root, "constitution", refreshed["revision"], session, next_proposal, opencode_observed=True)
+            after = path.read_bytes()
+            self.assertIn(notes.encode(), after)
+            archived, current = read_project_decisions(after)
+            self.assertEqual(archived, decision)
+            self.assertEqual(read_constitution_decision(current), ("Preserve agreed work.", None))
+
+    def test_history_refresh_fits_many_short_lines_or_defers_only_oversized_decisions(self) -> None:
+        for at_limit in (False, True):
+            with self.subTest(at_limit=at_limit), self._temp() as temporary:
+                root = Path(temporary)
+                session = "ses_ac0_primary_123"
+                authored = "Keep the draft." if at_limit else "# Working agreement\n\n" + "x\n" * 90_000
+                proposal = self.scoped_record_data(
+                    root, 0, session, "constitution", "constitution", constitution_markdown=authored,
+                )
+                result = execute(root, "constitution", 0, session, proposal, opencode_observed=True)
+                created = self.call(root, "specify", 1, data={
+                    "title": "Keep the draft", "outcome": "A draft survives.",
+                    "criteria": [{"description": "The draft survives."}],
+                    "constitution_review": {"id": result["recorded_decision_id"], "status": "COMPATIBLE"},
+                })
+                feature = _selected_feature(created)
+                path = root / "specs" / "decisions.md"
+                fenced = path.read_bytes()
+                (decision,) = read_project_decisions(fenced)
+                prefix, _, panel = fenced.partition(b"<details>\n")
+                _, _, suffix = panel.partition(b"\n</details>")
+                payload = json.dumps(decision["decision"], ensure_ascii=False)
+                hidden = prefix + f"<!-- evospec-constitution: {payload} -->".encode() + suffix
+                limit = 512 * 1024
+                if at_limit:
+                    self.assertGreater(len(fenced), len(hidden))
+                    end = b"<!-- evospec-notes:end -->"
+                    padding = b"x" * (limit - len(hidden) - 1) + b"\n"
+                    hidden = hidden.replace(end, padding + end)
+                    self.assertEqual(len(hidden), limit)
+                self.assertEqual(read_project_decisions(hidden), [decision])
+                self.assertLessEqual(len(hidden), limit)
+                self.assertLessEqual(len(fenced), limit)
+
+                relative = f"specs/{feature['directory']}/tasks.md"
+                tasks_path = root / relative
+                old_tasks = tasks_path.read_bytes().replace(
+                    b"# Tasks: Keep the draft\n", f"# Tasks for `{feature['id']}`\n".encode(), 1,
+                )
+                store = ContinuityPersistence(root)
+                state = store.load()
+                assert state is not None
+                state["documents"]["specs/decisions.md"] = sha256(hidden).hexdigest()
+                state["documents"][relative] = sha256(old_tasks).hexdigest()
+                _ = path.write_bytes(hidden)
+                _ = tasks_path.write_bytes(old_tasks)
+                _ = (root / ".evospec" / "continuity.json").write_text(json.dumps(state), encoding="utf-8")
+
+                refreshed = self.call(root, "upgrade_markdown", created["revision"])
+                self.assertEqual(refreshed["revision"], created["revision"] + 1)
+                self.assertTrue(tasks_path.read_bytes().startswith(b"# Tasks: Keep the draft\n"))
+                self.assertEqual(path.read_bytes(), hidden if at_limit else fenced)
+                self.assertEqual(read_project_decisions(path.read_bytes()), [decision])
+                self.assertEqual(read_constitution_decision(decision), (authored, None))
+                self.assertEqual(self.call(root, "upgrade_markdown", refreshed["revision"])["revision"], refreshed["revision"])
+                if at_limit:
+                    saved = store.load()
+                    assert saved is not None
+                    with self.assertRaises(ContinuityError) as overflow:
+                        continuity._write_project_decision(hidden, saved, {
+                            "id": "D-" + "a" * 32, "question": continuity.CONSTITUTION_QUESTION,
+                            "decision": continuity.constitution_decision("New history.", None),
+                        })
+                    self.assertEqual(overflow.exception.code, "LIMIT_EXCEEDED")
+                    self.assertEqual(path.read_bytes(), hidden)
+
+    def test_constitution_amendment_serialized_limit_is_independent_of_history_projection(self) -> None:
+        for refreshed in (False, True):
+            with self.subTest(refreshed=refreshed), self._temp() as temporary:
+                root = Path(temporary)
+                session = "ses_ac0_primary_123"
+                original = "# Working agreement\n\n" + "\x01" * 40_000
+                proposal = self.scoped_record_data(
+                    root, 0, session, "constitution", "constitution", constitution_markdown=original,
+                )
+                first = execute(root, "constitution", 0, session, proposal, opencode_observed=True)
+                revision = first["revision"]
+                assert type(revision) is int
+                path = root / "specs" / "decisions.md"
+                fenced = path.read_bytes()
+                (decision,) = read_project_decisions(fenced)
+                prefix, _, panel = fenced.partition(b"<details>\n")
+                _, _, suffix = panel.partition(b"\n</details>")
+                payload = json.dumps(decision["decision"], ensure_ascii=False).encode()
+                hidden = prefix + b"<!-- evospec-constitution: " + payload + b" -->" + suffix
+                store = ContinuityPersistence(root)
+                state = store.load()
+                assert state is not None
+                state["documents"]["specs/decisions.md"] = sha256(hidden).hexdigest()
+                _ = path.write_bytes(hidden)
+                _ = (root / ".evospec" / "continuity.json").write_text(json.dumps(state), encoding="utf-8")
+                if refreshed:
+                    revision = self.call(root, "upgrade_markdown", revision)["revision"]
+                    self.assertEqual(path.read_bytes(), fenced)
+
+                snapshot = _tree_snapshot(root)
+                with self.assertRaises(ContinuityError) as overflow:
+                    execute(root, "constitution", revision, session, {
+                        "decision_phase": "preview", "constitution_markdown": "\x01" * 48_000,
+                        "supersedes": decision["id"],
+                    })
+                self.assertEqual(overflow.exception.code, "LIMIT_EXCEEDED")
+                self.assertIn("serialized decision history", str(overflow.exception))
+                self.assertEqual(_tree_snapshot(root), snapshot)
+
+                amended = "# Amended agreement\n\n" + "\x01" * 42_000
+                proposal = self.scoped_record_data(
+                    root, revision, session, "amendment", "constitution",
+                    constitution_markdown=amended, supersedes=decision["id"],
+                )
+                result = execute(root, "constitution", revision, session, proposal, opencode_observed=True)
+                self.assertEqual(result["revision"], revision + 1)
+                self.assertEqual(result["constitution_version"], 2)
+                history = path.read_bytes()
+                self.assertEqual(b"<!-- evospec-constitution:" in history, not refreshed)
+                self.assertLess(len(history), 512 * 1024)
+                archived, current = read_project_decisions(history)
+                self.assertEqual(archived, decision)
+                self.assertEqual(read_constitution_decision(current), (amended, None))
+
+    def test_current_task_progress_refresh_preserves_closed_history_plan_and_manual_marks(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            plan = "Write the draft before restart.\n\nVerify by reading the recovered draft."
+            created = self.call(root, "specify", 0, data={
+                "title": "Recover the draft", "outcome": "An operator can read the recovered draft.",
+                "criteria": [{
+                    "description": "Store the draft.", "check_kind": "artifact-present", "check_target": "draft.txt",
+                }],
+                "tasks": [{"title": "Save the draft", "description": "Preserve this **authored** instruction.", "criteria": [0]}],
+                "plan": plan,
+            })
+            feature = _selected_feature(created)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            _ = (root / "draft.txt").write_text("Example", encoding="utf-8")
+            attempted = self.report_success(root, created, task)
+            verified = self.call(root, "verify", attempted["revision"], data={
+                "task_id": task["id"], "criterion_id": criterion["id"],
+                "check_kind": "artifact-present", "check_target": "draft.txt",
+            })
+            accepted = self.accept_feature(root, verified)
+            closed = self.close_accepted(root, accepted)
+            directory = root / "specs" / feature["directory"]
+            plan_path, tasks_path = directory / "plan.md", directory / "tasks.md"
+            plan_before = plan_path.read_bytes()
+            authored_plan = plan.encode()
+            self.assertIn(authored_plan, plan_before)
+            start, end = b"<!-- evospec-generated:start -->", b"<!-- evospec-generated:end -->"
+            old_detail = (
+                f"Verified at revision {verified['revision']}: [Store the draft.](spec.md#{criterion['id']})"
+            ).encode()
+            new_detail = old_detail + " — artifact found (`draft.txt`)".encode()
+            old = tasks_path.read_bytes().replace(new_detail, old_detail).replace(
+                end, f"- [x] `{task['id']}`\n".encode() + end,
+            ).replace(
+                b"<!-- evospec-notes:start -->\n", b"<!-- evospec-notes:start -->\nA **human** note.\n",
+            )
+            self.assertTrue(old.startswith(b"# Tasks: Recover the draft\n"))
+            self.assertIn(old_detail + b"\n", old)
+            authored_before, generated = old.split(start)
+            _, authored_after = generated.split(end)
+            store = ContinuityPersistence(root)
+            old_state = store.load()
+            assert old_state is not None
+            relative = tasks_path.relative_to(root).as_posix()
+            old_state["documents"][relative] = sha256(old).hexdigest()
+            _ = tasks_path.write_bytes(old)
+            _ = (root / ".evospec" / "continuity.json").write_text(json.dumps(old_state), encoding="utf-8")
+
+            refreshed = self.call(root, "upgrade_markdown", closed["revision"])
+            self.assertEqual(_selected_feature(refreshed)["status"], "CLOSED")
+            self.assertEqual(refreshed["revision"], closed["revision"] + 1)
+            current = tasks_path.read_bytes()
+            before, generated = current.split(start)
+            generated, after = generated.split(end)
+            self.assertEqual((before, after), (authored_before, authored_after))
+            self.assertEqual(plan_path.read_bytes(), plan_before)
+            self.assertIn(new_detail, generated)
+            self.assertIn(f"<!-- evospec-manual-progress: {task['id']} -->".encode(), generated)
+            self.assertIn(b"Feature acceptance and closure recorded.", generated)
+            expected = {
+                **old_state, "revision": refreshed["revision"],
+                "documents": {**old_state["documents"], relative: sha256(current).hexdigest()},
+            }
+            self.assertEqual(store.load(), expected)
+            snapshot = _tree_snapshot(root)
+            self.assertEqual(self.call(root, "upgrade_markdown", refreshed["revision"])["revision"], refreshed["revision"])
+            self.assertEqual(_tree_snapshot(root), snapshot)
+
+    def test_exact_limit_task_progress_preserves_quoted_navigation_and_legacy_marks(self) -> None:
+        for checked in (False, True):
+            with self.subTest(checked=checked), self._temp() as temporary:
+                root = Path(temporary)
+                created = self.call(root, "specify", 0, data={
+                    **spec_request("Full Task document"), "increments": [],
+                    "tasks": [{"title": "Report the work", "criteria": [0]}],
+                })
+                feature = _selected_feature(created)
+                task = feature["tasks"][0]
+                criterion = feature["criteria"][0]["id"]
+                relative = f"specs/{feature['directory']}/tasks.md"
+                document = root / relative
+                prose = (
+                    "Keep the human note." if checked
+                    else "[Feature specification](spec.md) · [Progress](#evospec-progress)"
+                )
+                note_start, note_end = "<!-- evospec-notes:start -->\n", "\n<!-- evospec-notes:end -->"
+                prefix = (
+                    f"# Tasks for `{feature['id']}`\n\n<!-- evospec-feature: {feature['id']} -->\n\n"
+                    f"{note_start}{prose}\n"
+                )
+                suffix = (
+                    f"{note_end}\n\n## Tasks\n\n### `{task['id']}` — Report the work\n"
+                    f"- Increment: `none`\n- Criteria: `{criterion}`\n- Depends on: none\n- Description:\n"
+                )
+                if checked:
+                    suffix += (
+                        f"\n<!-- evospec-generated:start -->\n- [x] `{task['id']}` — READY\n"
+                        "<!-- evospec-generated:end -->\n"
+                    )
+                padding = "n" * (512 * 1024 - len((prefix + suffix).encode("utf-8")))
+                original = (prefix + padding + suffix).encode("utf-8")
+                _ = document.write_bytes(original)
+                store = ContinuityPersistence(root)
+                state = store.load()
+                assert state is not None
+                state["documents"][relative] = sha256(original).hexdigest()
+                _ = (root / ".evospec/continuity.json").write_text(json.dumps(state), encoding="utf-8")
+
+                result = self.report_success(root, created, task)
+                saved = store.load()
+                assert saved is not None
+                self.assertIsNone(saved["execution"])
+                self.assertEqual(_selected_feature(result)["tasks"][0]["status"], "REPORTED")
+                actual = document.read_bytes()
+                self.assertLessEqual(len(actual), 512 * 1024)
+                self.assertIn(f"{note_start}{prose}\n{padding}{note_end}".encode("utf-8"), actual)
+                if checked:
+                    self.assertIn(f"- [x] `{task['id']}`\n".encode(), actual)
+                    self.assertNotIn(" — READY".encode("utf-8"), actual)
+                    compact = execute(root, "status", None, "ses_ac0_primary_123", compact=True)
+                    projected = cast(dict[str, object], compact["feature"])
+                    (task_view,) = cast(list[dict[str, object]], projected["tasks"])
+                    self.assertIs(task_view.get("markdown_checked"), True)
+
+    def test_open_outcome_change_refreshes_task_progress_and_declares_clarify_effect(self) -> None:
+        for clarify in (False, True):
+            with self.subTest(clarify=clarify), self._temp() as temporary:
+                root = Path(temporary)
+                created = self.call(root, "specify", 0, data={
+                    **spec_request("Verified open Feature"), "increments": [],
+                    "tasks": [{"title": "Deliver the original outcome", "criteria": [0]}],
+                })
+                feature = _selected_feature(created)
+                task = feature["tasks"][0]
+                reported = self.report_success(root, created, task)
+                verified = self.record_check(root, reported["revision"], task, feature["criteria"][0])
+                folder = root / "specs" / feature["directory"]
+                document = folder / "tasks.md"
+                self.assertIn("Work complete; required evidence recorded.", document.read_text(encoding="utf-8"))
+                store = ContinuityPersistence(root)
+                before = store.load()
+                assert before is not None
+                revised_outcome = "Deliver a different, broader outcome."
+                if clarify:
+                    spec = folder / "spec.md"
+                    _ = spec.write_text(
+                        spec.read_text(encoding="utf-8").replace(feature["outcome"], revised_outcome),
+                        encoding="utf-8",
+                    )
+                    session = "ses_ac0_primary_123"
+                    amended = {
+                        "decision_scope": "FEATURE", "feature_id": feature["id"],
+                        "question": "What is the agreed direction?", "decision": revised_outcome,
+                    }
+                    snapshot = _tree_snapshot(root)
+                    proposal = execute(root, "clarify", verified["revision"], session, {
+                        **amended, "decision_phase": "preview",
+                    })
+                    approval = cast(dict[str, object], proposal["decision_proposal"])
+                    targets = set(cast(list[str], approval["target_paths"]))
+                    self.assertEqual(targets, {
+                        ".evospec/continuity.json", *(path.relative_to(root).as_posix()
+                        for path in (spec, document, folder / "decisions.md")),
+                    })
+                    self.assertEqual(_tree_snapshot(root), snapshot)
+                    operations = TrackReplacements()
+                    _ = execute(root, "clarify", verified["revision"], session, {
+                        **amended, "decision_phase": "apply",
+                        "decision_observation": {"message_id": "definition-change", "binding": approval["binding"]},
+                    }, operations, opencode_observed=True)
+                    # The authored spec is admitted at its observed bytes, so Core need not replace it.
+                    self.assertEqual(
+                        {path.relative_to(root.resolve()).as_posix() for path in operations.targets},
+                        targets - {spec.relative_to(root).as_posix()},
+                    )
+                else:
+                    _ = self.call(root, "change", verified["revision"], data={
+                        "feature_id": feature["id"], "outcome": revised_outcome,
+                    })
+
+                result = self.call(root, "status", None)
+                current = _selected_feature(result)
+                self.assertEqual(current["status"], "OPEN")
+                self.assertEqual(current["cycle"], 1)
+                self.assertEqual(current["tasks"][0]["status"], "REPORTED")
+                self.assertEqual(_document_changes(result)["generated"], [])
+                after = store.load()
+                assert after is not None
+                self.assertEqual(after["checks"], before["checks"])
+                rendered = document.read_text(encoding="utf-8")
+                self.assertNotIn("Work complete; required evidence recorded.", rendered)
+                self.assertIn("Result reported; verification not complete.", rendered)
+                self.assertIn("Evidence pending:", rendered)
+
+    def test_large_shared_evidence_projection_does_not_strand_report_checkpoint(self) -> None:
+        for layout in ("detailed", "compact", "no-room"):
+            with self.subTest(layout=layout), self._temp() as temporary:
+                root = Path(temporary)
+                created = self.call(root, "specify", 0, data={
+                    "title": "Many shared checks", "outcome": "Report work without copying repeated evidence.",
+                    "criteria": [
+                        {"description": f"Check {i}: " + "a" * 140, "check_kind": "artifact-present", "check_target": "result.txt"}
+                        for i in range(60)
+                    ],
+                    "tasks": [{"title": f"Task {i}", "criteria": list(range(60))} for i in range(100)],
+                })
+                feature = _selected_feature(created)
+                tasks = feature["tasks"]
+                first = self.report_success(root, created, tasks[0])
+                _ = self.call(root, "implement", first["revision"], data={"phase": "begin", "task_id": tasks[-1]["id"]})
+                store = ContinuityPersistence(root)
+                state = store.load()
+                assert state is not None
+                metadata = state.get("identity_metadata")
+                assert metadata is not None
+                template, checkpoint = state["attempts"]
+                checkpoint["started_revision"] = 200
+                state["revision"] = 200
+                # Reuse the shape of the real report; only the final attempt runs through report.
+                for index, task in enumerate(tasks[1:-1], 1):
+                    task_id = task["id"]
+                    state["task_states"][task_id]["attempts"] = 1
+                    state["attempts"].insert(-1, {
+                        **template,
+                        "task_id": task_id,
+                        "task_digest": metadata[task_id]["digest"],
+                        "started_revision": 2 * index + 2,
+                        "reported_revision": 2 * index + 3,
+                        "evidence_ref": f"session:{template['session_id']}:task:{task_id}:attempt:1",
+                    })
+                relative = f"specs/{feature['directory']}/tasks.md"
+                document = root / relative
+                note = b""
+                if layout != "detailed":
+                    original = document.read_bytes()
+                    if layout == "no-room":
+                        begin = original.index(b"<!-- evospec-generated:start -->")
+                        end = original.index(b"<!-- evospec-generated:end -->") + len(b"<!-- evospec-generated:end -->")
+                        original = original[:begin] + original[end:]
+                    marker = b"<!-- evospec-notes:start -->\n"
+                    room = 1024 if layout == "compact" else 1
+                    note = b"n" * (512 * 1024 - len(original) - room) + b"\n"
+                    text = original.replace(marker, marker + note, 1)
+                    _ = document.write_bytes(text)
+                    state["documents"][relative] = sha256(text).hexdigest()
+                _ = (root / ".evospec/continuity.json").write_text(json.dumps(state), encoding="utf-8")
+                result = self.call(root, "implement", 200, data={
+                    "phase": "report", "task_id": tasks[-1]["id"], "result": "SUCCEEDED", "report": "Work reported.",
+                })
+                saved = store.load()
+                assert saved is not None
+                self.assertIsNone(saved["execution"])
+                self.assertEqual(saved["attempts"][-1].get("reported_revision"), result["revision"])
+                self.assertEqual(_selected_feature(result)["tasks"][-1]["status"], "REPORTED")
+                rendered = document.read_bytes()
+                self.assertLessEqual(len(rendered), 512 * 1024)
+                if layout == "no-room":
+                    self.assertIn(note, rendered)
+                    self.assertNotIn(b"(#evospec-progress)", rendered)
+                    self.assertNotIn(b"Feature acceptance and closure recorded.", rendered)
+                elif layout == "compact":
+                    self.assertIn(b"100 reported but not complete.", rendered)
+                    self.assertIn(b"See Core status for pending evidence and task details.", rendered)
+                    self.assertIn(note, rendered)
+                else:
+                    self.assertIn(b"57 more criteria not shown; 57 still need verification or review.", rendered)
+                    self.assertEqual(rendered.count(b"Evidence pending:"), 300)
 
     def test_schema_one_legacy_fixture_upgrade_preserves_history_and_checkpoint(self) -> None:
         with self._temp() as temporary:
@@ -4676,7 +5428,7 @@ class ContinuityTests(unittest.TestCase):
                 final_rows = readme.read_text(encoding="utf-8").splitlines()
                 self.assertIn(
                     f"- [Unrelated human title]({unrelated['directory']}/spec.md) — "
-                    f"`{unrelated['id']}` — OPEN — worktree default",
+                    f"Open · [Tasks]({unrelated['directory']}/tasks.md) <!-- `{unrelated['id']}` -->",
                     final_rows,
                 )
 
@@ -5385,8 +6137,8 @@ class ContinuityTests(unittest.TestCase):
             task_document = (
                 root / "specs" / feature["directory"] / "tasks.md"
             ).read_text(encoding="utf-8")
-            self.assertIn(f"- [ ] `{first['id']}` — COMPLETED", task_document)
-            self.assertIn(f"- [ ] `{second['id']}` — READY", task_document)
+            self.assertIn(f"(#{first['id']}) — Work complete; required evidence recorded.", task_document)
+            self.assertIn(f"(#{second['id']}) — Not started.", task_document)
 
             partial_b = self.call(root, "implement", completed_a["revision"], data={
                 "feature_id": feature["id"], "phase": "start",
@@ -5410,9 +6162,9 @@ class ContinuityTests(unittest.TestCase):
             task_document = (
                 root / "specs" / feature["directory"] / "tasks.md"
             ).read_text(encoding="utf-8")
-            self.assertIn(f"- [ ] `{first['id']}` — COMPLETED", task_document)
-            self.assertIn(f"- [ ] `{second['id']}` — COMPLETED", task_document)
-            self.assertIn(f"- [ ] `{remaining['id']}` — READY", task_document)
+            self.assertIn(f"(#{first['id']}) — Work complete; required evidence recorded.", task_document)
+            self.assertIn(f"(#{second['id']}) — Work complete; required evidence recorded.", task_document)
+            self.assertIn(f"(#{remaining['id']}) — Not started.", task_document)
 
             all_started = self.call(root, "implement", completed_b["revision"], data={
                 "feature_id": feature["id"], "phase": "start", "mode": "ALL",
@@ -6449,10 +7201,10 @@ class ContinuityTests(unittest.TestCase):
             tasks_path = root / "specs" / feature["directory"] / "tasks.md"
             task_document = tasks_path.read_text(encoding="utf-8")
             task_heading = (
-                f"### `{selected_task['id']}` — {selected_task['title']}"
+                f'### <a name="{selected_task["id"]}"></a> {selected_task["title"]}'
             )
             task_start = task_document.index(task_heading)
-            next_task_start = task_document.index("\n### `", task_start)
+            next_task_start = task_document.index("\n### <a name=", task_start)
             tasks_path.write_text(
                 task_document[:task_start] + task_document[next_task_start:],
                 encoding="utf-8",
@@ -7486,7 +8238,7 @@ class ContinuityTests(unittest.TestCase):
             })
             tasks_path = root / "specs" / feature["directory"] / "tasks.md"
             content = tasks_path.read_text(encoding="utf-8")
-            task_a_start = content.index(f"### `{task_a['id']}` — Task A\n")
+            task_a_start = content.index(f'### <a name="{task_a["id"]}"></a> Task A\n')
             dependency_line = content.index("- Depends on: none\n", task_a_start)
             content = (
                 content[:dependency_line]
@@ -8111,11 +8863,10 @@ class ContinuityTests(unittest.TestCase):
                 )
                 predecessor = f"T-{alias}"
             spec = spec_path.read_text(encoding="utf-8")
-            marker = "\n\n## Increments (optional Slices)"
+            marker = "<!-- evospec-notes:start -->"
             spec_path.write_text(
-                spec.replace(marker, f"\n\n{''.join(criteria)}\n{marker[2:]}", 1).replace(
-                    "_No increments; Tasks belong directly to this Feature._", "\n".join(increments), 1,
-                ),
+                spec.replace(marker, f"{''.join(criteria)}\n## Increments (optional Slices)\n\n"
+                    + "\n".join(increments) + f"\n\n{marker}", 1),
                 encoding="utf-8",
             )
             generated = "<!-- evospec-generated:start -->"
@@ -9648,7 +10399,7 @@ if __name__ == "__main__":
             )
             spec_path = root / "specs" / feature["directory"] / "spec.md"
             increment_block = (
-                f"- `{retired_increment['id']}` — **{retired_increment['title']}**\n"
+                f'- <a name="{retired_increment["id"]}"></a> **{retired_increment["title"]}**\n'
                 f"  Outcome: {retired_increment['outcome']}"
             )
             spec_path.write_text(
@@ -9796,7 +10547,7 @@ if __name__ == "__main__":
             )
             spec_path = root / "specs" / feature["directory"] / "spec.md"
             increment_block = (
-                f"- `{retired_increment['id']}` — **{retired_increment['title']}**\n"
+                f'- <a name="{retired_increment["id"]}"></a> **{retired_increment["title"]}**\n'
                 f"  Outcome: {retired_increment['outcome']}"
             )
             spec_path.write_text(
@@ -10090,7 +10841,8 @@ if __name__ == "__main__":
 
             tasks_path = root / "specs" / feature["directory"] / "tasks.md"
             tasks_path.write_bytes(tasks_path.read_bytes().replace(
-                b"- Description:\n", b"- Description:\n  Revalidate the expanded greeting scope.\n",
+                b"<!-- evospec-task-description -->\n",
+                b"<!-- evospec-task-description -->\n  Revalidate the expanded greeting scope.\n",
             ))
             replacement = self.call(root, "implement", checked["revision"], data={
                 **feature_scope, "phase": "start", "mode": "ALL", "close_feature": True,
@@ -10617,6 +11369,12 @@ if __name__ == "__main__":
             check: dict[str, object] = dict(_criterion_check(_selected_feature(verified)["criteria"][0]))
             self.assertEqual((check["source"], check["status"]), ("OPENCODE_SHELL_OBSERVED", "VERIFIED"))
             self.assertEqual(check["shell_observation"], observation)
+            preview = (root / "specs" / feature["directory"] / "tasks.md").read_text(encoding="utf-8")
+            self.assertIn(f"host-observed shell, exit 0 · receipt `{check['evidence_ref']}`", preview)
+            self.assertNotIn("npm run browser-probe", preview)
+            self.assertNotIn("observed-call", preview)
+            self.assertNotIn("host:recorded-browser-run", preview)
+            self.assertNotIn("a" * 64, preview)
             with self.assertRaises(ContinuityError) as replay:
                 _ = execute(root, "verify", verified["revision"], recovered_session,
                             observed_data, opencode_observed=True)
@@ -10736,7 +11494,9 @@ if __name__ == "__main__":
             tasks = root / "specs" / feature["directory"] / "tasks.md"
             before = tasks.read_bytes()
             first, second = feature["tasks"]
-            change = before[:before.index(f"### `{first['id']}`".encode())] + before[before.index(f"### `{second['id']}`".encode()):]
+            first_heading = f'### <a name="{first["id"]}">'.encode()
+            second_heading = f'### <a name="{second["id"]}">'.encode()
+            change = before[:before.index(first_heading)] + before[before.index(second_heading):]
             _ = tasks.write_bytes(change)
             snapshot = _tree_snapshot(root)
             self.assertNotEqual(self.completion_view(root)["basis_digest"], command["basis_digest"])
@@ -10811,12 +11571,22 @@ if __name__ == "__main__":
             reference = evidence.get("evidence_ref")
             self.assertIsInstance(reference, str)
             self.assertEqual(_mandate(reported)["status"], "REPORTED")
+            tasks_path = root / "specs" / feature["directory"] / "tasks.md"
+            preview = tasks_path.read_text(encoding="utf-8")
+            self.assertIn("Review pending at revision", preview)
+            self.assertIn(f"review report recorded · receipt `{reference}`", preview)
+            self.assertNotIn("Readability was inspected; no executable check ran.", preview)
+            self.assertNotIn("Review accepted", preview)
             decided = self.observed_review(root, reported["revision"], "partial-verdict", {
                 "feature_id": feature["id"], "mandate_id": partial,
                 "criterion_id": criterion["id"], "evidence_ref": reference,
                 "decision": "ACCEPTED", "reason": "The user approved this specific report.",
             })
             self.assertEqual(_mandate(decided)["status"], "FINISHED")
+            preview = tasks_path.read_text(encoding="utf-8")
+            self.assertIn("Review accepted at revision", preview)
+            self.assertIn(f"review report recorded at revision {reported['revision']} · receipt `{reference}`", preview)
+            self.assertIn("Feature remains open; task reports and checks do not close it.", preview)
             marker = root / ".evospec" / "continuity.json"
             legacy = json.loads(marker.read_bytes())
             legacy["review_decisions"][-1]["tool_message_id"] = legacy["review_decisions"][-1].pop("verdict_message_id")
@@ -11878,7 +12648,7 @@ if __name__ == "__main__":
             )
 
             invalid = decision_write["content"]
-            decision_start = invalid.index(f"### `{result_decision_id}`")
+            decision_start = invalid.index(f'### <a name="{result_decision_id}">')
             notes_start = invalid.index("<!-- evospec-notes:start -->")
             invalid = (
                 invalid[:decision_start]
