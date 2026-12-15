@@ -110,8 +110,9 @@ class ReleaseIdentityTests(unittest.TestCase):
                         version.runtime_version()
 
     def test_tag_validation_requires_exact_committed_version_authority(self) -> None:
+        repository = self._repository(Path(self.enterContext(TemporaryDirectory())), "1.2.3")
         commit = "a" * 40
-        tag = f"v{source_version(ROOT)}".encode("ascii")
+        tag = b"v1.2.3"
         reference = f"refs/tags/{tag.decode('ascii')}"
         marker = ".project-version"
         regular = f"100644 blob {'b' * 40}\t{marker}\n".encode("ascii")
@@ -135,7 +136,7 @@ class ReleaseIdentityTests(unittest.TestCase):
                 self.subTest(entry=entry, blob=blob),
                 patch("scripts.validate_release_identity._git", side_effect=lambda _, *args: replies[args]),
             ):
-                result = validate_release_identity(ROOT)
+                result = validate_release_identity(repository)
                 if error is None:
                     self.assertIsNone(result)
                 else:
