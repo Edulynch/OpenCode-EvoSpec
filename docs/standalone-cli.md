@@ -128,7 +128,7 @@ The utility stops on conflicts instead of overwriting unrelated files. An exact 
 
 ## uv Distribution
 
-Use these v0.11.0 examples once the official [stable v0.11.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.11.0)
+Use these v0.12.0 examples once the official [stable v0.12.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.12.0)
 is publicly available. For another published version, use the CLI guide at its
 [release tag](https://github.com/Edulynch/OpenCode-EvoSpec/releases).
 The wheel is the end-user install; the sdist is provided for source builds.
@@ -144,7 +144,7 @@ EvoSpec is distributed through GitHub Releases, not PyPI. Do not install by pack
    EvoSpec needs Python 3.11 or newer; the example requests 3.11.
 
    ```text
-   uv tool install --no-index --python 3.11 ./evospec-0.11.0-py3-none-any.whl
+   uv tool install --no-index --python 3.11 ./evospec-0.12.0-py3-none-any.whl
    ```
 
 3. Confirm `evospec --version` matches the tag without `v`, and run
@@ -177,6 +177,13 @@ No project integration is installed or modified by these steps.
   in that project. See [batch refresh](opencode.md#refresh-enrolled-projects)
   for per-project results and dry run. Refresh does not move
   [embedded Stack choices](opencode.md#technology-stack).
+- **Refresh existing v0.11.0 Composed Markdown:** After verifying the new runtime
+  and refreshing the integration, open that project in OpenCode and explicitly ask
+  EvoSpec to refresh its Composed Markdown. This is separate from integration
+  refresh. The [permissioned Markdown refresh](opencode.md#refreshing-composed-markdown)
+  checks the current revision and admitted document bytes. Preserve and reconcile
+  unadmitted edits first; do not reset documents to force a refresh. A repeat
+  refresh on already-current documents is a no-op.
 - **Uninstall:** Before removing the runtime, refresh enrolled projects to a
   different working runtime or explicitly remove their integrations with
   `evospec --project <project> integrate opencode --remove`. Then run
