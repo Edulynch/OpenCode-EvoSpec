@@ -56,8 +56,17 @@ related managed documents; `specs/README.md` is a delimited navigation index,
 not a second authority. A `.evospec/state.json` tree is incompatible and is
 never read, recovered, converted, or removed. Preserve it unchanged; for
 historical access, make a copy manually and use an older compatible version
-only on that copy. There is no migrator. The explicit `upgrade_markdown` action
-concerns only clean older Composed JSON-in-Markdown documents.
+only on that copy. There is no State converter.
+
+### Refreshing Composed Markdown
+
+To make existing v0.11.0 Feature documents easier to read, explicitly ask
+EvoSpec to refresh the project's Composed Markdown. The existing permissioned
+`upgrade_markdown` action checks the current revision and admitted bytes
+before writing. Preserve and reconcile legitimate unadmitted edits first;
+do not reset documents to force a refresh. Ordinary reads and installing a
+new version do not refresh project documents. The refresh does not accept
+work, reset evidence, or rewrite the Constitution or Stack.
 
 There is no `request_scoped_objective` tool, static-heading shortcut,
 personal-task browser objective, Playwright verifier, or dedicated Windows

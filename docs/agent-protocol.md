@@ -88,8 +88,10 @@ admitted by the next authorized mutation of that scope. It does not create
 attempts, verify criteria, or imply acceptance. A legacy `.evospec/state.json` marker is not
 read or converted. Preserve that tree; if historical inspection is needed,
 make a copy manually and use a compatible older version only against the copy.
-There is no migrator. Explicit `upgrade_markdown` applies only to clean older
-Composed JSON-in-Markdown documents and is not a State converter.
+There is no State converter. Explicit, revision-bound `upgrade_markdown`
+converts clean older Composed JSON-in-Markdown or refreshes the presentation
+of clean v0.11.0 Composed Markdown. It admits no new work or decisions, rejects
+conflicting edits, and is a no-op when the presentation is current.
 
 `list` returns the codes, titles and states of current Features, including
 whether each is selected for this session. `use` without a target reports

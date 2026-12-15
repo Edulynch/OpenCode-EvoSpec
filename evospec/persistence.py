@@ -16,7 +16,10 @@ from typing import Final, Protocol, TypeAlias, TypeVar, cast
 from uuid import uuid4
 
 from .adoption import read_archive, verify_snapshot
-from .continuity_documents import admitted_constitutions, parse_document_content, read_constitution_markdown, semantic_digest, separate_constitution
+from .continuity_documents import (
+    admitted_constitutions, admitted_project_decisions, parse_document_content,
+    read_constitution_markdown, semantic_digest, separate_constitution,
+)
 from .domain import (
     PROJECT_ADOPTION_PATH,
     PROJECT_CONSTITUTION_PATH,
@@ -746,6 +749,8 @@ class ContinuityPersistence:
             if item["path"] in (PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH, PROJECT_ADOPTION_PATH)
         }
         archive = governance.get(PROJECT_ADOPTION_PATH)
+        if PROJECT_DECISIONS_PATH in governance and PROJECT_CONSTITUTION_PATH not in governance:
+            _ = admitted_project_decisions(governance[PROJECT_DECISIONS_PATH], final_state)
         if PROJECT_CONSTITUTION_PATH in governance:
             separating = archive is None and any(item["path"] == PROJECT_STACK_PATH for item in pending_writes)
             publication = governance[PROJECT_CONSTITUTION_PATH]

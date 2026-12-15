@@ -44,9 +44,10 @@ If `.evospec/state.json` is present, including a corrupt or symlink marker,
 stop and preserve its bytes/tree. The Composed runtime does not read, recover,
 convert, or delete it. For historical access, make a preserved copy manually
 and use a compatible older version only against that copy; no migrator exists.
-The explicit Composed `upgrade_markdown` operation is not a State converter:
-it only handles clean older Composed JSON-in-Markdown documents. There is no
-dedicated static-heading or personal-task browser objective CLI path.
+The explicit Composed `upgrade_markdown` operation is not a State converter.
+See [refreshing Composed Markdown](opencode.md#refreshing-composed-markdown)
+for existing projects. There is no dedicated static-heading or personal-task
+browser objective CLI path.
 
 ### Install from source
 
