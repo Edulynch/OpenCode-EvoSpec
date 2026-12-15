@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import cache
 from hashlib import sha256
 from pathlib import Path
 from typing import cast
@@ -55,6 +56,7 @@ from .lifecycle import (
     continuity_objective_coverage,
     continuity_pending_verifications,
     continuity_receipt_outcomes_current,
+    continuity_stale_artifacts,
     continuity_task_prerequisites,
     continuity_task_reports,
 )
@@ -362,6 +364,17 @@ def _review_is_observed(review: ContinuityReviewDecision | None) -> bool:
     return review is not None and review["decision"] == "ACCEPTED" and bool(review.get("verdict_message_id"))
 
 
+def _review_report_superseded(state: ContinuityStateData, task_id: str, revision: object) -> bool:
+    """A new decision cannot spend a report predating a Task reopening or new attempt."""
+    return type(revision) is not int or any(
+        item["task_id"] == task_id and item["event"] == "REOPENED" and item["recorded_revision"] >= revision
+        for item in state.get("task_events", [])
+    ) or any(
+        item["task_id"] == task_id and item.get("started_revision", 0) >= revision
+        for item in state["attempts"]
+    )
+
+
 def _require_observed_review(review: ContinuityReviewDecision | None) -> None:
     if not _review_is_observed(review):
         raise ContinuityError("ATTRIBUTABLE_REVIEW_DECISION_REQUIRED", "subjective evidence needs the exact host-bound decision")
@@ -527,7 +540,8 @@ def _implementation_projection(
     state: ContinuityStateData, mandate: ContinuityMandate,
     feature: ContinuityFeatureDocument | None,
     tasks: list[ContinuityTaskDocument] | None,
-    objective_coverage: ContinuityObjectiveCoverage | None = None,
+    objective_coverage: ContinuityObjectiveCoverage | None = None, *,
+    state_view: ContinuityStateView | None = None,
 ) -> dict[str, object]:
     view: dict[str, object] = {
         "id": mandate["id"], "mode": mandate["mode"],
@@ -580,7 +594,7 @@ def _implementation_projection(
     criterion_ids = {item["id"] for item in mandate["criteria"]}
     scoped_task_ids = set(_mandate_task_ids(mandate, tasks))
     scoped_tasks = [task for task in tasks if task["id"] in scoped_task_ids]
-    current_state = _continuity_state_view(state)
+    current_state = _continuity_state_view(state) if state_view is None else state_view
     current_feature = _continuity_feature_view(feature, state, tasks)
     all_task_views = tuple(_continuity_task_view(item) for item in tasks)
     task_views = tuple(_continuity_task_view(item) for item in scoped_tasks)
@@ -836,7 +850,8 @@ def _project_status(
     root: Path, state: ContinuityStateData, session_id: str,
     *, decision_view: str | None = None, decision_offset: int = 0,
 ) -> dict[str, object]:
-    document_changes = _document_diagnostics(root, state)
+    artifact_hash = cache(ContinuityPersistence(root).artifact_hash)
+    document_changes = _document_diagnostics(root, state, artifact_hash)
     parsed_documents = cast(
         dict[str, dict[str, object]],
         document_changes.pop("_parsed_documents", {}),
@@ -939,6 +954,12 @@ def _project_status(
         continuity_state = _continuity_state_view(state)
         continuity_feature = _continuity_feature_view(feature, state, tasks)
         task_views = tuple(_continuity_task_view(item) for item in tasks)
+        stale_artifacts = (
+            continuity_stale_artifacts(continuity_state, continuity_feature, task_views, artifact_hash)
+            if feature_state["status"] == "OPEN" else {}
+        )
+        if stale_artifacts:
+            continuity_state["stale_artifact_refs"] = frozenset(stale_artifacts)
         current_checks = continuity_current_checks(
             continuity_state, continuity_feature, tasks=task_views,
         )
@@ -954,6 +975,7 @@ def _project_status(
         acceptance_current = bool(
             acceptance is not None
             and feature_state["status"] != "CLOSED"
+            and not stale_artifacts
             and _acceptance_matches_current(
                 state, acceptance, feature_id, feature, tasks,
                 mandate_id, objective_coverage,
@@ -969,6 +991,9 @@ def _project_status(
             objective_coverage,
             _current_checks=current_checks,
         ))
+        close_blockers.extend(
+            f"criterion {identity}: verified artifact is missing or changed" for identity in sorted(set(stale_artifacts.values()))
+        )
         closure_history = [item for item in state["closures"] if item["feature_id"] == feature_id]
         reopen_history = [item for item in state["reopens"] if item["feature_id"] == feature_id]
         acceptance_consumed = bool(
@@ -996,10 +1021,11 @@ def _project_status(
             close_status = "READY"
         task_projection: list[dict[str, object]] = []
         criteria_by_id = {item["id"]: item for item in feature["criteria"]}
+        criterion_numbers = {identity: number for number, identity in enumerate(criteria_by_id, 1)}
         reviews_observed = True
         pending_review_decisions: list[dict[str, object]] = []
         markdown_checked = cast(set[str], parsed["markdown_progress"])
-        for task in tasks:
+        for task_number, task in enumerate(tasks, 1):
             status = objective_coverage["task_statuses"][task["id"]]
             latest_event = next((
                 item for item in reversed(state.get("task_events", []))
@@ -1031,8 +1057,12 @@ def _project_status(
                     if (
                         current_status == "OPEN" and check is not None and check.get("status") == "REPORTED"
                         and (review_scope is None or task["id"] in review_scope)
+                        and not _review_report_superseded(state, task["id"], check.get("recorded_revision"))
                     ):
                         pending_review_decisions.append({
+                            "item_number": len(pending_review_decisions) + 1,
+                            "criterion_number": criterion_numbers[identity], "task_number": task_number,
+                            "task_title": task["title"],
                             "criterion_id": identity, "task_id": task["id"], "evidence_ref": check.get("evidence_ref"),
                             "description": criterion["description"], "report": check.get("report"),
                             "reported_by_session_id": check.get("reported_by_session_id"), "decision_required": True,
@@ -1164,7 +1194,7 @@ def _project_status(
         if feature_mandate is not None:
             feature_view["mandate"] = _implementation_projection(
                 state, feature_mandate, feature, tasks,
-                objective_coverage,
+                objective_coverage, state_view=continuity_state,
             )
         if pending_evolution:
             feature_view["pending_evolution"] = True
@@ -1351,6 +1381,23 @@ def _work_page(rows: list[dict[str, object]], offset: int, budget: int) -> list[
 def review_work_page(
     feature: dict[str, object], view: str, offset: int,
 ) -> dict[str, object]:
+    if view == "reviews":
+        rows = cast(list[dict[str, object]], feature["pending_review_decisions"])
+        if offset > len(rows):
+            raise ContinuityError("INVALID_REQUEST", "work_offset is past the end of the selected review view")
+        page = _work_page(rows, offset, _DETAIL_PAGE_BYTES)
+        if not page and offset < len(rows):
+            page = [{"item_number": rows[offset]["item_number"], "detail_omitted": True}]
+        end = offset + len(page)
+        mandate = cast(dict[str, object] | None, feature.get("mandate"))
+        return {
+            "feature_id": feature["id"], "work_view": view, "work_total": len(rows),
+            "work_items": page, "work_next_offset": end if end < len(rows) else None,
+            "review_feature": {
+                **{key: feature[key] for key in ("id", "title", "cycle", "status", "completion_basis")},
+                **({"mandate": {"id": mandate["id"]}} if mandate is not None else {}),
+            },
+        }
     source = f"specs/{feature['directory']}/{'tasks' if view == 'tasks' else 'spec'}.md"
     closure = _closed_receipt(feature)
     rows = _compact_work_rows(feature, view, closure, _closed_acceptance(feature, closure))
@@ -1496,8 +1543,15 @@ def compact_continuity_result(
                 compact["next_verification"] = mandate["next_verification"]
             if mandate["next_task"] is not None:
                 compact["next_task"] = mandate["next_task"]
-        elif mandate is None and (task_id := _next_task(feature)) is not None:
-            compact["next_task"] = task_id
+        else:
+            if (task_id := _next_task(feature)) is not None:
+                compact["next_task"] = task_id
+            reported_tasks = {item["id"] for item in tasks if item["status"] == "REPORTED"}
+            for row in criteria:
+                evidence = cast(dict[str, object] | None, row.get("evidence"))
+                if evidence and evidence.get("stale_reason") == "artifact_missing_or_changed" and evidence["task_id"] in reported_tasks:
+                    compact["next_verification"] = {"task_id": evidence["task_id"], "criterion_id": row["id"]}
+                    break
     historical_outcome_unknown = feature.get("historical_outcome_unknown")
     if feature.get("pending_evolution"):
         current["pending_evolution"] = True
@@ -1518,11 +1572,13 @@ def compact_continuity_result(
     elif "next_verification" in compact:
         target = cast(dict[str, str], compact["next_verification"])
         criterion = next(item for item in criteria if item["id"] == target["criterion_id"])
-        next_action = (
-            "Use /evospec.review for remaining subjective evidence."
-            if criterion["check_kind"] == "review"
-            else "Verify the next pending criterion if demonstrable, without replaying implementation."
-        )
+        evidence = cast(dict[str, object] | None, criterion.get("evidence"))
+        if criterion["check_kind"] == "review":
+            next_action = "Use /evospec.review for remaining subjective evidence."
+        elif evidence and evidence.get("stale_reason") == "artifact_missing_or_changed":
+            next_action = "Reverify the changed or missing artifact without replaying implementation."
+        else:
+            next_action = "Verify the next pending criterion if demonstrable, without replaying implementation."
     elif "next_task" in compact:
         task = next(item for item in tasks if item["id"] == compact["next_task"])
         next_action = f"Continue with {task['title']}."
@@ -1642,6 +1698,7 @@ def _next_task(feature: object) -> str | None:
 
 def _document_diagnostics(
     root: Path, state: ContinuityStateData,
+    artifact_hash: Callable[[str], str | None],
 ) -> dict[str, object]:
     semantic: set[str] = set()
     format_notes: set[str] = set()
@@ -1653,7 +1710,7 @@ def _document_diagnostics(
     for feature_id in sorted(state["features"]):
         try:
             parsed = _parse_all_documents(
-                root, state, feature_id,
+                root, state, feature_id, artifact_hash=artifact_hash,
             )
         except ContinuityError as error:
             conflicts.append({

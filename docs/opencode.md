@@ -201,6 +201,11 @@ files and integration refreshes do not invalidate earlier receipts.
 
 ### Reuse objective tool results
 
+When defining and planning criteria, prefer an objective check that proves the
+expected behavior at the right layer. A browser probe can be objective; reserve
+subjective review for actual judgment. Resolve material uncertainty before
+dispatch, and don't silently change an existing criterion to fit available evidence.
+
 An `observed-shell` criterion binds a literal command whose exit status tests
 the agreed outcome. For example, an existing project browser probe can check a
 Compose-served app. Run that check in the foreground using the host's shell
@@ -218,27 +223,46 @@ tool effects, and bare claims do not establish PASS. This is an observation of
 the recorded run, not a guarantee of later runtime health or an audit of
 external changes. For visual judgment or other subjective criteria, use `review`.
 
+For an open Feature, completion requires an `artifact-present` receipt's
+exact file to still match its recorded digest. A missing, changed, or unsafe
+artifact blocks completion without replacing the receipt or changing closed history.
+
 Implement continues agreed eligible Tasks across Increments. A current
 successful result can unblock a dependency while its checks are pending.
-Implement records demonstrable objective checks, skips checks that need later
-work, and reports remaining evidence rather than asking for subjective
-verdicts. Checks remain Task-specific even when several Tasks share a criterion.
+During Implement, Verify, or Review, inspect existing evidence first. Use a
+current Task-local receipt as-is, or record an eligible existing observation via
+`verify`; no additional run or workflow approval is needed. Host permission
+still applies to evidence writes, and `review` itself is read-only. An
+implementation report is not a check. Leave insufficient, failed, stale or
+conflicting evidence unresolved; don't borrow another Task's receipt or
+reclassify the criterion. Implement continues other eligible work and leaves
+subjective verdicts for Review.
 If no Task is eligible, Implement can check a reported Task's own demonstrable
 behavior even when a peer is blocked. If the first suggested check still
 needs later effects, leave it pending and consider the other advisory checks
 for that Task.
 
-For subjective evidence, `/evospec.review` shows the Task, criterion and report
-and asks, **Do you accept this criterion?** Choose **Yes** or **No** in the
-OpenCode question. No token or reason is required. To give a reason, use
-the custom answer, for example `No: the keyboard check is missing`.
-EvoSpec checks the actual answer against the current report before requesting
-write permission. If the question is unavailable or dismissed, the review
-remains pending. Approving a tool permission or invoking Complete is not a
-review verdict.
+For a subjective decision, `/evospec.review` presents the exact Tasks, criteria
+and evidence with a recommendation and any material uncertainty, then ends the
+turn. Reply in ordinary chat; for example, “I accept groups A and B” or
+“Approve item 1; leave group B pending.” One clear reply can record distinct
+verdicts for several reports. You can also reject, request changes, or review
+individually. No OpenCode workflow question, token, or rationale is required.
+The model interprets your reply in your language. If your intent or scope is
+materially unclear, it should ask in chat before recording anything. A
+dismissal such as “No, thanks” leaves reports pending; to reject, make clear
+which reports you reject. EvoSpec checks that decisions match the current
+presentation and come from a subsequent reply in the same session; it cannot
+independently prove that the model interpreted your meaning correctly.
+Ordinary host permission still applies and does not count as a
+verdict. Use `/evospec.complete` separately.
 A new report does not clear a No on the same implementation. Dependent work
 stays blocked until the current report is accepted or a successful correction
 supersedes the rejected implementation.
+
+In a grouped presentation, an **Item** number identifies the pending report;
+a **Criterion** number identifies the Feature criterion. If a criterion has
+multiple displayed reports, name the Item to decide just one.
 
 ### Native command results
 

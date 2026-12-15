@@ -3025,8 +3025,14 @@ class ContinuityTests(unittest.TestCase):
     def observed_review(
         self, root: Path, revision: int, verdict_id: str, data: Mapping[str, object], session: str = "ses_ac0_primary_123",
     ) -> _ContinuityView:
+        scope = {key: data[key] for key in ("feature_id", "mandate_id") if key in data}
+        review = execute(root, "review", revision, session, {"feature_id": data["feature_id"]})
+        basis = cast(dict[str, object], review["review_feature"])["completion_basis"]
         return _continuity_view(execute(
-            root, "review_decision", revision, session, {**data, "verdict_message_id": verdict_id}, opencode_observed=True,
+            root, "review_decision", revision, session, {
+                **scope, "verdict_message_id": f"chat:{verdict_id}", "basis_digest": basis,
+                "decisions": [{key: value for key, value in data.items() if key not in scope}],
+            }, opencode_observed=True,
         ))
 
     def _specify_without_state_lock(
@@ -9839,6 +9845,9 @@ if __name__ == "__main__":
             self.assertNotIn("observed_input_scope", persisted)
             self.assertNotIn("exit_code", persisted)
             self.assertNotIn("output_sha256", persisted)
+            target: dict[str, object] = {key: data[key] for key in ("criterion_id", "task_id")}
+            session = "ses_ac0_primary_123"
+            self.assertNotIn("reusable_evidence", execute(root, "verify_preflight", missing["revision"], session, target))
 
             artifact = root / "dist" / "manifest.json"
             artifact.parent.mkdir()
@@ -9858,6 +9867,84 @@ if __name__ == "__main__":
             self.assertEqual(receipt.get("artifact_sha256"), sha256(artifact.read_bytes()).hexdigest())
             self.assertEqual(receipt.get("method"), "artifact-present")
             self.assertEqual(receipt.get("descriptor"), "dist/manifest.json")
+            snapshot = _tree_snapshot(root)
+            preflight = execute(root, "verify_preflight", verified["revision"], session, target)
+            self.assertEqual(preflight["reusable_evidence"], {
+                "evidence_ref": receipt.get("evidence_ref"), "source": "CORE_OBSERVED", "recorded_revision": verified["revision"],
+            })
+            self.assertEqual(_tree_snapshot(root), snapshot)
+            for replacement in (b"changed bytes", None):
+                if replacement is None:
+                    artifact.unlink()
+                else:
+                    _ = artifact.write_bytes(replacement)
+                self.assertNotIn("reusable_evidence", execute(root, "verify_preflight", verified["revision"], session, target))
+
+    def test_missing_artifact_blocks_readiness_and_complete_without_rewriting_history(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            session = "ses_ac0_primary_123"
+            start = self.call(root, "specify", 0, data={
+                "title": "Release manifest", "outcome": "The release manifest exists.",
+                "criteria": [{
+                    "description": "The manifest exists", "check_kind": "artifact-present", "check_target": "manifest.json",
+                }],
+                "tasks": [{"title": "Produce manifest", "criteria": [0]}],
+            })
+            feature = _selected_feature(start)
+            task, = feature["tasks"]
+            criterion, = feature["criteria"]
+            prepared = self.call(root, "implement", start["revision"], data={
+                "phase": "start", "feature_id": feature["id"],
+            })
+            mandate_id = _mandate_id(prepared)
+            path = root / "manifest.json"
+            original = b'{"release": true}\n'
+            _ = path.write_bytes(original)
+            reported = self.report_success(root, prepared, task, mandate_id=mandate_id)
+            verified = self.call(root, "verify", reported["revision"], data={
+                "task_id": task["id"], "criterion_id": criterion["id"],
+                "check_kind": criterion["check_kind"], "check_target": criterion["check_target"],
+                "mandate_id": mandate_id,
+            })
+            before = self.completion_view(root)
+            self.assertEqual(cast(dict[str, object], before["close_readiness"])["status"], "ACCEPTANCE_REQUIRED")
+            command = {
+                "feature_id": feature["id"], "basis_digest": before["basis_digest"],
+                "mandate_id": mandate_id,
+                "record_acceptance": True, "acceptance_id": "D-" + "f" * 32,
+            }
+            for replacement in (b"changed", None):
+                if replacement is None:
+                    path.unlink()
+                else:
+                    _ = path.write_bytes(replacement)
+                snapshot = _tree_snapshot(root)
+                stale = self.completion_view(root)
+                self.assertEqual(cast(dict[str, object], stale["close_readiness"])["status"], "BLOCKED")
+                status = self.call(root, "status", None)
+                projected, = _selected_feature(status)["tasks"]
+                self.assertEqual(projected["status"], "REPORTED")
+                self.assertNotIn("completion_evidence", projected)
+                coverage = cast(dict[str, object], _mandate(status)["coverage"])
+                self.assertEqual((coverage["tasks_completed"], coverage["criteria_passing"]), (0, 0))
+                compact = execute(root, "status", None, session, compact=True)
+                self.assertEqual(compact["next_verification"], {"task_id": task["id"], "criterion_id": criterion["id"]})
+                self.assertEqual(compact["next_action"], "Reverify the changed or missing artifact without replaying implementation.")
+                with self.assertRaises(ContinuityError) as blocked:
+                    _ = execute(root, "complete", verified["revision"], session, command, opencode_observed=True)
+                self.assertEqual(blocked.exception.code, "ACCEPTANCE_BLOCKED")
+                self.assertIn("artifact is missing or changed", str(blocked.exception))
+                self.assertEqual(_tree_snapshot(root), snapshot)
+            _ = path.write_bytes(original)
+            result = _continuity_view(execute(
+                root, "complete", verified["revision"], session, command, opencode_observed=True,
+            ))
+            self.assertEqual(_selected_feature(result)["status"], "CLOSED")
+            snapshot = (root / ".evospec" / "continuity.json").read_bytes()
+            path.unlink()
+            self.assertEqual(self.completion_view(root)["status"], "CLOSED")
+            self.assertEqual((root / ".evospec" / "continuity.json").read_bytes(), snapshot)
 
     def test_artifact_descriptor_rejects_traversal_and_core_paths(self) -> None:
         for target in (
@@ -11567,6 +11654,7 @@ if __name__ == "__main__":
             current = self.call(root, "use", recovered["revision"], recovered_session, {"feature_id": feature_id})
             target = {**selection, "criterion_id": feature["criteria"][0]["id"]}
             preflight = execute(root, "verify_preflight", current["revision"], recovered_session, target)
+            self.assertNotIn("reusable_evidence", preflight, "the implementation report is not an objective receipt")
             attempt, origin, (started, ended) = cast(tuple[int, str, tuple[int, int]], preflight["observation_attempt"])
             basis = {key: preflight[key] for key in ("feature_cycle", "criterion_digest", "task_digest", "outcome_digest")}
             observation = {"attempt": attempt, "started_ms": started, "session_id": origin,
@@ -11599,6 +11687,12 @@ if __name__ == "__main__":
             reference = check["evidence_ref"]
             self.assertIsInstance(reference, str)
             assert isinstance(reference, str)
+            after_verify = _tree_snapshot(root)
+            reused = execute(root, "verify_preflight", verified["revision"], recovered_session, target)
+            self.assertEqual(reused["reusable_evidence"], {
+                "evidence_ref": reference, "source": "OPENCODE_SHELL_OBSERVED", "recorded_revision": verified["revision"],
+            })
+            self.assertEqual(_tree_snapshot(root), after_verify)
             self.assertNotIn(reference, preview)
             review = execute(root, "review", verified["revision"], recovered_session, {"feature_id": feature_id})
             self.assertIn(reference, json.dumps(review))
@@ -11621,6 +11715,7 @@ if __name__ == "__main__":
             selection["mandate_id"] = target["mandate_id"] = _mandate_id(renewed)
             preflight = execute(root, "verify_preflight", renewed["revision"], recovered_session, target)
             self.assertEqual(preflight["observation_attempt"], (attempt, origin, None))
+            self.assertNotIn("reusable_evidence", preflight, "the original receipt does not cover the amended criterion")
             self.assertEqual(_selected_feature(renewed)["tasks"][0]["status"], "REPORTED")
             data = {**data, **target, "verification_basis": {key: preflight[key] for key in basis}}
             with self.assertRaises(ContinuityError) as stale:
@@ -11671,6 +11766,116 @@ if __name__ == "__main__":
             self.assertEqual(len(closed["acceptance_history"]), 1)
             self.assertEqual(len(closed["closure_history"]), 1)
 
+    def test_grouped_review_rolls_back_if_any_report_is_stale_and_rejects_replay(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            session = "ses_ac0_primary_123"
+            current = self.call(root, "specify", 0, data={
+                "title": "Grouped review", "outcome": "Review both views.",
+                "criteria": [
+                    {"description": f"{view} is clear", "check_kind": "review", "check_target": view}
+                    for view in ("Summary", "Detail")
+                ],
+                "tasks": [{"title": "Review views", "criteria": [0, 1]}],
+            })
+            feature = _selected_feature(current)
+            task, = feature["tasks"]
+            current = self.report_success(root, current, task)
+            ballots: list[dict[str, object]] = []
+            for index, criterion in enumerate(feature["criteria"]):
+                current = self.call(root, "verify", current["revision"], data={
+                    "feature_id": feature["id"], "task_id": task["id"], "criterion_id": criterion["id"],
+                    "check_kind": "review", "check_target": criterion["check_target"], "report": "Current inspection.",
+                })
+                report = _criterion_check(_selected_feature(current)["criteria"][index])
+                ballots.append({
+                    "criterion_id": criterion["id"], "evidence_ref": report.get("evidence_ref"),
+                    "decision": "ACCEPTED" if index == 0 else "REJECTED",
+                })
+            data: dict[str, object] = {
+                "feature_id": feature["id"], "basis_digest": self.completion_view(root)["basis_digest"],
+                "verdict_message_id": "chat:grouped-review", "decisions": ballots,
+            }
+            snapshot = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as stale:
+                _ = execute(root, "review_decision", current["revision"], session, {
+                    **data, "decisions": [ballots[0], {**ballots[1], "evidence_ref": "outdated-report"}],
+                }, opencode_observed=True)
+            self.assertEqual(stale.exception.code, "REVIEW_EVIDENCE_STALE")
+            self.assertEqual(_tree_snapshot(root), snapshot)
+            committed = _continuity_view(execute(
+                root, "review_decision", current["revision"], session, data, opencode_observed=True,
+            ))
+            self.assertEqual(committed["revision"], current["revision"] + 1)
+            checks = _selected_feature(committed)["criteria"]
+            self.assertEqual([item.get("review_decision", {}).get("decision") for item in checks], ["ACCEPTED", "REJECTED"])
+            self.assertEqual(_selected_feature(committed)["status"], "OPEN")
+            with self.assertRaises(ContinuityError) as replay:
+                _ = execute(root, "review_decision", committed["revision"], session, data, opencode_observed=True)
+            self.assertEqual(replay.exception.code, "DECISION_AGREEMENT_REPLAY")
+
+    def test_grouped_review_publishes_stale_artifact_without_document_drift(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            session = "ses_ac0_primary_123"
+            current = self.call(root, "specify", 0, data={
+                "title": "Mixed evidence", "outcome": "Publish a manifest and review both views.",
+                "criteria": [
+                    {"description": "Manifest exists", "check_kind": "artifact-present", "check_target": "manifest.json"},
+                    *[{"description": f"{name} is clear", "check_kind": "review", "check_target": name}
+                      for name in ("Summary", "Detail")],
+                ],
+                "tasks": [{"title": "Prepare delivery", "criteria": [0, 1, 2]}],
+            })
+            feature = _selected_feature(current)
+            task, = feature["tasks"]
+            manifest, *reviews = feature["criteria"]
+            artifact = root / "manifest.json"
+            _ = artifact.write_bytes(b'{"published": true}\n')
+            current = self.report_success(root, current, task)
+            current = self.call(root, "verify", current["revision"], data={
+                "task_id": task["id"], "criterion_id": manifest["id"],
+                "check_kind": manifest["check_kind"], "check_target": manifest["check_target"],
+            })
+            ballots: list[dict[str, object]] = []
+            for index, criterion in enumerate(reviews, 1):
+                current = self.call(root, "verify", current["revision"], data={
+                    "task_id": task["id"], "criterion_id": criterion["id"],
+                    "check_kind": "review", "check_target": criterion["check_target"], "report": "View inspected.",
+                })
+                report = _criterion_check(_selected_feature(current)["criteria"][index])
+                ballots.append({
+                    "criterion_id": criterion["id"], "evidence_ref": report.get("evidence_ref"), "decision": "ACCEPTED",
+                })
+            record = root / ".evospec" / "continuity.json"
+            stored_checks = json.loads(record.read_bytes())["checks"]
+            tasks = root / "specs" / feature["directory"] / "tasks.md"
+            self.assertIn("1 of 3 criteria verified or review accepted", tasks.read_text(encoding="utf-8"))
+            artifact.unlink()
+            admission = {
+                "feature_id": feature["id"], "basis_digest": self.completion_view(root)["basis_digest"],
+                "verdict_message_id": "chat:mixed-evidence", "decisions": ballots,
+            }
+            committed = _continuity_view(execute(
+                root, "review_decision", current["revision"], session, admission, opencode_observed=True,
+            ))
+            self.assertEqual(committed["revision"], current["revision"] + 1)
+            self.assertEqual(json.loads(record.read_bytes())["checks"], stored_checks)
+            markdown = tasks.read_text(encoding="utf-8")
+            self.assertIn("0 of 1 tasks complete; 1 reported but not complete.", markdown)
+            self.assertIn("2 of 3 criteria verified or review accepted.", markdown)
+            self.assertIn("Artifact missing or changed; verify again", markdown)
+            self.assertIn("prior artifact receipt", markdown)
+            self.assertNotIn("Work complete; required evidence recorded", markdown)
+            status = self.call(root, "status", None)
+            projected = _selected_feature(status)
+            self.assertEqual(projected["tasks"][0]["status"], "REPORTED")
+            self.assertEqual(projected["criteria"][0].get("evidence_status"), "STALE")
+            self.assertNotIn("completion_evidence", projected["tasks"][0])
+            self.assertEqual(_document_changes(status)["generated"], [])
+            self.assertEqual(_document_changes(status)["semantic"], [])
+            self.assertEqual(_document_changes(status)["identity_ref_conflicts"], [])
+
     def test_complete_binds_each_task_review_and_rejects_unadmitted_task_removal(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -11715,10 +11920,7 @@ if __name__ == "__main__":
                 _ = execute(root, "review_decision", current["revision"], session,
                             {**decisions[0], "tool_message_id": "new-tool-call"}, opencode_observed=True)
             self.assertEqual(tool_only.exception.code, "DECISION_AGREEMENT_REQUIRED")
-            current = _continuity_view(execute(
-                root, "review_decision", current["revision"], session,
-                {**decisions[0], "verdict_message_id": "review-first"}, opencode_observed=True,
-            ))
+            current = self.observed_review(root, current["revision"], "review-first", decisions[0], session)
             approved = self.completion_view(root)
             self.assertTrue(approved["reviews_observed"])
             command["basis_digest"] = approved["basis_digest"]
@@ -11767,12 +11969,23 @@ if __name__ == "__main__":
                     "shell_observation": {"attempt": 1, "session_id": session, "message_id": f"message-{index}",
                                           "call_id": f"probe-{index}", "started_ms": started, "completed_ms": started + 1},
                 })
-            for case in reversed(cases):
-                current = _continuity_view(execute(root, "verify", current["revision"], session, case, opencode_observed=True))
+            lane_a, lane_b = cases
+            current = _continuity_view(execute(root, "verify", current["revision"], session, lane_b, opencode_observed=True))
+            lane_a_target = {key: lane_a[key] for key in ("feature_id", "task_id", "criterion_id")}
+            preflight = execute(root, "verify_preflight", current["revision"], session, lane_a_target)
+            self.assertNotIn("reusable_evidence", preflight, "a passing peer Task is not evidence for this Task")
+            current = _continuity_view(execute(root, "verify", current["revision"], session, lane_a, opencode_observed=True))
             self.assertEqual([task["status"] for task in _selected_feature(current)["tasks"]], ["COMPLETED", "COMPLETED"])
             with self.assertRaises(ContinuityError) as replay:
                 _ = execute(root, "verify", current["revision"], session, cases[0], opencode_observed=True)
             self.assertEqual(replay.exception.code, "STALE_OBSERVATION")
+            failed = _continuity_view(execute(root, "verify", current["revision"], session, {
+                **lane_a, "exit_code": 1, "shell_observation": {
+                    "attempt": 1, "session_id": session, "message_id": "message-failed", "call_id": "probe-failed",
+                    "started_ms": 3_000, "completed_ms": 3_001, "prepared_revision": current["revision"],
+                },
+            }, opencode_observed=True))
+            self.assertNotIn("reusable_evidence", execute(root, "verify_preflight", failed["revision"], session, lane_a_target))
 
     def test_accepted_review_finishes_partial_and_carries_without_a_passing_check(self) -> None:
         with self._temp() as temporary:
@@ -11842,14 +12055,13 @@ if __name__ == "__main__":
             reauthorization = {
                 "feature_id": feature["id"], "criterion_id": criterion["id"], "evidence_ref": reference,
                 "decision": "ACCEPTED", "reason": "The human agrees with the carried report.",
-                "verdict_message_id": "human-carried-review",
             }
             with self.assertRaises(ContinuityError) as stale:
-                _ = execute(root, "review_decision", continued["revision"], "ses_ac0_primary_123",
-                            {**reauthorization, "mandate_id": partial}, opencode_observed=True)
+                self.observed_review(root, continued["revision"], "human-carried-review",
+                                     {**reauthorization, "mandate_id": partial})
             self.assertEqual(stale.exception.code, "MANDATE_MISMATCH")
-            continued = _continuity_view(execute(root, "review_decision", continued["revision"], "ses_ac0_primary_123",
-                {**reauthorization, "mandate_id": _mandate_id(continued)}, opencode_observed=True))
+            continued = self.observed_review(root, continued["revision"], "human-carried-review",
+                                             {**reauthorization, "mandate_id": _mandate_id(continued)})
             latest = json.loads((root / ".evospec" / "continuity.json").read_bytes())["review_decisions"][-1]
             self.assertEqual((latest["mandate_id"], latest["feature_cycle"], latest["evidence_ref"]),
                              (partial, evidence.get("feature_cycle"), reference))

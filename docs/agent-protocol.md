@@ -29,14 +29,21 @@ The Composed operation set is `adopt`, `constitution`, `stack`, `specify`, `clar
 pending publication, checkpoint or previously persisted pause/detour; there
 are no new pause, detour, manual Task-status or reopen writes.
 The adapter's read-only `verify_preflight` resolves the exact Feature, Task,
-criterion, and mandate before host permission or execution. After a supported
+criterion, and mandate before host permission or execution. It can return
+`reusable_evidence` (receipt reference, source and recorded revision) for a
+current passing host-observed shell or Core-observed artifact receipt. The
+artifact digest must still match. No hint is returned for a failed or missing
+check, a different Task, drifted scope, or caller-forwarded outcomes. The hint
+does not perform a write or grant permission. After a supported
 check, the adapter confirms the same targeted basis and submits the exit code
 and output digest against the current Core revision. An `observed-shell`
 criterion instead reuses a terminal OpenCode tool result. Its host-only
 `verify` call additionally carries `shell_observation` (source session,
 message and tool call IDs, start/end times and Task attempt). Core checks the
 originating Task's closed interval or the current revision prepared by the
-host for a fresh check. It rejects old or repeated observations and
+host for a fresh check. A prepared result must finish before the next host
+preparation in that session; identical commands on different Tasks are not
+interchangeable. Core rejects old or repeated observations and
 does not accept a prose report as an exit code. No repository snapshot or
 arbitrary result-import operation is provided. Successful responses carry `continuity`; their shape
 depends on the operation. Errors carry a
@@ -62,8 +69,8 @@ Explicit `review` or decision detail retains its full contract.
 Compact status and write replies can omit oversized work groups. The
 `feature.work_omitted` entries report each group's `total` and `next_offset`;
 progress and the next action still describe the full Feature. Use read-only
-`review` with the exact `feature_id`, `work_view` (`tasks`, `criteria`, or
-`increments`), and `work_offset`. Follow `work_next_offset` at the same
+`review` with the exact `feature_id`, `work_view` (`tasks`, `criteria`,
+`increments`, or `reviews`), and `work_offset`. Follow `work_next_offset` at the same
 revision. A single oversized row is marked `detail_omitted`; `work_source`
 names the managed Markdown for bounded definition reads. These pages do not
 replace full review for history or grant authority from partial work.
@@ -242,15 +249,35 @@ return `LIMIT_EXCEEDED`. Denial and failure do not advance a version; an
 unconfirmed outcome requires consultation before another effect. The subprocess
 flag is not authentication against code running as the same OS user.
 
-The OpenCode adapter binds `review_decision` to the exact current report and
-the explicit Yes/No answer to a native question in the same session. The
-question must present the Task, criterion and report from a completed review
-read before the answer. The adapter derives the decision and optional reason from the host's
-answer and rechecks the report and answer after separate write permission.
-Assistant text and permission approval are not verdicts. Core records an
-internal `verdict_message_id` for replay protection, keeps the original report
-cycle and scope, and stores an empty reason when none was given. Older
-provenance stays historical, not a human verdict.
+For `review`, the model-facing adapter accepts optional `review_groups` of
+`review_presentations` item numbers, with a recommendation, rationale and any
+material uncertainty. Groups read only the requested reports through bounded
+revision-bound review pages. Item numbers identify pending reports; criterion
+numbers instead identify Feature criteria and resolve only when one displayed
+report matches. The adapter generates `review_presentation` for
+an exact visible assistant reply. The assistant ends the turn before a
+subsequent user message. The model interprets that reply in the user's language
+and submits only decided reports in `review_decision` as `data.decisions`, with
+`criterion_id`, `evidence_ref`, and `decision` (`ACCEPTED` or `REJECTED`) per
+report. Pending reports are omitted; an empty set writes nothing. The model
+supplies neither revision nor provenance and must clarify material ambiguity
+in ordinary chat without calling `review_decision`.
+
+The adapter binds the structured set to the exact completed presentation and
+subsequent user reply in the executing session and repository. It rejects
+synthetic or delegated substitutes, malformed verdicts, and reports outside
+the current presented set. It rechecks the reply, invocation, and report basis
+after separate write permission. The adapter does not parse reply meaning:
+the trusted model can misinterpret a genuine, correctly bound reply.
+
+The trusted Core call carries the presented document basis, exact Feature and
+mandate, host `verdict_message_id`, and distinct criterion/evidence decisions.
+One revision publishes the complete set and Task Markdown or none. Core
+rejects reuse of a reply, keeps original report cycle and scope, and preserves
+previous valid acceptances and historical provenance. Assistant text or tool
+permission approval is not a verdict. Host attribution in this trusted-local
+framework is not cryptographic authentication of the person who submitted a
+prompt; it cannot distinguish an otherwise identical API-submitted user message.
 A replacement report does not clear a rejection of the same implementation,
 even after compatible scope widening. Only an acceptance of the current
 report or a superseding successful correction clears it for dependent work.
