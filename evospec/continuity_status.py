@@ -750,10 +750,15 @@ def _implementation_projection(
     if status != "PAUSED" and execution is None and admitted_open:
         # A shared criterion may need a later Task's effects to be demonstrable.
         reviews = {item["id"] for item in feature["criteria"] if item["check_kind"] == "review"}
+        # Partial coverage can include prerequisites outside the verification scope.
+        reported_task_checks = current_coverage["reported_task_checks"] if task_views == all_task_views else {}
         candidates = (
             (task["id"], identity)
             for task in task_views if task_statuses[task["id"]] == "REPORTED"
-            for identity in continuity_pending_verifications(current_state, current_feature, task_views, task)
+            for identity in continuity_pending_verifications(
+                current_state, current_feature, task_views, task,
+                _current_checks=reported_task_checks.get(task["id"]),
+            )
         )
         pending_review = None
         pending_shared: dict[str, list[str]] = {}
