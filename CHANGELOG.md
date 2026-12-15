@@ -2,6 +2,13 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.12.0 — Readable Feature Documents & Project Decisions
+
+- **Feature documents:** Specs, plans, Tasks, and the Feature index use readable titles and links while preserving durable identities. Task snapshots distinguish completed work from reported work awaiting verification. They link attributable evidence to criteria and revisions; Core status still shows current progress.
+- **Project decisions:** The decision log links to the current Constitution instead of showing serialized content in the main text. Earlier versions and authored history remain intact, including history that cannot be reformatted within document limits.
+- **Planning:** The primary Skill explains how to write an optional plan around the actual approach, milestones, dependencies, open decisions, and verification. Existing authored plans are preserved unless an agreed change calls for revision.
+- **Existing projects:** After updating, [explicitly request a Composed Markdown refresh](docs/opencode.md#refreshing-composed-markdown) for clean v0.11.0 projects; installing or reading does not refresh them. The operation preserves identities, evidence, and checkpoints without accepting work. [#149](https://github.com/Edulynch/OpenCode-EvoSpec/pull/149) records the scope and evidence; live native OpenCode qualification was not performed.
+
 ## 0.11.0 — Autonomous Implement & Explicit Complete
 
 - **Implement:** Continue eligible, agreed work without routine confirmations, even when subjective review or future criteria are pending. Explicit scope limits, actual host permissions, and blockers for dependent work still apply.
