@@ -22,7 +22,7 @@ fifteen Composed slash commands:
 | `/evospec.implement` | `implement`, `verify` | Start or continue agreed work and verify it. |
 | `/evospec.test` | Project tools | Exercise implemented behavior with isolated data; no workflow or product edits. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct gaps in the agreed scope and recheck without completing. |
-| `/evospec.complete` | `accept`, `close` | Explicitly complete the selected Feature when deterministic evidence checks and host permissions allow it. |
+| `/evospec.complete` | Native `complete` | Explicitly accept and close the session-selected Feature in one transaction when current evidence and host permissions allow it. |
 | `/evospec.list` | `list` | List all Features and their states without selecting any. |
 | `/evospec.status` | `status` | Read the Composed projection. |
 | `/evospec.use` | `use` | Read or explicitly change Feature selection. |
@@ -190,6 +190,47 @@ interpreter or activation after approval stops the check or receipt.
 Checks are observations of the exact linked Task and criterion. Unrelated
 files and integration refreshes do not invalidate earlier receipts.
 
+### Reuse objective tool results
+
+An `observed-shell` criterion binds a literal command whose exit status tests
+the agreed outcome. For example, an existing project browser probe can check a
+Compose-served app. Run that check in the foreground using the host's shell
+tool with the repository as its explicit working directory. `verify` reuses a
+single matching result from within that Task's checkpoint. If the criterion
+changed or needs a fresh observation, prepare the current check with
+`verify` `phase: "prepare"`, run the check, then call `verify` normally.
+Preparation is read-only; accepting the receipt still uses the host's
+evidence-write permission. Neither route repeats implementation.
+
+EvoSpec binds the result to the exact command and checkpointed Task. It
+records the exit code, output digest and host references, not raw logs. A
+background, interrupted, truncated or unsupported result, later intervening
+tool effects, and bare claims do not establish PASS. This is an observation of
+the recorded run, not a guarantee of later runtime health or an audit of
+external changes. For visual judgment or other subjective criteria, use `review`.
+
+Implement continues agreed eligible Tasks across Increments. A current
+successful result can unblock a dependency while its checks are pending.
+Implement records demonstrable objective checks, skips checks that need later
+work, and reports remaining evidence rather than asking for subjective
+verdicts. Checks remain Task-specific even when several Tasks share a criterion.
+If no Task is eligible, Implement can check a reported Task's own demonstrable
+behavior even when a peer is blocked. If the first suggested check still
+needs later effects, leave it pending and consider the other advisory checks
+for that Task.
+
+For subjective evidence, `/evospec.review` shows the Task, criterion and report
+and asks, **Do you accept this criterion?** Choose **Yes** or **No** in the
+OpenCode question. No token or reason is required. To give a reason, use
+the custom answer, for example `No: the keyboard check is missing`.
+EvoSpec checks the actual answer against the current report before requesting
+write permission. If the question is unavailable or dismissed, the review
+remains pending. Approving a tool permission or invoking Complete is not a
+review verdict.
+A new report does not clear a No on the same implementation. Dependent work
+stays blocked until the current report is accepted or a successful correction
+supersedes the rejected implementation.
+
 ### Native command results
 
 Slash commands and ordinary chat follow the same Human-First interaction rules:
@@ -199,13 +240,11 @@ example, `Feature selected · /evospec.use 001`, without a second `001` line).
 A chat request does not invent or invoke a slash command.
 
 Native `/evospec.complete` asks OpenCode to show the confirmed code, title,
-task and criterion counts, and CLOSED state via a
-[synthetic session notice](https://opencode.ai/docs/build/plugins/server#sessions).
-EvoSpec marks this as a result-only turn and removes tools from that request.
+task and criterion counts, and CLOSED state in a result-only turn without tools.
 Command return does not confirm that the result appeared. If no result appears,
-use `/evospec.status` before repeating an effect. A denied close
-can leave an accepted Feature open; if the close outcome is unknown, check
-Core before claiming either state.
+use `/evospec.status` before repeating an effect. Both existing permissions
+are checked before fresh acceptance and closure are published together.
+Denial writes neither; a current acceptance from an older flow is reused.
 
 ### Adopt an existing project
 
@@ -359,7 +398,8 @@ Natural language and `/evospec.implement` use the currently agreed eligible
 scope, including work already in progress; there is no public Resume command.
 Before selecting or creating work, start with the Feature index or `list`,
 then inspect only plausible matches and relevant project sources. An explicit
-Task or Increment target narrows implementation. Reads do not initialize or
+Task or Increment target stays narrowed, even when that subset finishes, until
+the user asks for the remaining agreed work. Reads do not initialize or
 resume work. Follow the packaged skill's
 [projection reuse rule](../evospec/resources/opencode/skills/evospec/SKILL.md#projection-reuse-and-stops).
 
@@ -370,7 +410,7 @@ Task may need a new checkpointed attempt if its implementation basis changed.
 Reconcile an unknown
 checkpoint with evidence before any repeat. Never infer cancellation or broaden authority from a
 report. The packaged [implementation guidance](../evospec/resources/opencode/skills/evospec/IMPLEMENTATION.md)
-is the operational reference; acceptance and closure remain distinct.
+is the operational reference; neither verification nor implementation accepts work.
 
 ### Test implemented behavior
 

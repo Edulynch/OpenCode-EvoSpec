@@ -79,7 +79,9 @@ execution or a real permission dialog.
 
 Completion uses the native command boundary, not an observed chat message.
 The argument-free command binds the session-selected Feature and cycle once,
-then requests separate permissions for Core acceptance and closure. A title,
+then checks the existing acceptance and closure permissions before one Core
+transaction; a current accepted-but-open decision needs only the closure
+permission. The existing journal carries both receipts together. A title,
 shared default or historical display is not completion authority. It does
 not synthesize message provenance. See the
 [protocol contract](agent-protocol.md#composed-continuity-wire-contract).
@@ -89,7 +91,9 @@ root and forwards each operation, including injected `FileOperations`, to
 `continuity.execute`. The continuity module retains dispatch and persistence
 orchestration; `continuity_status.py` owns read-side status, document diagnostics
 and mandate projections; `continuity_documents.py` owns Markdown codecs;
-`lifecycle.py` owns lifecycle rules and shared mandate-definition digests.
+`lifecycle.py` owns lifecycle rules and shared scope checks for status and
+generated Task checklists. Scope receipts retained for history are not extra
+human approval steps.
 
 Explicit `specify`, the first permission-gated [Project Constitution](agent-protocol.md#project-constitution),
 or [project adoption](opencode.md#adopt-an-existing-project) initializes Composed state

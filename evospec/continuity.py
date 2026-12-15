@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+from time import time_ns
 from typing import Final, TypeVar, cast
 from uuid import uuid4
 
@@ -112,11 +113,16 @@ from .domain import (
     ContinuityStateData,
     ContinuityTaskDocument,
     continuity_check_descriptor_valid,
+    continuity_shell_observation_valid,
+    continuity_attempt_success_attributed,
     product_constitution,
 )
 from .lifecycle import (
+    _completion_basis_digest,
     _continuity_digest as _digest,
     _definition_prose,
+    _mandate_scope_matches,
+    _mandate_task_scope_matches,
     continuity_close_blockers,
     continuity_current_checks,
     continuity_increment_digest,
@@ -142,10 +148,7 @@ from .continuity_status import (
     _decision_history,
     _feature_mandate,
     _file_digest,
-    _implementation_projection,
     _latest_acceptance,
-    _mandate_scope_matches,
-    _mandate_task_scope_matches,
     _project_status,
     _task_owner,
     compact_continuity_result,
@@ -168,7 +171,7 @@ _MAX_DECISIONS = 1000
 _COMMANDS = frozenset((
     "adopt", "constitution", "stack", "specify", "clarify", "plan", "tasks", "implement", "use", "change",
     "status", "list", "review", "converge", "verify_preflight", "verify", "review_decision", "accept",
-    "resume", "close",
+    "resume", "close", "complete",
     "upgrade_markdown",
 ))
 
@@ -272,10 +275,18 @@ def execute(
         data = {}
     if type(data) is not dict:
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
+    if operation == "complete" and not opencode_observed:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "complete requires the native human command")
+    if operation == "review_decision" and not opencode_observed:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "review requires a host-observed human verdict")
+    if operation == "verify" and "shell_observation" in data and not opencode_observed:
+        raise ContinuityError("OBSERVATION_REQUIRED", "only the host observation route can record a shell result")
     observed_message_id = None
     if operation in ("review_decision", "accept", "close"):
-        provenance_key = "tool_message_id" if operation == "review_decision" and "tool_message_id" in data else "observed_message_id"
+        provenance_key = "verdict_message_id" if operation == "review_decision" else "observed_message_id"
         if opencode_observed:
+            if operation == "review_decision" and not isinstance(data.get(provenance_key), str):
+                raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "review requires a host-observed human verdict")
             if not isinstance(data.get("feature_id"), str) or not data["feature_id"]:
                 raise ContinuityError("FEATURE_REQUIRED", "an observed decision requires its exact Feature ID")
             observed_message_id = _text(data.get(provenance_key), "host message identity", maximum=256)
@@ -413,6 +424,8 @@ def _execute_operation(
             "mandate_id": None if mandate is None else mandate["id"],
             "criterion_id": criterion["id"],
             "check_kind": criterion["check_kind"], "check_target": criterion["check_target"],
+            **({"observation_attempt": _observation_attempt(state, feature, task, criterion)}
+               if criterion["check_kind"] == "observed-shell" else {}),
         }
     if operation in ("status", "tasks") and not data:
         return _project(store, state, session_id)
@@ -474,10 +487,6 @@ def _execute_operation(
             "mandate": None if mandate is None else {
                 "id": mandate["id"], "mode": mandate["mode"],
                 "task_ids": mandate.get("task_ids", []), "increment_ids": mandate.get("increment_ids", []),
-                "status": _implementation_projection(
-                    state, mandate, cast(ContinuityFeatureDocument, parsed["spec"]),
-                    cast(list[ContinuityTaskDocument], parsed["tasks"]),
-                )["status"],
             },
         }
     if operation == "implement" and data.get("phase", "queue") == "queue" and "task_id" not in data:
@@ -1353,13 +1362,17 @@ def _mutate(
             raise ContinuityError("STALE_REVISION", "the Feature selection no longer matches")
     else:
         feature_id = _selected_feature(state, session_id, data.get("feature_id"))
+    if operation == "complete" and (
+        data.get("feature_id") != feature_id or state["session_features"].get(session_id) != feature_id
+    ):
+        raise ContinuityError("FEATURE_REQUIRED", "complete requires the exact session-selected Feature")
     if operation == "resume" and set(data) <= {"feature_id"} and state["features"][feature_id]["status"] == "CLOSED":
         return _project(store, state, session_id)
     if observed_message_id is not None:
         identity = (session_id, observed_message_id)
         if operation == "review_decision":
             used = any(
-                (record["session_id"], record.get("tool_message_id", record.get("observed_message_id"))) == identity
+                (record["session_id"], record.get("verdict_message_id")) == identity
                 for record in state.get("review_decisions", [])
             )
         else:
@@ -1520,15 +1533,11 @@ def _mutate(
                     _continuity_feature_view(feature, state, tasks), task_views,
                 ):
                     return _project(store, state, session_id)
-            continue_partial = (
-                current_mandate is not None and current_mandate["mode"] == "PARTIAL"
-                and _implementation_projection(state, current_mandate, feature, tasks)["status"]
-                != "FINISHED"
-            )
+            partial_scope = current_mandate if current_mandate is not None and current_mandate["mode"] == "PARTIAL" else None
             mode = data.get(
                 "mode",
                 "PARTIAL" if (
-                    "task_ids" in data or "increment_ids" in data or continue_partial
+                    "task_ids" in data or "increment_ids" in data or partial_scope is not None
                 ) else "ALL",
             )
             if mode not in ("ALL", "PARTIAL"):
@@ -1581,32 +1590,18 @@ def _mutate(
                 increment_scope = feature["increments"]
                 task_scope: list[ContinuityMandateTaskReference] = []
             else:
-                continuing_partial = (
-                    current_mandate is not None
-                    and current_mandate["mode"] == "PARTIAL"
-                    and mode == "PARTIAL"
-                    and "task_ids" not in data
-                    and "increment_ids" not in data
-                )
-                inherited_task_ids = (
-                    current_mandate.get("task_ids", [])
-                    if continuing_partial and current_mandate is not None else []
-                )
-                inherited_increment_ids = (
-                    current_mandate.get("increment_ids", [])
-                    if continuing_partial and current_mandate is not None else []
-                )
+                inherited = partial_scope if not {"task_ids", "increment_ids"} & data.keys() else None
                 if close_feature:
                     raise ContinuityError(
                         "INVALID_REQUEST", "a partial mandate cannot request whole-Feature closure",
                     )
                 bound_task_ids = _id_list(
-                    data.get("task_ids", inherited_task_ids),
+                    data.get("task_ids", [] if inherited is None else inherited.get("task_ids", [])),
                     "task_ids", "T",
                     {item["id"] for item in tasks},
                 )
                 bound_increment_ids = _id_list(
-                    data.get("increment_ids", inherited_increment_ids),
+                    data.get("increment_ids", [] if inherited is None else inherited.get("increment_ids", [])),
                     "increment_ids", "S",
                     {item["id"] for item in feature["increments"]},
                 )
@@ -1649,8 +1644,6 @@ def _mutate(
                     criterion_id for task in selected_tasks
                     for criterion_id in task["criteria_ids"]
                 }
-                if not selected_tasks:
-                    selected_criteria_ids = _criterion_ids(feature)
                 criteria_scope = [
                     item for item in feature["criteria"]
                     if item["id"] in selected_criteria_ids
@@ -1705,14 +1698,6 @@ def _mutate(
                 if replace_id not in (None, current_mandate["id"]):
                     raise ContinuityError(
                         "MANDATE_MISMATCH", "the supplied replacement is not the current implementation scope",
-                    )
-                if continue_partial and mode == "ALL" and replace_id is None:
-                    raise ContinuityError(
-                        "MANDATE_ACTIVE", "explicitly replace the unfinished partial scope before widening work",
-                    )
-                if current_mandate["feature_id"] != feature_id:
-                    raise ContinuityError(
-                        "FEATURE_MISMATCH", "a mandate can only be replaced for its bound Feature",
                     )
                 if _pending_detour(candidate, feature_id) is not None:
                     raise ContinuityError(
@@ -1787,7 +1772,7 @@ def _mutate(
                 tuple(_continuity_task_view(item) for item in tasks),
                 _continuity_task_view(task),
             ):
-                raise ContinuityError("TASK_NOT_ELIGIBLE", "Task dependencies or current checks are not complete")
+                raise ContinuityError("TASK_NOT_ELIGIBLE", "Task is not ready or a prerequisite is unfinished or blocked")
             task_state = candidate["task_states"][task["id"]]
             attempt = task_state["attempts"] + 1
             task_state["attempts"] = attempt
@@ -1803,6 +1788,14 @@ def _mutate(
                 "task_digest": _digest(task),
                 "started_revision": state["revision"] + 1,
             }
+            observation_criteria = {
+                criterion["id"]: _digest(_verification_basis(candidate, feature, task, criterion))
+                for criterion in feature["criteria"]
+                if criterion["id"] in task["criteria_ids"] and criterion["check_kind"] == "observed-shell"
+            }
+            if observation_criteria:
+                entry["observation_start_ms"] = time_ns() // 1_000_000
+                entry["observation_criteria"] = observation_criteria
             if mandate is not None:
                 entry["mandate_id"] = mandate["id"]
             candidate["attempts"].append(entry)
@@ -1834,6 +1827,7 @@ def _mutate(
             else:
                 candidate["execution"] = None
                 entry["evidence_ref"] = f"session:{session_id}:task:{task['id']}:attempt:{entry['attempt']}"
+                _end_observation_window(entry)
                 entry["reported_revision"] = state["revision"] + 1
                 entry["reported_by_session_id"] = session_id
             writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
@@ -1852,12 +1846,13 @@ def _mutate(
         artifact_present: bool | None = None
         artifact_sha256: str | None = None
         report: str | None = None
-        if method in ("python-unittest", "node-test"):
+        shell_observation = None
+        if method in ("python-unittest", "node-test", "observed-shell"):
             _keys(data, {
                 "feature_id", "criterion_id", "exit_code", "output_sha256",
                 "check_kind", "check_target", "task_id",
                 "mandate_id", "verification_basis",
-            })
+            } | ({"shell_observation"} if method == "observed-shell" else set()))
             exit_code = data.get("exit_code")
             if type(exit_code) is not int or not 0 <= exit_code <= 255:
                 raise ContinuityError("INVALID_REQUEST", "check exit code must be between 0 and 255")
@@ -1866,6 +1861,34 @@ def _mutate(
                 raise ContinuityError("INVALID_REQUEST", "check output digest must be a SHA-256 value")
             evidence_status = "VERIFIED" if exit_code == 0 else "FAILED"
             source = "CALLER_FORWARDED_UNATTESTED"
+            if method == "observed-shell":
+                attempt_number, origin, window = _observation_attempt(state, feature, task, criterion)
+                observed = data.get("shell_observation")
+                if (
+                    data.get("verification_basis") != basis or not continuity_shell_observation_valid(observed)
+                    or observed["completed_ms"] > time_ns() // 1_000_000 or observed["attempt"] != attempt_number
+                    or (
+                        (observed["prepared_revision"] != state["revision"] or observed["session_id"] != session_id)
+                        if "prepared_revision" in observed else (
+                            window is None or observed["session_id"] != origin
+                            or not window[0] <= observed["started_ms"] <= observed["completed_ms"] < window[1]
+                        )
+                    )
+                ):
+                    raise ContinuityError("OBSERVATION_REQUIRED", "a current attributable terminal shell result is required")
+                if any(
+                    old["criterion_id"] == criterion["id"]
+                    and (prior := old.get("shell_observation")) is not None
+                    and (
+                        (prior["session_id"], prior["call_id"]) == (observed["session_id"], observed["call_id"])
+                        or old["task_id"] == task_id and prior["attempt"] == observed["attempt"]
+                        and prior["started_ms"] >= observed["started_ms"]
+                    )
+                    for old in state["checks"]
+                ):
+                    raise ContinuityError("STALE_OBSERVATION", "this criterion already has this or a newer shell result")
+                shell_observation = observed
+                source = "OPENCODE_SHELL_OBSERVED"
         elif method == "artifact-present":
             _keys(data, {
                 "feature_id", "criterion_id", "check_kind", "check_target",
@@ -1925,9 +1948,11 @@ def _mutate(
         increment_digest = continuity_increment_digest(feature["increments"], task["increment_id"], reflow=True)
         if increment_digest is not None:
             check["increment_digest"] = increment_digest
-        if method in ("python-unittest", "node-test"):
+        if method in ("python-unittest", "node-test", "observed-shell"):
             check["exit_code"] = cast(int, data["exit_code"])
             check["output_sha256"] = cast(str, data["output_sha256"])
+            if shell_observation is not None:
+                check["shell_observation"] = shell_observation
         elif method == "artifact-present":
             assert artifact_present is not None
             check["artifact_present"] = artifact_present
@@ -1960,12 +1985,16 @@ def _mutate(
             raise ContinuityError(
                 "MANDATE_STALE_SCOPE", "review decision is outside the current mandate scope",
             )
+        evidence_ref = data.get("evidence_ref")
+        evidence_task = next((
+            check["task_id"] for check in state["checks"] if check.get("evidence_ref") == evidence_ref
+        ), None) if isinstance(evidence_ref, str) else None
         current_check = continuity_current_checks(
             _continuity_state_view(state),
             _continuity_feature_view(feature, state, tasks),
             tasks=tuple(_continuity_task_view(item) for item in tasks),
+            task_id=evidence_task,
         ).get(criterion["id"])
-        evidence_ref = data.get("evidence_ref")
         if (
             current_check is None
             or current_check.get("status") != "REPORTED"
@@ -1980,90 +2009,139 @@ def _mutate(
             )
         task_id = current_check.get("task_id")
         task_digest = current_check.get("task_digest")
-        if (
-            not isinstance(task_id, str)
-            or not isinstance(task_digest, str)
-            or task_id not in {item["id"] for item in tasks}
-        ):
+        review_task = next((item for item in tasks if item["id"] == task_id), None)
+        if review_task is None or not isinstance(task_digest, str):
             raise ContinuityError(
                 "REVIEW_EVIDENCE_STALE",
                 "review report has no current attributable Task",
             )
+        if mandate is not None and not _mandate_allows_task(mandate, review_task):
+            raise ContinuityError("MANDATE_SCOPE", "review Task is outside the active implementation mandate")
         decision_kind = data.get("decision")
         if decision_kind not in ("ACCEPTED", "REJECTED"):
             raise ContinuityError(
                 "INVALID_REQUEST", "decision must be ACCEPTED or REJECTED",
             )
+        reason = data.get("reason", "")
         review: ContinuityReviewDecision = {
             "id": _new_id("D", candidate),
             "feature_id": feature_id,
-            "feature_cycle": candidate["features"][feature_id]["cycle"],
+            "feature_cycle": cast(int, current_check["feature_cycle"]),
             "criterion_id": criterion["id"],
             "criterion_digest": _digest(criterion),
             "evidence_ref": evidence_ref,
-            "task_id": task_id,
+            "task_id": review_task["id"],
             "task_digest": task_digest,
-            "mandate_id": None if mandate is None else mandate["id"],
+            "mandate_id": cast(str | None, current_check.get("mandate_id")),
             "decision": cast(str, decision_kind),
-            "reason": _text(data.get("reason"), "reason", maximum=2048),
+            "reason": _text(reason, "reason", maximum=2048, allow_empty=reason == ""),
             "revision": state["revision"] + 1,
             "session_id": session_id,
         }
         if observed_message_id is not None:
-            review["tool_message_id"] = observed_message_id
+            review["verdict_message_id"] = observed_message_id
         candidate.setdefault("review_decisions", []).append(review)
         writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
 
-    elif operation == "accept":
-        if candidate["features"][feature_id]["status"] == "CLOSED":
-            raise ContinuityError("FEATURE_COMPLETED", "admit changed work before accepting it")
+    elif operation in ("accept", "close", "complete"):
+        if operation != "accept":
+            _keys(data, {"feature_id", "mandate_id", "acceptance_id", "record_acceptance", "basis_digest"}
+                  if operation == "complete" else {"feature_id", "mandate_id", "acceptance_id"})
+        feature_state = candidate["features"][feature_id]
+        if operation == "complete" and data.get("basis_digest") != _completion_basis_digest(
+            feature_id, feature_state["cycle"],
+            cast(dict[str, str | None], parsed["bytes_digests"]),
+        ):
+            raise ContinuityError("STALE_REVISION", "completion requires the exact approved document basis")
+        if feature_state["status"] == "CLOSED":
+            if operation == "complete":
+                return _project(store, state, session_id)
+            raise ContinuityError(
+                "FEATURE_COMPLETED" if operation == "accept" else "ALREADY_CLOSED",
+                "Feature is already closed in this cycle",
+            )
+        acceptance = _latest_acceptance(state, feature_id, feature_state["cycle"])
+        acceptance_id = data.get("acceptance_id")
+        record_acceptance = data.get("record_acceptance", False)
+        if type(record_acceptance) is not bool:
+            raise ContinuityError("INVALID_REQUEST", "record_acceptance must be boolean")
+        accepted_scope = (
+            operation != "accept" and not record_acceptance and acceptance is not None
+            and acceptance["id"] == acceptance_id and acceptance["mandate_id"] == data.get("mandate_id")
+            and _acceptance_definition_current(acceptance, feature, tasks)
+        )
         mandate = _validate_mandate_request(
-            candidate, feature_id, data, feature, tasks,
+            candidate, feature_id, data, feature, tasks, equivalent_accepted_scope=accepted_scope,
         )
         if mandate is not None and mandate["mode"] == "PARTIAL":
+            verb = "CLOSE" if operation == "close" else "ACCEPT"
             raise ContinuityError(
-                "PARTIAL_MANDATE_CANNOT_ACCEPT",
-                "partial work cannot accept the whole Feature; start or restore an ALL mandate",
+                f"PARTIAL_MANDATE_CANNOT_{verb}", "partial work cannot complete the whole Feature",
             )
+        mandate_id = None if mandate is None else mandate["id"]
         state_view = _continuity_state_view(state)
         feature_view = _continuity_feature_view(feature, candidate, tasks)
+        if accepted_scope:
+            feature_view["mandate_scope_current"] = True
         task_views = tuple(_continuity_task_view(item) for item in tasks)
-        coverage = continuity_objective_coverage(
-            state_view, feature_view, task_views,
-        )
+        coverage = continuity_objective_coverage(state_view, feature_view, task_views)
         blockers = continuity_close_blockers(
-            state_view,
-            feature_id,
-            {"status": candidate["features"][feature_id]["status"]},
-            feature_view,
-            task_views,
-            coverage,
+            state_view, feature_id, {"status": feature_state["status"]}, feature_view, task_views, coverage,
         )
         if blockers:
-            raise ContinuityError("ACCEPTANCE_BLOCKED", "; ".join(blockers))
-        criteria, accepted_tasks, increment_coverage = _acceptance_basis(
-            state, feature_id, feature, tasks,
-            None if mandate is None else mandate["id"],
-            coverage,
+            raise ContinuityError("CLOSE_BLOCKED" if operation == "close" else "ACCEPTANCE_BLOCKED", "; ".join(blockers))
+        basis = _acceptance_basis(
+            state, feature_id, feature, tasks, mandate_id, coverage, require_observed_reviews=operation == "complete",
+        ) if operation in ("accept", "complete") else None
+        current_acceptance = acceptance is not None and _acceptance_matches_current(
+            state, acceptance, feature_id, feature, tasks, mandate_id, coverage, basis=basis,
         )
-        acceptance: ContinuityAcceptance = {
-            "id": _new_id("D", candidate),
-            "feature_id": feature_id,
-            "cycle": candidate["features"][feature_id]["cycle"],
-            "basis_revision": state["revision"],
-            "revision": state["revision"] + 1,
-            "session_id": session_id,
-            "reason": _text(data.get("reason"), "reason", maximum=2048),
-            "mandate_id": None if mandate is None else mandate["id"],
-            "outcome_digest": _acceptance_definition_digest(feature, tasks),
-            "criteria": criteria,
-            "tasks": accepted_tasks,
-            "increment_coverage": increment_coverage,
+        if record_acceptance or operation == "accept":
+            if record_acceptance:
+                if current_acceptance:
+                    raise ContinuityError("STALE_REVISION", "reuse the existing current acceptance")
+                if (
+                    not isinstance(acceptance_id, str) or not acceptance_id.startswith("D-")
+                    or _ID.fullmatch(acceptance_id) is None or acceptance_id in candidate["ids"]
+                ):
+                    raise ContinuityError("INVALID_REQUEST", "complete requires a new exact acceptance ID")
+                new_acceptance_id = acceptance_id
+                candidate["ids"].append(new_acceptance_id)
+            else:
+                new_acceptance_id = _new_id("D", candidate)
+            assert basis is not None
+            criteria, accepted_tasks, increment_coverage = basis
+            new_acceptance: ContinuityAcceptance = {
+                "id": new_acceptance_id, "feature_id": feature_id, "cycle": feature_state["cycle"],
+                "basis_revision": state["revision"], "revision": state["revision"] + 1,
+                "session_id": session_id,
+                "reason": "Requested through /evospec.complete." if record_acceptance
+                else _text(data.get("reason"), "reason", maximum=2048),
+                "mandate_id": mandate_id, "outcome_digest": _acceptance_definition_digest(feature, tasks),
+                "criteria": criteria, "tasks": accepted_tasks, "increment_coverage": increment_coverage,
+            }
+            if observed_message_id is not None:
+                new_acceptance["observed_message_id"] = observed_message_id
+            candidate.setdefault("acceptances", []).append(new_acceptance)
+            acceptance = new_acceptance
+        elif acceptance is None or acceptance["id"] != acceptance_id:
+            raise ContinuityError("ACCEPTANCE_REQUIRED", "close requires the exact latest acceptance for this cycle")
+        elif not current_acceptance:
+            raise ContinuityError("ACCEPTANCE_STALE", "accepted criteria, checks, Tasks, Increments, or scope changed")
+        if operation == "accept":
+            return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set)
+        receipt: ContinuityClosure = {
+            "id": _new_id("D", candidate), "feature_id": feature_id, "cycle": feature_state["cycle"],
+            "revision": state["revision"] + 1, "session_id": session_id,
+            "criteria": [{"id": item["id"], "digest": _digest(item)} for item in feature["criteria"]],
+            "acceptance_id": acceptance["id"], "basis_revision": acceptance["basis_revision"], "mandate_id": mandate_id,
         }
         if observed_message_id is not None:
-            acceptance["observed_message_id"] = observed_message_id
-        candidate.setdefault("acceptances", []).append(acceptance)
-        return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set)
+            receipt["observed_message_id"] = observed_message_id
+        candidate["closures"].append(receipt)
+        feature_state["status"] = "CLOSED"
+        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
+        writes.update(_index_write_selected(root, candidate, feature_id, feature["title"]))
 
     elif operation == "resume":
         _keys(data, {
@@ -2122,6 +2200,7 @@ def _mutate(
             entry["result_status"] = reconcile
             entry["evidence_ref"] = evidence_ref
             entry["result"] = entry.get("result") or "Outcome reconciled explicitly after interruption"
+            _end_observation_window(entry)
             entry["reported_revision"] = state["revision"] + 1
             entry["reported_by_session_id"] = session_id
             candidate["execution"] = None
@@ -2147,83 +2226,6 @@ def _mutate(
             item for item in candidate["paused_features"] if item != feature_id
         )
         candidate["pause_reasons"].pop(feature_id, None)
-
-    elif operation == "close":
-        _keys(data, {"feature_id", "mandate_id", "acceptance_id"})
-        feature_state = candidate["features"][feature_id]
-        acceptance_id = data.get("acceptance_id")
-        close_acceptance = _latest_acceptance(state, feature_id, feature_state["cycle"])
-        # Only completion of this exact decision may use its equivalent definition.
-        accepted_scope = (
-            close_acceptance is not None and close_acceptance["id"] == acceptance_id
-            and close_acceptance["mandate_id"] == data.get("mandate_id")
-            and _acceptance_definition_current(close_acceptance, feature, tasks)
-        )
-        mandate = _validate_mandate_request(
-            candidate, feature_id, data, feature, tasks, equivalent_accepted_scope=accepted_scope,
-        )
-        if mandate is not None and mandate["mode"] == "PARTIAL":
-            raise ContinuityError(
-                "PARTIAL_MANDATE_CANNOT_CLOSE",
-                "partial work cannot close the whole Feature",
-            )
-        if feature_state["status"] == "CLOSED":
-            raise ContinuityError("ALREADY_CLOSED", "Feature is already closed in this cycle")
-        state_view = _continuity_state_view(state)
-        feature_view = _continuity_feature_view(feature, candidate, tasks)
-        if accepted_scope:
-            feature_view["mandate_scope_current"] = True
-        task_views = tuple(_continuity_task_view(item) for item in tasks)
-        coverage = continuity_objective_coverage(
-            state_view, feature_view, task_views,
-        )
-        blockers = continuity_close_blockers(
-            state_view,
-            feature_id,
-            {"status": feature_state["status"]},
-            feature_view,
-            task_views,
-            coverage,
-        )
-        if blockers:
-            raise ContinuityError("CLOSE_BLOCKED", "; ".join(blockers))
-        if (
-            close_acceptance is None
-            or not isinstance(acceptance_id, str)
-            or close_acceptance["id"] != acceptance_id
-        ):
-            raise ContinuityError(
-                "ACCEPTANCE_REQUIRED",
-                "close requires the exact latest acceptance decision for this Feature cycle",
-            )
-        if not _acceptance_matches_current(
-            state, close_acceptance, feature_id, feature, tasks,
-            None if mandate is None else mandate["id"],
-            coverage,
-        ):
-            raise ContinuityError(
-                "ACCEPTANCE_STALE",
-                "accepted criteria, checks, Tasks, Increments, or mandate changed",
-            )
-        receipt: ContinuityClosure = {
-            "id": _new_id("D", candidate),
-            "feature_id": feature_id,
-            "cycle": feature_state["cycle"], "revision": state["revision"] + 1,
-            "criteria": [
-                {"id": item["id"], "digest": _digest(item)}
-                for item in feature["criteria"]
-            ],
-            "session_id": session_id,
-            "acceptance_id": close_acceptance["id"],
-            "basis_revision": close_acceptance["basis_revision"],
-            "mandate_id": None if mandate is None else mandate["id"],
-        }
-        if observed_message_id is not None:
-            receipt["observed_message_id"] = observed_message_id
-        candidate["closures"].append(receipt)
-        feature_state["status"] = "CLOSED"
-        writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, aliases))
-        writes.update(_index_write_selected(root, candidate, feature_id, feature["title"]))
 
     elif operation == "change":
         _keys(data, {
@@ -2277,6 +2279,7 @@ def _mutate(
     return _publish_mutation(
         store, state, candidate, writes, session_id,
         commit_guard=commit_guard, read_set=read_set, refresh_index=operation in ("plan", "change"),
+        stage_governance=operation != "complete",
         previous_spec=previous_spec, constitution_assessed=constitution_assessed,
     )
 
@@ -2569,6 +2572,7 @@ def _report_attempt_state_only(
         entry["evidence_ref"] = (
             f"session:{session_id}:task:{execution['task_id']}:attempt:{entry['attempt']}"
         )
+        _end_observation_window(entry)
         entry["reported_revision"] = state["revision"] + 1
         entry["reported_by_session_id"] = session_id
     return _publish_state_only(store, state, candidate, session_id)
@@ -2630,6 +2634,7 @@ def _reconcile_attempt_state_only(
     entry["result_status"] = cast(str, data["reconcile"])
     entry["evidence_ref"] = evidence_ref
     entry["result"] = entry.get("result") or "Outcome reconciled explicitly after interruption"
+    _end_observation_window(entry)
     entry["reported_revision"] = state["revision"] + 1
     entry["reported_by_session_id"] = session_id
     candidate["execution"] = None
@@ -2775,6 +2780,30 @@ def _verification_basis(
     if increment_digest is not None:
         basis["increment_digest"] = increment_digest
     return basis
+
+
+def _end_observation_window(attempt: ContinuityAttempt) -> None:
+    if "observation_start_ms" in attempt:
+        attempt["observation_end_ms"] = max(attempt["observation_start_ms"], time_ns() // 1_000_000)
+
+
+def _observation_attempt(
+    state: ContinuityStateData, feature: ContinuityFeatureDocument, task: ContinuityTaskDocument,
+    criterion: ContinuityCriterionDocument,
+) -> tuple[int, str, tuple[int, int] | None]:
+    attempt = next((item for item in reversed(state["attempts"]) if item["task_id"] == task["id"]), None)
+    if (
+        attempt is None or not continuity_attempt_success_attributed(attempt)
+        or attempt.get("feature_id") != feature["id"] or attempt.get("task_digest") != _digest(task)
+    ):
+        raise ContinuityError("OBSERVATION_STALE", "an attributable implementation result for this Task is required")
+    window = None
+    if (
+        "observation_start_ms" in attempt and "observation_end_ms" in attempt
+        and attempt.get("observation_criteria", {}).get(criterion["id"]) == _digest(_verification_basis(state, feature, task, criterion))
+    ):
+        window = attempt["observation_start_ms"], attempt["observation_end_ms"]
+    return attempt["attempt"], attempt["session_id"], window
 
 
 def _verification_target(

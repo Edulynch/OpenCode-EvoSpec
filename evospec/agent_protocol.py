@@ -42,12 +42,17 @@ def execute(
         action = parse_action(request)
         validate_action_request(request, action)
         operation, expected_revision, session_id, data = parse_continuity_request(request)
-        if completion and (compact or operation not in ("status", "accept", "close")):
-            raise ProtocolError("the OpenCode completion projection requires status, accept, or close")
+        if completion and (compact or operation not in ("status", "complete")):
+            raise ProtocolError("the OpenCode completion projection requires status or complete")
+        if operation in ("accept", "close"):
+            raise ProtocolError("separate acceptance and closure are not wire operations; use native Complete")
+        if operation == "complete" and not (completion and opencode_observed):
+            raise ProtocolError("complete requires the dedicated native command route")
         phase = data.get("decision_phase")
         if opencode_observed and not (
             phase == "apply" and operation in ("constitution", "stack", "clarify", "adopt")
-            or operation in ("review_decision", "accept", "close")
+            or operation in ("review_decision", "complete")
+            or operation == "verify" and data.get("check_kind") == "observed-shell"
         ):
             raise ProtocolError("the OpenCode route is restricted to permission-gated decisions")
         result = WorkflowService.open(root).continuity(

@@ -101,7 +101,7 @@ Constitution and Stack are independent and optional. You can also start directly
 
 ## 🧠 How It Works
 
-You don't need to run every command or manage every Task by hand. The agent can prepare the work, propose useful technical choices and verify the agreed outcome within your scope and host permissions. You review material decisions and explicitly complete the Feature.
+You don't need to manage each Task or review each objective check. The agent can continue agreed work and reuse attributable results within your scope and host permissions. You decide subjective questions and complete the Feature yourself.
 
 | | You stay in control |
 | --- | --- |
