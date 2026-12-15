@@ -1646,6 +1646,9 @@ def validate_continuity_state(
         return True
 
     review_decision_by_id: dict[str, dict[str, object]] = {}
+    review_group: tuple[object, object, object] | None = None
+    review_refs: set[str] = set()
+    chat_revisions: dict[tuple[str, str], int] = {}
     previous_review_revision = 0
     for record in review_decisions:
         if (
@@ -1688,12 +1691,26 @@ def validate_continuity_state(
             or (record.get("reason") != "" and not valid_text(record.get("reason"), 2048))
             or type(record.get("revision")) is not int
             or not 1 <= cast(int, record.get("revision")) <= revision
-            or cast(int, record.get("revision")) <= previous_review_revision
+            or cast(int, record.get("revision")) < previous_review_revision
             or not valid_text(record.get("session_id"), 256)
         ):
             invalid("Feature review decision history is invalid")
         decision = cast(dict[str, object], record)
-        check = check_by_ref.get(cast(str, decision["evidence_ref"]))
+        ref = cast(str, decision["evidence_ref"])
+        verdict_id = decision.get("verdict_message_id")
+        identity = (decision["feature_id"], decision["session_id"], verdict_id)
+        if isinstance(verdict_id, str) and verdict_id.startswith("chat:"):
+            key = (cast(str, decision["session_id"]), verdict_id)
+            if not verdict_id[5:].strip() or chat_revisions.setdefault(key, cast(int, decision["revision"])) != decision["revision"]:
+                invalid("Grouped review reply was reused across revisions")
+        if decision["revision"] == previous_review_revision:
+            if identity != review_group or not isinstance(verdict_id, str) or not verdict_id.startswith("chat:") or ref in review_refs:
+                invalid("Grouped review decisions do not identify one distinct set from the same reply")
+        else:
+            review_group = identity
+            review_refs.clear()
+        review_refs.add(ref)
+        check = check_by_ref.get(ref)
         if (
             check is None
             or check.get("check_kind") != "review"

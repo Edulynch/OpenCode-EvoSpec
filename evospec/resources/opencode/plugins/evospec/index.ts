@@ -321,115 +321,264 @@ function sameRequester(context, requester) {
   return ["sessionID", "agent", "messageID", "id"].every((key) => context?.[key] === requester[key])
 }
 
-function reviewPresentations(feature) {
-  return (feature.pending_review_decisions ?? []).flatMap((review) => {
-    if (typeof review.report !== "string" || typeof review.evidence_ref !== "string") return []
-    const task = feature.tasks.findIndex((item) => item.id === review.task_id)
-    const criterion = feature.criteria.findIndex((item) => item.id === review.criterion_id)
-    if (task < 0 || criterion < 0) return []
+function reviewCards(rows) {
+  return rows.flatMap((review) => {
+    if (typeof review.report !== "string" || typeof review.evidence_ref !== "string" ||
+        ![review.item_number, review.criterion_number, review.task_number].every((number) =>
+          Number.isSafeInteger(number) && number > 0)) return []
     return [{
+      item_number: review.item_number, criterion_number: review.criterion_number,
       criterion_id: review.criterion_id, evidence_ref: review.evidence_ref, task_id: review.task_id,
-      question: {
-        header: "Criterion review",
-        question: `Feature: ${feature.title}\nTask ${task + 1}: ${feature.tasks[task].title}\nCriterion ${criterion + 1}: ${review.description}\nReport:\n${review.report}\n\nDo you accept this criterion?`,
-        options: [
-          { label: "Yes", description: "Accept this criterion" },
-          { label: "No", description: "Reject this criterion" },
-        ],
-        multiple: false,
-      },
+      task: `Task ${review.task_number}: ${review.task_title}`,
+      criterion: `Criterion ${review.criterion_number}: ${review.description}`,
+      report: review.report,
     }]
   })
 }
 
-async function humanReviewVerdict(runtime, context, card, revision, featureID, root) {
+function reviewPresentation(feature, cards, groups) {
+  const seen = new Set()
+  const byItem = new Map(cards.map((card) => [card.item_number, card]))
+  const words = { ACCEPTED: "accept", REJECTED: "reject", PENDING: "leave pending" }
+  const line = (text) => text.replace(/[\s\u202a-\u202e\u2066-\u2069]+/gu, " ").trim()
+    .replace(/[\\`*_{}\[\]<>&!|~]/g, "\\$&")
+  if (!Array.isArray(groups) || !groups.length || groups.length > 26 || feature.status !== "OPEN") {
+    throw decisionAgreementRequired("present a bounded set of open review reports")
+  }
+  const sections = groups.map(({ items, recommendation, rationale, uncertainty }, index) => {
+    if (!Array.isArray(items) || !items.length || !Object.hasOwn(words, recommendation) ||
+        typeof rationale !== "string" || !rationale.trim() || rationale.length > 512 ||
+        (uncertainty !== undefined && (typeof uncertainty !== "string" || uncertainty.length > 512))) {
+      throw decisionAgreementRequired("give a recommendation and rationale for each review group")
+    }
+    const label = String.fromCharCode(65 + index)
+    const rows = items.map((item) => {
+      if (!byItem.has(item) || seen.has(item) || seen.size >= 200) {
+        throw decisionAgreementRequired("review groups must use distinct current report numbers")
+      }
+      seen.add(item)
+      const card = byItem.get(item)
+      return `- Item ${item}: ${line(card.task)} — ${line(card.criterion)}. Report: ${line(card.report)}`
+    })
+    return [`**Group ${label} — Recommend ${words[recommendation]}.** ${line(rationale)}`,
+      ...(uncertainty?.trim() ? [`Uncertainty: ${line(uncertainty)}`] : []), ...rows].join("\n")
+  })
+  const text = [`### Review decision · ${line(feature.title)}`, ...sections,
+    "Reply in ordinary chat. You can accept all or part, explicitly reject a named scope (or all items), request changes or individual review, or leave items pending."].join("\n\n")
+  if (Buffer.byteLength(text, "utf8") > 48 * 1024) throw decisionAgreementRequired("present a smaller decision set")
+  return text
+}
+
+async function readReviewPresentation(runtime, context, root, revision, featureID, groups) {
+  if (!Number.isSafeInteger(revision) || !Array.isArray(groups) || !groups.length || groups.length > 26 ||
+      groups.some((group) => !Array.isArray(group?.items) || !group.items.length)) {
+    throw decisionAgreementRequired("present a bounded review set at the inspected revision")
+  }
+  const items = groups.flatMap(({ items }) => items)
+  const remaining = new Set(items)
+  if (items.length > 200 || items.length !== remaining.size || items.some((id) => !Number.isSafeInteger(id) || id < 1)) {
+    throw decisionAgreementRequired("name distinct current review item numbers")
+  }
+  const cards = []
+  let feature
+  let total
+  while (remaining.size) {
+    const first = Math.min(...remaining)
+    const page = continuityValue(await rawExecuteRequest(runtime, continuityRequest("review", revision, context.sessionID, {
+      feature_id: feature?.id ?? featureID, work_view: "reviews", work_offset: first - 1,
+    }), context, root))
+    const current = page.review_feature
+    if (page.revision !== revision || page.work_view !== "reviews" || !decisionIdentity(current?.id) ||
+        page.feature_id !== current.id || (featureID !== undefined && featureID !== current.id) ||
+        !/^[0-9a-f]{64}$/.test(current.completion_basis) || !Array.isArray(page.work_items) ||
+        !Number.isSafeInteger(page.work_total) || first > page.work_total ||
+        (feature && (!isDeepStrictEqual(feature, current) || total !== page.work_total)) ||
+        page.work_items.some((row, index) => row.item_number !== first + index)) {
+      throw decisionAgreementRequired("review page or Feature basis changed")
+    }
+    feature = current
+    total = page.work_total
+    const rows = reviewCards(page.work_items.filter((row) => remaining.has(row.item_number)))
+    if (rows[0]?.item_number !== first) throw decisionAgreementRequired("a selected review report is unavailable")
+    for (const card of rows) {
+      remaining.delete(card.item_number)
+      cards.push(card)
+    }
+  }
+  return {
+    mode: "COMPOSED", revision, review_feature: feature, review_presentations: cards,
+    review_root: realpathSync(root), review_session: context.sessionID,
+    review_presentation: reviewPresentation(feature, cards, groups),
+  }
+}
+
+function interpretReviewReply(text, groups, cards) {
+  const accepted = new Map()
+  const remaining = new Set(groups.flatMap(({ items }) => items))
+  const all = [...remaining]
+  const recommendations = new Map(groups.flatMap(({ items, recommendation }) => items.map((item) => [item, recommendation])))
+  const byCriterion = new Map()
+  for (const { criterion_number, item_number } of cards) {
+    byCriterion.set(criterion_number, byCriterion.has(criterion_number) ? null : item_number)
+  }
+  const uniqueCriteria = byCriterion.size === all.length
+  const numbers = ["", "", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+  const selector = (scope) => {
+    if (/^(?:all(?: of them| (?:the )?(?:groups|items|criteria|recommendations))?|everything|them all|the whole set)$/i.test(scope)) {
+      return /criteria$/i.test(scope) && !uniqueCriteria ? null : all
+    }
+    const count = /^(?:all\s+)?(both|two|three|four|five|six|seven|eight|nine|ten|[1-9][0-9]{0,2})\s+(groups|items|criteria)$/i.exec(scope)
+    if (count) {
+      const word = count[1].toLowerCase()
+      const number = word === "both" ? 2 : numbers.indexOf(word)
+      if (/^criteria$/i.test(count[2]) && !uniqueCriteria) return null
+      return (number === -1 ? Number(word) : number) === (/^groups$/i.test(count[2]) ? groups.length : all.length) ? all : null
+    }
+    const match = /^(groups?|items?|criteria|criterion)\s+(.+)$/i.exec(scope)
+    if (!match) return null
+    const letters = /^group/i.test(match[1])
+    const values = match[2].replace(/,\s*(?:and\s+)?/gi, ",").replace(/\s+and\s+/gi, ",").split(",").map((value) => value.trim())
+    if (letters ? values.some((value) => !/^[A-Z]$/i.test(value)) : values.some((value) => !/^[1-9][0-9]{0,5}$/.test(value))) return null
+    if (letters) return values.flatMap((value) => groups[value.toUpperCase().charCodeAt(0) - 65]?.items ?? [null])
+    if (/^criteri/i.test(match[1])) return values.map((value) => byCriterion.get(Number(value)))
+    return values.map(Number)
+  }
+  const reply = text.trim()
+  if (!reply || reply.length > 2048 || /["`“”‘’<>?]/u.test(reply)) return null
+  for (const part of reply.split(/\s*(?:;|\r?\n|,\s*but\s+|\.\s+)\s*/i)) {
+    const clause = part.trim().replace(/[.!]$/, "")
+    let decision, targets
+    if (/^(?:yes(?:,?\s+(?:please|go ahead))?|sounds good|go ahead|agreed|approved|(?:i|we) (?:agree|approve|accept)|(?:i |we )?(?:agree with|accept|approve|endorse) (?:all |the |your |all (?:the|your) )*recommendations)$/i.test(clause)) {
+      decision = "RECOMMENDED"
+      targets = all
+    } else if (/^(?:no(?:,? (?:thanks|thank you))?|hold off|not yet|leave (?:it|them|everything|all) pending|(?:please )?review (?:them |each item )?individually)$/i.test(clause)) {
+      decision = "PENDING"
+      targets = all
+    } else {
+      const match = /^(?:please\s+)?(?:(?:i|we)\s+)?(accept|approve|agree to|yes to|reject|decline|no to|request changes (?:for|to)|hold|defer|leave)\s+(.+)$/i.exec(clause)
+      if (!match) return null
+      const action = match[1].toLowerCase()
+      decision = ["accept", "approve", "agree to", "yes to"].includes(action) ? "ACCEPTED" :
+        ["hold", "defer", "leave"].includes(action) ? "PENDING" : "REJECTED"
+      if (action === "leave" && !/ pending$/i.test(match[2])) return null
+      const scope = action === "leave" ? match[2].slice(0, -8) : match[2]
+      const recommended = /^(?:the |your )?recommendations? (?:for|in)\s+(.+)$/i.exec(scope)
+      if (recommended && decision !== "ACCEPTED") return null
+      targets = selector(recommended ? recommended[1] : scope)
+      if (recommended) decision = "RECOMMENDED"
+    }
+    if (!targets?.length) return null
+    for (const item of targets) {
+      if (!remaining.delete(item)) return null
+      const verdict = decision === "RECOMMENDED" ? recommendations.get(item) : decision
+      if (verdict !== "PENDING") accepted.set(item, verdict)
+    }
+  }
+  return accepted
+}
+
+async function observedReviewReply(runtime, context, root) {
+  const required = () => decisionAgreementRequired("present the exact current reports, end the turn and wait for an unambiguous ordinary-chat reply")
+  const session = await runtime.session.get({ sessionID: context.sessionID })
+  if (session.parentID != null || session.agent !== context.agent || realpathSync(session.location.directory) !== root) throw required()
   const history = await runtime.session.context({ sessionID: context.sessionID })
   const start = history.findLastIndex(({ type }) => type === "user")
+  const user = history[start]
+  if (!user || !decisionIdentity(user.id) || user.id.length > 240 || Object.hasOwn(user.metadata ?? {}, "evospec_command") ||
+      typeof user.text !== "string" || user.text.trimStart().startsWith("/") ||
+      [user.files, user.agents, user.skills].some((items) => items?.length)) throw required()
   const turn = history.slice(start + 1)
-  const [review, question, invocation] = turn.flatMap((message) => message.type === "assistant" ?
-    (message.content ?? []).filter((part) => part.type === "tool").map((part) => ({ message, part })) : []).slice(-3)
-  const required = () => decisionAgreementRequired("present this exact current review in one native question and obtain a clear Yes or No")
-  if (start < 0 || turn.some(({ type }) => !["assistant", "skill"].includes(type)) ||
-      review?.part.name !== "evospec_continuity" || review.part.state?.input?.operation !== "review" ||
-      question?.part.name !== "question" || invocation?.part.name !== "evospec_continuity" ||
-      invocation.message.id !== context.messageID || invocation.message.agent !== context.agent ||
-      invocation.part.id !== context.id || invocation.part.state?.status !== "running" ||
-      invocation.part.state.input?.operation !== "review_decision" ||
-      ![review, question, invocation].every(({ part }) => part.executed === false && Number.isSafeInteger(part.time?.ran)) ||
-      ![review, question].every(({ part }) => part.state.status === "completed" &&
-        Number.isSafeInteger(part.time.completed) && part.time.completed >= part.time.ran) ||
-      review.part.time.completed > question.part.time.ran || question.part.time.completed > invocation.part.time.ran ||
-      !isDeepStrictEqual(question.part.state.input, { questions: [card.question] }) ||
-      !decisionIdentity(question.message.id) || !decisionIdentity(question.part.id)) {
-    throw required()
-  }
+  const invocations = turn.flatMap(({ content }) => (content ?? []).filter((part) => part.type === "tool"))
+  const [invocation] = invocations
+  if (turn.some(({ type }) => type !== "assistant") || invocations.length !== 1 ||
+      !turn.some(({ id, agent, content }) => id === context.messageID && agent === context.agent && content.includes(invocation)) ||
+      invocation.id !== context.id || invocation.executed !== false || invocation.name !== "evospec_continuity" ||
+      invocation.state?.status !== "running" || invocation.state.input?.operation !== "review_decision" ||
+      !Number.isSafeInteger(user.time?.created) || !Number.isSafeInteger(invocation.time?.ran) ||
+      invocation.time.ran < user.time.created) throw required()
+  const idle = history[start - 1]?.type === "idle" ? history[start - 1] : null
+  const index = start - (idle ? 2 : 1)
+  const visible = history[index]
+  const read = history[index - 1]
+  const marker = read?.content?.filter(({ type }) => type === "tool").at(-1)
+  if (index < 2 || visible?.type !== "assistant" || visible.agent !== context.agent || visible.finish !== "stop" ||
+      visible.error || visible.content.some(({ type }) => !["text", "reasoning"].includes(type)) ||
+      !Number.isSafeInteger(visible.time?.created) || !Number.isSafeInteger(visible.time?.completed) ||
+      visible.time.created > visible.time.completed || visible.time.completed >= user.time.created ||
+      (idle && (idle.outcome !== "succeeded" || !(visible.time.completed <= idle.time?.created && idle.time.created < user.time.created))) ||
+      read?.type !== "assistant" || read.agent !== context.agent ||
+      read.content.filter(({ type }) => type === "tool").length !== 1 ||
+      marker?.name !== "evospec_continuity" || marker.executed !== false || marker.state?.status !== "completed" ||
+      marker.state.input?.operation !== "review" || !Array.isArray(marker.state.input.data?.review_groups) ||
+      !decisionIdentity(read.id) || !decisionIdentity(marker.id) ||
+      !Number.isSafeInteger(marker.time?.ran) || !Number.isSafeInteger(marker.time?.completed) ||
+      marker.time.ran > marker.time.completed || marker.time.completed > visible.time.created) throw required()
+  const opening = history.slice(0, index - 1).findLastIndex((message) => message.type === "user")
+  if (opening < 0 || !Number.isSafeInteger(history[opening].time?.created) ||
+      history[opening].time.created > marker.time.ran ||
+      history.slice(opening + 1, index - 1).some(({ type }) => !["assistant", "skill"].includes(type))) throw required()
   let shown
   try {
-    const content = review.part.state.content
-    shown = content.length === 1 && content[0].type === "text" && JSON.parse(content[0].text).continuity
+    const [content] = marker.state.content
+    if (marker.state.content.length !== 1 || content.type !== "text") throw required()
+    shown = JSON.parse(content.text).continuity
   } catch {
     throw required()
   }
-  if (shown?.review_root !== root || shown.revision !== revision || shown.review_feature?.id !== featureID ||
-      !Array.isArray(shown.review_presentations) ||
-      shown.review_presentations.filter((item) => isDeepStrictEqual(item, card)).length !== 1) {
-    throw required()
-  }
-  const answers = question.part.state.metadata?.answers
-  if (!Array.isArray(answers) || answers.length !== 1 || !Array.isArray(answers[0]) || answers[0].length !== 1 ||
-      typeof answers[0][0] !== "string") throw required()
-  const answer = /^(yes|no)(?:\.|:[ \t]*([^\r\n]+))?$/i.exec(answers[0][0].trim())
-  const reason = answer?.[2]?.trim() ?? ""
-  if (!answer || (answer[2] !== undefined && !reason) ||
-      Buffer.byteLength(reason, "utf8") > 2048 || /[\x00-\x08\x0a-\x1f]/.test(reason)) throw required()
+  const visibleText = visible.content.filter(({ type }) => type === "text").map(({ text }) => text).join("")
+  if (shown?.review_root !== root || shown.review_session !== context.sessionID || !decisionIdentity(visible.id) ||
+      !shown.review_presentation || visibleText.trim() !== shown.review_presentation) throw required()
+  const groups = marker.state.input.data.review_groups
+  if (!Array.isArray(shown.review_presentations)) throw required()
+  const verdicts = interpretReviewReply(user.text, groups, shown.review_presentations)
+  if (verdicts === null) throw required()
+  const trace = [user.id, user.text, user.time.created, visible.id, visible.time.completed, read.id, marker.id, marker.time.completed]
   return {
-    decision: answer[1].toLowerCase() === "yes" ? "ACCEPTED" : "REJECTED",
-    reason,
-    // OpenCode identifies a tool by assistant message and call ID, not call ID alone.
-    verdict_message_id: `question:${createHash("sha256").update(JSON.stringify([question.message.id, question.part.id])).digest("hex")}`,
+    shown, groups, verdicts, userID: user.id,
+    trace: createHash("sha256").update(JSON.stringify(trace)).digest("hex"),
   }
 }
 
 async function executeReviewDecision(runtime, args, context, root) {
   const { operation, data } = args
-  if (!Number.isSafeInteger(args.expected_revision) || !decisionIdentity(data?.feature_id)) {
-    throw decisionAgreementRequired("name the current Feature and revision for the exact review report")
+  if (Object.keys(data ?? {}).length || args.expected_revision != null) {
+    throw decisionAgreementRequired("review decisions are derived from the presented reports and actual reply, not tool arguments")
   }
   const canonicalRoot = realpathSync(root)
+  const observe = () => observedReviewReply(runtime, context, canonicalRoot)
+  const reply = await observe()
+  const { shown, groups, verdicts, userID } = reply
+  const { revision, review_feature: feature } = shown
   const read = async () => {
-    const snapshot = continuityValue(await rawExecuteRequest(
-      runtime, continuityRequest("review", args.expected_revision, context.sessionID, { feature_id: data.feature_id }),
-      context, root,
-    ))
-    const feature = snapshot.review_feature
-    const cards = feature ? reviewPresentations(feature) : []
-    const card = cards.find((item) =>
-      item.criterion_id === data.criterion_id && item.evidence_ref === data.evidence_ref)
-    if (!card || snapshot.revision !== args.expected_revision || feature.id !== data.feature_id ||
-        cards.filter((item) => item.question.question === card.question.question).length !== 1) {
-      throw decisionAgreementRequired("inspect the current report before recording a review decision")
+    const fresh = await readReviewPresentation(runtime, context, root, revision, feature.id, groups)
+    if (!isDeepStrictEqual(fresh, shown)) {
+      throw decisionAgreementRequired("review scope or reports changed; present the current basis")
     }
-    return card
+    return fresh.review_presentations
   }
-  const card = await read()
-  const observe = () => humanReviewVerdict(runtime, context, card, args.expected_revision, data.feature_id, canonicalRoot)
-  const verdict = await observe()
-  if ((data.decision !== undefined && data.decision !== verdict.decision) ||
-      (data.reason !== undefined && data.reason !== verdict.reason)) {
-    throw decisionAgreementRequired("the decision and reason must match the actual native answer")
+  const cards = await read()
+  if (!verdicts.size) return JSON.stringify({ review_pending: true, revision })
+  const byItem = new Map(cards.map((card) => [card.item_number, card]))
+  const decisions = [...verdicts].map(([item, decision]) => {
+    const { criterion_id, evidence_ref } = byItem.get(item)
+    return { criterion_id, evidence_ref, decision }
+  })
+  const target = {
+    feature_id: feature.id, basis_digest: feature.completion_basis, decisions,
+    ...(feature.mandate?.id ? { mandate_id: feature.mandate.id } : {}),
   }
-  const target = { ...data, ...verdict }
   context.signal?.throwIfAborted()
   const requester = await authorizeContinuityWrite(runtime, context, root, operation, target,
-    "evospec_continuity_write", { expected_revision: args.expected_revision, report: card.question.question, reason: verdict.reason })
-  if (!isDeepStrictEqual(await read(), card) || !isDeepStrictEqual(await observe(), verdict) ||
+    "evospec_continuity_write", { expected_revision: revision, feature_cycle: feature.cycle,
+      basis_digest: target.basis_digest, decisions, presentation: shown.review_presentation })
+  if (!isDeepStrictEqual(await read(), cards) || !isDeepStrictEqual(await observe(), reply) ||
       !sameRequester(context, requester) ||
       resolve(await sessionRoot(runtime, requester)) !== resolve(root) || realpathSync(root) !== canonicalRoot) {
-    throw decisionAgreementRequired("the review report, requester, or repository changed while permission was pending")
+    throw decisionAgreementRequired("the review, reply, requester or repository changed while permission was pending")
   }
   context.signal?.throwIfAborted()
-  return rawExecuteRequest(runtime, continuityRequest(operation, args.expected_revision, requester.sessionID, target),
-    context, root, true, "compact")
+  return rawExecuteRequest(runtime, continuityRequest(operation, revision, requester.sessionID,
+    { ...target, verdict_message_id: `chat:${userID}` }), context, root, true, "compact")
 }
 
 async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
@@ -726,7 +875,24 @@ function implementationStartPermission(snapshot, data, expectedRevision) {
   }
 }
 
-async function observedShellResult(runtime, sessionID, root, requested) {
+function shellPreparation(part, requested) {
+  if (part && isShellPreparation(part) && part.state.status === "completed" && part.executed === false &&
+      Number.isSafeInteger(part.time?.ran) && Number.isSafeInteger(part.time?.completed) && part.time.ran <= part.time.completed) {
+    try {
+      return isDeepStrictEqual(JSON.parse(part.state.content[0].text).observation_prepared, requested)
+    } catch {
+      // A failed or incomplete preparation cannot bind a subsequent result.
+    }
+  }
+  return false
+}
+
+function isShellPreparation(part) {
+  return part.type === "tool" && part.name === "evospec_continuity" &&
+    part.state?.input?.operation === "verify" && part.state.input.data?.phase === "prepare"
+}
+
+async function observedShellResult(runtime, sessionID, root, requested, localHistory) {
   const [attempt, origin, window] = requested.observation_attempt ?? []
   if (!Number.isSafeInteger(attempt) || attempt < 1 || !decisionIdentity(origin)) {
     throw new Error("OBSERVATION_REQUIRED: Core did not bind an attributable observation attempt")
@@ -737,7 +903,7 @@ async function observedShellResult(runtime, sessionID, root, requested) {
     if (!isAbsolute(session.location.directory) || realpathSync(session.location.directory) !== root) {
       throw new Error("OBSERVATION_REQUIRED: the observation session no longer has this repository")
     }
-    const messages = await runtime.session.context({ sessionID: id })
+    const messages = id === sessionID && localHistory ? localHistory : await runtime.session.context({ sessionID: id })
     for (const message of messages) {
       if (message.type !== "assistant") continue
       for (const part of message.content ?? []) {
@@ -748,21 +914,16 @@ async function observedShellResult(runtime, sessionID, root, requested) {
     }
   }
   await readFrames(sessionID)
-  const marker = frames.findLast(({ id, part }) => id === sessionID &&
-    part.name === "evospec_continuity" && part.state?.input?.operation === "verify" &&
-    part.state.input.data?.phase === "prepare")
+  const markerIndex = frames.findLastIndex(({ id, part }) => id === sessionID && shellPreparation(part, requested))
+  const marker = frames[markerIndex]
   // OpenCode's `executed` flag denotes provider execution, not host execution.
-  let prepared = false
-  if (marker?.part.state.status === "completed" && marker.part.executed === false &&
-      Number.isSafeInteger(marker.part.time.completed)) {
-    try {
-      prepared = isDeepStrictEqual(JSON.parse(marker.part.state.content[0].text).observation_prepared, requested)
-    } catch {
-      // A failed or incomplete preparation cannot bind a subsequent result.
-    }
-  }
+  const prepared = marker !== undefined
   if (!prepared && window && origin !== sessionID) await readFrames(origin)
-  const [source, start, end] = prepared ? [sessionID, marker.part.time.completed, Infinity] :
+  // Once another preparation starts, subsequent shell results no longer belong to this one.
+  const nextPreparation = prepared ? frames.slice(markerIndex + 1).find(
+    ({ id, part }) => id === sessionID && part.executed === false && isShellPreparation(part),
+  ) : undefined
+  const [source, start, end] = prepared ? [sessionID, marker.part.time.completed, nextPreparation?.time ?? Infinity] :
     [origin, ...(window ?? [Infinity, -Infinity])]
   const matches = frames.filter(({ id, part, time }) =>
     id === source && time >= start && time < end &&
@@ -771,10 +932,7 @@ async function observedShellResult(runtime, sessionID, root, requested) {
     realpathSync(part.state.input.workdir) === root,
   )
   const observed = matches[0]
-  if (matches.length !== 1 || frames.some(({ part, time }) =>
-    part !== observed.part && time >= (prepared ? start : observed.time) &&
-    !["read", "glob", "grep", "evospec_continuity"].includes(part.name),
-  )) {
+  if (matches.length !== 1) {
     throw new Error("OBSERVATION_REQUIRED: no unambiguous current host shell result for this exact check")
   }
   const { id, message, part, time } = observed
@@ -787,6 +945,14 @@ async function observedShellResult(runtime, sessionID, root, requested) {
       !Number.isInteger(metadata.exit) || metadata.exit < 0 || metadata.exit > 255 ||
       !Array.isArray(content) || !content.length || content.some((item) => item.type !== "text" || typeof item.text !== "string")) {
     throw new Error("OBSERVATION_REQUIRED: the shell result is not a complete terminal outcome")
+  }
+  // Preparation bounds ownership, not freshness. A later effect can invalidate a PASS,
+  // but cannot turn an already attributed failure into a success.
+  if (frames.some(({ id, part: other, time: ran }) =>
+    other !== part && (prepared ? id === source && ran >= start && (metadata.exit === 0 || ran < end) : ran >= time) &&
+    !["read", "glob", "grep", "evospec_continuity"].includes(other.name),
+  )) {
+    throw new Error("OBSERVATION_REQUIRED: no unambiguous current host shell result for this exact check")
   }
   return {
     exit_code: metadata.exit,
@@ -858,11 +1024,25 @@ async function executeContinuity(runtime, args, context) {
     return executeReviewDecision(runtime, structuredClone(args), context, root)
   }
   if (operation === "review") {
+    const { review_groups, ...query } = data
+    if (review_groups !== undefined) {
+      if (Object.keys(query).some((key) => key !== "feature_id")) {
+        throw decisionAgreementRequired("a decision set selects review item numbers, not a work page")
+      }
+      const continuity = await readReviewPresentation(runtime, context, root, args.expected_revision, query.feature_id, review_groups)
+      const reply = JSON.stringify({ continuity })
+      if (Buffer.byteLength(reply, "utf8") > MAX_PROTOCOL_RESPONSE_CHARACTERS) {
+        throw decisionAgreementRequired("present a smaller decision set")
+      }
+      return reply
+    }
     const response = JSON.parse(await rawExecuteRequest(runtime,
-      continuityRequest(operation, args.expected_revision ?? null, context.sessionID, data), context, root))
-    if (response.continuity?.review_feature) {
-      response.continuity.review_presentations = reviewPresentations(response.continuity.review_feature)
-      response.continuity.review_root = realpathSync(root)
+      continuityRequest(operation, args.expected_revision ?? null, context.sessionID, query), context, root))
+    const view = response.continuity
+    if (view?.work_view === "reviews") {
+      view.review_presentations = reviewCards(view.work_items)
+    } else if (view?.review_feature) {
+      view.review_presentations = reviewCards(view.review_feature.pending_review_decisions)
     }
     return JSON.stringify(response)
   }
@@ -948,12 +1128,32 @@ async function executeContinuity(runtime, args, context) {
   if (data.phase !== undefined && (check_kind !== "observed-shell" || data.phase !== "prepare")) {
     throw new Error("Observation preparation applies only to an observed-shell criterion")
   }
+  const reusable = requested.reusable_evidence
+  let localHistory
+  if (data.phase === undefined && reusable && decisionIdentity(reusable.evidence_ref) &&
+      Number.isSafeInteger(reusable.recorded_revision) && reusable.recorded_revision <= revision &&
+      (check_kind === "observed-shell" && reusable.source === "OPENCODE_SHELL_OBSERVED" ||
+       check_kind === "artifact-present" && reusable.source === "CORE_OBSERVED")) {
+    if (["report", "exit_code", "output_sha256"].some((key) => Object.hasOwn(data, key))) {
+      throw new Error("Reusing an objective receipt does not accept caller-supplied outcomes")
+    }
+    if (check_kind === "observed-shell") {
+      localHistory = await runtime.session.context({ sessionID: context.sessionID })
+    }
+    const marker = localHistory?.filter(({ type }) => type === "assistant")
+      .flatMap(({ content }) => content).findLast((part) => shellPreparation(part, requested))
+    if (!marker) {
+      return JSON.stringify({ reused_evidence: reusable, continuity: {
+        revision, feature_id, task_id: ids.task_id, criterion_id: ids.criterion_id,
+      } })
+    }
+  }
   if (check_kind === "observed-shell") {
     if (["report", "exit_code", "output_sha256"].some((key) => Object.hasOwn(data, key))) {
       throw new Error("A host observation does not accept caller-supplied outcomes")
     }
     if (data.phase === "prepare") return JSON.stringify({ observation_prepared: requested })
-    const result = await observedShellResult(runtime, context.sessionID, canonicalRoot, requested)
+    const result = await observedShellResult(runtime, context.sessionID, canonicalRoot, requested, localHistory)
     const requester = await authorizeContinuityWrite(runtime, context, root, operation, evidence,
       "evospec_continuity_verify", { expected_revision: revision, ...result })
     if (!isDeepStrictEqual(await readVerification(revision, requester.sessionID, target), requested) ||
@@ -1144,7 +1344,7 @@ const continuityData = object({
   }),
   decision_view: { type: "string", enum: ["current", "history"] },
   decision_offset: nonnegativeInteger,
-  work_view: { type: "string", enum: ["tasks", "criteria", "increments"] },
+  work_view: { type: "string", enum: ["tasks", "criteria", "increments", "reviews"] },
   work_offset: nonnegativeInteger,
   supersedes: string,
   task_title: string,
@@ -1170,6 +1370,12 @@ const continuityData = object({
   reason: string,
   reconcile: { type: "string", enum: ["COMPLETE", "INCOMPLETE"] },
   evidence_ref: string,
+  review_groups: { type: "array", minItems: 1, maxItems: 26, items: object({
+    items: { type: "array", minItems: 1, maxItems: 200, items: { type: "integer", minimum: 1 } },
+    recommendation: { type: "string", enum: ["ACCEPTED", "REJECTED", "PENDING"] },
+    rationale: string,
+    uncertainty: string,
+  }, ["items", "recommendation", "rationale"]) },
   detour_summary: string,
   publication_resolution: { type: "string", pattern: "^pubres-v1-[0-9a-f]{64}$" },
   preserve_current_paths: { type: "array", items: string, minItems: 1, maxItems: 4001 },

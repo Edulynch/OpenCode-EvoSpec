@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from hashlib import sha256
 from html import escape, unescape
 from pathlib import Path
@@ -44,6 +44,7 @@ from .lifecycle import (
     continuity_current_checks,
     continuity_objective_coverage,
     continuity_pending_verifications,
+    continuity_stale_artifacts,
 )
 
 _ID = re.compile(r"^[FSTCD]-[0-9a-f]{32}$")
@@ -101,6 +102,7 @@ def initial_documents(
 def feature_document_writes(
     root: Path, state: ContinuityStateData, feature_id: str,
     documents: dict[str, dict[str, object]], *, initial: bool = False,
+    artifact_hash: Callable[[str], str | None] | None = None,
 ) -> dict[str, tuple[bytes, str | None]]:
     feature = documents.get("spec")
     if feature is None:
@@ -109,7 +111,7 @@ def feature_document_writes(
     for name, value in documents.items():
         relative = f"specs/{state['features'][feature_id]['directory']}/{name}.md"
         before = None if initial else state["documents"].get(relative)
-        rendered = render_document(name, value, state, feature_id, feature)
+        rendered = render_document(name, value, state, feature_id, feature, artifact_hash=artifact_hash)
         original = _read_optional(root, relative)
         if original is not None:
             rendered = _preserve_notes(original, rendered)
@@ -119,6 +121,7 @@ def feature_document_writes(
 
 def refresh_feature_documents(
     root: Path, state: ContinuityStateData, feature_id: str,
+    *, artifact_hash: Callable[[str], str | None] | None = None,
 ) -> dict[str, tuple[bytes, str | None]]:
     parsed = parse_all(root, state, feature_id)
     if any(
@@ -156,12 +159,14 @@ def refresh_feature_documents(
             )
             if name == "tasks":
                 rendered = refresh_task_progress(
-                    rendered, state, feature_id, feature, tasks, anchors=anchors, checked=markdown_progress(original),
+                    rendered, state, feature_id, feature, tasks, anchors=anchors,
+                    checked=markdown_progress(original), artifact_hash=artifact_hash,
                 )
         elif name == "tasks" and _generated_content(original) is not None:
             marked = markdown_progress(original)
             rendered = refresh_task_progress(
                 original, state, feature_id, feature, tasks, anchors=anchors, checked=marked, generated_only=True,
+                artifact_hash=artifact_hash,
             )
             if markdown_progress(rendered) != marked:
                 raise ContinuityError("UPGRADE_UNSAFE", f"{relative} would change its manual progress marks")
@@ -786,6 +791,7 @@ def stack_index(content: bytes | None, *, include_constitution: bool) -> bytes:
 def render_document(
     name: str, value: dict[str, object], state: ContinuityStateData,
     feature_id: str, feature: dict[str, object], *, anchors: set[str] | None = None,
+    artifact_hash: Callable[[str], str | None] | None = None,
 ) -> str:
     identity = f"<!-- evospec-feature: {feature_id} -->"
     notes = f"{_NOTES_START}\n{_NOTES_END}\n"
@@ -821,7 +827,9 @@ def render_document(
         rows.extend(("", _GENERATED_START, _GENERATED_END, "", "", notes))
         if anchors is None:
             anchors = {item["id"] for item in cast(list[ContinuityCriterionDocument], feature["criteria"])}
-        return refresh_task_progress("\n".join(rows), state, feature_id, feature, tasks, anchors=anchors)
+        return refresh_task_progress(
+            "\n".join(rows), state, feature_id, feature, tasks, anchors=anchors, artifact_hash=artifact_hash,
+        )
     if name == "decisions":
         rows = [f"# Decisions: {feature['title']}", "", identity, "", _FEATURE_LINK, "", "## Decisions", ""]
         for decision in cast(list[ContinuityDecisionDocument], value["decisions"]):
@@ -956,6 +964,7 @@ def _validate_decision_list(decisions: list[object], relative: str) -> None:
 def parse_all(
     root: Path, state: ContinuityStateData, feature_id: str,
     *, writes: dict[str, tuple[bytes, str | None]] | None = None,
+    artifact_hash: Callable[[str], str | None] | None = None,
 ) -> dict[str, object]:
     """Read semantic Markdown, its digest and generated-region discrepancies."""
     relative_paths = {
@@ -1038,7 +1047,7 @@ def parse_all(
             expected = refresh_task_progress(
                 text,
                 state, feature_id, cast(dict[str, object], values["spec"]),
-                task_documents, anchors=anchors,
+                task_documents, anchors=anchors, artifact_hash=artifact_hash,
             )
             generated[relative] = _generated_content(text) == _generated_content(expected)
     values["bytes_digests"] = bytes_digests
@@ -1919,6 +1928,7 @@ def refresh_task_progress(
     text: str, state: ContinuityStateData, feature_id: str, feature: dict[str, object],
     tasks: Sequence[ContinuityTaskDocument], *, anchors: set[str],
     checked: set[str] | None = None, generated_only: bool = False,
+    artifact_hash: Callable[[str], str | None] | None = None,
 ) -> str:
     marked = markdown_progress(text) if checked is None else checked
     body = _without_block(text, _GENERATED_START, _GENERATED_END, "tasks.md")
@@ -1929,12 +1939,13 @@ def refresh_task_progress(
     }
     projected = _replace_generated(text, _generated_checklist(
         state, feature_id, feature, tasks, marked, anchors=anchors, task_anchors=task_anchors,
-        legacy=not generated_only and _legacy_checklist(text),
+        legacy=not generated_only and _legacy_checklist(text), artifact_hash=artifact_hash,
     ))
     if len(projected.encode("utf-8")) <= 512 * 1024:
         return projected
     compact = _replace_generated(text, _generated_checklist(
         state, feature_id, feature, tasks, marked, anchors=anchors, task_anchors=task_anchors, compact=True,
+        artifact_hash=artifact_hash,
     ))
     if len(compact.encode("utf-8")) <= 512 * 1024:
         return compact
@@ -1965,6 +1976,7 @@ def _generated_checklist(
     tasks: Sequence[ContinuityTaskDocument],
     checked: set[str] | None = None,
     *, anchors: set[str], task_anchors: set[str], legacy: bool = False, compact: bool = False,
+    artifact_hash: Callable[[str], str | None] | None = None,
 ) -> str:
     legacy_mandate = state.get("mandate")
     view_state = cast(ContinuityStateView, cast(object, {
@@ -2008,6 +2020,10 @@ def _generated_checklist(
         }
         for item in tasks
     )
+    if artifact_hash is not None and state["features"][feature_id]["status"] == "OPEN":
+        view_state["stale_artifact_refs"] = frozenset(
+            continuity_stale_artifacts(view_state, view_feature, view_tasks, artifact_hash),
+        )
     coverage = continuity_objective_coverage(view_state, view_feature, view_tasks)
     statuses = coverage["task_statuses"]
     lines = [_GENERATED_START]
@@ -2145,7 +2161,10 @@ def _generated_checklist(
                                 or check["status"] != "VERIFIED" and verdict != "ACCEPTED"
                             )
                             continue
-                        detail = _criterion_progress({} if check is None or criterion_id in pending else check, verdict)
+                        detail = _criterion_progress(
+                            {} if check is None or criterion_id in pending and check.get("status") != "STALE" else check,
+                            verdict,
+                        )
                         lines.append(f"  - {detail}: [{labels[criterion_id]}]({links[criterion_id]})")
                     if omitted:
                         lines.append(
@@ -2170,6 +2189,8 @@ def _criterion_progress(check: dict[str, object], verdict: str | None) -> str:
         return "Review accepted"
     if verdict == "REJECTED":
         return "Review rejected"
+    if check.get("stale_reason") == "artifact_missing_or_changed":
+        return "Artifact missing or changed; verify again"
     return {"VERIFIED": "Verified", "FAILED": "Check failed", "REPORTED": "Review pending"}.get(
         str(check.get("status")), "Evidence pending",
     )
@@ -2180,7 +2201,10 @@ def _check_summary(check: dict[str, object], verdict: str | None) -> str:
     target = check.get("descriptor")
     if method == "artifact-present":
         present = check.get("artifact_present")
-        outcome = "artifact found" if present is True else "artifact missing" if present is False else "artifact check"
+        outcome = (
+            "prior artifact receipt" if check.get("status") == "STALE"
+            else "artifact found" if present is True else "artifact missing" if present is False else "artifact check"
+        )
     elif method == "review":
         revision = check.get("recorded_revision")
         receipt = f" at revision {revision}" if verdict is not None and type(revision) is int else ""

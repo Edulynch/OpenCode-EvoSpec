@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import re
 from collections import deque
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from hashlib import sha256
 from typing import NotRequired, TypedDict
 
 from .domain import (
     ContinuityCheck,
+    ContinuityError,
     ContinuityFeatureDocument,
     ContinuityMandate,
     ContinuityTaskDocument,
@@ -127,6 +128,7 @@ class ContinuityStateView(TypedDict):
     review_decisions: NotRequired[Sequence[_ContinuityReviewDecision]]
     mandates: NotRequired[Sequence[_ContinuityMandate]]
     mandate_history: NotRequired[Sequence[_ContinuityMandate]]
+    stale_artifact_refs: NotRequired[frozenset[str]]
 
 
 class ContinuityIncrementCoverage(TypedDict):
@@ -217,6 +219,41 @@ def _cycle_matches(feature: ContinuityFeatureView, observed: object) -> bool:
     )
 
 
+def continuity_stale_artifacts(
+    state: ContinuityStateView, feature: ContinuityFeatureView, tasks: Sequence[ContinuityTaskView],
+    artifact_hash: Callable[[str], str | None],
+) -> dict[str, str]:
+    """Map stale exact artifact receipt references to their criterion IDs."""
+    targets = {
+        item["id"]: target for item in feature["criteria"]
+        if item.get("check_kind") == "artifact-present" and isinstance(target := item.get("check_target"), str)
+    }
+    if not targets:
+        return {}
+    stale: dict[str, str] = {}
+    digests: dict[str, str | None] = {}
+    for task in tasks:
+        identities = targets.keys() & set(task["criteria_ids"])
+        if not identities:
+            continue
+        checks = continuity_current_checks(state, feature, tasks=tasks, task_id=task["id"])
+        for identity in identities:
+            receipt = checks.get(identity)
+            if receipt is None or receipt.get("status") != "VERIFIED":
+                continue
+            path = targets[identity]
+            if path not in digests:
+                try:
+                    digests[path] = artifact_hash(path)
+                except ContinuityError:
+                    digests[path] = None  # An unreadable or unsafe replacement is not current evidence.
+            if digests[path] is None or digests[path] != receipt.get("artifact_sha256"):
+                reference = receipt["evidence_ref"]
+                assert isinstance(reference, str)
+                stale[reference] = identity
+    return stale
+
+
 def continuity_current_checks(
     state: ContinuityStateView, feature: ContinuityFeatureView,
     *,
@@ -238,6 +275,8 @@ def continuity_current_checks(
     latest_revision: dict[str, int] = {}
     ambiguous_latest: set[str] = set()
     reused_check_refs: set[str] = set()
+    stale_artifact_refs = state.get("stale_artifact_refs", frozenset())
+    stale_artifacts: dict[str, tuple[int, dict[str, object]]] = {}
     feature_id = feature.get("id")
     current_mandate = feature.get("mandate_id")
     latest_attempts = {attempt["task_id"]: attempt["attempt"] for attempt in state["attempts"]}
@@ -338,6 +377,14 @@ def continuity_current_checks(
             recorded_revision = receipt.get("recorded_revision") if decision is None else decision["revision"]
             if type(recorded_revision) is not int:
                 continue
+            if receipt.get("evidence_ref") in stale_artifact_refs:
+                projection.update({
+                    "status": "STALE", "passed": False, "fresh": False,
+                    "historical_passed": True, "stale_reason": "artifact_missing_or_changed",
+                })
+                # A later passing peer receipt cannot cover a stale Task's own required artifact.
+                if task_id is None and recorded_revision > stale_artifacts.get(criterion_id, (0, {}))[0]:
+                    stale_artifacts[criterion_id] = (recorded_revision, projection)
             if decision is not None:
                 projection["review_verdict"] = decision["decision"]
             previous_revision = latest_revision.get(criterion_id)
@@ -353,8 +400,8 @@ def continuity_current_checks(
             latest[criterion_id] = projection
 
     return {
-        criterion_id: check for criterion_id, check in latest.items()
-        if criterion_id not in ambiguous_latest
+        **{criterion_id: check for criterion_id, check in latest.items() if criterion_id not in ambiguous_latest},
+        **{criterion_id: check for criterion_id, (_, check) in stale_artifacts.items()},
     }
 
 
@@ -928,7 +975,7 @@ def continuity_pending_verifications(
         ):
             continue
         check = checks.get(identity)
-        if check is None or (
+        if check is None or check.get("status") == "STALE" or (
             type(revision := check.get("recorded_revision")) is int and revision <= reopened
         ):
             yield identity
