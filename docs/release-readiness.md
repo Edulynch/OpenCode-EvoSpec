@@ -2,15 +2,21 @@
 
 ## Current distribution and decision
 
-**v0.10.0 release preparation:** [#133](https://github.com/Edulynch/OpenCode-EvoSpec/issues/133)
-records the accepted scope. [#142](https://github.com/Edulynch/OpenCode-EvoSpec/pull/142)
-integrated it at `1450ce6e80da84bc86910ba0371f95cb478f90b9`; the
-[ordinary Windows/Linux push CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49420176048)
-passed for that commit. This does not qualify the final v0.10.0 artifacts,
-a runtime upgrade, or full native OpenCode E2E. The
+**v0.11.0 release preparation:** [#135](https://github.com/Edulynch/OpenCode-EvoSpec/issues/135)
+records the workflow simplification. [#145](https://github.com/Edulynch/OpenCode-EvoSpec/pull/145)
+integrated it at `273c7000e437e9b4f660771ffb4a38d4bf4e4c26`; the
+[ordinary Windows/Linux push CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49496719374)
+passed for that commit. That run does not qualify the final v0.11.0 artifacts.
+Live native OpenCode qualification was unavailable and is not claimed. The
 [publication checklist](#future-release-checklist) applies to the final
 candidate. Check [GitHub Releases](https://github.com/Edulynch/OpenCode-EvoSpec/releases)
 for public availability.
+
+For the prior milestone, [#133](https://github.com/Edulynch/OpenCode-EvoSpec/issues/133)
+records the v0.10.0 scope. [#142](https://github.com/Edulynch/OpenCode-EvoSpec/pull/142)
+integrated it at `1450ce6e80da84bc86910ba0371f95cb478f90b9`, with
+[ordinary Windows/Linux push CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49420176048)
+for that commit only.
 
 The focused flexible Constitution correction passed native creation and read-only
 consultation in the disposable OlympusGate acceptance project at [#140](https://github.com/Edulynch/OpenCode-EvoSpec/pull/140).
