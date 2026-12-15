@@ -57,6 +57,7 @@ _GENERATED_START = "<!-- evospec-generated:start -->"
 _GENERATED_END = "<!-- evospec-generated:end -->"
 _NOTES_START = "<!-- evospec-notes:start -->"
 _NOTES_END = "<!-- evospec-notes:end -->"
+_PROJECT_DECISIONS_HEADER = "# Project decisions\n\n## Decisions\n\n"
 _FEATURE = re.compile(r"^<!-- evospec-feature: (F-[0-9a-f]{32}) -->\r?$", re.M)
 _SPEC_KIND = re.compile(r"<!-- evospec-kind: (FEATURE|CORRECTION) -->")
 _TASK_EVIDENCE_PREVIEW = 3
@@ -261,13 +262,14 @@ def project_decisions_write(
 ) -> dict[str, tuple[bytes, str | None]]:
     original = (
         content.decode("utf-8") if content is not None
-        else f"# Project decisions\n\n## Decisions\n\n{_NOTES_START}\n{_NOTES_END}\n"
+        else f"{_PROJECT_DECISIONS_HEADER}{_NOTES_START}\n{_NOTES_END}\n"
     )
     rendered = _append_decisions(original, [dict(decision)], project=True)
     encoded = rendered.encode("utf-8")
     if len(encoded) > 512 * 1024:
         raise ContinuityError("LIMIT_EXCEEDED", f"{PROJECT_DECISIONS_PATH} exceeds the document size limit")
-    if decision["question"] == CONSTITUTION_QUESTION and read_project_decisions(encoded)[-1:] != [decision]:
+    records = _read_project_decisions(encoded, enforce_serialized_limit=True)
+    if decision["question"] == CONSTITUTION_QUESTION and records[-1:] != [decision]:
         raise ContinuityError("DOCUMENT_DIVERGED", "Constitution history would not preserve the decision")
     return {
         PROJECT_DECISIONS_PATH: (
@@ -277,6 +279,12 @@ def project_decisions_write(
 
 
 def read_project_decisions(content: bytes) -> list[ContinuityDecisionDocument]:
+    return _read_project_decisions(content)
+
+
+def _read_project_decisions(
+    content: bytes, *, enforce_serialized_limit: bool = False,
+) -> list[ContinuityDecisionDocument]:
     relative = PROJECT_DECISIONS_PATH
     try:
         text = content.decode("utf-8")
@@ -294,6 +302,15 @@ def read_project_decisions(content: bytes) -> list[ContinuityDecisionDocument]:
         raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has unsupported or missing sections")
     decisions = _parse_decisions(sections["Decisions"], relative)
     _validate_decision_list(cast(list[object], cast(object, decisions)), relative)
+    if enforce_serialized_limit:
+        # Measure recovered records, not the hidden comment or Markdown framing used to store them.
+        notes_size = len(content) - len(text.encode("utf-8"))
+        records_size = sum(
+            len(_decision_markdown(item["id"], item["question"], item["decision"]).encode("utf-8")) + 1
+            for item in decisions
+        )
+        if notes_size + len(_PROJECT_DECISIONS_HEADER.encode("utf-8")) + records_size > 512 * 1024:
+            raise ContinuityError("LIMIT_EXCEEDED", f"{relative} exceeds the serialized decision history size limit")
     return cast(list[ContinuityDecisionDocument], cast(object, decisions))
 
 
@@ -303,7 +320,7 @@ def refresh_project_decisions(content: bytes, state: ContinuityStateData) -> byt
     layout, notes = _project_decision_layout(original)
     if re.search(r"(?m)^### `D-[^`]+` — ", layout):
         terminal_notes = original[notes[0]:notes[1]] if notes else f"{_NOTES_START}\n{_NOTES_END}"
-        empty = f"# Project decisions\n\n## Decisions\n\n{terminal_notes}\n"
+        empty = f"{_PROJECT_DECISIONS_HEADER}{terminal_notes}\n"
         text = _append_decisions(empty, [dict(record) for record in records.values()], project=True)
     else:
         replacements: list[tuple[int, int, str]] = []

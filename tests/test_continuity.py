@@ -4748,6 +4748,60 @@ class ContinuityTests(unittest.TestCase):
                     self.assertEqual(overflow.exception.code, "LIMIT_EXCEEDED")
                     self.assertEqual(path.read_bytes(), hidden)
 
+    def test_constitution_amendment_serialized_limit_is_independent_of_history_projection(self) -> None:
+        for refreshed in (False, True):
+            with self.subTest(refreshed=refreshed), self._temp() as temporary:
+                root = Path(temporary)
+                session = "ses_ac0_primary_123"
+                original = "# Working agreement\n\n" + "\x01" * 40_000
+                proposal = self.scoped_record_data(
+                    root, 0, session, "constitution", "constitution", constitution_markdown=original,
+                )
+                first = execute(root, "constitution", 0, session, proposal, opencode_observed=True)
+                revision = first["revision"]
+                assert type(revision) is int
+                path = root / "specs" / "decisions.md"
+                fenced = path.read_bytes()
+                (decision,) = read_project_decisions(fenced)
+                prefix, _, panel = fenced.partition(b"<details>\n")
+                _, _, suffix = panel.partition(b"\n</details>")
+                payload = json.dumps(decision["decision"], ensure_ascii=False).encode()
+                hidden = prefix + b"<!-- evospec-constitution: " + payload + b" -->" + suffix
+                store = ContinuityPersistence(root)
+                state = store.load()
+                assert state is not None
+                state["documents"]["specs/decisions.md"] = sha256(hidden).hexdigest()
+                _ = path.write_bytes(hidden)
+                _ = (root / ".evospec" / "continuity.json").write_text(json.dumps(state), encoding="utf-8")
+                if refreshed:
+                    revision = self.call(root, "upgrade_markdown", revision)["revision"]
+                    self.assertEqual(path.read_bytes(), fenced)
+
+                snapshot = _tree_snapshot(root)
+                with self.assertRaises(ContinuityError) as overflow:
+                    execute(root, "constitution", revision, session, {
+                        "decision_phase": "preview", "constitution_markdown": "\x01" * 48_000,
+                        "supersedes": decision["id"],
+                    })
+                self.assertEqual(overflow.exception.code, "LIMIT_EXCEEDED")
+                self.assertIn("serialized decision history", str(overflow.exception))
+                self.assertEqual(_tree_snapshot(root), snapshot)
+
+                amended = "# Amended agreement\n\n" + "\x01" * 42_000
+                proposal = self.scoped_record_data(
+                    root, revision, session, "amendment", "constitution",
+                    constitution_markdown=amended, supersedes=decision["id"],
+                )
+                result = execute(root, "constitution", revision, session, proposal, opencode_observed=True)
+                self.assertEqual(result["revision"], revision + 1)
+                self.assertEqual(result["constitution_version"], 2)
+                history = path.read_bytes()
+                self.assertEqual(b"<!-- evospec-constitution:" in history, not refreshed)
+                self.assertLess(len(history), 512 * 1024)
+                archived, current = read_project_decisions(history)
+                self.assertEqual(archived, decision)
+                self.assertEqual(read_constitution_decision(current), (amended, None))
+
     def test_current_task_progress_refresh_preserves_closed_history_plan_and_manual_marks(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
