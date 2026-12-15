@@ -1685,7 +1685,7 @@ def validate_continuity_state(
                 )
             )
             or record.get("decision") not in ("ACCEPTED", "REJECTED")
-            or not valid_text(record.get("reason"), 2048)
+            or (record.get("reason") != "" and not valid_text(record.get("reason"), 2048))
             or type(record.get("revision")) is not int
             or not 1 <= cast(int, record.get("revision")) <= revision
             or cast(int, record.get("revision")) <= previous_review_revision

@@ -46,8 +46,16 @@ The OpenCode bridge selects compact work replies at launch with
 `--opencode-compact`; this is not a request-envelope field. `continuity.feature`
 contains the relevant Feature and its current mandate without historical
 copies. An optional `next_verification` supplies `task_id` and `criterion_id`
-for the existing `verify` operation at the returned revision, under that
-Feature and mandate. Native completion uses the private `--opencode-completion`
+for `verify` at the returned revision, under that Feature and mandate. It may
+coexist with `next_task`: successful implementation can unblock a dependent
+without satisfying its prerequisite's evidence. The hint defers shared
+checks while another linked Task in scope still needs implementation, and
+does not schedule subjective evidence ahead of eligible implementation.
+When no Task is eligible, a shared objective hint is advisory: use it only
+if this Task's own check is demonstrable without the unfinished work.
+Compact Task rows and paged `review` with `work_view: "tasks"` expose other
+`advisory_criterion_ids` for that Task at the same revision.
+Native completion uses the private `--opencode-completion`
 projection for status and atomic completion responses: only the selected
 Feature's summary, readiness, receipt identity and basis digest cross the bridge.
 Explicit `review` or decision detail retains its full contract.
@@ -233,11 +241,17 @@ unconfirmed outcome requires consultation before another effect. The subprocess
 flag is not authentication against code running as the same OS user.
 
 The OpenCode adapter binds `review_decision` to the exact current report and
-the current user's explicit verdict containing the report's token and reason.
-Host write permission is still required; an assistant tool call or its
-permission approval is not a verdict. Core records `verdict_message_id` and
-keeps the report's original cycle and scope even when the current scope
-authorizes the decision. Older provenance stays historical, not a human verdict.
+the explicit Yes/No answer to a native question in the same session. The
+question must present the Task, criterion and report from a completed review
+read before the answer. The adapter derives the decision and optional reason from the host's
+answer and rechecks the report and answer after separate write permission.
+Assistant text and permission approval are not verdicts. Core records an
+internal `verdict_message_id` for replay protection, keeps the original report
+cycle and scope, and stores an empty reason when none was given. Older
+provenance stays historical, not a human verdict.
+A replacement report does not clear a rejection of the same implementation,
+even after compatible scope widening. Only an acceptance of the current
+report or a superseding successful correction clears it for dependent work.
 
 **OpenCode commands.** Ordinary slash invocations submit one normal session
 prompt. Invocation metadata guides the presentation and does not authorize a

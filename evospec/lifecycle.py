@@ -86,6 +86,7 @@ class _ContinuityReviewDecision(TypedDict):
     task_digest: str
     mandate_id: str | None
     decision: str
+    revision: int
 
 
 class _ContinuityAttempt(TypedDict):
@@ -136,6 +137,7 @@ class ContinuityIncrementCoverage(TypedDict):
 
 class ContinuityObjectiveCoverage(TypedDict):
     task_statuses: dict[str, str]
+    task_implemented: dict[str, bool]
     task_eligibility: dict[str, bool]
     increments: list[ContinuityIncrementCoverage]
     missing_increment_task_ids: list[str]
@@ -216,6 +218,7 @@ def continuity_current_checks(
     *,
     tasks: Sequence[ContinuityTaskView] | None = None,
     task_id: str | None = None,
+    _reviewed_since: int | None = None,
 ) -> dict[str, dict[str, object]]:
     """Project objective receipts and reports without upgrading reports to checks."""
     criteria = {item["id"]: item for item in feature["criteria"]}
@@ -282,6 +285,7 @@ def continuity_current_checks(
                 task = tasks_by_id.get(receipt_task_id)
                 if task is None or not _continuity_reusable_check(
                     state, feature, task, criterion, receipt,
+                    require_latest=_reviewed_since is None,
                 ):
                     return False
                 evidence_ref = receipt.get("evidence_ref")
@@ -293,6 +297,18 @@ def continuity_current_checks(
     for receipt in state["checks"]:
         criterion_id = receipt.get("criterion_id")
         receipt_task_id = receipt.get("task_id")
+        decision = None
+        if _reviewed_since is not None:
+            if (
+                receipt_task_id != task_id or receipt.get("check_kind") != "review"
+                or receipt.get("evidence_status") != "REPORTED"
+                or type(revision := receipt.get("recorded_revision")) is not int
+                or revision < _reviewed_since
+                or (decision := _review_decision_current(
+                    state, feature, criterion_id, {**receipt, "status": "REPORTED"},
+                )) is None
+            ):
+                continue
         if (
             criterion_id in current
             and current_receipt(receipt, criterion_id, receipt_task_id)
@@ -315,9 +331,11 @@ def continuity_current_checks(
             if receipt.get("evidence_ref") in reused_check_refs:
                 projection["mandate_id"] = receipt.get("mandate_id")
                 projection["reused_from_prior_mandate"] = True
-            recorded_revision = receipt.get("recorded_revision")
+            recorded_revision = receipt.get("recorded_revision") if decision is None else decision["revision"]
             if type(recorded_revision) is not int:
                 continue
+            if decision is not None:
+                projection["review_verdict"] = decision["decision"]
             previous_revision = latest_revision.get(criterion_id)
             if previous_revision is not None:
                 if recorded_revision < previous_revision:
@@ -678,6 +696,8 @@ def _continuity_reusable_check(
     task: ContinuityTaskView,
     criterion: _ContinuityCriterion,
     receipt: ContinuityCheck,
+    *,
+    require_latest: bool,
 ) -> bool:
     feature_id = feature.get("id")
     cycle = receipt.get("feature_cycle")
@@ -699,14 +719,9 @@ def _continuity_reusable_check(
         or receipt.get("check_target") != criterion.get("check_target")
         or receipt.get("purpose") != criterion.get("description")
         or not (
-            receipt.get("evidence_status") == "VERIFIED"
+            receipt.get("evidence_status") in ("VERIFIED", "FAILED")
             and receipt.get("source") in ("CALLER_FORWARDED_UNATTESTED", "CORE_OBSERVED", "OPENCODE_SHELL_OBSERVED")
-            or receipt.get("evidence_status") == "REPORTED"
-            and (review := _review_decision_current(
-                state, feature, criterion["id"],
-                {**receipt, "status": "REPORTED", "mandate_id": source_mandate_id},
-            )) is not None
-            and review["decision"] == "ACCEPTED"
+            or receipt.get("evidence_status") == "REPORTED" and receipt.get("source") == "CALLER_REPORTED"
         )
         or type(recorded_revision) is not int
         or receipt.get("evidence_ref")
@@ -721,7 +736,7 @@ def _continuity_reusable_check(
         recorded_revision, recorded_revision, require_criterion_digests=True,
     ):
         return False
-    return not any(
+    return not require_latest or not any(
         item.get("criterion_id") == criterion["id"]
         and item.get("task_id") == task["id"]
         and item.get("feature_id", feature_id) == feature_id
@@ -738,9 +753,17 @@ def continuity_task_status(
     tasks: Sequence[ContinuityTaskView] | None = None,
 ) -> str:
     """Derive operational status; a report alone never completes a Task."""
+    return _continuity_task_progress(state, feature, task, tasks)[0]
+
+
+def _continuity_task_progress(
+    state: ContinuityStateView, feature: ContinuityFeatureView,
+    task: ContinuityTaskView, tasks: Sequence[ContinuityTaskView] | None,
+) -> tuple[str, bool]:
+    """Distinguish completion from successful work that can unblock a dependent Task."""
     execution = state["execution"]
     if execution is not None and execution["task_id"] == task["id"]:
-        return "OUTCOME_UNKNOWN"
+        return "OUTCOME_UNKNOWN", False
     attempts = [item for item in state["attempts"] if item["task_id"] == task["id"]]
     events = [
         item for item in state.get("task_events", ())
@@ -749,13 +772,13 @@ def continuity_task_status(
     latest_event = events[-1] if events else None
     if latest_event is not None:
         if latest_event["event"] == "BLOCKED":
-            return "BLOCKED"
+            return "BLOCKED", False
         if latest_event["event"] == "CANCELED":
-            return "CANCELED"
+            return "CANCELED", False
         if latest_event["event"] == "REOPENED" and len(attempts) <= latest_event["attempt_count"]:
-            return "READY"
+            return "READY", False
     if not attempts:
-        return "READY"
+        return "READY", False
     last = attempts[-1]
     feature_id = feature.get("id")
     if (
@@ -767,40 +790,52 @@ def continuity_task_status(
         and last.get("mandate_id") != feature.get("mandate_id")
         and not _continuity_reusable_attempt(state, feature, task, last)
     ):
-        return "READY"
+        return "READY", False
     if last["status"] in ("STARTED", "OUTCOME_UNKNOWN"):
-        return "OUTCOME_UNKNOWN"
+        return "OUTCOME_UNKNOWN", False
     if last["status"] == "RECONCILED_INCOMPLETE":
-        return "READY"
+        return "READY", False
     if last.get("result_status") == "BLOCKED":
-        return "BLOCKED"
+        return "BLOCKED", False
     if last["status"] == "REPORTED" and last.get("result_status") != "SUCCEEDED":
-        return "REPORTED"
+        return "REPORTED", False
     if last["status"] not in ("REPORTED", "RECONCILED_COMPLETE"):
-        return "READY"
+        return "READY", False
     checks = continuity_current_checks(
         state, feature, tasks=tasks, task_id=task["id"],
     )
-    if latest_event is not None and latest_event["event"] == "REOPENED" and any(
-        type(recorded_revision := check.get("recorded_revision")) is int
-        and recorded_revision <= latest_event["recorded_revision"]
-        for check in checks.values()
-    ):
-        return "REPORTED"
+    if latest_event is not None and latest_event["event"] == "REOPENED":
+        checks = {
+            identity: check for identity, check in checks.items()
+            if type(recorded_revision := check.get("recorded_revision")) is int
+            and recorded_revision > latest_event["recorded_revision"]
+        }
+    verdicts = {
+        identity: review["decision"] for identity, check in checks.items()
+        if (review := _review_decision_current(state, feature, identity, check)) is not None
+    }
     if all(
-        (check := checks.get(identity)) is not None
-        and (
-            check.get("passed") is True
-            or (
-                (review := _review_decision_current(state, feature, identity, check))
-                is not None
-                and review["decision"] == "ACCEPTED"
-            )
-        )
+        checks.get(identity, {}).get("passed") is True or verdicts.get(identity) == "ACCEPTED"
         for identity in task["criteria_ids"]
     ):
-        return "COMPLETED"
-    return "REPORTED"
+        return "COMPLETED", True
+    implemented = (
+        "task_digest" in last and continuity_attempt_success_attributed(last)
+        and not any(check.get("status") == "FAILED" for check in checks.values())
+    )
+    if implemented and any(
+        decision["task_id"] == task["id"] and decision["decision"] == "REJECTED"
+        for decision in state.get("review_decisions", ())
+    ):
+        # Replacing a report is not a decision about the implementation it describes.
+        start = last.get("started_revision", 0)
+        if latest_event is not None and latest_event["event"] == "REOPENED":
+            start = max(start, latest_event["recorded_revision"] + 1)
+        reviewed = continuity_current_checks(
+            state, feature, tasks=tasks, task_id=task["id"], _reviewed_since=start,
+        )
+        implemented = all(check.get("review_verdict") != "REJECTED" for check in reviewed.values())
+    return "REPORTED", implemented
 
 
 def continuity_task_prerequisites(
@@ -823,30 +858,40 @@ def continuity_task_eligible(
     tasks: Sequence[ContinuityTaskView],
     task: ContinuityTaskView,
     *,
-    task_statuses: Mapping[str, str] | None = None,
+    task_progress: Mapping[str, tuple[str, bool]] | None = None,
 ) -> bool:
-    """Require every dependency to be completed and the Task itself ready."""
+    """Require current successful work for every transitive in-scope dependency."""
     by_id = {item["id"]: item for item in tasks}
 
-    def status(identity: str) -> str | None:
-        if task_statuses is not None:
-            return task_statuses.get(identity)
+    def progress(identity: str) -> tuple[str, bool]:
+        if task_progress is not None:
+            return task_progress.get(identity, ("", False))
         item = by_id.get(identity)
-        return None if item is None else continuity_task_status(state, feature, item, tasks)
+        return ("", False) if item is None else _continuity_task_progress(state, feature, item, tasks)
 
-    return status(task["id"]) == "READY" and all(
-        status(dependency) == "COMPLETED"
-        for dependency in continuity_task_prerequisites(
-            {identity: item["depends_on"] for identity, item in by_id.items()}, (task["id"],),
-        )
-    )
+    if progress(task["id"])[0] != "READY":
+        return False
+    partial = next((
+        mandate for mandate in state.get("mandates", ())
+        if mandate["id"] == feature.get("mandate_id") and mandate["mode"] == "PARTIAL"
+    ), None)
+    for dependency in continuity_task_prerequisites(
+        {identity: item["depends_on"] for identity, item in by_id.items()}, (task["id"],),
+    ):
+        status, implemented = progress(dependency)
+        if not implemented or (
+            partial is not None and not _continuity_mandate_covers_task(partial, by_id[dependency])
+            and status != "COMPLETED"
+        ):
+            return False
+    return True
 
 
-def continuity_pending_verification(
+def continuity_pending_verifications(
     state: ContinuityStateView, feature: ContinuityFeatureView,
     tasks: Sequence[ContinuityTaskView], task: ContinuityTaskView,
-) -> str | None:
-    """Find a missing bound receipt for a Task already projected as REPORTED."""
+) -> Iterator[str]:
+    """Yield missing bound receipts for this reported Task, without borrowing from another."""
     attempt = next((
         item for item in reversed(state["attempts"]) if item["task_id"] == task["id"]
     ), None)
@@ -857,7 +902,7 @@ def continuity_pending_verification(
             or (attempt["status"] == "REPORTED" and attempt.get("result_status") == "SUCCEEDED")
         )
     ):
-        return None
+        return
     checks = continuity_current_checks(state, feature, tasks=tasks, task_id=task["id"])
     reopened = next((
         item["recorded_revision"] for item in reversed(state.get("task_events", ()))
@@ -873,8 +918,7 @@ def continuity_pending_verification(
         if check is None or (
             type(revision := check.get("recorded_revision")) is int and revision <= reopened
         ):
-            return identity
-    return None
+            yield identity
 
 
 def continuity_objective_coverage(
@@ -883,12 +927,13 @@ def continuity_objective_coverage(
     tasks: Sequence[ContinuityTaskView],
 ) -> ContinuityObjectiveCoverage:
     """Derive current Increment-to-Task coverage and operational Task states once."""
-    task_statuses = {
-        task["id"]: continuity_task_status(state, feature, task, tasks)
+    progress = {
+        task["id"]: _continuity_task_progress(state, feature, task, tasks)
         for task in tasks
     }
+    task_statuses = {identity: status for identity, (status, _) in progress.items()}
     task_eligibility = {
-        task["id"]: continuity_task_eligible(state, feature, tasks, task, task_statuses=task_statuses)
+        task["id"]: continuity_task_eligible(state, feature, tasks, task, task_progress=progress)
         for task in tasks
     }
     task_ids_by_increment: dict[str, list[str]] = {
@@ -923,6 +968,7 @@ def continuity_objective_coverage(
         })
     return {
         "task_statuses": task_statuses,
+        "task_implemented": {identity: implemented for identity, (_, implemented) in progress.items()},
         "task_eligibility": task_eligibility,
         "increments": increments,
         "missing_increment_task_ids": [

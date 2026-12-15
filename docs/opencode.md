@@ -209,12 +209,27 @@ tool effects, and bare claims do not establish PASS. This is an observation of
 the recorded run, not a guarantee of later runtime health or an audit of
 external changes. For visual judgment or other subjective criteria, use `review`.
 
-For subjective evidence, inspect the report and use the token shown by
-`/evospec.review`. Send one plain message:
-`EVOSPEC REVIEW ACCEPTED <token> <reason>` or
-`EVOSPEC REVIEW REJECTED <token> <reason>`. The adapter checks the actual
-message against the exact report before asking for permission to record it.
-Approving a tool permission or invoking Complete is not a review verdict.
+Implement continues agreed eligible Tasks across Increments. A current
+successful result can unblock a dependency while its checks are pending.
+Implement records demonstrable objective checks, skips checks that need later
+work, and reports remaining evidence rather than asking for subjective
+verdicts. Checks remain Task-specific even when several Tasks share a criterion.
+If no Task is eligible, Implement can check a reported Task's own demonstrable
+behavior even when a peer is blocked. If the first suggested check still
+needs later effects, leave it pending and consider the other advisory checks
+for that Task.
+
+For subjective evidence, `/evospec.review` shows the Task, criterion and report
+and asks, **Do you accept this criterion?** Choose **Yes** or **No** in the
+OpenCode question. No token or reason is required. To give a reason, use
+the custom answer, for example `No: the keyboard check is missing`.
+EvoSpec checks the actual answer against the current report before requesting
+write permission. If the question is unavailable or dismissed, the review
+remains pending. Approving a tool permission or invoking Complete is not a
+review verdict.
+A new report does not clear a No on the same implementation. Dependent work
+stays blocked until the current report is accepted or a successful correction
+supersedes the rejected implementation.
 
 ### Native command results
 

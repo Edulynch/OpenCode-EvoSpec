@@ -17,6 +17,12 @@ rechecks only agreed scope, and neither implies completion.
 The [approved E0 validation and scenario matrix](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/e0-v2-validation.md)
 records the original method-only approval, not today's command surface.
 
+Resolve material uncertainty before implementing. Then continue eligible
+agreed work and record demonstrable objective checks without routine
+confirmation. Successful work can unblock dependent Tasks while some evidence
+is pending; it does not establish a PASS. Defer checks that need later work
+and keep subjective judgment and final completion human.
+
 ## Core terms and boundaries
 
 | Term | Meaning in this contract | Boundary |

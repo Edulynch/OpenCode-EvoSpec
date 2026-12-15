@@ -357,7 +357,7 @@ const basis = {
 }
 const shellFrame = (id, ran, exit = probe.exitCode) => ({
   type: "assistant", id: `msg-${id}`, content: [{
-    type: "tool", id, name: "shell", time: { ran, completed: ran + 1 },
+    type: "tool", id, name: "shell", executed: false, time: { ran, completed: ran + 1 },
     state: { status: "completed", input: { command: basis.check_target, workdir: process.cwd() },
       metadata: { status: "completed", exit, truncated: false },
       content: [{ type: "text", text: probe.stdout.toString() }] },
@@ -391,6 +391,14 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
 } })
 const toolContext = { id: "call-current", sessionID: "ses-composed", messageID: "msg-current", agent: "test" }
 const verify = (data = scope) => definitions[0].execute({ operation: "verify", expected_revision: basis.revision, data }, toolContext)
+const checkpointShell = history[0].content[0]
+checkpointShell.executed = true
+await strict.rejects(verify(), /not a complete terminal outcome/)
+delete checkpointShell.executed
+await strict.rejects(verify(), /not a complete terminal outcome/)
+strict.equal(verificationPrompts, 0)
+strict.equal(receipts, 0)
+checkpointShell.executed = false
 await verify()
 history = [shellFrame("task-a-failure", 120, 1), shellFrame("task-b-same-command", 220)]
 await strict.rejects(verify(), /no unambiguous current host shell result/)
@@ -401,13 +409,21 @@ history = []
 const prepare = { ...scope, phase: "prepare" }, marker = await verify(prepare)
 strict.equal(receipts, 1)
 history = [{ type: "assistant", id: "prepare-message", content: [{
-  type: "tool", id: "prepare-call", name: "evospec_continuity", time: { ran: 300, completed: 310 },
+  type: "tool", id: "prepare-call", name: "evospec_continuity", executed: false, time: { ran: 300, completed: 310 },
   state: { status: "completed", input: { operation: "verify", data: prepare },
     content: [{ type: "text", text: marker.content }] },
 }] }, shellFrame("refreshed-probe", 320)]
 history[0].content[0].state.content[0].text = JSON.stringify({ observation_prepared: { ...basis, task_id: "task-b" } })
 await strict.rejects(verify(), /no unambiguous current host shell result/)
 history[0].content[0].state.content[0].text = marker.content
+const prepareCall = history[0].content[0]
+prepareCall.executed = true
+await strict.rejects(verify(), /no unambiguous current host shell result/)
+delete prepareCall.executed
+await strict.rejects(verify(), /no unambiguous current host shell result/)
+strict.equal(verificationPrompts, 1)
+strict.equal(receipts, 1)
+prepareCall.executed = false
 await verify()
 strict.equal(receipts, 2)
 rejectPrompt = false
@@ -1474,7 +1490,7 @@ async function ready(title, revision, outcome = title, check = "artifact-present
     const execution = Bun.spawnSync(["bun", "--version"], { cwd: root })
     assert.equal(execution.exitCode, 0)
     return { id: `${id}-message`, type: "assistant", content: [{
-      id, type: "tool", name: "shell", time: { ran, completed: Date.now() },
+      id, type: "tool", name: "shell", executed: false, time: { ran, completed: Date.now() },
       state: {
         status: "completed", input: { command: check_target, workdir: root },
         content: [{ type: "text", text: execution.stdout.toString() }],
@@ -2578,7 +2594,7 @@ let activeSession = "ses-ac1-primary"
 let toolNumber = 0
 let denyNextPermission = false
 let completeCommand
-let reviewUser, reviewInvocation
+let reviewHistory = [], reviewInvocation, duringReviewPermission
 const tool = {
   get context() {
     const sessionID = activeSession
@@ -2607,7 +2623,7 @@ const runtime = {
       assert(sessionID === activeSession, "adapter uses the executing simulated session")
       return { agent: "assistant", location: { directory: process.cwd() } }
     },
-    context: async () => [...(reviewUser ? [reviewUser] : []), ...(reviewInvocation ? [reviewInvocation] : [])],
+    context: async () => [...reviewHistory, ...(reviewInvocation ? [reviewInvocation] : [])],
     prompt: async ({ metadata }) => completionResults.push(metadata.evospec_command_result),
     hook: async () => {},
   },
@@ -2622,6 +2638,7 @@ const runtime = {
         && typeof request.source.id === "string"),
       "permission uses the exact session, with tool provenance only for tool calls")
       if (denyNextPermission) throw new Error("SIMULATED_HOST_DENIED")
+      if (operation === "review_decision") duringReviewPermission?.()
     },
   },
 }
@@ -2717,7 +2734,9 @@ const call = async (operation, expectedRevision, data = {}) => {
   }
   const requester = context()
   reviewInvocation = operation === "review_decision" ? {
-    type: "assistant", id: requester.messageID, content: [{ type: "tool", name: continuityTool.name, id: requester.id }],
+    type: "assistant", id: requester.messageID, agent: requester.agent,
+    content: [{ type: "tool", name: continuityTool.name, id: requester.id, executed: false,
+      time: { ran: 50 }, state: { status: "running", input: args } }],
   } : undefined
   const result = await continuityTool.execute(args, requester)
   const response = JSON.parse(result.content)
@@ -3253,38 +3272,63 @@ assert(reportedReview.status === "REPORTED"
 "a review remains an unexecuted caller report, never a functional PASS")
 assert(checks.length === checksBeforeObservedEvidence,
 "artifact observation and review reporting spawn no Python or Node check")
-const reviewDecisionReason = "Accepted the exact current report after inspecting the isolated app."
 const reviewInputs = {
   feature_id: featureID, criterion_id: criteria[6].id,
-  evidence_ref: reportedReview.evidence_ref, decision: "ACCEPTED",
-  reason: reviewDecisionReason, mandate_id: mandateID,
+  evidence_ref: reportedReview.evidence_ref, mandate_id: mandateID,
 }
-const reviewArgs = { operation: "review", expected_revision: reviewResult.revision, data: { feature_id: featureID } }
-const shown = await call(reviewArgs.operation, reviewArgs.expected_revision, reviewArgs.data)
+const showReview = (revision) => call("review", revision, { feature_id: featureID })
+const shown = await showReview(reviewResult.revision)
 const card = shown.review_presentations.find((item) => item.criterion_id === criteria[6].id)
-assert(card.evidence_ref === reportedReview.evidence_ref && card.text.includes(reviewReport),
-  "the review presentation binds the exact current report")
+assert(card.evidence_ref === reportedReview.evidence_ref && card.question.question.includes(reviewReport) &&
+  !Object.hasOwn(card, "verdict_token"), "the native question presents the exact report without a user-managed token")
+const presentedReview = (snapshot) => ({ type: "assistant", id: `review-read-${snapshot.revision}`, content: [{
+  type: "tool", id: "review-read", name: continuityTool.name, executed: false,
+  time: { ran: 10, completed: 20 }, state: {
+    input: { operation: "review" }, status: "completed",
+    content: [{ type: "text", text: JSON.stringify({ continuity: snapshot }) }],
+  },
+}] })
+const answeredQuestion = (id, answers, input = { questions: [card.question] }) => ({
+  type: "assistant", id, content: [{
+    type: "tool", id: "native-question", name: "question", executed: false, time: { ran: 30, completed: 40 },
+    state: { input, status: "completed", metadata: { answers } },
+  }],
+})
+const user = { type: "user", id: "review-request", text: "Review this feature" }
+const yes = answeredQuestion("review-yes", [["Yes"]])
+const read = presentedReview(shown)
 const beforeReviewPermission = permissions.length
 const beforeReviewState = await Bun.file(".evospec/continuity.json").text()
-const humanVerdict = {
-  type: "user", id: "human-review-verdict",
-  text: `EVOSPEC REVIEW ACCEPTED ${card.verdict_token} ${reviewDecisionReason}`,
-}
-for (const message of [undefined, { ...humanVerdict, type: "synthetic" }, { ...humanVerdict, text: `${humanVerdict.text}!` }]) {
-  reviewUser = message
+const providerQuestion = structuredClone(yes)
+providerQuestion.content[0].executed = true
+const prematureQuestion = structuredClone(yes)
+prematureQuestion.content[0].time.ran = 15
+const cancelledQuestion = structuredClone(yes)
+cancelledQuestion.content[0].state.status = "error"
+for (const history of [
+  [user, read], [user, yes], [user, yes, read], [user, read, answeredQuestion("unrelated", [["Yes"]], { questions: [] })],
+  [user, read, providerQuestion], [user, read, prematureQuestion], [user, read, cancelledQuestion],
+  [user, read, answeredQuestion("multi", [["Yes", "No"]])],
+  [user, read, answeredQuestion("ambiguous", [["Yes or no"]])],
+  [user, read, yes, { type: "user", id: "unrelated-user", text: "Yes" }],
+  [user, read, { type: "assistant", id: "claim", content: [{ type: "text", text: "They said Yes." }] }],
+]) {
+  reviewHistory = history
   let denied = false
   try { await call("review_decision", reviewResult.revision, reviewInputs) }
   catch (error) { denied = /DECISION_AGREEMENT_REQUIRED/.test(String(error)) }
   assert(denied && permissions.length === beforeReviewPermission
     && await Bun.file(".evospec/continuity.json").text() === beforeReviewState,
-  "tool-only, synthetic, and different verdicts fail before even an allowed write permission")
+  "unbound, ambiguous, cancelled and untrusted answers fail before write permission")
 }
-reviewUser = humanVerdict
+reviewHistory = [user, read, yes]
 for (const [revision, data, expected] of [
   [reviewResult.revision - 1, reviewInputs, /STALE_REVISION/],
   [reviewResult.revision, { ...reviewInputs, evidence_ref: "different-report" }, /DECISION_AGREEMENT_REQUIRED/],
+  [reviewResult.revision, { ...reviewInputs, decision: "REJECTED" }, /DECISION_AGREEMENT_REQUIRED/],
+  [reviewResult.revision, { ...reviewInputs, reason: "invented by the agent" }, /DECISION_AGREEMENT_REQUIRED/],
   [reviewResult.revision, { ...reviewInputs, tool_message_id: "fake" }, /observed by the adapter/],
-  [reviewResult.revision, { ...reviewInputs, verdict_message_id: humanVerdict.id }, /observed by the adapter/],
+  [reviewResult.revision, { ...reviewInputs, verdict_message_id: "fake" }, /observed by the adapter/],
 ]) {
   let denied = false
   try { await call("review_decision", revision, data) }
@@ -3301,16 +3345,40 @@ finally { denyNextPermission = false }
 assert(reviewPermissionDenied && permissions.length === beforeReviewPermission + 1
   && await Bun.file(".evospec/continuity.json").text() === beforeReviewState,
 "native permission denial leaves the exact review report unaccepted")
-current = await call("review_decision", reviewResult.revision, reviewInputs)
-reviewUser = reviewInvocation = undefined
+duringReviewPermission = () => { reviewHistory = [user, read, answeredQuestion("changed", [["No"]])] }
+let raced = false
+try { await call("review_decision", reviewResult.revision, reviewInputs) }
+catch (error) { raced = /while permission was pending/.test(String(error)) }
+finally { duringReviewPermission = undefined }
+assert(raced && permissions.length === beforeReviewPermission + 2
+  && await Bun.file(".evospec/continuity.json").text() === beforeReviewState,
+"a changed native answer during write permission is not admitted")
+const reviewReason = "This criterion still needs a keyboard check."
+reviewHistory = [user, read, answeredQuestion("review-no", [[`No: ${reviewReason}`]])]
+const rejectedReview = await call("review_decision", reviewResult.revision, reviewInputs)
+const rejectedDecision = rejectedReview.selected_feature.criteria.find((criterion) => criterion.id === criteria[6].id).review_decision
+assert(rejectedDecision.decision === "REJECTED" && rejectedDecision.reason === reviewReason &&
+  rejectedReview.selected_feature.tasks.find((task) => task.id === task6.id).status === "REPORTED",
+"the host's No and supplied reason preserve the pending Task")
+const shownAgain = await showReview(rejectedReview.revision)
+reviewHistory = [user, read, yes]
+let stalePresentation = false
+try { await call("review_decision", rejectedReview.revision, reviewInputs) }
+catch (error) { stalePresentation = /DECISION_AGREEMENT_REQUIRED/.test(String(error)) }
+assert(stalePresentation && permissions.length === beforeReviewPermission + 3,
+  "a stale presentation cannot authorize even the same report at a newer revision")
+reviewHistory = [user, presentedReview(shownAgain), yes]
+current = await call("review_decision", rejectedReview.revision, reviewInputs)
+reviewHistory = []
+reviewInvocation = undefined
 const acceptedReview = current.selected_feature.criteria
   .find((criterion) => criterion.id === criteria[6].id).review_decision
 assert(acceptedReview?.decision === "ACCEPTED"
   && acceptedReview.evidence_ref === reportedReview.evidence_ref
-  && acceptedReview.verdict_message_id === humanVerdict.id
+  && /^question:[0-9a-f]{64}$/.test(acceptedReview.verdict_message_id)
   && acceptedReview.tool_message_id === undefined
   && acceptedReview.observed_message_id === undefined
-  && acceptedReview.reason === reviewDecisionReason
+  && acceptedReview.reason === ""
   && current.selected_feature.tasks.find((task) => task.id === task6.id).status === "COMPLETED",
 "the separate exact review decision, not the report itself, completes the review Task")
 await Promise.all(pendingReads)
@@ -3340,10 +3408,10 @@ assert(JSON.stringify(Object.keys(reviewDecisionRequest.data).sort()) === JSON.s
 ].sort())
   && reviewDecisionRequest.data.evidence_ref === reportedReview.evidence_ref,
 "the exact review_decision wire keys bind the decision and reason to current evidence")
-const artifactPermission = JSON.parse(permissions.at(-4).resources[0])
-const reviewPermission = JSON.parse(permissions.at(-3).resources[0])
+const artifactPermission = JSON.parse(permissions[beforeReviewPermission - 2].resources[0])
+const reviewPermission = JSON.parse(permissions[beforeReviewPermission - 1].resources[0])
 const reviewDecisionPermission = JSON.parse(permissions.at(-1).resources[0])
-assert(permissions.at(-4).action === "evospec_continuity_verify"
+assert(permissions[beforeReviewPermission - 2].action === "evospec_continuity_verify"
   && artifactPermission.operation === "verify"
   && artifactPermission.feature_id === featureID
   && artifactPermission.task_id === task6.id
@@ -3351,7 +3419,7 @@ assert(permissions.at(-4).action === "evospec_continuity_verify"
   && artifactPermission.check_kind === "artifact-present"
   && artifactPermission.check_target === "index.html",
 "Core-observed artifact recording still requires exact host permission")
-assert(permissions.at(-3).action === "evospec_continuity_verify"
+assert(permissions[beforeReviewPermission - 1].action === "evospec_continuity_verify"
   && reviewPermission.criterion_id === criteria[6].id
   && reviewPermission.check_kind === "review"
   && permissions.at(-1).action === "evospec_continuity_write"
@@ -3805,6 +3873,59 @@ const featureCReports = protocolRequests.filter((request) =>
     && request.data.feature_id === featureC.id)
 assert(featureCBegins.length === 1 && featureCReports.length === 1,
 "criterion-only replacement reaches terminal close with no extra begin or report")
+if (!efficiencyMetrics) {
+  let shared = await call("specify", closedC.revision, {
+    title: "Shared subjective review", outcome: "Both Tasks are independently reviewed.",
+    criteria: [{ description: "The result is clear", check_kind: "review", check_target: "Inspect the result" }],
+    tasks: ["Inspect the result", "Inspect the result"].map((title) => ({ title, criteria: [0] })),
+  })
+  const { id: feature_id, tasks, criteria: [criterion] } = shared.selected_feature
+  shared = await call("implement", shared.revision, { feature_id, phase: "start", mode: "ALL" })
+  const mandate_id = shared.mandate.id
+  for (const task of tasks) {
+    const target = { feature_id, task_id: task.id, mandate_id }
+    shared = await call("implement", shared.revision, { ...target, phase: "begin" })
+    shared = await call("implement", shared.revision, { ...target, phase: "report", result: "SUCCEEDED", report: reviewReport })
+    shared = await call("verify", shared.revision, { ...target, criterion_id: criterion.id, report: reviewReport })
+  }
+  const present = () => call("review", shared.revision, { feature_id })
+  let shownShared = await present()
+  const [first, second] = shownShared.review_presentations
+  assert(first.task_id === tasks[0].id && second.task_id === tasks[1].id &&
+    first.question.question.includes("Task 1: Inspect the result") &&
+    second.question.question.includes("Task 2: Inspect the result") &&
+    [first, second].every(({ question }) => question.question.includes(reviewReport) &&
+      question.question.includes("Criterion 1: The result is clear") &&
+      !question.question.includes(tasks[0].id) && !question.question.includes(tasks[1].id)),
+  "identical titles, criterion and report still have distinct readable Task labels")
+  const decide = (card) => call("review_decision", shared.revision, {
+    feature_id, mandate_id, criterion_id: card.criterion_id, evidence_ref: card.evidence_ref,
+  })
+  const choose = (card, id) => [user, presentedReview(shownShared),
+    answeredQuestion(id, [["Yes"]], { questions: [card.question] })]
+  reviewHistory = choose(second, "wrong-shared-answer")
+  const before = await Bun.file(".evospec/continuity.json").text(), promptCount = permissions.length
+  let wrongTask = false
+  try { await decide(first) }
+  catch (error) { wrongTask = /DECISION_AGREEMENT_REQUIRED/.test(String(error)) }
+  assert(wrongTask && permissions.length === promptCount && await Bun.file(".evospec/continuity.json").text() === before,
+    "an answer to the sibling Task's identical report cannot approve this receipt")
+  reviewHistory = choose(first, "first-shared-answer")
+  shared = await decide(first)
+  assert(shared.selected_feature.tasks.map(({ status }) => status).join(",") === "COMPLETED,REPORTED",
+    "the first answer decides only the first Task")
+  shownShared = await present()
+  const [remaining] = shownShared.review_presentations
+  assert(remaining.evidence_ref === second.evidence_ref && remaining.question.question === second.question.question,
+    "removing the first pending report does not change the second Task label")
+  reviewHistory = choose(remaining, "second-shared-answer")
+  shared = await decide(remaining)
+  reviewHistory = []
+  reviewInvocation = undefined
+  assert(shared.selected_feature.tasks.every(({ status }) => status === "COMPLETED") &&
+    shared.selected_feature.status === "OPEN",
+    "both reports receive their own verdict and still require explicit Feature completion")
+}
 const writeRequests = permissions.map((request) => ({
   action: request.action,
   resource: JSON.parse(request.resources[0]),

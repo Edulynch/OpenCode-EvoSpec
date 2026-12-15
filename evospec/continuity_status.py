@@ -53,7 +53,7 @@ from .lifecycle import (
     continuity_close_blockers,
     continuity_current_checks,
     continuity_objective_coverage,
-    continuity_pending_verification,
+    continuity_pending_verifications,
     continuity_receipt_outcomes_current,
     continuity_task_prerequisites,
     continuity_task_reports,
@@ -599,6 +599,7 @@ def _implementation_projection(
         else objective_coverage
     )
     task_statuses = current_coverage["task_statuses"]
+    task_implemented = current_coverage["task_implemented"]
     task_eligibility = current_coverage["task_eligibility"]
     coverage_by_increment = {
         item["id"]: item for item in current_coverage["increments"]
@@ -687,24 +688,20 @@ def _implementation_projection(
         )
     else:
         ordered_groups = [by_increment.get(None, [])]
+    dependencies = {task["id"]: task["depends_on"] for task in scoped_tasks}
     next_task: str | None = None
     for group in ordered_groups:
-        if not group:
-            break
-        if any(item["status"] != "COMPLETED" for item in group):
+        next_task = next((cast(str, item["id"]) for item in group if item["eligible"]), None)
+        if next_task is None and mandate["mode"] == "ALL":
+            # Earlier Increments have priority, but their prerequisites may be planned later.
+            needed = set(continuity_task_prerequisites(
+                dependencies, (cast(str, item["id"]) for item in group if item["status"] == "READY"),
+            ))
             next_task = next((
-                cast(str, item["id"]) for item in group if item["status"] == "READY" and item["eligible"]
+                task["id"] for task in scoped_tasks
+                if task["id"] in needed and task_eligibility[task["id"]]
             ), None)
-            if next_task is None and mandate["mode"] == "ALL":
-                # Earlier Increments have priority, but their prerequisites may be planned later.
-                dependencies = {task["id"]: task["depends_on"] for task in scoped_tasks}
-                needed = set(continuity_task_prerequisites(
-                    dependencies, (cast(str, item["id"]) for item in group if item["status"] == "READY"),
-                ))
-                next_task = next((
-                    task["id"] for task in scoped_tasks
-                    if task["id"] in needed and task_eligibility[task["id"]]
-                ), None)
+        if next_task is not None:
             break
 
     unassigned_criteria = [
@@ -750,22 +747,37 @@ def _implementation_projection(
     admitted_open = state["features"][mandate["feature_id"]]["status"] == "OPEN"
     if execution is not None or not admitted_open:
         next_task = None
-    if (
-        status in ("REPORTED", "PENDING") and execution is None
-        and admitted_open
-    ):
-        for task in task_views:
-            task_id = task["id"]
-            if task_statuses[task_id] != "REPORTED":
-                continue
-            criterion_id = continuity_pending_verification(
-                current_state, current_feature, task_views, task,
-            )
-            if criterion_id is not None:
-                view["next_verification"] = {
-                    "task_id": task_id, "criterion_id": criterion_id,
-                }
+    if status != "PAUSED" and execution is None and admitted_open:
+        # A shared criterion may need a later Task's effects to be demonstrable.
+        reviews = {item["id"] for item in feature["criteria"] if item["check_kind"] == "review"}
+        candidates = (
+            (task["id"], identity)
+            for task in task_views if task_statuses[task["id"]] == "REPORTED"
+            for identity in continuity_pending_verifications(current_state, current_feature, task_views, task)
+        )
+        pending_review = None
+        pending_shared: dict[str, list[str]] = {}
+        for pending in candidates:
+            task_id, identity = pending
+            ready = all(other == task_id or task_implemented[other] for other in linked_tasks[identity])
+            if identity in reviews:
+                if next_task is None and ready and pending_review is None:
+                    pending_review = pending
+            elif ready:
                 break
+            elif next_task is None:
+                # The executor can still check this Task's own behavior if already demonstrable.
+                pending_shared.setdefault(task_id, []).append(identity)
+        else:
+            pending = pending_review
+            if pending_shared:
+                task_id, identities = next(iter(pending_shared.items()))
+                pending = (task_id, identities[0])
+                for item in task_projection:
+                    if advisory := pending_shared.get(cast(str, item["id"])):
+                        item["advisory_criterion_ids"] = advisory
+        if pending is not None:
+            view["next_verification"] = {"task_id": pending[0], "criterion_id": pending[1]}
     view.update({
         "status": status, "criteria": criteria, "increments": increments,
         "tasks": task_projection, "next_task": next_task,
@@ -918,6 +930,7 @@ def _project_status(
         current_status = "OPEN" if pending_evolution else feature_state["status"]
         feature_mandate = _feature_mandate(state, feature_id)
         mandate_id = None if feature_mandate is None else feature_mandate["id"]
+        review_scope = None if feature_mandate is None else set(_mandate_task_ids(feature_mandate, tasks))
         continuity_state = _continuity_state_view(state)
         continuity_feature = _continuity_feature_view(feature, state, tasks)
         task_views = tuple(_continuity_task_view(item) for item in tasks)
@@ -1010,7 +1023,10 @@ def _project_status(
                 )
                 if not _review_is_observed(decision):
                     reviews_observed = False
-                    if current_status == "OPEN" and check is not None and check.get("status") == "REPORTED":
+                    if (
+                        current_status == "OPEN" and check is not None and check.get("status") == "REPORTED"
+                        and (review_scope is None or task["id"] in review_scope)
+                    ):
                         pending_review_decisions.append({
                             "criterion_id": identity, "task_id": task["id"], "evidence_ref": check.get("evidence_ref"),
                             "description": criterion["description"], "report": check.get("report"),
@@ -1170,7 +1186,10 @@ def _project_status(
         result["next_task"] = _next_task(selected_feature) if state["execution"] is None else None
     else:
         result["mandate"] = implementation
-        result["next_task"] = implementation["next_task"] if state["execution"] is None else None
+        result["next_task"] = (
+            implementation["next_task"] if state["execution"] is None and selected_feature is not None
+            and not selected_feature["paused"] and not selected_feature.get("pending_evolution") else None
+        )
     return result
 
 
@@ -1275,7 +1294,15 @@ def _compact_work_rows(
             task["task_id"]: task["task_digest"] for task in acceptance["tasks"]
         }
         items = [_compact_task(row, repeated_description) for row in rows]
+        mandate = cast(dict[str, object] | None, feature.get("mandate"))
+        advisories = {} if mandate is None else {
+            task["id"]: task["advisory_criterion_ids"]
+            for task in cast(list[dict[str, object]], mandate.get("tasks", []))
+            if "advisory_criterion_ids" in task
+        }
         for row, item in zip(rows, items, strict=True):
+            if row["id"] in advisories:
+                item["advisory_criterion_ids"] = advisories[row["id"]]
             digest = accepted_tasks.get(cast(str, row["id"]))
             if digest is not None and digest == _digest(
                 _continuity_task_view(cast(ContinuityTaskDocument, cast(object, row)))
@@ -1459,10 +1486,11 @@ def compact_continuity_result(
             ),
         }
     if active is None and not feature["paused"] and feature["status"] == "OPEN" and not feature.get("pending_evolution"):
-        if mandate is not None and "next_verification" in mandate:
-            compact["next_verification"] = mandate["next_verification"]
-        elif mandate is not None and mandate["status"] == "PENDING" and mandate["next_task"] is not None:
-            compact["next_task"] = mandate["next_task"]
+        if mandate is not None:
+            if "next_verification" in mandate:
+                compact["next_verification"] = mandate["next_verification"]
+            if mandate["next_task"] is not None:
+                compact["next_task"] = mandate["next_task"]
         elif mandate is None and (task_id := _next_task(feature)) is not None:
             compact["next_task"] = task_id
     historical_outcome_unknown = feature.get("historical_outcome_unknown")
@@ -1483,7 +1511,13 @@ def compact_continuity_result(
     elif pending_detour is not None:
         next_action = "Record the detour outcome before continuing."
     elif "next_verification" in compact:
-        next_action = "Verify the next pending criterion without replaying implementation."
+        target = cast(dict[str, str], compact["next_verification"])
+        criterion = next(item for item in criteria if item["id"] == target["criterion_id"])
+        next_action = (
+            "Use /evospec.review for remaining subjective evidence."
+            if criterion["check_kind"] == "review"
+            else "Verify the next pending criterion if demonstrable, without replaying implementation."
+        )
     elif "next_task" in compact:
         task = next(item for item in tasks if item["id"] == compact["next_task"])
         next_action = f"Continue with {task['title']}."

@@ -1772,7 +1772,7 @@ def _mutate(
                 tuple(_continuity_task_view(item) for item in tasks),
                 _continuity_task_view(task),
             ):
-                raise ContinuityError("TASK_NOT_ELIGIBLE", "Task dependencies or current checks are not complete")
+                raise ContinuityError("TASK_NOT_ELIGIBLE", "Task is not ready or a prerequisite is unfinished or blocked")
             task_state = candidate["task_states"][task["id"]]
             attempt = task_state["attempts"] + 1
             task_state["attempts"] = attempt
@@ -2009,20 +2009,20 @@ def _mutate(
             )
         task_id = current_check.get("task_id")
         task_digest = current_check.get("task_digest")
-        if (
-            not isinstance(task_id, str)
-            or not isinstance(task_digest, str)
-            or task_id not in {item["id"] for item in tasks}
-        ):
+        review_task = next((item for item in tasks if item["id"] == task_id), None)
+        if review_task is None or not isinstance(task_digest, str):
             raise ContinuityError(
                 "REVIEW_EVIDENCE_STALE",
                 "review report has no current attributable Task",
             )
+        if mandate is not None and not _mandate_allows_task(mandate, review_task):
+            raise ContinuityError("MANDATE_SCOPE", "review Task is outside the active implementation mandate")
         decision_kind = data.get("decision")
         if decision_kind not in ("ACCEPTED", "REJECTED"):
             raise ContinuityError(
                 "INVALID_REQUEST", "decision must be ACCEPTED or REJECTED",
             )
+        reason = data.get("reason", "")
         review: ContinuityReviewDecision = {
             "id": _new_id("D", candidate),
             "feature_id": feature_id,
@@ -2030,11 +2030,11 @@ def _mutate(
             "criterion_id": criterion["id"],
             "criterion_digest": _digest(criterion),
             "evidence_ref": evidence_ref,
-            "task_id": task_id,
+            "task_id": review_task["id"],
             "task_digest": task_digest,
             "mandate_id": cast(str | None, current_check.get("mandate_id")),
             "decision": cast(str, decision_kind),
-            "reason": _text(data.get("reason"), "reason", maximum=2048),
+            "reason": _text(reason, "reason", maximum=2048, allow_empty=reason == ""),
             "revision": state["revision"] + 1,
             "session_id": session_id,
         }

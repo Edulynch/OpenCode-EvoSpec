@@ -324,28 +324,70 @@ function sameRequester(context, requester) {
 function reviewPresentations(feature) {
   return (feature.pending_review_decisions ?? []).flatMap((review) => {
     if (typeof review.report !== "string" || typeof review.evidence_ref !== "string") return []
-    const text = `🔍 Review decision for ${feature.title}\nCriterion: ${review.description}\nReport:\n${review.report}`
+    const task = feature.tasks.findIndex((item) => item.id === review.task_id)
+    const criterion = feature.criteria.findIndex((item) => item.id === review.criterion_id)
+    if (task < 0 || criterion < 0) return []
     return [{
-      criterion_id: review.criterion_id, evidence_ref: review.evidence_ref, task_id: review.task_id, text,
-      verdict_token: createHash("sha256").update(JSON.stringify([feature.id, review.task_id, review.evidence_ref, text])).digest("hex"),
+      criterion_id: review.criterion_id, evidence_ref: review.evidence_ref, task_id: review.task_id,
+      question: {
+        header: "Criterion review",
+        question: `Feature: ${feature.title}\nTask ${task + 1}: ${feature.tasks[task].title}\nCriterion ${criterion + 1}: ${review.description}\nReport:\n${review.report}\n\nDo you accept this criterion?`,
+        options: [
+          { label: "Yes", description: "Accept this criterion" },
+          { label: "No", description: "Reject this criterion" },
+        ],
+        multiple: false,
+      },
     }]
   })
 }
 
-async function humanReviewVerdict(runtime, context, card, data) {
+async function humanReviewVerdict(runtime, context, card, revision, featureID, root) {
   const history = await runtime.session.context({ sessionID: context.sessionID })
-  const userIndex = history.findLastIndex(({ type }) => type === "user")
-  const user = history[userIndex]
-  const invocation = history.findIndex((message) => message.type === "assistant" && message.id === context.messageID &&
-    message.content?.some((part) => part.type === "tool" && part.name === "evospec_continuity" && part.id === context.id))
-  if (!decisionIdentity(user?.id) || invocation <= userIndex ||
-      [user.files, user.agents, user.skills].some((items) => items?.length) ||
-      !["ACCEPTED", "REJECTED"].includes(data.decision) || typeof data.reason !== "string" ||
-      !data.reason.trim() || /[\r\n]/.test(data.reason) ||
-      user.text !== `EVOSPEC REVIEW ${data.decision} ${card.verdict_token} ${data.reason}`) {
-    throw decisionAgreementRequired("the current user must send the exact review verdict, token, and reason")
+  const start = history.findLastIndex(({ type }) => type === "user")
+  const turn = history.slice(start + 1)
+  const [review, question, invocation] = turn.flatMap((message) => message.type === "assistant" ?
+    (message.content ?? []).filter((part) => part.type === "tool").map((part) => ({ message, part })) : []).slice(-3)
+  const required = () => decisionAgreementRequired("present this exact current review in one native question and obtain a clear Yes or No")
+  if (start < 0 || turn.some(({ type }) => !["assistant", "skill"].includes(type)) ||
+      review?.part.name !== "evospec_continuity" || review.part.state?.input?.operation !== "review" ||
+      question?.part.name !== "question" || invocation?.part.name !== "evospec_continuity" ||
+      invocation.message.id !== context.messageID || invocation.message.agent !== context.agent ||
+      invocation.part.id !== context.id || invocation.part.state?.status !== "running" ||
+      invocation.part.state.input?.operation !== "review_decision" ||
+      ![review, question, invocation].every(({ part }) => part.executed === false && Number.isSafeInteger(part.time?.ran)) ||
+      ![review, question].every(({ part }) => part.state.status === "completed" &&
+        Number.isSafeInteger(part.time.completed) && part.time.completed >= part.time.ran) ||
+      review.part.time.completed > question.part.time.ran || question.part.time.completed > invocation.part.time.ran ||
+      !isDeepStrictEqual(question.part.state.input, { questions: [card.question] }) ||
+      !decisionIdentity(question.message.id) || !decisionIdentity(question.part.id)) {
+    throw required()
   }
-  return user.id
+  let shown
+  try {
+    const content = review.part.state.content
+    shown = content.length === 1 && content[0].type === "text" && JSON.parse(content[0].text).continuity
+  } catch {
+    throw required()
+  }
+  if (shown?.review_root !== root || shown.revision !== revision || shown.review_feature?.id !== featureID ||
+      !Array.isArray(shown.review_presentations) ||
+      shown.review_presentations.filter((item) => isDeepStrictEqual(item, card)).length !== 1) {
+    throw required()
+  }
+  const answers = question.part.state.metadata?.answers
+  if (!Array.isArray(answers) || answers.length !== 1 || !Array.isArray(answers[0]) || answers[0].length !== 1 ||
+      typeof answers[0][0] !== "string") throw required()
+  const answer = /^(yes|no)(?:\.|:[ \t]*([^\r\n]+))?$/i.exec(answers[0][0].trim())
+  const reason = answer?.[2]?.trim() ?? ""
+  if (!answer || (answer[2] !== undefined && !reason) ||
+      Buffer.byteLength(reason, "utf8") > 2048 || /[\x00-\x08\x0a-\x1f]/.test(reason)) throw required()
+  return {
+    decision: answer[1].toLowerCase() === "yes" ? "ACCEPTED" : "REJECTED",
+    reason,
+    // OpenCode identifies a tool by assistant message and call ID, not call ID alone.
+    verdict_message_id: `question:${createHash("sha256").update(JSON.stringify([question.message.id, question.part.id])).digest("hex")}`,
+  }
 }
 
 async function executeReviewDecision(runtime, args, context, root) {
@@ -360,27 +402,34 @@ async function executeReviewDecision(runtime, args, context, root) {
       context, root,
     ))
     const feature = snapshot.review_feature
-    const card = feature && reviewPresentations(feature).find((item) =>
+    const cards = feature ? reviewPresentations(feature) : []
+    const card = cards.find((item) =>
       item.criterion_id === data.criterion_id && item.evidence_ref === data.evidence_ref)
-    if (!card || snapshot.revision !== args.expected_revision || feature.id !== data.feature_id) {
+    if (!card || snapshot.revision !== args.expected_revision || feature.id !== data.feature_id ||
+        cards.filter((item) => item.question.question === card.question.question).length !== 1) {
       throw decisionAgreementRequired("inspect the current report before recording a review decision")
     }
     return card
   }
   const card = await read()
-  const verdictID = await humanReviewVerdict(runtime, context, card, data)
+  const observe = () => humanReviewVerdict(runtime, context, card, args.expected_revision, data.feature_id, canonicalRoot)
+  const verdict = await observe()
+  if ((data.decision !== undefined && data.decision !== verdict.decision) ||
+      (data.reason !== undefined && data.reason !== verdict.reason)) {
+    throw decisionAgreementRequired("the decision and reason must match the actual native answer")
+  }
+  const target = { ...data, ...verdict }
   context.signal?.throwIfAborted()
-  const requester = await authorizeContinuityWrite(runtime, context, root, operation, data,
-    "evospec_continuity_write", { expected_revision: args.expected_revision, report: card.text, reason: data.reason })
-  if (!isDeepStrictEqual(await read(), card) || await humanReviewVerdict(runtime, context, card, data) !== verdictID ||
+  const requester = await authorizeContinuityWrite(runtime, context, root, operation, target,
+    "evospec_continuity_write", { expected_revision: args.expected_revision, report: card.question.question, reason: verdict.reason })
+  if (!isDeepStrictEqual(await read(), card) || !isDeepStrictEqual(await observe(), verdict) ||
       !sameRequester(context, requester) ||
       resolve(await sessionRoot(runtime, requester)) !== resolve(root) || realpathSync(root) !== canonicalRoot) {
     throw decisionAgreementRequired("the review report, requester, or repository changed while permission was pending")
   }
   context.signal?.throwIfAborted()
-  return rawExecuteRequest(runtime, continuityRequest(operation, args.expected_revision, requester.sessionID, {
-    ...data, verdict_message_id: verdictID,
-  }), context, root, true, "compact")
+  return rawExecuteRequest(runtime, continuityRequest(operation, args.expected_revision, requester.sessionID, target),
+    context, root, true, "compact")
 }
 
 async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
@@ -702,8 +751,9 @@ async function observedShellResult(runtime, sessionID, root, requested) {
   const marker = frames.findLast(({ id, part }) => id === sessionID &&
     part.name === "evospec_continuity" && part.state?.input?.operation === "verify" &&
     part.state.input.data?.phase === "prepare")
+  // OpenCode's `executed` flag denotes provider execution, not host execution.
   let prepared = false
-  if (marker?.part.state.status === "completed" && marker.part.executed !== false &&
+  if (marker?.part.state.status === "completed" && marker.part.executed === false &&
       Number.isSafeInteger(marker.part.time.completed)) {
     try {
       prepared = isDeepStrictEqual(JSON.parse(marker.part.state.content[0].text).observation_prepared, requested)
@@ -730,7 +780,7 @@ async function observedShellResult(runtime, sessionID, root, requested) {
   const { id, message, part, time } = observed
   const completed = part.time.completed
   const { metadata, content, status } = part.state
-  if (!decisionIdentity(message.id) || !decisionIdentity(part.id) || part.executed === false ||
+  if (!decisionIdentity(message.id) || !decisionIdentity(part.id) || part.executed !== false ||
       !Number.isSafeInteger(completed) || completed < time || completed >= end ||
       status !== "completed" || metadata?.status !== "completed" || metadata.truncated !== false ||
       metadata.timeout || metadata.killed || metadata.signal ||
@@ -812,6 +862,7 @@ async function executeContinuity(runtime, args, context) {
       continuityRequest(operation, args.expected_revision ?? null, context.sessionID, data), context, root))
     if (response.continuity?.review_feature) {
       response.continuity.review_presentations = reviewPresentations(response.continuity.review_feature)
+      response.continuity.review_root = realpathSync(root)
     }
     return JSON.stringify(response)
   }
