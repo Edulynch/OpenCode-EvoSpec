@@ -256,12 +256,19 @@ revision-bound review pages. Item numbers identify pending reports; criterion
 numbers instead identify Feature criteria and resolve only when one displayed
 report matches. The adapter generates `review_presentation` for
 an exact visible assistant reply. The assistant ends the turn before a
-subsequent user message. The model-facing `review_decision` accepts no verdict,
-scope, revision or provenance from the model. The adapter uses only the
-executing session's host history, rejects synthetic or delegated substitutes,
-and rechecks the completed presentation, current scope and reply after
-separate write permission. It recognizes clear affirmative, negative, scoped
-and pending replies conservatively; unavailable or ambiguous outcomes stay pending.
+subsequent user message. The model interprets that reply in the user's language
+and submits only decided reports in `review_decision` as `data.decisions`, with
+`criterion_id`, `evidence_ref`, and `decision` (`ACCEPTED` or `REJECTED`) per
+report. Pending reports are omitted; an empty set writes nothing. The model
+supplies neither revision nor provenance and must clarify material ambiguity
+in ordinary chat without calling `review_decision`.
+
+The adapter binds the structured set to the exact completed presentation and
+subsequent user reply in the executing session and repository. It rejects
+synthetic or delegated substitutes, malformed verdicts, and reports outside
+the current presented set. It rechecks the reply, invocation, and report basis
+after separate write permission. The adapter does not parse reply meaning:
+the trusted model can misinterpret a genuine, correctly bound reply.
 
 The trusted Core call carries the presented document basis, exact Feature and
 mandate, host `verdict_message_id`, and distinct criterion/evidence decisions.

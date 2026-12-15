@@ -248,10 +248,12 @@ turn. Reply in ordinary chat; for example, “I accept groups A and B” or
 “Approve item 1; leave group B pending.” One clear reply can record distinct
 verdicts for several reports. You can also reject, request changes, or review
 individually. No OpenCode workflow question, token, or rationale is required.
-Conditional, unclear, stale or unrelated replies do not record a verdict; the
-adapter recognizes a conservative set of unambiguous reply forms, not arbitrary
-language. A dismissal such as “No, thanks” leaves the reports pending. To
-reject, explicitly name the items or groups (or reject all items).
+The model interprets your reply in your language. If your intent or scope is
+materially unclear, it should ask in chat before recording anything. A
+dismissal such as “No, thanks” leaves reports pending; to reject, make clear
+which reports you reject. EvoSpec checks that decisions match the current
+presentation and come from a subsequent reply in the same session; it cannot
+independently prove that the model interpreted your meaning correctly.
 Ordinary host permission still applies and does not count as a
 verdict. Use `/evospec.complete` separately.
 A new report does not clear a No on the same implementation. Dependent work
