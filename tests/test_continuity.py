@@ -4891,6 +4891,97 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(self.call(root, "upgrade_markdown", refreshed["revision"])["revision"], refreshed["revision"])
             self.assertEqual(_tree_snapshot(root), snapshot)
 
+    def test_exact_limit_legacy_index_keeps_admitted_bytes_while_upgrading_plan(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            title = "Organize draft recovery"
+            plan_text = b"Persist the draft before testing recovery."
+            created = self.call(root, "specify", 0, data={
+                **spec_request(title), "plan": plan_text.decode(),
+            })
+            feature = _selected_feature(created)
+            feature_id, folder = feature["id"], feature["directory"]
+            index_relative, plan_relative = "specs/README.md", f"specs/{folder}/plan.md"
+            index, plan = root / index_relative, root / plan_relative
+            legacy_index = (
+                "<!-- evospec-index:start -->\n## EvoSpec Feature specifications\n\n"
+                f"- [{title}]({folder}/spec.md) — `{feature_id}` — OPEN\n"
+                "<!-- evospec-index:end -->\n\n"
+            ).encode()
+            original = legacy_index + b"n" * (512 * 1024 - len(legacy_index) - 1) + b"\n"
+            old_plan = plan.read_bytes().replace(f"# Plan: {title}".encode(), f"# Plan for `{feature_id}`".encode())
+            store = ContinuityPersistence(root)
+            state = store.load()
+            assert state is not None
+            for relative, content in ((index_relative, original), (plan_relative, old_plan)):
+                _ = (root / relative).write_bytes(content)
+                state["documents"][relative] = sha256(content).hexdigest()
+            _ = (root / ".evospec/continuity.json").write_text(json.dumps(state), encoding="utf-8")
+
+            operations = TrackReplacements()
+            upgraded = self.call(root, "upgrade_markdown", created["revision"], operations=operations)
+            self.assertEqual(upgraded["revision"], created["revision"] + 1)
+            self.assertEqual(index.read_bytes(), original)
+            targets = {path.relative_to(root.resolve()).as_posix() for path in operations.targets}
+            self.assertNotIn(index_relative, targets)
+            self.assertIn(plan_relative, targets)
+            self.assertTrue(plan.read_bytes().startswith(f"# Plan: {title}\n".encode()))
+            self.assertIn(plan_text, plan.read_bytes())
+            final = store.load()
+            assert final is not None
+            self.assertEqual(final["documents"][index_relative], state["documents"][index_relative])
+            snapshot = _tree_snapshot(root)
+            self.assertEqual(self.call(root, "upgrade_markdown", upgraded["revision"])["revision"], upgraded["revision"])
+            self.assertEqual(_tree_snapshot(root), snapshot)
+
+    def test_legacy_task_progress_links_only_to_existing_task_anchors(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data={
+                **spec_request("Legacy Task destinations"), "increments": [],
+                "tasks": [
+                    {"title": "Save draft", "criteria": [0]},
+                    {"title": "Publish draft", "criteria": [0], "depends_on": [0]},
+                    {"title": "Audit draft", "criteria": [0]},
+                ],
+            })
+            feature = _selected_feature(created)
+            legacy, dependent, anchored = feature["tasks"]
+            relative = f"specs/{feature['directory']}/tasks.md"
+            document = root / relative
+            original = document.read_text(encoding="utf-8")
+            start, end = "<!-- evospec-generated:start -->", "<!-- evospec-generated:end -->"
+            before, _, rest = original.partition(start)
+            _, _, after = rest.partition(end)
+            heading = f"### `{legacy['id']}` — Save draft"
+            edited = (before + after).replace(f'### <a name="{legacy["id"]}"></a> Save draft', heading)
+            self.assertIn(heading, edited)
+            _ = document.write_bytes(edited.encode())
+
+            begun = self.call(root, "implement", created["revision"], data={"phase": "begin", "task_id": legacy["id"]})
+            blocked = self.call(root, "implement", begun["revision"], data={
+                "phase": "report", "task_id": legacy["id"], "result": "BLOCKED", "report": "No draft available.",
+            })
+            rendered = document.read_text(encoding="utf-8")
+            self.assertIn(heading, rendered)
+            self.assertIn("- [ ] Save draft — Blocked.", rendered)
+            self.assertIn(f"[Publish draft](#{dependent['id']}) — Waiting for Save draft.", rendered)
+            self.assertNotIn(f"](#{legacy['id']})", rendered)
+
+            annotated = rendered.replace(
+                end, f"- [x] `{legacy['id']}`\n- [x] `{anchored['id']}`\n{end}",
+            )
+            _ = document.write_bytes(annotated.encode())
+            reported = self.report_success(root, blocked, anchored)
+            rendered = document.read_text(encoding="utf-8")
+            self.assertIn("Previously marked by hand (not evidence):", rendered)
+            self.assertIn(f"- Save draft <!-- evospec-manual-progress: {legacy['id']} -->", rendered)
+            self.assertIn(
+                f"- [Audit draft](#{anchored['id']}) <!-- evospec-manual-progress: {anchored['id']} -->", rendered,
+            )
+            self.assertNotIn(f"](#{legacy['id']})", rendered)
+            self.assertEqual([item["status"] for item in _selected_feature(reported)["tasks"]], ["BLOCKED", "READY", "REPORTED"])
+
     def test_exact_limit_task_progress_preserves_quoted_navigation_and_legacy_marks(self) -> None:
         for checked in (False, True):
             with self.subTest(checked=checked), self._temp() as temporary:

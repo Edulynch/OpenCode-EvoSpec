@@ -1205,7 +1205,9 @@ def refresh_index(content: bytes, state: ContinuityStateData) -> bytes:
             title = _index_title(row, folder, feature_id)
             if title is not None and f"]({folder}/spec.md) — `{feature_id}` — " in row:
                 rows[index] = _index_row(_link_label(title), folder, feature_id, feature["status"]) + line[len(row):]
-    return (before + _INDEX_START + "".join(rows) + _INDEX_END + after).encode("utf-8")
+    refreshed = (before + _INDEX_START + "".join(rows) + _INDEX_END + after).encode("utf-8")
+    # Keep the admitted index if only the new navigation would exceed the document limit.
+    return content if len(refreshed) > 512 * 1024 else refreshed
 
 
 def index_write(
@@ -1919,13 +1921,20 @@ def refresh_task_progress(
     checked: set[str] | None = None, generated_only: bool = False,
 ) -> str:
     marked = markdown_progress(text) if checked is None else checked
+    body = _without_block(text, _GENERATED_START, _GENERATED_END, "tasks.md")
+    body = _without_block(body, _NOTES_START, _NOTES_END, "tasks.md")
+    task_anchors = {
+        record["identity"] for line in _sections(body.splitlines(), "tasks.md").get("Tasks", [])
+        if (record := _RECORD_IDENTITY.fullmatch(line)) is not None and record["anchor"] is not None
+    }
     projected = _replace_generated(text, _generated_checklist(
-        state, feature_id, feature, tasks, marked, anchors=anchors, legacy=not generated_only and _legacy_checklist(text),
+        state, feature_id, feature, tasks, marked, anchors=anchors, task_anchors=task_anchors,
+        legacy=not generated_only and _legacy_checklist(text),
     ))
     if len(projected.encode("utf-8")) <= 512 * 1024:
         return projected
     compact = _replace_generated(text, _generated_checklist(
-        state, feature_id, feature, tasks, marked, anchors=anchors, compact=True,
+        state, feature_id, feature, tasks, marked, anchors=anchors, task_anchors=task_anchors, compact=True,
     ))
     if len(compact.encode("utf-8")) <= 512 * 1024:
         return compact
@@ -1955,7 +1964,7 @@ def _generated_checklist(
     state: ContinuityStateData, feature_id: str, feature: dict[str, object],
     tasks: Sequence[ContinuityTaskDocument],
     checked: set[str] | None = None,
-    *, anchors: set[str], legacy: bool = False, compact: bool = False,
+    *, anchors: set[str], task_anchors: set[str], legacy: bool = False, compact: bool = False,
 ) -> str:
     legacy_mandate = state.get("mandate")
     view_state = cast(ContinuityStateView, cast(object, {
@@ -2064,7 +2073,11 @@ def _generated_checklist(
         lines.extend(("#### Criteria", "", *criterion_rows, "", "#### Tasks", ""))
         if not tasks:
             lines.append("No tasks yet.")
-        task_titles = {item["id"]: _link_label(item["title"]) for item in tasks}
+        task_labels = {}
+        for task in tasks:
+            identity = task["id"]
+            title = _link_label(task["title"])
+            task_labels[identity] = f"[{title}](#{identity})" if identity in task_anchors else title
         attempts = {item["task_id"]: item for item in state["attempts"]}
         latest_events = {item["task_id"]: item for item in state.get("task_events", ())}
         groups: dict[str | None, list[ContinuityTaskView]] = {}
@@ -2090,9 +2103,9 @@ def _generated_checklist(
                 if status == "READY" and not coverage["task_eligibility"][identity]:
                     waiting = [dep for dep in task["depends_on"] if not coverage["task_implemented"][dep]]
                     label = "Waiting for " + ", ".join(
-                        f"[{task_titles[dep]}](#{dep})" for dep in waiting
+                        task_labels[dep] for dep in waiting
                     ) if waiting else "Not eligible to start"
-                lines.append(f"- [{'x' if status == 'COMPLETED' else ' '}] [{task_titles[identity]}](#{identity}) — {label}.")
+                lines.append(f"- [{'x' if status == 'COMPLETED' else ' '}] {task_labels[identity]} — {label}.")
                 if status == "BLOCKED":
                     event = latest_events.get(identity)
                     attempt = attempts.get(identity)
@@ -2143,10 +2156,10 @@ def _generated_checklist(
         if checked:
             lines.extend(("", "Previously marked by hand (not evidence):"))
             lines.extend(
-                f"- [{task_titles[identity]}](#{identity}) <!-- evospec-manual-progress: {identity} -->"
-                for identity in task_titles if identity in checked
+                f"- {task_labels[identity]} <!-- evospec-manual-progress: {identity} -->"
+                for identity in task_labels if identity in checked
             )
-            if retired_marks := checked.difference(task_titles):
+            if retired_marks := checked.difference(task_labels):
                 lines.append(_manual_progress_marker(retired_marks))
     lines.extend((_GENERATED_END, ""))
     return "\n".join(lines)
