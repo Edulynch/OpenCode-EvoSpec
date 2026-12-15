@@ -3374,9 +3374,11 @@ for (const history of [
   [user, read, visible], [user, yes], [user, read, yes], [user, untrustedRead, visible, yes],
   [user, read, { ...visible, finish: "tool-calls" }, yes],
   [user, read, { ...visible, content: [{ type: "text", text: "They said yes." }] }, yes],
+  [user, read, { ...visible, content: [{ type: "text", text: shown.review_presentation.split("\\n").at(-1) }] },
+    reply("partial-presentation", "Sí")],
   [user, read, visible, { type: "idle", outcome: "interrupted", time: { created: 31 } }, yes],
   chat(shown, reply("steer", "Yes", { time: { created: 25 } })),
-  chat(shown, reply("synthetic", "Yes", { type: "synthetic" })),
+  chat(shown, reply("synthetic", "Sí", { type: "synthetic" })),
   chat(shown, reply("command", "Yes", { metadata: { evospec_command: "evospec.review" } })),
   chat(shown, reply("delegated", "Yes", { agents: [{ name: "worker" }] })),
   chat({ ...shown, review_session: "unrelated-session" }, yes),
@@ -3423,14 +3425,15 @@ finally { denyNextPermission = false }
 assert(reviewPermissionDenied && permissions.length === beforeReviewPermission + 1
   && await Bun.file(".evospec/continuity.json").text() === beforeReviewState,
 "native permission denial leaves the exact review report unaccepted")
-duringReviewPermission = () => { reviewHistory = chat(shown, reply(yes.id, "Yes, please.")) }
+reviewHistory = chat(shown, reply(yes.id, "Si\\u0301"))
+duringReviewPermission = () => { reviewHistory = chat(shown, reply(yes.id, "Sí")) }
 let raced = false
 try { await call("review_decision") }
 catch (error) { raced = /while permission was pending/.test(String(error)) }
 finally { duringReviewPermission = undefined }
 assert(raced && permissions.length === beforeReviewPermission + 2
   && await Bun.file(".evospec/continuity.json").text() === beforeReviewState,
-"a changed chat reply during write permission is not admitted")
+"even an NFC-equivalent change to the raw reply during write permission is not admitted")
 reviewHistory = chat(shown, reply("review-no", "Request changes for group A"))
 const rejectedReview = await call("review_decision")
 const rejectedDecision = rejectedReview.selected_feature.criteria.find((criterion) => criterion.id === criteria[6].id).review_decision
@@ -3992,7 +3995,7 @@ if (!efficiencyMetrics) {
   reviewHistory = chat(shownShared, reply("review-individually", "Please review them individually"), groups)
   assert((await decide()).review_pending === true && permissions.length === promptCount,
     "individual review requests leave work pending without a permission prompt")
-  for (const text of ["No", "No, thanks.", "No, thank you"]) {
+  for (const text of ["No", "No, thanks.", "No, thank you", "No, gracias.", "Todavía no."]) {
     reviewHistory = chat(shownShared, reply("dismissed", text), groups)
     assert((await decide()).review_pending === true && permissions.length === promptCount &&
       await Bun.file(".evospec/continuity.json").text() === before,
@@ -4050,37 +4053,89 @@ if (!efficiencyMetrics) {
   assert(prior.length === 2, "the first two verdicts exist before the grouped approval")
   const finalGroups = [group([1, 2, 3]), group([4, 5, 6]), group([7, 8, 9])]
   const groupedPresentation = await show(finalGroups)
+  assert(["Decisión de revisión", "Group/Grupo A", "Item/Elemento 1", "Criterion/Criterio 3",
+    "Report/Informe: Observed Judgment 3.", "Responde en el chat"].every((label) =>
+    groupedPresentation.review_presentation.includes(label)),
+    "the exact returned presentation offers Spanish labels without rewriting evidence")
   const beforeGroup = grouped.revision
   const beforeNumbering = await Bun.file(".evospec/continuity.json").text()
-  for (const [text, index] of [["Approve Criterion 3", 2], ["Approve Item 3", 4]]) {
-    reviewHistory = chat(groupedPresentation, reply(`scope-${index}`, text), finalGroups)
+  const [a, b, c] = finalGroups.map(({ items }) => items)
+  const allItems = [...a, ...b, ...c]
+  const mixedGroups = [group(a, "REJECTED"), group(b), group(c, "PENDING")]
+  const mixedPresentation = await show(mixedGroups)
+  const verdictsFor = (items, decision) => items.map((item) => {
+    const { criterion_id, evidence_ref } = groupedPresentation.review_presentations[item - 1]
+    return { criterion_id, evidence_ref, decision }
+  })
+  const cases = [
+    ...["Yes", "I accept all three groups.", "I accept all nine criteria.", "I accept all nine.", "Sí", "si",
+      "Acepto los grupos A, B y C.", "Acepto todos los criterios.", "Acepto las recomendaciones.",
+      "Acepto los tres grupos.", "Acepto los nueve criterios.", "Acepto todos los grupos."].map((text) =>
+      [text, verdictsFor(allItems, "ACCEPTED")]),
+    ["Approve Criterion 3", verdictsFor([1], "ACCEPTED")],
+    ["Approve Item 3", verdictsFor([3], "ACCEPTED")],
+    ["Acepto los grupos A y C.", verdictsFor([...a, ...c], "ACCEPTED")],
+    ["Apruebo el criterio 3.", verdictsFor([1], "ACCEPTED")],
+    ["Reject group B; leave group C pending", verdictsFor(b, "REJECTED")],
+    ["Rechazo el grupo B; dejo el grupo C pendiente.", verdictsFor(b, "REJECTED")],
+    ["Request changes for group C", verdictsFor(c, "REJECTED")],
+    ["Pido cambios en el grupo C.", verdictsFor(c, "REJECTED")],
+    ...["I accept the recommendations.", "I accept all the recommendations.", "Acepto las recomendaciones.", "Si\\u0301"].map((text) =>
+      [text, [...verdictsFor(a, "REJECTED"), ...verdictsFor(b, "ACCEPTED")], mixedPresentation, mixedGroups]),
+    ["Reject item 4.", verdictsFor([4], "REJECTED"), mixedPresentation, mixedGroups],
+    ["Rechazo el elemento 4.", verdictsFor([4], "REJECTED"), mixedPresentation, mixedGroups],
+    ["I reject all nine items.", verdictsFor(allItems, "REJECTED"), mixedPresentation, mixedGroups],
+    ["Rechazo los nueve elementos.", verdictsFor(allItems, "REJECTED"), mixedPresentation, mixedGroups],
+    ["Accept group A; Reject group B.", [...verdictsFor(a, "ACCEPTED"), ...verdictsFor(b, "REJECTED")], mixedPresentation, mixedGroups],
+  ]
+  for (const [index, [text, expected, snapshot = groupedPresentation, groups = finalGroups]] of cases.entries()) {
+    reviewHistory = chat(snapshot, reply(`scope-${index}`, text), groups)
+    const promptCount = permissions.length
     denyNextPermission = true
     let denied = false
     try { await decide() }
     catch (error) { denied = /SIMULATED_HOST_DENIED/.test(String(error)) }
     finally { denyNextPermission = false }
     const { decisions } = JSON.parse(permissions.at(-1).resources[0])
-    assert(denied && decisions.length === 1 && decisions[0].criterion_id === entireFeature.criteria[index].id,
-      `${text} authorizes only Criterion ${index + 1}, even after the first two reports were accepted`)
+    assert(denied && permissions.length === promptCount + 1 && JSON.stringify(decisions) === JSON.stringify(expected),
+      `${text} must propose only the exact intended verdicts before a simulated permission denial`)
+  }
+  const pendingPrompts = permissions.length
+  for (const text of ["Leave all pending.", "Dejo todos pendientes.", "Pido revisión individual."]) {
+    reviewHistory = chat(groupedPresentation, reply("pending-numbering", text), finalGroups)
+    assert((await decide()).review_pending === true && permissions.length === pendingPrompts,
+      `${text} leaves all decisions pending without a permission request`)
   }
   const beforeInvalid = permissions.length
-  for (const text of ["Approve 3", "Approve Criterion 2", "Approve Item 99", "Approve Criterion 3; reject Item 1"]) {
-    reviewHistory = chat(groupedPresentation, reply("invalid-number", text), finalGroups)
+  for (const text of ["Approve 3", "Approve Criterion 2", "Approve Item 99", "Approve Criterion 3; reject Item 1",
+    "I accept all three.", "I accept all ten criteria.", "I accept all nine groups.", "I don't accept all nine.",
+    "I accept all nine if the check passes.", "I might accept all nine.", '"I accept all nine."',
+    "Acepto los dos grupos.", "Acepto los nueve grupos.", "Acepto los diez criterios.", "Apruebo el criterio 2.",
+    "Acepto el grupo D.", "Acepto los grupos A o B.", "Acepto los grupos A y A.", "Sí; no.", "¿Sí?",
+    "No acepto todos los criterios.", "Acepto todos los criterios si pasa la prueba.", "Sí, quizá.", "«Sí»",
+    "I reject all the recommendations.", "I reject the recommendations for group A.",
+    "I don't accept the recommendations.", "Rechazo todas las recomendaciones.",
+    "Rechazo las recomendaciones del grupo A.", "No acepto las recomendaciones.",
+    "Accept group A\\u037E Reject group B."]) {
+    reviewHistory = chat(mixedPresentation, reply("invalid-verdict", text), mixedGroups)
+    denyNextPermission = true
     let invalid = false
     try { await decide() }
     catch (error) { invalid = /DECISION_AGREEMENT_REQUIRED/.test(String(error)) }
+    finally { denyNextPermission = false }
     assert(invalid && permissions.length === beforeInvalid &&
       await Bun.file(".evospec/continuity.json").text() === beforeNumbering,
-    "bare, missing and contradictory references leave all decisions unchanged")
+    `${text} must not request permission or change any decisions`)
   }
   const groupPrompts = permissions.length
-  reviewHistory = chat(groupedPresentation, reply("nine-verdicts", "I accept all three groups."), finalGroups)
+  reviewHistory = chat(groupedPresentation, reply("nine-verdicts", "Acepto todos los criterios."), finalGroups)
   grouped = await decide()
   const all = await records()
   const taskMarkdown = await Bun.file(`specs/${entireFeature.directory}/tasks.md`).text()
   assert(grouped.revision === beforeGroup + 1 && permissions.length === groupPrompts + 1 &&
     all.length === 11 && JSON.stringify(all.slice(0, 2)) === JSON.stringify(prior) &&
-    all.slice(2).every((record) => record.verdict_message_id === "chat:nine-verdicts" && record.revision === grouped.revision) &&
+    all.slice(2).every((record) => record.decision === "ACCEPTED" &&
+      record.verdict_message_id === "chat:nine-verdicts" && record.revision === grouped.revision) &&
     new Set(all.map((record) => record.evidence_ref)).size === 11 &&
     taskMarkdown.includes("11 of 11 criteria verified or review accepted") &&
     grouped.selected_feature.status === "OPEN" && grouped.selected_feature.acceptance === null,

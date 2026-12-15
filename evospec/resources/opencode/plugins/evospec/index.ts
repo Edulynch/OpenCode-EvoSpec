@@ -339,7 +339,7 @@ function reviewCards(rows) {
 function reviewPresentation(feature, cards, groups) {
   const seen = new Set()
   const byItem = new Map(cards.map((card) => [card.item_number, card]))
-  const words = { ACCEPTED: "accept", REJECTED: "reject", PENDING: "leave pending" }
+  const words = { ACCEPTED: "accept / aceptar", REJECTED: "reject / rechazar", PENDING: "leave pending / dejar pendiente" }
   const line = (text) => text.replace(/[\s\u202a-\u202e\u2066-\u2069]+/gu, " ").trim()
     .replace(/[\\`*_{}\[\]<>&!|~]/g, "\\$&")
   if (!Array.isArray(groups) || !groups.length || groups.length > 26 || feature.status !== "OPEN") {
@@ -358,13 +358,16 @@ function reviewPresentation(feature, cards, groups) {
       }
       seen.add(item)
       const card = byItem.get(item)
-      return `- Item ${item}: ${line(card.task)} — ${line(card.criterion)}. Report: ${line(card.report)}`
+      const task = line(card.task).replace(/^Task /, "Task/Tarea ")
+      const criterion = line(card.criterion).replace(/^Criterion /, "Criterion/Criterio ")
+      return `- Item/Elemento ${item}: ${task} — ${criterion}. Report/Informe: ${line(card.report)}`
     })
-    return [`**Group ${label} — Recommend ${words[recommendation]}.** ${line(rationale)}`,
-      ...(uncertainty?.trim() ? [`Uncertainty: ${line(uncertainty)}`] : []), ...rows].join("\n")
+    return [`**Group/Grupo ${label} — Recommend / Se recomienda: ${words[recommendation]}.** ${line(rationale)}`,
+      ...(uncertainty?.trim() ? [`Uncertainty/Incertidumbre: ${line(uncertainty)}`] : []), ...rows].join("\n")
   })
-  const text = [`### Review decision · ${line(feature.title)}`, ...sections,
-    "Reply in ordinary chat. You can accept all or part, explicitly reject a named scope (or all items), request changes or individual review, or leave items pending."].join("\n\n")
+  const text = [`### Review decision / Decisión de revisión · ${line(feature.title)}`, ...sections,
+    "Reply in chat: accept all or part, reject all or a named scope, request changes or individual review, or leave items pending.\n" +
+    "Responde en el chat: acepta todo o una parte, rechaza todo o indica qué rechazas, pide cambios o una revisión individual, o deja elementos pendientes."].join("\n\n")
   if (Buffer.byteLength(text, "utf8") > 48 * 1024) throw decisionAgreementRequired("present a smaller decision set")
   return text
 }
@@ -422,47 +425,50 @@ function interpretReviewReply(text, groups, cards) {
     byCriterion.set(criterion_number, byCriterion.has(criterion_number) ? null : item_number)
   }
   const uniqueCriteria = byCriterion.size === all.length
-  const numbers = ["", "", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+  const numbers = ["", "", "both two ambos dos", "three tres", "four cuatro", "five cinco", "six seis",
+    "seven siete", "eight ocho", "nine nueve", "ten diez"].map((words) => words.split(" "))
   const selector = (scope) => {
-    if (/^(?:all(?: of them| (?:the )?(?:groups|items|criteria|recommendations))?|everything|them all|the whole set)$/i.test(scope)) {
-      return /criteria$/i.test(scope) && !uniqueCriteria ? null : all
+    if (/^(?:all(?: of them| (?:the )?(?:groups|items|criteria))?|everything|them all|the whole set|todo|todos(?: (?:los )?(?:grupos|elementos|[ií]tems|criterios))?)$/i.test(scope)) {
+      return /(?:criteria|criterios)$/i.test(scope) && !uniqueCriteria ? null : all
     }
-    const count = /^(?:all\s+)?(both|two|three|four|five|six|seven|eight|nine|ten|[1-9][0-9]{0,2})\s+(groups|items|criteria)$/i.exec(scope)
-    if (count) {
-      const word = count[1].toLowerCase()
-      const number = word === "both" ? 2 : numbers.indexOf(word)
-      if (/^criteria$/i.test(count[2]) && !uniqueCriteria) return null
-      return (number === -1 ? Number(word) : number) === (/^groups$/i.test(count[2]) ? groups.length : all.length) ? all : null
+    const count = /^(?:(all(?: the)?|todos(?: los)?|los) )?([a-z]+|[1-9][0-9]{0,2})(?: (groups|grupos|[ií]tems|elementos|criteria|criterios))?$/i.exec(scope)
+    if (count && (count[3] || /^(?:all|todos)\b/i.test(count[1] ?? ""))) {
+      const word = count[2].toLowerCase()
+      const number = Number(word) || numbers.findIndex((words) => words.includes(word))
+      if (/^criteri/i.test(count[3]) && !uniqueCriteria) return null
+      return number === (/^(?:groups|grupos)$/i.test(count[3]) ? groups.length : all.length) ? all : null
     }
-    const match = /^(groups?|items?|criteria|criterion)\s+(.+)$/i.exec(scope)
+    const match = /^(?:(?:the|los|el) )?(groups?|grupos?|[ií]tems?|elementos?|criteria|criterion|criterios?) (.+)$/i.exec(scope)
     if (!match) return null
-    const letters = /^group/i.test(match[1])
-    const values = match[2].replace(/,\s*(?:and\s+)?/gi, ",").replace(/\s+and\s+/gi, ",").split(",").map((value) => value.trim())
+    const letters = /^(?:group|grupo)/i.test(match[1])
+    const values = match[2].split(/,\s*(?:(?:and|y)\s+)?|\s+(?:and|y)\s+/i).map((value) => value.trim())
     if (letters ? values.some((value) => !/^[A-Z]$/i.test(value)) : values.some((value) => !/^[1-9][0-9]{0,5}$/.test(value))) return null
     if (letters) return values.flatMap((value) => groups[value.toUpperCase().charCodeAt(0) - 65]?.items ?? [null])
     if (/^criteri/i.test(match[1])) return values.map((value) => byCriterion.get(Number(value)))
     return values.map(Number)
   }
   const reply = text.trim()
-  if (!reply || reply.length > 2048 || /["`“”‘’<>?]/u.test(reply)) return null
-  for (const part of reply.split(/\s*(?:;|\r?\n|,\s*but\s+|\.\s+)\s*/i)) {
-    const clause = part.trim().replace(/[.!]$/, "")
+  if (!reply || reply.length > 2048 || /['"`“”‘’«»<>¿?\u037E]/u.test(reply)) return null
+  for (const part of reply.normalize("NFC").split(/\s*(?:;|\r?\n|,\s*(?:but|pero)\s+|\.\s+)\s*/i)) {
+    const clause = part.trim().replace(/^¡|[.!]$/g, "").trim().replace(/[ \t]+/g, " ")
     let decision, targets
-    if (/^(?:yes(?:,?\s+(?:please|go ahead))?|sounds good|go ahead|agreed|approved|(?:i|we) (?:agree|approve|accept)|(?:i |we )?(?:agree with|accept|approve|endorse) (?:all |the |your |all (?:the|your) )*recommendations)$/i.test(clause)) {
+    if (/^(?:yes(?:,? (?:please|go ahead))?|sounds good|go ahead|agreed|approved|(?:i|we) (?:agree|approve|accept)|(?:i |we )?(?:agree with|accept|approve|endorse) (?:all |the |your |all (?:the|your) )*recommendations)$/i.test(clause) ||
+        /^(?:s[ií](?:,? por favor)?|de acuerdo|(?:acepto|apruebo)(?: (?:todas las |las )?recomendaciones)?)$/i.test(clause)) {
       decision = "RECOMMENDED"
       targets = all
-    } else if (/^(?:no(?:,? (?:thanks|thank you))?|hold off|not yet|leave (?:it|them|everything|all) pending|(?:please )?review (?:them |each item )?individually)$/i.test(clause)) {
+    } else if (/^(?:no(?:,? (?:thanks|thank you|gracias))?|hold off|not yet|(?:a[uú]n|todav[ií]a) no|leave (?:it|them|everything|all) pending|(?:please )?review (?:them |each item )?individually|(?:pido |solicito )?revisi[oó]n individual)$/i.test(clause)) {
       decision = "PENDING"
       targets = all
     } else {
-      const match = /^(?:please\s+)?(?:(?:i|we)\s+)?(accept|approve|agree to|yes to|reject|decline|no to|request changes (?:for|to)|hold|defer|leave)\s+(.+)$/i.exec(clause)
+      const match = /^(?:(?:please|por favor) )?(?:(?:i|we) )?(accept|approve|agree to|yes to|acepto|apruebo|reject|decline|no to|request changes (?:for|to)|rechazo|(?:pido|solicito) cambios (?:para|en)|hold|defer|leave|aplazo|pospongo|dejo|dejar) (.+)$/i.exec(clause)
       if (!match) return null
       const action = match[1].toLowerCase()
-      decision = ["accept", "approve", "agree to", "yes to"].includes(action) ? "ACCEPTED" :
-        ["hold", "defer", "leave"].includes(action) ? "PENDING" : "REJECTED"
-      if (action === "leave" && !/ pending$/i.test(match[2])) return null
-      const scope = action === "leave" ? match[2].slice(0, -8) : match[2]
-      const recommended = /^(?:the |your )?recommendations? (?:for|in)\s+(.+)$/i.exec(scope)
+      const leave = ["leave", "dejo", "dejar"].includes(action)
+      const scope = leave ? /^(.+) (?:pending|pendientes?)$/i.exec(match[2])?.[1] : match[2]
+      if (!scope) return null
+      decision = ["accept", "approve", "agree to", "yes to", "acepto", "apruebo"].includes(action) ? "ACCEPTED" :
+        leave || ["hold", "defer", "aplazo", "pospongo"].includes(action) ? "PENDING" : "REJECTED"
+      const recommended = /^(?:(?:the |your )?recommendations? (?:for|in)|(?:las? )?recomendaci[oó]nes? (?:para|de|en)) (.+)$/i.exec(scope)
       if (recommended && decision !== "ACCEPTED") return null
       targets = selector(recommended ? recommended[1] : scope)
       if (recommended) decision = "RECOMMENDED"
