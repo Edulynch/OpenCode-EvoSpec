@@ -4538,6 +4538,26 @@ class ContinuityTests(unittest.TestCase):
                 (root / "specs" / "README.md").read_text(encoding="utf-8"),
             )
 
+    def test_readable_markdown_refresh_adds_agreed_journeys_to_plan(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data=spec_request())
+            feature = _selected_feature(created)
+            relative = f"specs/{feature['directory']}/plan.md"
+            path = root / relative
+            fresh = path.read_text(encoding="utf-8")
+            overview = "## Delivery overview\n\n- US01 Increment 1\n- US02 Increment 2\n- US03 Increment 3\n\n"
+            self.assertIn(overview, fresh)
+            old = fresh.replace("\n" + overview, "").encode()
+            state = ContinuityPersistence(root).load()
+            assert state is not None
+            state["documents"][relative] = sha256(old).hexdigest()
+            _ = path.write_bytes(old)
+            _ = (root / ".evospec/continuity.json").write_text(json.dumps(state), encoding="utf-8")
+            result = self.call(root, "upgrade_markdown", created["revision"])
+            self.assertEqual(path.read_text(encoding="utf-8"), fresh)
+            self.assertEqual(self.call(root, "upgrade_markdown", result["revision"])["revision"], result["revision"])
+
     def test_readable_markdown_folds_long_source_and_preserves_literals(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -4746,6 +4766,7 @@ class ContinuityTests(unittest.TestCase):
             readable = path.read_bytes()
             self.assertIn(notes.encode(), readable)
             self.assertIn(authored.encode(), readable)
+            self.assertNotIn(b"Earlier versions are retained", readable)
             self.assertNotIn(b"<!-- evospec-constitution:", readable)
             self.assertEqual(read_project_decisions(readable), [decision])
             self.assertEqual(self.call(root, "upgrade_markdown", refreshed["revision"])["revision"], refreshed["revision"])

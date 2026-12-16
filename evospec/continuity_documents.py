@@ -65,12 +65,13 @@ _SPEC_KIND = re.compile(r"<!-- evospec-kind: (FEATURE|CORRECTION) -->")
 _TASK_EVIDENCE_PREVIEW = 3
 _DOCUMENT_NAMES = {"spec": "spec", "plan": "plan", "tasks": "tasks", "decisions": "decisions"}
 CONSTITUTION_QUESTION = "Project Constitution"
-_CONSTITUTION_HISTORY_LINK = (
+_CONSTITUTION_HISTORY_LINK = "See the [current Constitution](constitution.md)."
+_PREVIOUS_HISTORY_LINK = (
     "See the [current Constitution](constitution.md). Earlier versions are retained in Constitution history."
 )
 _CONSTITUTION_RECORD = (
     rf'^(?P<heading>### <a name="D-[0-9a-f]{{32}}"></a> {CONSTITUTION_QUESTION})\r?\n\r?\n'
-    rf"Version [0-9]+\. {re.escape(_CONSTITUTION_HISTORY_LINK)}"
+    rf"Version [0-9]+\. (?P<link>{re.escape(_PREVIOUS_HISTORY_LINK)}|{re.escape(_CONSTITUTION_HISTORY_LINK)})"
 )
 _CONSTITUTION_SOURCE = r"(?: {4}[^\n]*\n|\n)+"
 _CONSTITUTION_HISTORY = re.compile(
@@ -173,6 +174,9 @@ def refresh_feature_documents(
                 raise ContinuityError("UPGRADE_UNSAFE", f"{relative} would change its manual progress marks")
         elif name in ("spec", "plan"):
             rendered = original
+            if name == "plan" and (navigation := _generated_content(original)) is not None:
+                if navigation.startswith(f"{_GENERATED_START}\n{_FEATURE_LINK} · [Tasks and progress](tasks.md)\n"):
+                    rendered = _replace_generated(original, _plan_navigation(feature))
             if name == "spec" and _FLOW not in original:
                 first = "## Acceptance criteria\n"
                 second = f"## {_INCREMENTS_SECTION}\n"
@@ -364,13 +368,18 @@ def refresh_project_decisions(content: bytes, state: ContinuityStateData) -> byt
         replacements: list[tuple[int, int, str]] = []
         for match in _CONSTITUTION_HIDDEN.finditer(layout):
             old = _read_comment_value(match["payload"], PROJECT_DECISIONS_PATH)
+            replacements.append((*match.span("link"), _CONSTITUTION_HISTORY_LINK))
             start, end = match.span("comment")
             history = read_constitution_decision({
                 "id": "", "question": CONSTITUTION_QUESTION, "decision": old,
             })
             replacements.append((start, end, _constitution_history(history)))
         for match in _CONSTITUTION_HISTORY.finditer(original):
-            if match["fence"] is None and (notes is None or not notes[0] <= match.start() < notes[1]):
+            if notes is not None and notes[0] <= match.start() < notes[1]:
+                continue
+            if match["link"] == _PREVIOUS_HISTORY_LINK:
+                replacements.append((*match.span("link"), _CONSTITUTION_HISTORY_LINK))
+            if match["fence"] is None:
                 start, end = match.span("panel")
                 replacements.append((start, end, _constitution_history(_constitution_history_value(match))))
         text = original
@@ -837,10 +846,7 @@ def _render_source(
         )
     if name == "plan":
         text = cast(str, value["plan"])
-        navigation = (
-            f"{_GENERATED_START}\n{_FEATURE_LINK} · [Tasks and progress](tasks.md)\n"
-            f"{_GENERATED_END}\n\n"
-        )
+        navigation = _plan_navigation(feature) + "\n"
         return f"# Plan: {feature['title']}\n\n{identity}\n\n{navigation}## Plan\n\n{text}\n\n{notes}"
     if name == "tasks":
         tasks = cast(list[ContinuityTaskDocument], value["tasks"])
@@ -866,6 +872,18 @@ def _render_source(
 
 _FEATURE_LINK = "[Feature specification](spec.md)"
 _TASKS_LINKS = _FEATURE_LINK + " · [Progress](#evospec-progress)"
+
+
+def _plan_navigation(feature: dict[str, object]) -> str:
+    """Only show agreed journeys. Their order does not imply dependencies."""
+    lines = [_GENERATED_START, f"{_FEATURE_LINK} · [Tasks and progress](tasks.md)"]
+    journeys = cast(list[ContinuityIncrementDocument], feature["increments"])
+    if len(journeys) > 1:
+        lines.extend(("", "## Delivery overview", ""))
+        for number, item in enumerate(journeys, 1):
+            lines.append(_reader_line(f"- US{number:02} {_link_label(item['title'])}", "  "))
+        lines.append("")
+    return "\n".join([*lines, _GENERATED_END, ""])
 
 
 def _anchor(identity: str) -> str:
@@ -2240,6 +2258,8 @@ def _generated_checklist(
         f"- {awaiting_review} awaiting review · {len(criteria) - satisfied - awaiting_review} need evidence or follow-up.",
         "", acceptance, "", "Snapshot from the last Task publication. Checkmarks are display only.", "",
     ))
+    if awaiting_review:
+        lines.extend(("Next: use /evospec.review to inspect each pending report.", ""))
     if compact:
         lines.append("See Core status for pending evidence and task details.")
         if checked:

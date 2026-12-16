@@ -112,6 +112,11 @@ The agent continues agreed work and automatically reuses sufficient, attributabl
 | 🎯 **Living Features** | Evolve requirements without erasing prior acceptance. |
 | 📌 **Progress and evidence** | See Task and acceptance-criterion progress in Markdown. Use status for current evidence. |
 
+Open `specs/README.md` to find a Feature. Read `tasks.md` for pending work,
+`spec.md` for the expected behavior and `plan.md` for the delivery approach.
+See [refreshing existing Markdown](docs/opencode.md#refreshing-composed-markdown)
+to update an existing project without changing its approved scope.
+
 [Explore the methodology →](docs/methodology.md) · [Transparent technical decisions →](docs/opencode.md#transparent-technical-decisions)
 
 <a id="opencode-commands"></a>
