@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.15.0 - Readable Feature Markdown and Task Review
+
+- [Task evidence](https://github.com/Edulynch/OpenCode-EvoSpec/pull/160) now identifies missing review reports for each reported Task, including shared criteria. Review guidance checks existing observations before suggesting another verification. Human verdicts and explicit Complete remain separate.
+- [Feature Markdown](https://github.com/Edulynch/OpenCode-EvoSpec/pull/161) leads with a progress snapshot, grouped checklists and short links. New Specs show increments before acceptance criteria. Writing guidance covers named scenarios and phased plans.
+- Use `upgrade_markdown` on clean admitted documents to move existing progress above Task definitions. It preserves authored plans, notes, evidence and history. Installing the release does not rewrite projects.
+
 ## 0.14.0 — Evidence Reuse & Grouped Acceptance
 
 - **Objective evidence:** EvoSpec automatically reuses sufficient, attributable evidence for the current Task without rerunning a valid check. Stale artifacts, shell results invalidated by later observed effects, and evidence from another Task or outside the current mandate do not count. Existing host permissions still apply to writes.
