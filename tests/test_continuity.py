@@ -11897,6 +11897,63 @@ if __name__ == "__main__":
             self.assertEqual(_document_changes(status)["semantic"], [])
             self.assertEqual(_document_changes(status)["identity_ref_conflicts"], [])
 
+    def test_review_reconciles_task_reports_before_shared_verdict(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            current = self.call(root, "specify", 0, data={
+                "title": "Shared review", "outcome": "Both views are clear.",
+                "criteria": [{"description": "The view is clear", "check_kind": "review", "check_target": "View"}],
+                "tasks": [{"title": title, "criteria": [0]} for title in ("First view", "Second view")],
+            })
+            feature = _selected_feature(current)
+            first, second = feature["tasks"]
+            criterion = feature["criteria"][0]["id"]
+            scope: dict[str, object] = {"feature_id": feature["id"]}
+            for task in (first, second):
+                current = self.report_success(root, current, task)
+            check = {**scope, "criterion_id": criterion, "check_kind": "review", "check_target": "View"}
+            current = self.call(root, "verify", current["revision"], data={
+                **check, "task_id": second["id"], "report": "Second view inspected.",
+            })
+            marker = root / ".evospec" / "continuity.json"
+            before = marker.read_bytes()
+            session = "ses_ac0_primary_123"
+            review = execute(root, "review", current["revision"], session, scope)
+            detail = cast(dict[str, object], review["review_feature"])
+            rows = cast(list[dict[str, object]], detail["pending_review_decisions"])
+            self.assertEqual([row["task_id"] for row in rows], [second["id"]])
+            page = execute(root, "review", current["revision"], session, {**scope, "work_view": "tasks"})
+            self.assertEqual(marker.read_bytes(), before)
+            for tasks in (detail["tasks"], page["work_items"]):
+                left, right = cast(list[dict[str, object]], tasks)
+                self.assertEqual(left["id"], first["id"])
+                self.assertEqual(left.get("missing_review_criterion_ids"), [criterion])
+                self.assertNotIn("missing_review_criterion_ids", right)
+            current = self.call(root, "verify", current["revision"], data={
+                **check, "task_id": first["id"], "report": "First view only partially inspected.",
+            })
+            partial, later = _selected_feature(current)["pending_review_decisions"]
+            self.assertEqual(later["evidence_ref"], rows[0]["evidence_ref"])
+            current = self.observed_review(root, current["revision"], "second", {
+                **scope, "criterion_id": criterion, "evidence_ref": rows[0]["evidence_ref"],
+                "decision": "ACCEPTED", "reason": "Second view is clear.",
+            })
+            self.assertEqual([t["status"] for t in _selected_feature(current)["tasks"]], ["REPORTED", "COMPLETED"])
+            current = self.call(root, "verify", current["revision"], data={
+                **check, "task_id": first["id"], "report": "Existing capture shows the first view.",
+            })
+            pending = _selected_feature(current)["pending_review_decisions"]
+            self.assertEqual([row["task_id"] for row in pending], [first["id"]])
+            self.assertNotEqual(pending[0]["evidence_ref"], partial["evidence_ref"])
+            self.assertIn(partial["evidence_ref"], [row["evidence_ref"] for row in json.loads(marker.read_bytes())["checks"]])
+            current = self.observed_review(root, current["revision"], "first", {
+                **scope, "criterion_id": criterion, "evidence_ref": pending[0]["evidence_ref"],
+                "decision": "ACCEPTED", "reason": "First view is clear.",
+            })
+            self.assertEqual([t["status"] for t in _selected_feature(current)["tasks"]], ["COMPLETED"] * 2)
+            self.assertEqual(len(json.loads(marker.read_bytes())["attempts"]), 2)
+            self.assertEqual(_selected_feature(current)["status"], "OPEN")
+
     def test_complete_binds_each_task_review_and_rejects_unadmitted_task_removal(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
