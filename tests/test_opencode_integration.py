@@ -106,6 +106,14 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertTrue(all("IMPLEMENTATION.md" not in row for row in rows.values()))
         self.assertIn('name === "evospec.clarify"', plugin)
         self.assertIn("Follow **Clarify**", rows["clarify"])
+        self.assertIn('name === "evospec.plan"', plugin)
+        self.assertIn("Follow **Plan**", rows["plan"])
+        self.assertIn("without a second chat approval", skill)
+        self.assertIn("preview-only requests", skill)
+        self.assertIn("scope conflict", skill)
+        self.assertIn("Summarize an adequate existing plan without writing", skill)
+        self.assertIn("Leave unknown targets unbound", skill)
+        self.assertIn("Put preferred order in the prose", skill)
         self.assertIn("evospec-notes", skill)
         self.assertIn("existing ID and approved wording", skill)
         self.assertIn('{"operation":"status","data":{"decision_view":"current"}}', skill)
@@ -180,6 +188,8 @@ assert.deepEqual(readFileSync(path), before)
 const decision = { decision_scope: "PROJECT", question: "Reporting timezone?", decision: "Use UTC." }
 Object.assign(context, { messageID: "clarify-tool", id: "clarify-call" })
 permission = "deny"
+await assert.rejects(call("plan", 1, { feature_id: started.continuity.feature.id, plan: "Show UTC." }), /native denial/)
+assert.deepEqual(readFileSync(path), before)
 await assert.rejects(call("clarify", 1, decision), /native denial/)
 assert.deepEqual(readFileSync(path), before)
 permission = "move"
@@ -346,6 +356,11 @@ for (const { text, metadata } of prompts) {
   const name = metadata.evospec_command
   const instructions = context([{ role: "user", content: [{ type: "text", text }], metadata }])
   strict.ok(instructions.includes(`Native invocation: /${name}`))
+  if (name === "evospec.plan") {
+    strict.match(instructions, /without a second chat approval/)
+    strict.match(instructions, /previews and unchanged plans read-only/)
+    strict.match(instructions, /Never start implementation/)
+  }
   strict.doesNotMatch(instructions, /IMPLEMENTATION\.md|read (?:the )?companion/i)
 }
 Object.defineProperty(Bun, "spawn", { value(command, options) {

@@ -2368,6 +2368,12 @@ def _generated_checklist(
                 lines.append(_reader_line(
                     f"- [{'x' if status == 'COMPLETED' else ' '}] {ref} {_link_label(task['title'])} — {label}.", "  ",
                 ))
+                links_to = ", ".join(f"[{labels[key]}]" for key in task["criteria_ids"])
+                requires = ", ".join(task_labels[key] for key in task["depends_on"])
+                if requires:
+                    links_to += f" | Requires {requires}"
+                if links_to:
+                    lines.append(_reader_line(f"  - Covers {links_to}", "    "))
                 if status == "BLOCKED":
                     event = latest_events.get(identity)
                     attempt = attempts.get(identity)

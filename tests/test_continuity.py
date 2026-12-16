@@ -1130,6 +1130,85 @@ class ContinuityTests(unittest.TestCase):
                     })
             self.assertEqual(_tree_snapshot(root), snapshot)
 
+    def test_combined_plan_links_prior_rows_once_and_preserves_checks(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, data={
+                "title": "Dashboard", "outcome": "Manage sessions",
+                "criteria": [{"description": name} for name in (
+                    "Board ordering persists", "Layout matches the mockup", "Secure and legible controls",
+                    "Unknown probe", *(f"Scenario {n}" for n in range(5, 18)),
+                )],
+            })
+            before = _selected_feature(initial)
+            ids = [item["id"] for item in before["criteria"]]
+            edges = [[], [0], [0], [1, 2], [3], [4], [5], [6], [7], [8], [9], [10]]
+            result = self.call(root, "plan", initial["revision"], data={
+                "feature_id": before["id"], "plan": "Share the contract, then join UI and backend.",
+                "increments": [{"title": f"Phase {n}", "outcome": f"Result {n}"} for n in range(5)],
+                "tasks": [{
+                    "title": title, "increment_index": n * 5 // 12, "depends_on": deps,
+                    "criteria_ids": [ids[n], *ids[12:]] if n == 11 else [ids[n], ids[2]] if n == 1 else [ids[n]],
+                } for n, (title, deps) in enumerate(zip(
+                    ["Contract", "UI", "Backend", "Integration", *(f"Stage {j}" for j in range(8))], edges,
+                ))],
+                "criterion_bindings": [
+                    {"criterion_id": ids[0], "check_kind": "observed-shell", "check_target": "npm run test-board"},
+                    {"criterion_id": ids[1], "check_kind": "review", "check_target": "Compare with approved mockup"},
+                    {"criterion_id": ids[2], "check_kind": "review", "check_target": "Review legibility after access tests"},
+                ],
+            })
+            self.assertEqual(result["revision"], initial["revision"] + 1)
+            snapshot = _tree_snapshot(root)
+            self.call(root, "review", result["revision"])
+            feature = _selected_feature(self.call(root, "status", result["revision"]))
+            self.assertEqual(len(feature["increments"]), 5)
+            tasks = feature["tasks"]
+            self.assertEqual(len(tasks), 12)
+            self.assertEqual([task["depends_on"] for task in tasks], [[tasks[j]["id"] for j in deps] for deps in edges])
+            self.assertEqual({key for task in tasks for key in task["criteria_ids"]}, set(ids))
+            self.assertEqual([item["check_kind"] for item in feature["criteria"][:4]],
+                             ["observed-shell", "review", "review", "unbound"])
+            self.assertNotIn("mandate", feature)
+            raw = (root / "specs" / feature["directory"] / "tasks.md").read_text(encoding="utf8")
+            self.assertIn("Covers [AC02], [AC03] | Requires T001", raw)
+            self.assertIn("Covers [AC04] | Requires T002, T003", raw)
+            self.assertEqual(_tree_snapshot(root), snapshot)
+
+    def test_plan_dependency_indexes_are_request_local_and_atomic(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, data={
+                "title": "Reports", "outcome": "Export a report",
+                "criteria": [{"description": "Export succeeds"}],
+                "tasks": [{"title": title, "criteria": [0]} for title in ("Format", "Schema")],
+            })
+            feature = _selected_feature(initial)
+            first, second = (task["id"] for task in feature["tasks"])
+            new = {"title": "Export", "criteria_ids": [feature["criteria"][0]["id"]]}
+            edit = {"id": second, "title": "Updated schema"}
+            snapshot = _tree_snapshot(root)
+            for ref in (True, -1, 1, 2, "T-foreign", second):
+                with self.subTest(ref=ref), self.assertRaisesRegex(ContinuityError, r"tasks\[1\].depends_on"):
+                    self.call(root, "plan", initial["revision"], data={
+                        "tasks": [edit, {**new, "depends_on": [0, ref]}, {"id": first}],
+                    })
+                self.assertEqual(_tree_snapshot(root), snapshot)
+            with self.assertRaisesRegex(ContinuityError, "criteria_ids"):
+                self.call(root, "plan", initial["revision"], data={"tasks": [edit, {"criteria": [0]}]})
+            with self.assertRaises(ContinuityError):
+                self.call(root, "plan", initial["revision"], data={"tasks": [
+                    {**edit, "depends_on": [first]}, {"id": first, "depends_on": [0]},
+                ]})
+            self.assertEqual(_tree_snapshot(root), snapshot)
+            data = {"tasks": [edit, {**new, "depends_on": [0, first]}]}
+            saved = self.call(root, "plan", initial["revision"], data=data)
+            self.assertEqual(_selected_feature(saved)["tasks"][2]["depends_on"], [second, first])
+            snapshot = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError):
+                self.call(root, "plan", initial["revision"], data=data)
+            self.assertEqual(_tree_snapshot(root), snapshot)
+
     def test_agile_plan_binds_only_the_named_feature_without_selecting_it(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)

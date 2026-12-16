@@ -29,7 +29,9 @@ fifteen Composed slash commands:
 | `/evospec.change` | `change` | Record a correction or Feature change. |
 
 Start with `specify → implement → complete`. Constitution and Stack are optional; so are
-`clarify`, `plan`, `review`, `test`, and `converge`. Plan can add or refine pending
+`clarify`, `plan`, `review`, `test`, and `converge`. A bare `/evospec.plan` requests registration
+of a clear initial plan, subject to normal host permissions. Preview requests
+and unchanged existing plans stay read-only. Plan can add or refine pending
 Increments and Tasks as work grows without dispatching them. Review can be used
 before or after implementation; use an explicit convergence or change request
 to act on findings. For clarification, state the decision in plain language

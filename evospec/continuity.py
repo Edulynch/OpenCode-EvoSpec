@@ -3536,9 +3536,12 @@ def _organize_work(
         increment["title"] = _text(raw.get("title", increment["title"]), "Increment title", maximum=2048)
         increment["outcome"] = _text(raw.get("outcome", increment["outcome"]), "Increment outcome", maximum=4096, multiline=True)
     increment_ids = {item["id"] for item in increments}
-    for raw in _plan_items(data.get("tasks", []), "tasks", {
+    request_ids: list[str] = []
+    rows = _plan_items(data.get("tasks", []), "tasks", {
         "id", "title", "description", "increment_id", "increment_index", "criteria_ids", "depends_on",
-    }, _MAX_TASKS):
+    }, _MAX_TASKS)
+    for index_in_request, raw in enumerate(rows):
+        row = f"tasks[{index_in_request}]"
         identity = raw.get("id")
         if identity is None:
             task: ContinuityTaskDocument = {
@@ -3566,20 +3569,43 @@ def _organize_work(
             raise ContinuityError("INVALID_REQUEST", "Task Increment must belong to this Feature")
         task["increment_id"] = increment_id
         task["criteria_ids"] = _id_list(
-            raw.get("criteria_ids", task["criteria_ids"]), "criteria_ids", "C", _criterion_ids(feature),
+            raw.get("criteria_ids", task["criteria_ids"]), f"{row}.criteria_ids", "C", _criterion_ids(feature),
         )
         if not task["criteria_ids"]:
-            raise ContinuityError("INVALID_REQUEST", "link each Task to at least one current criterion in criteria_ids")
+            raise ContinuityError("INVALID_REQUEST", f"{row}.criteria_ids requires at least one current criterion ID")
+        dependencies = raw.get("depends_on", task["depends_on"])
+        if type(dependencies) is list:
+            resolved: list[object] = []
+            for ref in cast(list[object], dependencies):
+                if isinstance(ref, str):
+                    resolved.append(ref)
+                elif type(ref) is int and 0 <= ref < len(request_ids):
+                    resolved.append(request_ids[ref])
+                else:
+                    raise ContinuityError(
+                        "INVALID_REQUEST", f"{row}.depends_on requires current Task IDs or earlier zero-based Task rows",
+                    )
+            dependencies = resolved
         task["depends_on"] = _id_list(
-            raw.get("depends_on", task["depends_on"]), "depends_on", "T", {item["id"] for item in tasks if item is not task},
+            dependencies, f"{row}.depends_on", "T", {item["id"] for item in tasks if item is not task},
         )
+        request_ids.append(task["id"])
     if len(increments) > _MAX_INCREMENTS or len(tasks) > _MAX_TASKS:
         raise ContinuityError("LIMIT_EXCEEDED", "plan exceeds the Feature work limit")
 
 
 def _plan_items(value: object, name: str, allowed: set[str], limit: int) -> list[dict[str, object]]:
-    if type(value) is not list or len(value) > limit or any(type(item) is not dict or set(item) - allowed for item in value):
-        raise ContinuityError("INVALID_REQUEST", f"plan {name} must be an array of up to {limit} objects with supported fields")
+    if type(value) is not list or len(value) > limit:
+        raise ContinuityError("INVALID_REQUEST", f"plan {name} must be an array of up to {limit} objects")
+    for index, item in enumerate(cast(list[object], value)):
+        if type(item) is not dict:
+            raise ContinuityError("INVALID_REQUEST", f"{name}[{index}] must be an object")
+        if set(item) - allowed:
+            if name == "tasks" and "criteria" in item:
+                raise ContinuityError(
+                    "INVALID_REQUEST", f"tasks[{index}].criteria is for specify. Use criteria_ids with current C IDs for plan",
+                )
+            raise ContinuityError("INVALID_REQUEST", f"{name}[{index}] contains unsupported fields")
     return cast(list[dict[str, object]], value)
 
 

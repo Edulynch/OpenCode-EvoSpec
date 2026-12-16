@@ -119,9 +119,13 @@ current evidence can carry forward while prior acceptance/closure is preserved.
 
 `plan` accepts optional `plan`, `criterion_bindings`, `increments`, and `tasks`
 for an exact Feature. Pass the existing `id` to refine a pending definition;
-omit it to append. Task rows take exact `criteria_ids` and `depends_on`, an
-existing `increment_id` or zero-based `increment_index` into the resulting
-Increment list. Omitted fields and work rows are preserved. Core validates
+omit it to append. Task rows use current `criteria_ids` (the numeric `criteria`
+field belongs to Specify) and an optional existing `increment_id` or zero-based
+`increment_index` into the resulting Increment list. Each `depends_on` entry
+is an existing Task ID or a zero-based index into earlier Task rows in this
+request, including edits. Core resolves indexes to IDs before checking
+uniqueness. A repeated ID, self-reference or forward index rejects the whole
+request. Omitted fields and work rows are preserved. Core validates
 references and dependency cycles. See the [packaged command guidance](../evospec/resources/opencode/skills/evospec/SKILL.md#native-command-guidance).
 
 The OpenCode command-to-operation mapping and installation boundary are in the
