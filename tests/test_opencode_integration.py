@@ -108,6 +108,11 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("Follow **Clarify**", rows["clarify"])
         self.assertIn("evospec-notes", skill)
         self.assertIn("existing ID and approved wording", skill)
+        self.assertIn('{"operation":"status","data":{"decision_view":"current"}}', skill)
+        self.assertIn("decision_next_offset", skill)
+        self.assertIn("| Option | Behavior | Consequence |", skill)
+        self.assertIn("including superseded entries", skill)
+        self.assertIn("state transitions", skill)
         self.assertIn("`constitution_markdown`", rows["constitution"])
         self.assertIn("No rationale", rows["constitution"])
         self.assertIn("`rationale`", rows["adopt"])
@@ -159,6 +164,17 @@ const started = await call("specify", 0, {
 assert.equal(started.continuity.revision, 1)
 const path = ".evospec/continuity.json"
 const before = readFileSync(path)
+const priorRequests = requests.length
+const invalidRead = { decision_scope: "FEATURE", feature_id: started.continuity.feature.id,
+  decision_phase: "consult", decision_view: "current" }
+await assert.rejects(call("clarify", undefined, invalidRead),
+  /INVALID_REQUEST.*"operation":"status".*"decision_view":"current"/)
+await assert.rejects(call("clarify", 1, { decision_phase: "history" }), /"decision_view":"history"/)
+await assert.rejects(call("clarify", 1, { decision_view: "current" }), /"decision_view":"current"/)
+const empty = await call("status", 1, { decision_view: "current" })
+assert.deepEqual(empty.continuity.current_decisions, [])
+assert.equal(requests.length, priorRequests)
+assert.deepEqual(readFileSync(path), before)
 const decision = { decision_scope: "PROJECT", question: "Reporting timezone?", decision: "Use UTC." }
 Object.assign(context, { messageID: "clarify-tool", id: "clarify-call" })
 permission = "deny"
