@@ -4,6 +4,28 @@
 
 Read only the section needed after using the [Skill](SKILL.md). Core remains the authority for the exact revision, scope and allowed next action.
 
+## Editorial review
+
+Start with the decision the reader needs to make. Read beyond the generated
+overview. Compare the proposed changes with the full source before adoption.
+
+1. Check the index links, Constitution commitments, Stack qualifications and
+   decision history. Keep original quotations and historical versions exact.
+2. In Spec, name each real journey and describe observable conditions,
+   actions and results. Preserve exceptions and out-of-scope behavior.
+3. In Plan, explain the approach, the actual sequence, dependencies and
+   verification. Use level-three phase headings inside the Plan section.
+4. In Tasks, distinguish missing evidence from pending human review. For
+   shared criteria, state which Task each observation supports. Include
+   limitations and the next action. Never publish a raw report by default.
+5. Show the diff before applying an editorial rewrite. Route any approved
+   changes through the existing document workflows. Check the raw source
+   at 80 by 24, follow the rendered links and verify the evidence in Core.
+
+For example, a public note might read “Reconnect restored the draft. Closing
+the browser during a save remains untested.” Only use facts supported by
+the project. A layout refresh alone cannot establish either observation.
+
 ## Checkpoints and mandates
 
 - For full agreed work, start `implement` with the current `feature_id`, `phase: "start"` and revision. Default mode is full `ALL`; `PARTIAL` takes exact `task_ids` or `increment_ids`. Before using a partial Increment, admit a Task linked to its criteria with `plan`. If full agreed work has no plan, Core can prepare direct work; add only technically necessary Tasks under the current mandate and exact Increment. Never bypass a mandate with an unbound call.

@@ -75,6 +75,27 @@ It moves the managed progress block above Task definitions and updates its
 snapshot. Large files may retain a compact snapshot or defer the layout
 change to preserve authored content.
 
+#### What changes on refresh
+
+- **README** keeps the project links and puts each Feature on short lines.
+- **Spec** shows the outcome and existing journeys before the criteria.
+- **Plan** lists agreed increments above the authored approach when there
+  are several. Their order alone does not establish dependencies.
+- **Tasks** puts the next review action near the totals. Each shared
+  criterion counts once. Review each reported Task separately.
+- **Decisions** links to the current Constitution. Expand the history
+  for the original text, including its line breaks.
+- **Constitution and Stack** retain the exact approved content. Request
+  an editorial proposal separately if the writing needs work.
+
+Update the runtime and refresh its OpenCode resources before refreshing
+documents. Older readers may reject wrapped records or multi-line index
+entries. Back up the managed Markdown and continuity state together.
+Afterwards, check status and compare the open work, decisions and evidence.
+Repeating the refresh with unchanged inputs should leave the revision alone.
+
+#### Editing a document
+
 For plain Markdown, aim for 80 columns including indentation. The index
 places navigation and identity below each title. In a Feature document
 marked `evospec-flow`, three leading spaces continue the preceding line
