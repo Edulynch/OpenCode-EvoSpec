@@ -1039,6 +1039,11 @@ async function executeContinuity(runtime, args, context) {
   if (data.constitution_review?.status === "CONFLICT") {
     throw new Error("CONSTITUTION_CONFLICT: hold the effect; amend explicitly or replan and revalidate")
   }
+  if (operation === "clarify" && (data.decision_phase === "consult" || data.decision_phase === "history" ||
+      Object.hasOwn(data, "decision_view") || Object.hasOwn(data, "decision_offset"))) {
+    const view = data.decision_phase === "history" || data.decision_view === "history" ? "history" : "current"
+    throw new Error(`INVALID_REQUEST: clarify records agreements. To read decisions use {"operation":"status","data":{"decision_view":"${view}"}}`)
+  }
   if ((["constitution", "stack", "adopt", "clarify"].includes(operation) && data.decision_phase === "apply") ||
       (operation === "clarify" && data.decision_phase === undefined)) {
     return applyDecision(runtime, operation, args.expected_revision, data, context, root)
@@ -1450,7 +1455,7 @@ const continuityOperations = ["adopt", "constitution", "stack", "specify", "clar
 const tools = [
   protocolTool(
     "evospec_continuity",
-    "Direct EvoSpec workflow operations. Writes use the current revision and host permission; only native /evospec.complete accepts or closes a Feature.",
+    "Read decisions via status with decision_view current or history. Use clarify only to record an agreement. Writes use the current revision and host permission; only native /evospec.complete accepts or closes a Feature.",
     object({
       operation: { type: "string", enum: continuityOperations },
       expected_revision: { type: ["integer", "null"], minimum: 0 },
@@ -1509,7 +1514,7 @@ export default {
       if (name === "evospec.clarify") {
         event.system.push({
           type: "text",
-          text: "Follow Clarify in the evospec skill. Start with status and the current specification. Recover open questions before asking. A scan alone grants no decision or implementation authority.",
+          text: "Follow Clarify in the evospec skill. Start with status and the current specification. Read decisions via status with decision_view current. Scan all relevant transitions before asking. Present comparable options in a table in the user’s language. A scan alone grants no decision or implementation authority.",
         })
       }
       if (name !== COMPLETE_NAME && COMMANDS.some(([registered]) => registered === name)) {

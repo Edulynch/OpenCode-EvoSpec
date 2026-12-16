@@ -4176,6 +4176,54 @@ class ContinuityTests(unittest.TestCase):
             self.assertIn(note, spec.read_text(encoding="utf-8"))
             self.assertEqual(status["revision"], 3)
 
+    def test_clarify_question_labels_survive_paged_reads_and_new_sessions(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, data={
+                "title": "Board", "outcome": "Recover the board.",
+                "criteria": [{"description": "Switch projects."}, {"description": "Reload the board."}],
+            })
+            feature = _selected_feature(initial)
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            questions = ["Q01 - AC01 - Switch projects?", "Q02 - AC02 - Reload?"]
+            end = "<!-- evospec-notes:end -->"
+            notes = "".join(f"- [ ] {q}\n" for q in questions)
+            _ = spec.write_bytes(spec.read_bytes().replace(end.encode(), (notes + end).encode()))
+            for index, answer in enumerate(("Hide the panel.", "Restore visible panels.")):
+                session = f"session-{index}"
+                revision = 1 + 2 * index
+                view = execute(root, "status", revision, session, compact=True)
+                self.assertEqual(cast(dict[str, object], view["feature"])["open_question_count"], 2 - index)
+                question = questions[index]
+                self.assertIn(question, spec.read_text(encoding="utf-8"))
+                payload = self.scoped_record_data(root, revision, session, f"answer-{index}",
+                                                  decision_scope="FEATURE", feature_id=feature["id"],
+                                                  question=question, decision=answer)
+                _ = execute(root, "clarify", revision, session, payload, opencode_observed=True)
+                criterion = feature["criteria"][index]
+                result = self.call(root, "change", revision + 1, session, {
+                    "feature_id": feature["id"], "criteria": [{"id": criterion["id"], "description": answer}],
+                })
+                updated = _selected_feature(result)["criteria"]
+                self.assertEqual(updated[index]["id"], criterion["id"])
+                self.assertEqual(updated[index]["description"], answer)
+                if not index:
+                    self.assertEqual(updated[1]["description"], "Reload the board.")
+                _ = spec.write_bytes(spec.read_bytes().replace(f"- [ ] {question}\n".encode(), b""))
+            before = _tree_snapshot(root)
+            for session in ("fresh", "repeat"):
+                status = execute(root, "status", None, session, compact=True)
+                self.assertNotIn("open_question_count", cast(dict[str, object], status["feature"]))
+                self.assertEqual(status["revision"], 5)
+                for offset, question in enumerate(questions):
+                    page = execute(root, "status", 5, session, {
+                        "decision_view": "current", "decision_offset": offset,
+                    }, compact=True)
+                    row, = cast(list[dict[str, object]], page["current_decisions"])
+                    self.assertEqual(row["question"], question)
+                    self.assertEqual(page["decision_next_offset"], 1 if offset == 0 else None)
+            self.assertEqual(_tree_snapshot(root), before)
+
     def test_format_notes_and_generated_checkbox_are_separate_from_semantics(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)

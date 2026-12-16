@@ -47,6 +47,20 @@ agent records agreed decisions through Core, applies agreed criterion changes
 by ID and checks both before clearing the corresponding note. A new session
 can recover remaining questions by reading the specification.
 
+Before asking, the agent checks current decisions with `status` and
+`data: {"decision_view":"current"}`, following `decision_next_offset` as
+`decision_offset` at the same revision. It checks relevant state transitions,
+failure paths and recovery together. It keeps the Feature-local question
+label in the agreed question text and consults history to avoid reusing labels.
+If numbering cannot be recovered, the criterion and topic identify the question.
+
+The conversation uses the user's language and compact comparison tables.
+A single letter answers only the options visibly attached to the current
+question. After an answer the agent checks related criteria and continues
+with remaining material choices. The closing summary separates earlier
+agreements from decisions made in this session. There is no mandatory round
+of questions or automatic transition to Plan.
+
 Specify observable behavior without choosing tests or file layout. Plan or
 implementation can bind an unbound criterion without changing its meaning.
 An unbound, missing, stale, or insufficient check does not pass. Implementation
