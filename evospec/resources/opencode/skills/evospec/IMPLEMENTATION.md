@@ -73,9 +73,12 @@ On large Features page `work_view: "tasks"`,
    Read `review` once after the batch. Each write has a distinct revision.
    If interrupted, inspect current reports before retrying. Never replay the
    entire batch blindly. The single-report path remains available.
-5. Use `undecided_items` for current decisions. `prior_verdict_items` already
-   have a decision but lack current reply attribution. Preserve that history.
-   Explain a required confirmation separately if it blocks completion.
+5. Include both `undecided_items` and `prior_verdict_items` in Review.
+   Use `confirmation_items` to identify earlier approvals without a
+   linked human reply. Explain the gap alongside the matching report and ask
+   for the decision now. Keep prior rejections distinct. Never treat tool
+   execution or an assistant summary as human approval. Preserve history.
+   Review spans the whole Feature even when implementation was partial.
 
 For remaining decisions, call `review` again at the inspected revision.
 Set `review_language` to `es` or `en` for the conversation. Use `review_groups`

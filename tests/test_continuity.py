@@ -7759,10 +7759,8 @@ class ContinuityTests(unittest.TestCase):
             blockers = close_readiness.get("blockers")
             if not _text_list(blockers):
                 self.fail("expected typed Feature close blockers")
-            self.assertIn(
-                "a partial implementation mandate cannot authorize whole-Feature closure",
-                blockers,
-            )
+            self.assertTrue(any("Tasks are not complete" in blocker for blocker in blockers))
+            self.assertFalse(any("partial implementation" in blocker for blocker in blockers))
 
             continued = self.call(root, "implement", completed["revision"], data={
                 "feature_id": feature["id"], "phase": "start",
@@ -12038,7 +12036,7 @@ if __name__ == "__main__":
             result = execute(root, "review", current["revision"], "reader", {"feature_id": feature["id"]})
             self.assertEqual(result["review_reconciliation"], {
                 "missing_reports": ["T001/AC02"], "stale_reports": ["T001/AC01"],
-                "shared_attempts": {}, "undecided_items": [], "prior_verdict_items": [],
+                "shared_attempts": {}, "undecided_items": [], "prior_verdict_items": [], "confirmation_items": [],
             })
             self.assertEqual(_tree_snapshot(root), before)
 
@@ -12067,7 +12065,7 @@ if __name__ == "__main__":
             self.assertEqual(review["review_reconciliation"], {
                 "missing_reports": ["T001/AC01"], "stale_reports": [],
                 "shared_attempts": {"AC01": ["T001", "T002"]},
-                "undecided_items": [1], "prior_verdict_items": [],
+                "undecided_items": [1], "prior_verdict_items": [], "confirmation_items": [],
             })
             detail = cast(dict[str, object], review["review_feature"])
             rows = cast(list[dict[str, object]], detail["pending_review_decisions"])
@@ -12303,6 +12301,65 @@ if __name__ == "__main__":
             }, opencode_observed=True))
             self.assertNotIn("reusable_evidence", execute(root, "verify_preflight", failed["revision"], session, lane_a_target))
 
+    def test_review_and_native_complete_cover_all_partial_scopes_without_expansion(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            current = self.call(root, "specify", 0, data={
+                "title": "Whole review", "outcome": "Both reports are clear.",
+                "criteria": [{"description": label, "check_kind": "review", "check_target": label}
+                             for label in ("Dashboard", "Board")],
+                "tasks": [{"title": label, "criteria": [index]} for index, label in enumerate(("A", "B"))],
+            })
+            feature = _selected_feature(current)
+            marker = root / ".evospec" / "continuity.json"
+            for index, task in enumerate(feature["tasks"]):
+                criterion = feature["criteria"][index]
+                current = self.call(root, "implement", current["revision"], data={
+                    "phase": "start", "feature_id": feature["id"], "mode": "PARTIAL", "task_ids": [task["id"]],
+                })
+                scope = {"feature_id": feature["id"], "mandate_id": _mandate_id(current)}
+                current = self.report_success(root, current, task, mandate_id=scope["mandate_id"])
+                current = self.call(root, "verify", current["revision"], data={
+                    **scope, "task_id": task["id"], "criterion_id": criterion["id"],
+                    "check_kind": "review", "check_target": criterion["check_target"], "report": "Clear.",
+                })
+                current = self.observed_review(root, current["revision"], f"accept-{index}", {
+                    **scope, "criterion_id": criterion["id"], "decision": "ACCEPTED",
+                    "evidence_ref": _criterion_check(_selected_feature(current)["criteria"][index]).get("evidence_ref"),
+                })
+            before = json.loads(marker.read_bytes())
+            first = before["review_decisions"][0]
+            first["tool_message_id"] = first.pop("verdict_message_id")
+            _ = marker.write_text(json.dumps(before), encoding="utf-8")
+            review = execute(root, "review", None, "fresh", compact=True)
+            pending = cast(dict[str, object], review["review_feature"])
+            ready = cast(dict[str, object], pending["close_readiness"])
+            self.assertEqual(ready["reconfirm"], {"count": 1, "items": ["T001/AC01"]})
+            self.assertEqual(ready["status"], "BLOCKED")
+            reconciliation = cast(dict[str, object], review["review_reconciliation"])
+            self.assertEqual(reconciliation["prior_verdict_items"], [1])
+            self.assertEqual(reconciliation["confirmation_items"], [1])
+            target = {"feature_id": feature["id"], "mandate_id": _mandate_id(current)}
+            command = {**target, "acceptance_id": "D-" + "b" * 32, "record_acceptance": True,
+                       "basis_digest": pending["completion_basis"]}
+            with self.assertRaises(ContinuityError) as missing:
+                _ = execute(root, "complete", current["revision"], "fresh", command, opencode_observed=True)
+            self.assertEqual(missing.exception.code, "ATTRIBUTABLE_REVIEW_DECISION_REQUIRED")
+            self.assertEqual(json.loads(marker.read_bytes()), before)
+            resolved = self.observed_review(root, current["revision"], "confirm-first", {
+                **target, "criterion_id": first["criterion_id"], "evidence_ref": first["evidence_ref"],
+                "decision": "ACCEPTED",
+            }, session="fresh")
+            basis = self.completion_view(root, "fresh")
+            self.assertTrue(basis["reviews_observed"])
+            command["basis_digest"] = basis["basis_digest"]
+            _ = execute(root, "complete", resolved["revision"], "fresh", command, opencode_observed=True)
+            after = json.loads(marker.read_bytes())
+            self.assertEqual(after["features"][feature["id"]]["status"], "CLOSED")
+            self.assertEqual(after["review_decisions"][:-1], before["review_decisions"])
+            for key in ("attempts", "checks", "mandates", "mandate_history"):
+                self.assertEqual(after[key], before[key])
+
     def test_accepted_review_finishes_partial_and_carries_without_a_passing_check(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -12331,7 +12388,7 @@ if __name__ == "__main__":
             reference = evidence.get("evidence_ref")
             self.assertIsInstance(reference, str)
             self.assertEqual(_mandate(reported)["status"], "REPORTED")
-            self.assertNotIn("confirm_full_scope", cast(dict[str, object], self.completion_view(root)["close_readiness"]))
+            self.assertEqual(cast(dict[str, object], self.completion_view(root)["close_readiness"])["status"], "BLOCKED")
             tasks_path = root / "specs" / feature["directory"] / "tasks.md"
             preview = tasks_path.read_text(encoding="utf-8")
             self.assertIn("[AC01] · [T001] — Review pending", preview)
@@ -12354,13 +12411,13 @@ if __name__ == "__main__":
             marker = root / ".evospec" / "continuity.json"
             legacy = json.loads(marker.read_bytes())
             ready = cast(dict[str, object], self.completion_view(root)["close_readiness"])
-            self.assertTrue(ready["confirm_full_scope"])
+            self.assertEqual(ready["status"], "ACCEPTANCE_REQUIRED")
             self.assertNotIn("reconfirm", ready)
             legacy["review_decisions"][-1]["tool_message_id"] = legacy["review_decisions"][-1].pop("verdict_message_id")
             _ = marker.write_text(json.dumps(legacy), encoding="utf-8")
             before_scope = marker.read_bytes()
             ready = cast(dict[str, object], self.completion_view(root)["close_readiness"])
-            self.assertTrue(ready["confirm_full_scope"])
+            self.assertEqual(ready["status"], "BLOCKED")
             self.assertEqual(ready["reconfirm"], {"count": 1, "items": ["T001/AC01"]})
             self.assertEqual(marker.read_bytes(), before_scope)
             continued = self.call(root, "implement", decided["revision"], data={
@@ -12373,7 +12430,7 @@ if __name__ == "__main__":
             current = _selected_feature(continued)
             self.assertEqual(current["tasks"][0]["attempts"], 1)
             after_scope = cast(dict[str, object], self.completion_view(root)["close_readiness"])
-            self.assertNotIn("confirm_full_scope", after_scope)
+            self.assertEqual(after_scope["status"], "BLOCKED")
             self.assertEqual(after_scope["reconfirm"], ready["reconfirm"])
             self.assertEqual([row["evidence_ref"] for row in current["pending_review_decisions"]], [reference])
             carried = _criterion_check(current["criteria"][0])

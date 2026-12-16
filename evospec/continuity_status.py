@@ -42,7 +42,6 @@ from .domain import (
     ContinuityTaskDocument,
 )
 from .lifecycle import (
-    PARTIAL_SCOPE_BLOCKER,
     ContinuityFeatureView,
     ContinuityObjectiveCoverage,
     ContinuityStateView,
@@ -52,6 +51,7 @@ from .lifecycle import (
     _mandate_scope_matches,
     _mandate_task_ids,
     _mandate_task_scope_matches,
+    _review_is_observed,
     continuity_close_blockers,
     continuity_current_checks,
     continuity_objective_coverage,
@@ -359,10 +359,6 @@ def _latest_acceptance(
         ),
         None,
     )
-
-
-def _review_is_observed(review: ContinuityReviewDecision | None) -> bool:
-    return review is not None and review["decision"] == "ACCEPTED" and bool(review.get("verdict_message_id"))
 
 
 def _review_report_superseded(state: ContinuityStateData, task_id: str, revision: object) -> bool:
@@ -963,7 +959,6 @@ def _project_status(
         current_status = "OPEN" if pending_evolution else feature_state["status"]
         feature_mandate = _feature_mandate(state, feature_id)
         mandate_id = None if feature_mandate is None else feature_mandate["id"]
-        review_scope = None if feature_mandate is None else set(_mandate_task_ids(feature_mandate, tasks))
         continuity_state = _continuity_state_view(state)
         continuity_feature = _continuity_feature_view(feature, state, tasks)
         task_views = tuple(_continuity_task_view(item) for item in tasks)
@@ -1013,9 +1008,6 @@ def _project_status(
             acceptance is not None
             and any(item.get("acceptance_id") == acceptance["id"] for item in closure_history)
         )
-        # Evaluate before adding the separate acceptance requirement. Never offer
-        # broader scope as a fix for incomplete work or a stale publication.
-        scope_only = not pending_evolution and close_blockers == [PARTIAL_SCOPE_BLOCKER]
         if pending_evolution:
             close_status = "BLOCKED"
             close_blockers.append("admit the changed Markdown with plan, change, or implement before completion")
@@ -1064,7 +1056,6 @@ def _project_status(
                 continuity_state, continuity_feature, tasks=task_views, task_id=task["id"],
             ) if status == "COMPLETED" or review_ids else {}
             missing_reviews: list[str] = []
-            in_review_scope = current_status == "OPEN" and (review_scope is None or task["id"] in review_scope)
             for identity in review_ids:
                 criterion = criteria_by_id[identity]
                 check = task_checks.get(identity)
@@ -1073,11 +1064,7 @@ def _project_status(
                 )
                 if not _review_is_observed(decision):
                     reviews_observed = False
-                    # Include carried reports outside the last partial scope, without
-                    # making them actionable until full scope is authorized.
-                    if decision is not None and decision["decision"] == "ACCEPTED":
-                        reconfirm.append(f"T{task_number:03d}/AC{criterion_numbers[identity]:02d}")
-                    if not in_review_scope:
+                    if current_status != "OPEN":
                         continue
                     if (
                         check is None or check.get("status") != "REPORTED"
@@ -1086,6 +1073,8 @@ def _project_status(
                         if status == "REPORTED":
                             missing_reviews.append(identity)
                     else:
+                        if decision is not None and decision["decision"] == "ACCEPTED":
+                            reconfirm.append(f"T{task_number:03d}/AC{criterion_numbers[identity]:02d}")
                         pending_review_decisions.append({
                             "item_number": len(pending_review_decisions) + 1,
                             "criterion_number": criterion_numbers[identity], "task_number": task_number,
@@ -1171,6 +1160,11 @@ def _project_status(
                 "method": criterion["check_kind"],
                 "descriptor": criterion["check_target"],
             })
+        if reconfirm:
+            if close_status != "BLOCKED":
+                close_blockers = []
+            close_status = "BLOCKED"
+            close_blockers.append("Review the earlier approvals without a linked human reply in /evospec.review.")
         code = feature_directory_code(feature_state["directory"])
         feature_view: dict[str, object] = {
             "id": feature_id, "directory": feature_state["directory"],
@@ -1218,10 +1212,7 @@ def _project_status(
             "close_readiness": {
                 "status": close_status,
                 "blockers": close_blockers,
-                **({"confirm_full_scope": True} if scope_only else {}),
-                **({"reconfirm": {"count": len(reconfirm), "items": reconfirm[:10]}}
-                   if reconfirm and (scope_only or close_status in ("READY", "ACCEPTANCE_REQUIRED", "ACCEPTANCE_STALE"))
-                   else {}),
+                **({"reconfirm": {"count": len(reconfirm), "items": reconfirm[:10]}} if reconfirm else {}),
             },
         }
         if feature_mandate is not None:
@@ -1438,6 +1429,7 @@ def review_reconciliation(feature: dict[str, object], state: ContinuityStateData
         "shared_attempts": {key: names for key, names in sources.items() if len(names) > 1},
         "undecided_items": [row["item_number"] for row in reports if "decision" not in row],
         "prior_verdict_items": [row["item_number"] for row in reports if "decision" in row],
+        "confirmation_items": [row["item_number"] for row in reports if row.get("decision") == "ACCEPTED"],
     }
 
 
@@ -1659,6 +1651,8 @@ def compact_continuity_result(
         next_action = "Resume the paused work when authorized."
     elif pending_detour is not None:
         next_action = "Record the detour outcome before continuing."
+    elif cast(dict[str, object], feature["close_readiness"]).get("reconfirm"):
+        next_action = "Use /evospec.review to confirm earlier approvals without a linked human reply."
     elif "next_verification" in compact:
         target = cast(dict[str, str], compact["next_verification"])
         criterion = next(item for item in criteria if item["id"] == target["criterion_id"])
