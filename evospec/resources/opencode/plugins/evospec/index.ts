@@ -17,7 +17,7 @@ const COMMANDS = [
   ["evospec.adopt", "Adopt existing project history without changing its sources."],
   ["evospec.specify", "Define a Feature and its observable outcomes."],
   ["evospec.clarify", "Analyze the specification, resolve material questions and refine agreed requirements."],
-  ["evospec.plan", "Inspect or refine the selected Feature's plan."],
+  ["evospec.plan", "Register the initial plan or inspect and refine existing work."],
   ["evospec.review", "Review the selected Feature and its evidence without making changes."],
   ["evospec.implement", "Implement and verify the agreed work."],
   ["evospec.test", "Test implemented behavior without changing or accepting it."],
@@ -1378,9 +1378,12 @@ const continuityData = object({
     id: string,
     increment_id: nullableString,
     increment_index: { type: ["integer", "null"], minimum: 0 },
-    criteria: { type: "array", items: { type: "integer", minimum: 0 } },
-    criteria_ids: stringArray,
-    depends_on: { type: "array", items: { type: ["integer", "string"] } },
+    criteria: { type: "array", items: { type: "integer", minimum: 0 }, description: "Specify only: zero-based criterion indexes." },
+    criteria_ids: { ...stringArray, description: "Plan: current C IDs from the Feature, required for new tasks." },
+    depends_on: {
+      type: "array", items: { type: ["integer", "string"] },
+      description: "Earlier zero-based task rows in this request. Plan also accepts existing T IDs. Only hard prerequisites.",
+    },
   }, []), maxItems: 1000 },
   plan: string,
   feature_id: string,
@@ -1511,6 +1514,12 @@ export default {
         type: "text",
         text: "Use the evospec skill and call `evospec_continuity` directly. Treat reads as observation, not authority to start, resume or accept work.",
       })
+      if (name === "evospec.plan") {
+        event.system.push({
+          type: "text",
+          text: "Follow Plan in the evospec skill. For a clear initial plan, register the agreed scope in one plan operation without a second chat approval. Keep previews and unchanged plans read-only. Respect host permissions. Never start implementation.",
+        })
+      }
       if (name === "evospec.clarify") {
         event.system.push({
           type: "text",
