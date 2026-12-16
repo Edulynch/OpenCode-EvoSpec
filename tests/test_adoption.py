@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import evospec.adoption as adoption
 from evospec.adoption import fields as adoption_fields
 from evospec.agent_protocol import execute as protocol
 from evospec.continuity import execute
@@ -27,10 +28,6 @@ _HISTORICAL = {
 }
 
 
-def _source(path: str, **extra: str) -> dict[str, str]:
-    return {"kind": "LOCAL", "path": path, "role": "DOCUMENT", "disposition": "SELECTED", **extra}
-
-
 def _write(root: Path, path: str, data: bytes) -> Path:
     destination = root / path
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -38,24 +35,16 @@ def _write(root: Path, path: str, data: bytes) -> Path:
     return destination
 
 
-def _discover(root: Path, sources: list[dict[str, str]]) -> Any:
+def _discover(root: Path, sources: list[str]) -> Any:
     return execute(root, "adopt", None, "session", {"decision_phase": "discover", "adoption": {"sources": sources}})["adoption_inventory"]
 
 
-def _draft(root: Path, sources: list[dict[str, str]]) -> dict[str, Any]:
+def _draft(root: Path, sources: list[str]) -> dict[str, Any]:
     snapshot = _discover(root, sources)
-    mappings = [
-        {
-            "key": f"historical-{index}", "source": item["id"], "target": "HISTORY",
-            "anchor": "document level", "classification": "SOURCE_CLAIM",
-            "summary": "This original reports prior project activity; it does not establish current authority.",
-        }
-        for index, item in enumerate(snapshot["sources"]) if "sha256" in item
-    ]
     return {
         **constitution_request(),
         "adoption": {
-            "sources": sources, "snapshot_id": snapshot["id"], "mappings": mappings, "gaps": [],
+            "sources": sources, "snapshot_id": snapshot["id"],
             "limitations": ["Only selected project records were observed; no network or unbounded research was used."],
         },
     }
@@ -80,7 +69,7 @@ class AdoptionTests(unittest.TestCase):
             root = Path(temporary)
             original = _write(root, "history.md", b"Operator used an old remote service.\n")
             index = _write(root, "specs/README.md", b"# Local notes\n\nKeep this text.\n")
-            draft = _draft(root, [_source(original.name)])
+            draft = _draft(root, [original.name])
             self.assertNotIn("stack.md", json.dumps(execute(root, "adopt", 0, "session", {
                 **draft, "decision_phase": "preview",
             })))
@@ -115,9 +104,7 @@ class AdoptionTests(unittest.TestCase):
             _write(root, path, original)
             _write(root, "specs/001-original/tasks.md", b"- [x] T001 Reported complete in Spec Kit\n")
             sources = [
-                _source(path), _source("specs/001-original/tasks.md"),
-                _source("unread.md", disposition="NOT_OBSERVED", note="Outside the research scope."),
-                _source("retired.md", disposition="EXCLUDED", note="Explicitly excluded by the project owner."),
+                path, "specs/001-original/tasks.md",
             ]
             before = _tree_snapshot(root)
             with patch("evospec.persistence.tempfile.gettempdir", return_value=lock):
@@ -132,9 +119,8 @@ class AdoptionTests(unittest.TestCase):
                         "sources": sources, "snapshot_id": inventory["id"], "source_id": chosen["id"], "offset": 0,
                     },
                 })["adoption_source"]
-                self.assertEqual(base64.b64decode(page["content"]), original)
+                self.assertEqual(page["content"].encode(), original)
                 draft = _draft(root, sources)
-                draft["adoption"]["mappings"][0]["target"] = "TASK"
                 approved = _approval(root, draft)
                 self.assertEqual((_tree_snapshot(root), _tree_snapshot(Path(lock))), (before, {}))
                 self.assert_error("DECISION_AGREEMENT_REQUIRED", root, "adopt", 0, approved)
@@ -158,7 +144,7 @@ class AdoptionTests(unittest.TestCase):
                 self.assertEqual((ledger["attempts"], ledger["checks"], ledger.get("acceptances", []), ledger.get("mandates", {})), ([], [], [], {}))
                 archive = json.loads((root / PROJECT_ADOPTION_PATH).read_bytes())
                 self.assertEqual(base64.b64decode(archive["originals"][chosen["id"]]), original)
-                self.assertEqual(len(archive["snapshot"]["sources"]), 4)
+                self.assertEqual(len(archive["snapshot"]["sources"]), 2)
                 for relative, (kind, content) in before.items():
                     if kind == "file":
                         self.assertEqual((root / relative).read_bytes(), content)
@@ -169,9 +155,10 @@ class AdoptionTests(unittest.TestCase):
             _write(root, "docs/adr.md", b"# 2020-04-09\nKeep decimal sorting.\n")
             _write(root, "docs/operator.md", b"Operators report lexical sorting without an explanation.\n")
             _write(root, "src/sort.py", b"def sort(items):\n    return sorted(items)\n")
-            draft = _draft(root, [_source("docs/adr.md"), _source("docs/operator.md"), _source("src/sort.py", role="CODE")])
-            ids = [item["source"] for item in draft["adoption"]["mappings"]]
-            draft["adoption"]["gaps"] = [
+            sources = ["docs/adr.md", "docs/operator.md", "src/sort.py"]
+            draft = _draft(root, sources)
+            ids = [item["id"] for item in _discover(root, sources)["sources"]]
+            gaps: list[dict[str, Any]] = [
                 {"question": "Why did the project choose the historical sort order?", "paths": ["src/sort.py", "docs/adr.md"], "assessments": [
                     {"status": "CONFLICTING", "sources": ids[:2], "findings": "Available descriptions disagree.", "missing": "Original decision rationale."},
                     {"status": "INDETERMINABLE", "sources": ids, "findings": "Neither document nor the behavior explains the historical choice.", "missing": "Attributable rationale."},
@@ -180,10 +167,15 @@ class AdoptionTests(unittest.TestCase):
                     {"status": "UNDOCUMENTED", "sources": ids, "findings": "Code shows the behavior, but no selected document explains it.", "missing": "Whether stable ties were intended."},
                 ]},
             ]
-            invalid = json.loads(json.dumps(draft))
-            invalid["adoption"]["gaps"][0]["assessments"][1]["status"] = "UNDOCUMENTED"
-            self.assert_error("INVALID_REQUEST", root, "adopt", 0, {"decision_phase": "preview", **invalid})
-            saved = execute(root, "adopt", 0, "session", _approval(root, draft), opencode_observed=True)
+            for gap in gaps:
+                gap["paths"] = sorted(gap["paths"])
+                gap["id"] = "GAP-" + adoption._digest([gap["question"], gap["paths"]])
+            material = adoption.material
+
+            def legacy_material(*args: Any, **kwargs: Any) -> dict[str, object]:
+                return {**material(*args, **kwargs), "version": 1, "gaps": gaps, "mappings": []}
+            with patch("evospec.adoption.material", side_effect=legacy_material):
+                saved = execute(root, "adopt", 0, "session", _approval(root, draft), opencode_observed=True)
             review = {"id": saved["recorded_decision_id"], "status": "COMPATIBLE"}
             original_archive = (root / PROJECT_ADOPTION_PATH).read_bytes()
             scope: dict[str, object] = {"decision_phase": "impact", "adoption": {"paths": ["src/sort.py"]}}
@@ -290,16 +282,16 @@ class AdoptionTests(unittest.TestCase):
             path = "história/Constitución del proyecto.md"
             content = "Decisión histórica: conservar la información.\r\n".encode()
             _write(root, path, content)
-            source = _source(path)
+            source = path
             inventory = _discover(root, [source])
             self.assertEqual(inventory["sources"][0]["selector"]["path"], path)
             for other in (path.upper().replace(".MD", ".md"), unicodedata.normalize("NFD", path)):
                 self.assert_error("ADOPTION_IDENTITY_CONFLICT", root, "adopt", None, {
-                    "decision_phase": "discover", "adoption": {"sources": [source, _source(other)]},
+                    "decision_phase": "discover", "adoption": {"sources": [source, other]},
                 })
             for excluded in ("história/../Constitución.md", "história/COM¹.md", "história/nota:adjunta.md"):
                 self.assert_error("UNSAFE_PATH", root, "adopt", None, {
-                    "decision_phase": "discover", "adoption": {"sources": [_source(excluded)]},
+                    "decision_phase": "discover", "adoption": {"sources": [excluded]},
                 })
             execute(root, "adopt", 0, "session", _approval(root, _draft(root, [source])), opencode_observed=True)
             archive = json.loads((root / PROJECT_ADOPTION_PATH).read_bytes())
@@ -322,12 +314,8 @@ class AdoptionTests(unittest.TestCase):
                 self.assertEqual(sha256(result.stdout).hexdigest(), digest)
                 _write(root, path, result.stdout)
                 expected[path] = result.stdout
-                sources.append(_source(path, note=f"Edulynch/OpenCode-EvoSpec at {_PIN}. The exact pinned bytes were observed and copied for this fixture."))
+                sources.append(path)
             draft = _draft(root, sources)
-            paths_by_id = {row["id"]: row["selector"]["path"] for row in _discover(root, sources)["sources"]}
-            for mapping in draft["adoption"]["mappings"]:
-                _, _, target, text = _HISTORICAL[paths_by_id[mapping["source"]]]
-                mapping.update(target=target, summary=text)
             saved = execute(root, "adopt", 0, "session", _approval(root, draft), opencode_observed=True)
             status = execute(root, "status", None, "session")
             summary = execute(root, "adopt", 1, "session", {"decision_phase": "history"})
@@ -356,7 +344,7 @@ class AdoptionTests(unittest.TestCase):
                     next_offset = source_page["next_offset"]
                     assert isinstance(content, str)
                     assert next_offset is None or type(next_offset) is int
-                    original.extend(base64.b64decode(content))
+                    original.extend(content.encode("utf-8"))
                     page_offset = next_offset
                 self.assertEqual(original, expected[row["selector"]["path"]])
             self.assertLess(sample_page, 4608)
@@ -398,7 +386,7 @@ class AdoptionTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = _write(root, "README.md", b"# Original\n")
-            draft = _draft(root, [_source("README.md")])
+            draft = _draft(root, ["README.md"])
             approved = _approval(root, draft)
             for payload in (
                 {**approved, "decision_observation": {"binding": "c" * 64, "message_id": "incorrect"}},
@@ -410,11 +398,11 @@ class AdoptionTests(unittest.TestCase):
             self.assert_error("ADOPTION_SOURCE_DRIFT", root, "adopt", 0, approved, opencode_observed=True)
             source.write_bytes(b"# Original\n")
             self.assert_error("ADOPTION_IDENTITY_CONFLICT", root, "adopt", None, {
-                "decision_phase": "discover", "adoption": {"sources": [_source("README.md"), _source("readme.md")]},
+                "decision_phase": "discover", "adoption": {"sources": ["README.md", "readme.md"]},
             })
             for path in ("../README.md", ".env.md", ".evospec/state.json"):
                 self.assert_error("UNSAFE_PATH", root, "adopt", None, {
-                    "decision_phase": "discover", "adoption": {"sources": [_source(path)]},
+                    "decision_phase": "discover", "adoption": {"sources": [path]},
                 })
             outsider = _write(root, PROJECT_ADOPTION_PATH, b"Foreign archive; must not be claimed.\n")
             protected = _tree_snapshot(root)
@@ -430,7 +418,7 @@ class AdoptionTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = _write(root, "README.md", b"Project history.\n")
-            approved = _approval(root, _draft(root, [_source("README.md")]))
+            approved = _approval(root, _draft(root, ["README.md"]))
             self.assert_error("RECOVERY_INCOMPLETE", root, "adopt", 0, approved, operations=FailReplace(3), opencode_observed=True)
             self.assert_error("RECOVERY_REQUIRED", root, "adopt", 0, approved, opencode_observed=True)
             self.assertEqual(execute(root, "status", None, "session")["status"], "RECOVERY_REQUIRED")
@@ -456,13 +444,71 @@ class AdoptionTests(unittest.TestCase):
             self.assertEqual(recovered["features"], [])
             self.assert_error("STALE_REVISION", root, "adopt", 0, approved, opencode_observed=True)
 
+    def test_legacy_archive_and_pending_recovery_keep_original_selector_and_pages(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = _write(root, "README.md", "Historical café.\r\n".encode())
+            draft = _draft(root, ["README.md"])
+            material = adoption.material
+
+            def legacy_material(snapshot: dict[str, object], originals: dict[str, str],
+                                proposal: dict[str, object], markdown: str, rationale: str,
+                                stack: bytes | None = None) -> dict[str, object]:
+                history = material(snapshot, originals, proposal, markdown, rationale, stack)
+                old_snapshot, old_originals = adoption.observe(root, str(snapshot["repository_id"]), [{
+                    "kind": "LOCAL", "path": "README.md", "role": "DOCUMENT", "disposition": "SELECTED",
+                }])
+                self.assertEqual(originals, old_originals)
+                return {**history, "version": 1, "snapshot": old_snapshot, "mappings": [], "gaps": []}
+
+            with patch("evospec.adoption.material", side_effect=legacy_material):
+                approved = _approval(root, draft)
+                self.assert_error("RECOVERY_INCOMPLETE", root, "adopt", 0, approved, operations=FailReplace(3), opencode_observed=True)
+            source.write_bytes(b"drift")
+            self.assert_error("ADOPTION_SOURCE_DRIFT", root, "resume", 0, {})
+            source.write_bytes("Historical café.\r\n".encode())
+            self.assertEqual(execute(root, "resume", 0, "session")["revision"], 1)
+            archived = json.loads((root / PROJECT_ADOPTION_PATH).read_bytes())
+            source_id = archived["snapshot"]["sources"][0]["id"]
+            page: Any = execute(root, "adopt", 1, "session", {
+                "decision_phase": "history", "adoption": {"view": "source", "source_id": source_id, "offset": 0},
+            })["adoption_source"]
+            self.assertEqual(page["encoding"], "base64")
+            self.assertEqual(base64.b64decode(page["content"]), source.read_bytes())
+
+    def test_new_source_pages_are_text_on_utf8_boundaries_and_old_input_is_rejected(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            content = ("x" * 3071 + "é" + "tail").encode()
+            _write(root, "README.md", content)
+            sources = ["README.md"]
+            snapshot = _discover(root, sources)
+            source_id = snapshot["sources"][0]["id"]
+            request = {"sources": sources, "snapshot_id": snapshot["id"], "source_id": source_id, "offset": 0}
+            first: Any = execute(root, "adopt", 0, "session", {
+                "decision_phase": "source", "adoption": request,
+            })["adoption_source"]
+            self.assertEqual((first["encoding"], first["next_offset"]), ("utf-8", 3071))
+            second: Any = execute(root, "adopt", 0, "session", {
+                "decision_phase": "source", "adoption": {**request, "offset": first["next_offset"]},
+            })["adoption_source"]
+            self.assertEqual((first["content"] + second["content"]).encode(), content)
+            self.assert_error("INVALID_REQUEST", root, "adopt", 0, {
+                "decision_phase": "source", "adoption": {**request, "offset": 3072},
+            })
+            self.assert_error("INVALID_REQUEST", root, "adopt", None, {
+                "decision_phase": "discover", "adoption": {"sources": [
+                    {"kind": "LOCAL", "path": "README.md", "role": "DOCUMENT", "disposition": "SELECTED"},
+                ]},
+            })
+
     def test_governed_mandate_and_markdown_recovery_require_admitted_archive(self) -> None:
         governance_paths = (PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH)
         for operation in ("implement", "plan"):
             with self.subTest(operation=operation), TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 _write(root, "README.md", b"Historical source.\n")
-                approved = _approval(root, _draft(root, [_source("README.md")]))
+                approved = _approval(root, _draft(root, ["README.md"]))
                 saved = execute(root, "adopt", 0, "session", approved, opencode_observed=True)
                 review = {"id": saved["recorded_decision_id"], "status": "COMPATIBLE"}
                 created: Any = execute(root, "specify", 1, "session", {
@@ -549,7 +595,7 @@ class AdoptionTests(unittest.TestCase):
                 self.assert_error("UNSAFE_PATH", root, "status", None, {})
             marker.rmdir()
             _write(root, "README.md", b"Historical source.\n")
-            execute(root, "adopt", 0, "session", _approval(root, _draft(root, [_source("README.md")])), opencode_observed=True)
+            execute(root, "adopt", 0, "session", _approval(root, _draft(root, ["README.md"])), opencode_observed=True)
             original = marker.read_bytes()
             with patch("evospec.persistence.os.fstat", return_value=(root / "README.md").stat()):
                 self.assert_error("UNSAFE_PATH", root, "status", None, {})
@@ -560,10 +606,10 @@ class AdoptionTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             _write(root, "issue-copy.md", b"# Original issue capture\n2026-06-01: A maintainer reports completed work.\n")
-            source = _source("issue-copy.md", kind="PUBLIC_COPY", role="ISSUE", url="https://github.com/owner/project/issues/12#issue-123")
+            source = "issue-copy.md"
             draft = _draft(root, [source])
             item = _discover(root, [source])["sources"][0]
-            self.assertEqual(item["observation"], "CALLER_SUPPLIED_PUBLIC_COPY")
+            self.assertEqual(item["observation"], "LOCAL_BYTES")
             approval_data: dict[str, object] = _approval(root, draft)
             request: dict[str, object] = {
                 "action": "continuity", "operation": "adopt", "expected_revision": 0, "session_id": "session",

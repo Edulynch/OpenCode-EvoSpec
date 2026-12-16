@@ -74,7 +74,7 @@ Open or reload OpenCode. You're ready to start.
 | --- | --- |
 | 🧭 **Constitution** | `/evospec.constitution Build a private, offline habit tracker.` |
 | 🧰 **Technology Stack** | `/evospec.stack Use Python, SQLite and unittest.` |
-| 📂 **Existing project?** | `/evospec.adopt` — bring its history forward without replacing originals. |
+| 📂 **Existing project?** | `/evospec.adopt` — agree on a Constitution and optional Stack while preserving your files. |
 
 Constitution and Stack are independent and optional. You can also start directly with a Feature.
 
@@ -131,7 +131,7 @@ to update an existing project without changing its approved scope.
 | --- | --- |
 | `/evospec.constitution` | Define, consult or evolve your product vision and principles. |
 | `/evospec.stack` | Define, consult or change the agreed technologies. |
-| `/evospec.adopt` | Bring an existing project and its history into EvoSpec. |
+| `/evospec.adopt` | Set up EvoSpec from existing project documents and code. |
 
 ### 🎯 Feature Development
 

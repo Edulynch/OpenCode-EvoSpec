@@ -113,10 +113,12 @@ uses the existing publication journal, not a second authority model.
 first Constitution admission and continuity journal to publish the Constitution,
 project decision, and `specs/adoption-history.json` together. The adoption
 admission records the tool source; consult history after a lost reply instead of replaying it.
-The archive preserves historical evidence; it is not a second ledger and
-does not create current Features, Tasks, mandates, checks, or acceptance.
-Default status exposes an archive reference; history and relevant gaps are
-retrieved on demand.
+The agent reads authorized files with normal host tools. Core binds the
+selected relative paths, original bytes and limitations to the proposal.
+Version 2 archives omit historical mappings and gap assessments. Existing
+version 1 archives retain their original encoding, mappings and impact rules.
+Status exposes an archive reference. Reading history requires no migration.
+Neither format creates Features, Tasks, mandates, checks or acceptance.
 
 The Product Constitution and the optional Technology Stack have distinct
 authority. `specs/stack.md` is human-owned Markdown linked by the Core index.

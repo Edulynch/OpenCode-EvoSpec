@@ -1153,24 +1153,13 @@ assert.equal(JSON.parse(await invoke(consult, "read")).continuity.constitution, 
 const markdown = "# Example\\n\\nPreserve records.\\n\\n## Boundaries\\n\\nKeep records local."
 const original = "Historical source.\\r\\n"
 await Bun.write("README.md", original)
-const sources = [{ kind: "LOCAL", path: "README.md", disposition: "SELECTED", role: "DOCUMENT" }]
+const sources = ["README.md"]
 const inventory = JSON.parse(await invoke(request("discover", { adoption: { sources } }), "discover")).continuity.adoption_inventory
 const [source] = inventory.sources
 const data = {
   constitution_markdown: markdown, rationale: "Retain the selected original and document its limits.",
   adoption: {
     sources, snapshot_id: inventory.id, limitations: ["Only this original was observed."],
-    gaps: [{
-      question: "What did the old policy require?", paths: ["README.md", "docs/policy.md"],
-      assessments: [{
-        status: "UNDOCUMENTED", sources: [source.id],
-        findings: "The source does not explain the policy.", missing: "Historical rationale.",
-      }],
-    }],
-    mappings: [{
-      key: "history", source: source.id, anchor: "line 1", target: "HISTORY", classification: "SOURCE_CLAIM",
-      summary: "The source reports historical material.",
-    }],
   },
 }
 const record = request("apply", data)
@@ -1196,6 +1185,8 @@ assert.equal(permissions.at(-1).constitution_markdown, markdown)
 assert.equal(permissions.at(-1).rationale, data.rationale)
 assert.equal(permissions.at(-1).operation, operation)
 assert.equal(permissions.at(-1).snapshot_id, data.adoption.snapshot_id)
+assert.deepEqual(permissions.at(-1).limitations, data.adoption.limitations)
+assert.equal(permissions.at(-1).sources[0].path, "README.md")
 assert.ok(permissions.at(-1).target_paths.includes("specs/adoption-history.json"))
 const archive = Bun.file("specs/adoption-history.json")
 const before = await state.text(), archiveText = await archive.text()
@@ -1214,22 +1205,10 @@ assert.equal(JSON.parse(current).continuity.constitution.id, saved.recorded_deci
 const status = JSON.parse(await invoke({ operation: "status" }, "status")).continuity
 assert.equal(status.feature, undefined)
 assert.equal(status.constitution_id, saved.recorded_decision_id)
-{
-  const affected = ["README.md", "docs/policy.md"]
-  const impact = JSON.parse(await invoke({
-    ...request("impact", { adoption: { paths: ["README.md"] } }), expected_revision: 1,
-  }, "impact")).continuity.adoption_impact[0]
-  assert.deepEqual(impact.paths, affected)
-  const gap = {
-    operation: "clarify", expected_revision: 1, data: {
-      decision_scope: "PROJECT", question: impact.decision_question,
-      decision: "Keep future policy explicit.", adoption_paths: affected,
-      constitution_review: { id: saved.recorded_decision_id, status: "COMPATIBLE" },
-    },
-  }
-  assert.equal(JSON.parse(await invoke(gap, "gap_tool")).continuity.revision, 2)
-  assert.deepEqual(permissions.at(-1).adoption_paths, affected)
-}
+const impact = JSON.parse(await invoke({
+  ...request("impact", { adoption: { paths: ["README.md"] } }), expected_revision: 1,
+}, "impact")).continuity.adoption_impact
+assert.deepEqual(impact, [])
 ''',
                 encoding="utf-8",
             )
