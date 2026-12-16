@@ -77,7 +77,9 @@ change to preserve authored content.
 
 #### What changes on refresh
 
-- **README** keeps the project links and puts each Feature on short lines.
+- **README** links to the Constitution and Stack when present. A refresh
+  restores missing project links in the managed index. Each Feature has
+  short links to its specification and tasks.
 - **Spec** shows the outcome and existing journeys before the criteria.
 - **Plan** lists agreed increments above the authored approach when there
   are several. Their order alone does not establish dependencies.
