@@ -1517,7 +1517,7 @@ export default {
       if (name === "evospec.plan") {
         event.system.push({
           type: "text",
-          text: "Follow Plan in the evospec skill. For a clear initial plan, register the agreed scope in one plan operation without a second chat approval. Keep previews and unchanged plans read-only. Respect host permissions. Never start implementation.",
+          text: "Follow Plan in the evospec skill. For a clear initial plan, register the agreed scope in one plan operation without a second chat approval. Keep previews and unchanged plans read-only. Assign each criterion to the Task proving it. Avoid blanket regression links. Inspect checks before binding and distinguish missing tests from human judgment. Respect host permissions. Never start implementation.",
         })
       }
       if (name === "evospec.clarify") {

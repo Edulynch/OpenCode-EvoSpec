@@ -125,8 +125,20 @@ scope conflict or change to agreed requirements or technology.
 - For each phase name the result, affected component, real prerequisite and
   check. Each Task should explain what changes and how to recognize success.
   Keep simple plans short. Include keyboard and narrow-screen checks where
-  the UI changes. Reserve integrated regression and final visual comparison
-  for qualification.
+  the UI changes. Include integrated regression and final visual comparison
+  in the verification plan.
+- For each criterion, choose the Task that can prove the complete outcome.
+  Each Task link requires its own current evidence. Put contributors in
+  descriptions and prerequisites in `depends_on`. Share a criterion only
+  when each linked Task owes distinct proof. Name that proof in each row.
+  Keep a regression sweep in the plan. Create a qualification Task only
+  for distinct integrated outcomes and link just those criteria. For
+  example, checking saved order again during a visual comparison does not
+  make the layout Task responsible for persistence.
+- Before submission, check for missing criteria and redundant links.
+  Report the Task count, link count and check mix from the saved result.
+  Explain shared obligations briefly. Do not rewrite an existing graph
+  merely to reduce its size.
 - Put preferred order in the prose. For each `depends_on`, identify the
   artifact, interface, invariant or check required to proceed. UI and
   backend may share a contract and join at integration. Retain genuine
@@ -136,11 +148,14 @@ scope conflict or change to agreed requirements or technology.
   `artifact-present` for existence alone. Use `observed-shell` for Vitest or
   Playwright only with known coverage, exact foreground command, absolute
   repository workdir and meaningful failure exit. Never run checks during planning.
-- Use `review` for visual judgment or mixed outcomes. Name the gap (e.g.
-  access tests do not establish readable errors) and reuse fresh evidence
-  with Task attribution for shared criteria. Explain a review-heavy plan.
-  Leave unknown targets unbound and say what would resolve them. Replace
-  bindings only through an approved `change` with evidence impact disclosed.
+- Inspect relevant scripts and assertions before choosing a method.
+  An unfinished test is not a reason to require human judgment. Leave
+  unknown targets unbound and name the missing check to bind before work.
+  For a mixed outcome, use `review` with the specific remaining judgment
+  in the target. Put supporting checks in the owning Task description.
+  For example, automate count accuracy and ask the reviewer to compare
+  visual hierarchy. Explain a review-heavy plan. Replace bindings only
+  through an approved `change` with evidence impact disclosed.
 
 Send one `plan` with current `expected_revision` and exact Feature ID. Use
 `criteria_ids` from Core, never Specify's numeric `criteria`. An

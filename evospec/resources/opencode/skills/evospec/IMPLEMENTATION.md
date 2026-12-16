@@ -86,7 +86,10 @@ with distinct current `item_number` values in `items`. Set `recommendation` to
 `ACCEPTED`, `REJECTED` or `PENDING`. In `rationale` summarize the observation
 and reason in one short sentence in the same language. Include material
 `uncertainty`. Separate different evidence or limits even on a shared criterion.
-Combine matching evidence into one short rationale where possible. The
+For mixed outcomes, summarize what the automated checks established and
+what judgment remains. Use fresh results attributable to each Task. A test
+result never supplies a human verdict. Combine matching evidence into one
+short rationale where possible. The
 adapter assigns letters by recommendation. A letter covers every item under
 its visible heading, regardless of input order. Resolve replies against the
 visible presentation only. Keep significant limitations with the exact

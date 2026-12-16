@@ -112,7 +112,11 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("preview-only requests", skill)
         self.assertIn("scope conflict", skill)
         self.assertIn("Summarize an adequate existing plan without writing", skill)
-        self.assertIn("Leave unknown targets unbound", skill)
+        self.assertIn("unknown targets unbound", skill)
+        self.assertIn("Each Task link requires its own current evidence", skill)
+        self.assertIn("Keep a regression sweep in the plan", skill)
+        self.assertIn("An unfinished test is not a reason", skill)
+        self.assertIn("what judgment remains", companion)
         self.assertIn("Put preferred order in the prose", skill)
         self.assertIn("evospec-notes", skill)
         self.assertIn("existing ID and approved wording", skill)
@@ -359,6 +363,8 @@ for (const { text, metadata } of prompts) {
   if (name === "evospec.plan") {
     strict.match(instructions, /without a second chat approval/)
     strict.match(instructions, /previews and unchanged plans read-only/)
+    strict.match(instructions, /Avoid blanket regression links/)
+    strict.match(instructions, /distinguish missing tests from human judgment/)
     strict.match(instructions, /Never start implementation/)
   }
   strict.doesNotMatch(instructions, /IMPLEMENTATION\.md|read (?:the )?companion/i)
