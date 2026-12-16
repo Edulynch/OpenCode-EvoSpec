@@ -328,6 +328,16 @@ revision; older acceptance is consumed without replacing it. OpenCode does not g
 command a user message ID or tool call source; the handler invents neither.
 A native dispatch is not authentication of the human behind a client.
 
+When partial scope is the only work blocker, `close_readiness.confirm_full_scope`
+flags a read-only question. The result has reason `FULL_SCOPE_CONFIRMATION_REQUIRED`
+and retains the Feature code, cycle and revision for the next reply. A fresh
+status must match before an authorized `implement` start replaces the partial
+scope with `ALL` and `close_feature: false`. An optional `reconfirm` summary gives
+the count and first ten task/criterion pairs for current approvals lacking an
+attributable reply. This summary is informational. Only a fresh review
+presentation and a separate human verdict can renew those approvals.
+Completion still requires a fresh native command and both applicable permissions.
+
 Consult current terms for affected work. An optional `data.constitution_review`
 with the current Constitution version ID and `COMPATIBLE` or `CONFLICT` binds
 the agent's assessment to that version. Core rejects stale assessments and

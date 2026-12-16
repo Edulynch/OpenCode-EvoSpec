@@ -1079,6 +1079,9 @@ def _review_decision_current(
     return None
 
 
+PARTIAL_SCOPE_BLOCKER = "a partial implementation mandate cannot authorize whole-Feature closure"
+
+
 def continuity_close_blockers(
     state: ContinuityStateView,
     feature_id: str,
@@ -1105,7 +1108,7 @@ def continuity_close_blockers(
         mandate["feature_id"] == feature_id and mandate["mode"] == "PARTIAL"
         for mandate in state.get("mandates", ())
     ):
-        blockers.append("a partial implementation mandate cannot authorize whole-Feature closure")
+        blockers.append(PARTIAL_SCOPE_BLOCKER)
     if objective_coverage["missing_increment_task_ids"]:
         blockers.append(
             "Increments have no linked Tasks: "

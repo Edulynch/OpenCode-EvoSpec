@@ -478,6 +478,17 @@ when it is the only open Feature and your session's latest recorded review
 decision is a human acceptance for that Feature and cycle.
 Reading a review alone does not qualify. This shortcut leaves your session
 selection unchanged. The command binds the current Feature ID and cycle before permission.
+If all work is covered but the last implementation covered only part of the
+Feature, Complete asks whether to include all completed tasks in the closure
+review. Reply in the same session. Declining leaves the scope unchanged.
+Agreeing permits only the scope change, subject to host permission. It does
+not start another run, approve evidence or close the Feature.
+
+Earlier decisions without a linked human reply may need confirmation.
+Complete identifies the affected task and criterion pairs. Review the
+existing reports and decide which to accept. After any outstanding decisions,
+run `/evospec.complete` again for final acceptance and closure.
+
 `/evospec.list` shows Feature codes, titles, states and this session's selection;
 `/evospec.use 001` selects by unique directory code, not list position. Empty
 `use` only reports selection. Status shows named work, progress, criteria and

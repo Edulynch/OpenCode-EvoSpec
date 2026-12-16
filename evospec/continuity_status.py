@@ -42,6 +42,7 @@ from .domain import (
     ContinuityTaskDocument,
 )
 from .lifecycle import (
+    PARTIAL_SCOPE_BLOCKER,
     ContinuityFeatureView,
     ContinuityObjectiveCoverage,
     ContinuityStateView,
@@ -1022,6 +1023,9 @@ def _project_status(
             acceptance is not None
             and any(item.get("acceptance_id") == acceptance["id"] for item in closure_history)
         )
+        # Evaluate before adding the separate acceptance requirement. Never offer
+        # broader scope as a fix for incomplete work or a stale publication.
+        scope_only = not pending_evolution and close_blockers == [PARTIAL_SCOPE_BLOCKER]
         if pending_evolution:
             close_status = "BLOCKED"
             close_blockers.append("admit the changed Markdown with plan, change, or implement before completion")
@@ -1045,6 +1049,7 @@ def _project_status(
         criteria_by_id = {item["id"]: item for item in feature["criteria"]}
         criterion_numbers = {identity: number for number, identity in enumerate(criteria_by_id, 1)}
         reviews_observed = True
+        reconfirm: list[str] = []
         pending_review_decisions: list[dict[str, object]] = []
         markdown_checked = cast(set[str], parsed["markdown_progress"])
         for task_number, task in enumerate(tasks, 1):
@@ -1078,6 +1083,10 @@ def _project_status(
                 )
                 if not _review_is_observed(decision):
                     reviews_observed = False
+                    # Include carried reports outside the last partial scope, without
+                    # making them actionable until full scope is authorized.
+                    if decision is not None and decision["decision"] == "ACCEPTED":
+                        reconfirm.append(f"T{task_number:03d}/AC{criterion_numbers[identity]:02d}")
                     if not in_review_scope:
                         continue
                     if (
@@ -1219,6 +1228,10 @@ def _project_status(
             "close_readiness": {
                 "status": close_status,
                 "blockers": close_blockers,
+                **({"confirm_full_scope": True} if scope_only else {}),
+                **({"reconfirm": {"count": len(reconfirm), "items": reconfirm[:10]}}
+                   if reconfirm and (scope_only or close_status in ("READY", "ACCEPTANCE_REQUIRED", "ACCEPTANCE_STALE"))
+                   else {}),
             },
         }
         if feature_mandate is not None:
