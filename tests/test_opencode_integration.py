@@ -368,6 +368,8 @@ runtime.session.context = async () => history
 runtime.session.get = async () => ({ agent: "test", location: { directory: process.cwd() } })
 let receipts = 0
 let verificationPrompts = 0
+const reconfirm = { count: 1, items: ["T001/AC01"] }
+let readiness = { status: "ACCEPTANCE_REQUIRED", reconfirm }
 runtime.permission.assert = async (request) => {
   strict.equal(request.action, "evospec_continuity_verify")
   verificationPrompts++
@@ -384,7 +386,7 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
     // A reviewed default still requires attributable evidence for every review.
     const status = { ...basis, selection_scope: "reviewed_default", feature: {
       id: scope.feature_id, status: "OPEN", basis_digest: "a".repeat(64), task_count: 2, criterion_count: 1,
-      close_readiness: { status: "ACCEPTANCE_REQUIRED" }, reviews_observed: false,
+      code: "001", cycle: 1, mandate_id: "current", close_readiness: readiness, reviews_observed: false,
     } }
     const requested = data.task_id === "task-b" ? { ...basis, task_id: "task-b", reusable_evidence: undefined } : basis
     controller.enqueue(new TextEncoder().encode(JSON.stringify({ continuity: operation === "status" ? status : requested })))
@@ -477,6 +479,23 @@ await commands.find(({ name }) => name === "evospec.complete").execute({
   sessionID: "ses-composed", prompt: { text: "" }, delivery: "steer",
 })
 strict.equal(prompts.at(-1).metadata.evospec_command_result.reason, "ATTRIBUTABLE_REVIEW_DECISION_REQUIRED")
+strict.deepEqual(prompts.at(-1).metadata.evospec_command_result.reconfirm, reconfirm)
+readiness = { status: "BLOCKED", confirm_full_scope: true, reconfirm }
+await commands.find(({ name }) => name === "evospec.complete").execute({
+  sessionID: "ses-composed", prompt: { text: "" }, delivery: "steer",
+})
+const prior = { role: "user", metadata: prompts.at(-1).metadata }
+const blocked = prior.metadata.evospec_command_result
+strict.equal(blocked.reason, "FULL_SCOPE_CONFIRMATION_REQUIRED")
+strict.equal(blocked.outcome, "BLOCKED")
+strict.deepEqual(blocked.reconfirm, reconfirm)
+const reply = { role: "user", content: [{ type: "text", text: "No" }] }
+const follow = { messages: [prior, reply], system: [], tools: {} }
+await hooks.get("context")(follow)
+strict.match(follow.system.at(-1).text, /Previous closure scope question for Feature 001/)
+const later = { messages: [prior, reply, reply], system: [], tools: {} }
+await hooks.get("context")(later)
+strict.equal(later.system.length, 1)
 strict.equal(verificationPrompts, 4)
 '''.replace("NATIVE_COMMANDS", json.dumps([f"evospec.{name}" for name in NATIVE_COMMANDS])),
                 encoding="utf-8",
