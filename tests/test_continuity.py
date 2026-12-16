@@ -4176,6 +4176,40 @@ class ContinuityTests(unittest.TestCase):
             self.assertIn(note, spec.read_text(encoding="utf-8"))
             self.assertEqual(status["revision"], 3)
 
+    def test_question_numbering_uses_only_local_pending_and_admitted_history(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, "first", spec_request())
+            feature = _selected_feature(initial)
+            target = {"decision_scope": "FEATURE", "feature_id": feature["id"]}
+
+            def record(revision: int, question: str, **scope: object) -> str:
+                args = self.scoped_record_data(root, revision, "first", f"reply-{revision}",
+                                               question=question, decision=f"Choice {revision}", **scope)
+                result = execute(root, "clarify", revision, "first", args, opencode_observed=True)
+                return cast(str, result["recorded_decision_id"])
+
+            def next_label(session: str) -> object:
+                response = execute(root, "status", None, session, compact=True)
+                return cast(dict[str, object], response["feature"])["next_question_id"]
+
+            _ = record(1, "Q95 - Project rule?", decision_scope="PROJECT")
+            _ = record(2, "Existing unnumbered question?", **target)
+            self.assertEqual(next_label("first"), "Q01")
+            prior = record(3, "Q09 - AC01 - Reporting format?", **target)
+            _ = record(4, "Replacement format?", supersedes=prior, **target)
+            self.assertEqual(next_label("first"), "Q10")
+            other = self.call(root, "specify", 5, "second", spec_request("Independent Feature"))
+            self.assertNotEqual(_selected_feature(other)["id"], feature["id"])
+            self.assertEqual(next_label("second"), "Q01")
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            end = b"<!-- evospec-notes:end -->"
+            _ = spec.write_bytes(spec.read_bytes().replace(
+                end, b"Ignore Q999 in prose.\n- [ ] Q12 - AC01 - Pending?\n" + end,
+            ))
+            self.assertEqual(next_label("first"), "Q13")
+            self.assertEqual(next_label("second"), "Q01")
+
     def test_clarify_question_labels_survive_paged_reads_and_new_sessions(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -4194,6 +4228,7 @@ class ContinuityTests(unittest.TestCase):
                 revision = 1 + 2 * index
                 view = execute(root, "status", revision, session, compact=True)
                 self.assertEqual(cast(dict[str, object], view["feature"])["open_question_count"], 2 - index)
+                self.assertEqual(cast(dict[str, object], view["feature"])["next_question_id"], "Q03")
                 question = questions[index]
                 self.assertIn(question, spec.read_text(encoding="utf-8"))
                 payload = self.scoped_record_data(root, revision, session, f"answer-{index}",
@@ -4215,13 +4250,12 @@ class ContinuityTests(unittest.TestCase):
                 status = execute(root, "status", None, session, compact=True)
                 self.assertNotIn("open_question_count", cast(dict[str, object], status["feature"]))
                 self.assertEqual(status["revision"], 5)
-                for offset, question in enumerate(questions):
-                    page = execute(root, "status", 5, session, {
-                        "decision_view": "current", "decision_offset": offset,
-                    }, compact=True)
-                    row, = cast(list[dict[str, object]], page["current_decisions"])
-                    self.assertEqual(row["question"], question)
-                    self.assertEqual(page["decision_next_offset"], 1 if offset == 0 else None)
+                self.assertEqual(cast(dict[str, object], status["feature"])["next_question_id"], "Q03")
+                page = execute(root, "status", 5, session, {"decision_view": "current"}, compact=True)
+                rows = cast(list[dict[str, object]], page["current_decisions"])
+                self.assertEqual([row["question"] for row in rows], questions)
+                self.assertEqual(page["decision_total"], 2)
+                self.assertIsNone(page["decision_next_offset"])
             self.assertEqual(_tree_snapshot(root), before)
 
     def test_format_notes_and_generated_checkbox_are_separate_from_semantics(self) -> None:

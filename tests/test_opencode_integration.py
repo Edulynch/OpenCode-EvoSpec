@@ -110,6 +110,8 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         self.assertIn("existing ID and approved wording", skill)
         self.assertIn('{"operation":"status","data":{"decision_view":"current"}}', skill)
         self.assertIn("decision_next_offset", skill)
+        self.assertIn("feature.next_question_id", skill)
+        self.assertIn("Do not replay all pages by default", skill)
         self.assertIn("| Option | Behavior | Consequence |", skill)
         self.assertIn("including superseded entries", skill)
         self.assertIn("state transitions", skill)

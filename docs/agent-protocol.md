@@ -77,7 +77,13 @@ replace full review for history or grant authority from partial work.
 
 Compact work projections omit scoped decision records. Start active-decision
 recovery with `status` and `data: { "decision_view": "current" }`; follow
-`decision_next_offset` at the same revision and in the same session.
+`decision_next_offset` at the same revision and in the same session. Consume
+every entry on each page. Page sizes vary with the serialized records.
+Compact `feature.next_question_id` is an advisory label for the next new
+question, starting at Q01. Core uses the highest numbered pending note or
+scoped question in this Feature, including superseded entries. Unnumbered
+history and project decisions do not consume labels. The hint reserves
+nothing and never replaces an authoritative decision ID.
 
 The host supplies the executing session and enforces its ordinary tool
 permission boundary. See the [current architecture](architecture.md#current-architecture-composed-continuity)

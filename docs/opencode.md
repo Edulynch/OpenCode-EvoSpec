@@ -51,8 +51,10 @@ Before asking, the agent checks current decisions with `status` and
 `data: {"decision_view":"current"}`, following `decision_next_offset` as
 `decision_offset` at the same revision. It checks relevant state transitions,
 failure paths and recovery together. It keeps the Feature-local question
-label in the agreed question text and consults history to avoid reusing labels.
-If numbering cannot be recovered, the criterion and topic identify the question.
+label in the agreed question text. Compact status supplies `feature.next_question_id`
+without a history read. Reuse pending labels. After a reply, reuse complete
+reads only while the session, selection, revision and relevant inputs match.
+Stale state requires a fresh read before recording the agreement.
 
 The conversation uses the user's language and compact comparison tables.
 A single letter answers only the options visibly attached to the current

@@ -49,8 +49,9 @@ The same revision-bound journal commits Markdown and an admission record
 (content digest, provenance, message/session IDs, committed revision and
 supersession link). Historic three-field decisions, including detours, retain
 their old view and are not eligible for scoped supersession. Status exposes
-revision-bound current or history pages (one record per dedicated page) for
-the project and selected Feature. Follow `decision_next_offset` until null and
+revision-bound current or history pages for the project and selected Feature.
+Dedicated pages pack complete records up to 24 KiB of ASCII-escaped JSON.
+A larger valid record travels alone within the 32 KiB response budget. Follow `decision_next_offset` until null and
 check `decision_total`; a decision-only first page can establish the revision
 when mixed status is too large. No other Feature's decisions or pending
 decision previews are exposed. Scoped writes return a compact ID/revision
