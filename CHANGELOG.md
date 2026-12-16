@@ -2,6 +2,20 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.17.0 - Simpler adoption and workflow continuity
+
+- Adopt existing projects using local file paths, an agreed Constitution
+  and an optional Stack. Describe uncertainty without reconstructing history.
+  Older archives remain readable without migration. New requests use paths
+  instead of selector objects, mappings and gaps. Refresh the OpenCode
+  integration with the matching Core before using the new contract.
+- Clarify preserves pending choices across sessions and stops once the
+  requirements are sufficient to plan.
+- Implement distinguishes intermediate reports from completion and points
+  to the next eligible task after context recovery.
+- Compact write receipts reduce repeated task and criterion details. Full
+  state remains available for inspection and recovery.
+
 ## 0.16.0 - Planning, clarification and review
 
 - Plan can register increments, tasks, earlier-row dependencies and checks
