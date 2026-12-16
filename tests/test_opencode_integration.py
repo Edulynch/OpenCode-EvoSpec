@@ -1353,6 +1353,9 @@ class ClampTest(unittest.TestCase):
 const reported = (await call("implement", begun.revision, {
   ...scope, phase: "report", result: "SUCCEEDED", report: "Added clamp and three unittest cases.",
 })).continuity
+assert.equal(begun.receipt.phase, "begin")
+assert.doesNotMatch(begun.next_action, /interrupted/)
+assert.equal(reported.receipt.phase, "report")
 assert.equal(reported.feature.criteria[0].evidence_status, "REPORTED")
 const other = "unrelated-session", linked = Array.from({ length: 12 }, (_, index) => index)
 let unrelated = (await call("specify", reported.revision, {
@@ -1454,6 +1457,8 @@ assert.equal(check.check.exit_code, 0)
 assert.match(check.check.stderr, /Ran 3 tests/)
 assert.equal(check.check.result, "CHECK_RECORDED_PASS")
 const verified = check.core.continuity
+assert.equal(verified.receipt.criterion_id, criterion_id)
+assert.equal(verified.receipt.evidence_status, "VERIFIED")
 assert.equal(verified.feature.status, "OPEN")
 assert.equal(verified.feature.acceptance, undefined)
 assert.equal(verified.next_verification, undefined)

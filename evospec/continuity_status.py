@@ -1491,8 +1491,49 @@ def _bound_compact_work(compact: dict[str, object], feature: dict[str, object]) 
         feature["work_omitted"] = omitted
 
 
+def _focus_write_receipt(
+    compact: dict[str, object], current: dict[str, object], receipt: str,
+    task_id: object, criterion_id: object,
+) -> bool:
+    """Narrow successful writes only after computing whole-Feature progress and next actions."""
+    tasks = cast(list[dict[str, object]], current["tasks"])
+    criteria = cast(list[dict[str, object]], current["criteria"])
+    task = next((row for row in tasks if row["id"] == task_id), None)
+    if task is None:
+        return False
+    scope: dict[str, object] = {"phase": receipt, "task_id": task_id, "task_status": task["status"]}
+    if receipt == "verify":
+        check = next((row for row in criteria if row["id"] == criterion_id), None)
+        if check is None or check["evidence_status"] not in ("VERIFIED", "REPORTED"):
+            return False
+        evidence = cast(dict[str, object], check.get("evidence", {}))
+        if evidence.get("task_id") != task_id or "evidence_ref" not in evidence:
+            return False
+        scope["criterion_id"] = criterion_id
+        scope["evidence_ref"] = evidence["evidence_ref"]
+        scope["evidence_status"] = check["evidence_status"]
+        linked = {cast(str, criterion_id)}
+    else:
+        linked = set(cast(list[str], task["criteria_ids"]))
+    hint = cast(dict[str, str], compact.get("next_verification", {}))
+    if hint:
+        linked.add(hint["criterion_id"])
+    compact["receipt"] = scope
+    focused = dict(current)
+    focused["tasks"] = [task]
+    focused["criteria"] = [row for row in criteria if row["id"] in linked]
+    focused["increments"] = []
+    focused.pop("outcome")
+    # A filtered list is not a page. Keep the original offsets if detail must be paged.
+    if _json_size({**compact, "feature": focused}) <= _INLINE_WORK_BYTES - 4096:
+        compact["feature"] = focused
+        return True
+    return False
+
+
 def compact_continuity_result(
-    result: dict[str, object], feature_id: object = None,
+    result: dict[str, object], feature_id: object = None, *,
+    receipt: str | None = None, task_id: object = None, criterion_id: object = None,
 ) -> dict[str, object]:
     """Shape a model reply only; full projections remain available to callers."""
     if "review_feature" in result and "work_view" not in result:
@@ -1637,8 +1678,8 @@ def compact_continuity_result(
             if mandate["next_task"] is not None:
                 compact["next_task"] = mandate["next_task"]
         else:
-            if (task_id := _next_task(feature)) is not None:
-                compact["next_task"] = task_id
+            if (next_id := _next_task(feature)) is not None:
+                compact["next_task"] = next_id
             reported_tasks = {item["id"] for item in tasks if item["status"] == "REPORTED"}
             for row in criteria:
                 evidence = cast(dict[str, object] | None, row.get("evidence"))
@@ -1657,7 +1698,10 @@ def compact_continuity_result(
         else:
             next_action = "No remaining work."
     elif active is not None:
-        next_action = "Reconcile the interrupted Task before continuing."
+        if receipt == "begin" and active["task_id"] == task_id:
+            next_action = "Checkpoint recorded. Perform the authorized Task once, then report its outcome."
+        else:
+            next_action = "Reconcile the interrupted Task before continuing."
     elif feature["paused"]:
         next_action = "Resume the paused work when authorized."
     elif pending_detour is not None:
@@ -1687,6 +1731,8 @@ def compact_continuity_result(
     if feature.get("unaccepted_scope"):
         current["unaccepted_scope"] = True
     compact["next_action"] = next_action
+    if receipt is not None and _focus_write_receipt(compact, current, receipt, task_id, criterion_id):
+        return compact
     _bound_compact_work(compact, current)
     return compact
 

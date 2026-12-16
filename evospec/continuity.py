@@ -357,7 +357,21 @@ def execute(
             "mode": result["mode"], "revision": result["revision"],
             "feature": feature_selection_summary(feature) if feature else None,
         }
-    return compact_continuity_result(result, data.get("feature_id")) if compact else result
+    if not compact:
+        return result
+    # Only the originating successful write can acknowledge a new checkpoint.
+    receipt = None
+    if operation == "verify":
+        receipt = "verify"
+    elif operation == "implement":
+        if data.get("phase") == "begin":
+            receipt = "begin"
+        elif data.get("phase") == "report" and data.get("result") == "SUCCEEDED":
+            receipt = "report"
+    return compact_continuity_result(
+        result, data.get("feature_id"), receipt=receipt,
+        task_id=data.get("task_id"), criterion_id=data.get("criterion_id"),
+    )
 
 
 def _execute_operation(

@@ -62,6 +62,19 @@ When no Task is eligible, a shared objective hint is advisory: use it only
 if this Task's own check is demonstrable without the unfinished work.
 Compact Task rows and paged `review` with `work_view: "tasks"` expose other
 `advisory_criterion_ids` for that Task at the same revision.
+Successful compact `implement` begin and report writes and individual
+`verify` results can include a `receipt` with phase, Task ID and status.
+Verification also identifies the criterion, evidence reference and state.
+The inline rows focus on that Task and relevant checks. Increments and
+unrelated work may be absent. Use the returned revision, whole-Feature
+progress and next targets. Keep the original mandate scope. Read status
+after a session change or use a targeted review page for missing detail.
+When the focused detail exceeds the budget, ordinary paging applies to
+the full lists. A fresh begin acknowledges one checkpoint. Later reads
+still require reconciliation of an unresolved execution. Start, blocked
+or unknown reports, failed checks, full callers and errors retain their
+existing projections.
+
 Native completion uses the private `--opencode-completion`
 projection for status and atomic completion responses: only the selected
 Feature's summary, readiness, receipt identity and basis digest cross the bridge.
