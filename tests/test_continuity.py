@@ -1038,14 +1038,31 @@ class ContinuityTests(unittest.TestCase):
             (checked_criterion,) = cast(list[dict[str, object]], checked_feature["criteria"])
             self.assertEqual(checked_criterion["evidence_status"], "VERIFIED")
             self.assertNotIn("next_verification", checked)
-            _ = (root / "export.txt").write_bytes(b"updated export")
             unchanged = run("status", checked, session="later-session")
             self.assertNotIn("next_verification", unchanged)
+            updated_export = b"updated export"
+            _ = (root / "export.txt").write_bytes(updated_export)
+            stale = run("status", unchanged, session="later-session")
+            stale_feature = cast(dict[str, object], stale["feature"])
+            (stale_criterion,) = cast(list[dict[str, object]], stale_feature["criteria"])
+            self.assertEqual(stale_criterion["evidence_status"], "STALE")
+            self.assertEqual(stale["next_verification"], next_check)
+            self.assertNotIn("next_task", stale)
+            snapshot = _tree_snapshot(root)
+            with self.assertRaises(ContinuityError) as blocked:
+                _ = run("accept", stale, {**scope, "reason": "Accept the observed export."}, session="later-session")
+            self.assertEqual(blocked.exception.code, "ACCEPTANCE_BLOCKED")
+            self.assertEqual(_tree_snapshot(root), snapshot)
+
+            reverified = run("verify", stale, verify, session="later-session")
+            self.assertNotIn("next_verification", reverified)
+            self.assertNotIn("acceptance", cast(dict[str, object], reverified["feature"]))
             accepted = run(
-                "accept", unchanged, {**scope, "reason": "Accept the observed export."},
+                "accept", reverified, {**scope, "reason": "Accept the observed export."},
                 session="later-session",
             )
             acceptance = cast(dict[str, object], cast(dict[str, object], accepted["feature"])["acceptance"])
+            self.assertEqual(acceptance["status"], "CURRENT")
             closed = run(
                 "close", accepted, {**scope, "acceptance_id": acceptance["id"]},
                 session="later-session",
@@ -1055,12 +1072,16 @@ class ContinuityTests(unittest.TestCase):
             finished = _selected_feature(full)
             self.assertEqual(finished["tasks"][0]["attempts"], 1)
             self.assertEqual(_mandate_id(full), mandate["id"])
-            self.assertEqual(_criterion_check(finished["criteria"][0]).get("source"), "CORE_OBSERVED")
+            receipt = _criterion_check(finished["criteria"][0])
+            self.assertEqual(receipt.get("source"), "CORE_OBSERVED")
+            self.assertEqual(receipt.get("artifact_sha256"), sha256(updated_export).hexdigest())
 
             _ = (root / "export.txt").write_bytes(b"changed since close")
             snapshot = _tree_snapshot(root)
             result = execute(root, "status", None, "later-session")
             full_feature = cast(dict[str, object], result["selected_feature"])
+            self.assertEqual(full_feature["acceptance_history"], finished["acceptance_history"])
+            self.assertEqual(full_feature["closure_history"], finished["closure_history"])
             at_close = run("status", closed, session="later-session")
             summary = cast(dict[str, object], at_close["feature"])
             task, = cast(list[dict[str, object]], summary["tasks"])
