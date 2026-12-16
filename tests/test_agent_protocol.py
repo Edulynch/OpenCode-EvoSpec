@@ -200,6 +200,40 @@ class AgentProtocolTests(unittest.TestCase):
                 ), compact=True))["continuity"]["feature"]
                 self.assertEqual((selected["id"], selected["title"]), (feature_id, title))
 
+    def test_implement_after_compaction_uses_current_task_and_mandate(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def call(op: str, rev: int, **data: JsonValue) -> Any:
+                payload = request("continuity", operation=op, expected_revision=rev, session_id="s1", data=data)
+                return json.loads(execute(root, payload, compact=True))["continuity"]
+
+            created = call("specify", 0, title="Dashboard", outcome="Inspect the dashboard.",
+                           criteria=[{"description": "Layout", "check_kind": "review", "check_target": "Inspect UI"}],
+                           tasks=[{"title": f"Task {i}", "criteria": [0]} for i in range(1, 13)])
+            feature = call("implement", 1, phase="start", feature_id=created["feature"]["id"], mode="ALL")["feature"]
+            mandate = feature["mandate"]["id"]
+            reports = []
+            for index, task in enumerate(feature["tasks"][:10]):
+                scope = {"task_id": task["id"], "mandate_id": mandate}
+                call("implement", 2 + 2 * index, phase="begin", **scope)
+                reports.append(call("implement", 3 + 2 * index, phase="report",
+                                    result="SUCCEEDED", report="UI built.", **scope))
+
+            # A summary retained only the sixth report. Recover using a fresh read.
+            current = call("status", 22)
+            self.assertNotEqual(current["next_task"], reports[5]["next_task"])
+            self.assertEqual(current["next_task"], feature["tasks"][10]["id"])
+            self.assertEqual(current["next_action"], reports[-1]["next_action"])
+            self.assertIn("phase=begin", current["next_action"])
+            self.assertIn("Task 11", current["next_action"])
+            self.assertIn("Status alone grants no authority", current["next_action"])
+            call("implement", current["revision"], phase="begin", task_id=current["next_task"],
+                 mandate_id=current["feature"]["mandate"]["id"])
+            recovery = call("status", 23)
+            self.assertNotIn("next_task", recovery)
+            self.assertIn("Reconcile", recovery["next_action"])
+
     def test_write_receipts_keep_checkpoint_recovery_and_full_work_available(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

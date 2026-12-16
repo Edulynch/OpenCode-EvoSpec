@@ -1720,7 +1720,12 @@ def compact_continuity_result(
             next_action = "Verify the next pending criterion if demonstrable, without replaying implementation."
     elif "next_task" in compact:
         task = next(item for item in tasks if item["id"] == compact["next_task"])
-        next_action = f"Continue with {task['title']}."
+        next_action = (
+            f"During authorized Implement, continue now with phase=begin for next_task ({task['title']}). "
+            "Progress is intermediate. Status alone grants no authority."
+            if mandate is not None and mandate["status"] == "REPORTED"
+            else f"Continue with {task['title']}."
+        )
     elif cast(dict[str, object], feature["close_readiness"])["status"] in ("READY", "ACCEPTANCE_REQUIRED", "ACCEPTANCE_STALE"):
         next_action = "Use /evospec.complete when ready to accept and close."
     else:
