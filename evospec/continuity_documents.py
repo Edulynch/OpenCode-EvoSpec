@@ -409,17 +409,31 @@ def _project_decision_layout(text: str) -> tuple[str, tuple[int, int] | None]:
     return layout[:start] + " " * length + layout[start + length:], (start, start + length)
 
 
+def project_decision_source(content: bytes, expected: str | None) -> bytes:
+    """Recover the admitted representation only for a uniform Git EOL conversion."""
+    if sha256(content).hexdigest() == expected:
+        return content
+    lf = content.replace(b"\r\n", b"\n")
+    if b"\r" not in lf:
+        crlf = lf.replace(b"\n", b"\r\n")
+        alternate = lf if content == crlf else crlf
+        if content in (lf, crlf) and sha256(alternate).hexdigest() == expected:
+            return alternate
+    raise ContinuityError(
+        "DOCUMENT_DIVERGED", f"{PROJECT_DECISIONS_PATH} must match admitted bytes; restore it before continuing",
+    )
+
+
 def admitted_project_decisions(
     content: bytes | None, state: ContinuityStateData,
 ) -> dict[str, ContinuityDecisionDocument]:
     expected = state["documents"].get(PROJECT_DECISIONS_PATH)
     if expected is None and content is None:
         return {}
-    if content is None or sha256(content).hexdigest() != expected:
-        raise ContinuityError(
-            "DOCUMENT_DIVERGED", f"{PROJECT_DECISIONS_PATH} must match admitted bytes; restore it before continuing",
-        )
-    records = {item["id"]: item for item in read_project_decisions(content)}
+    if content is None:
+        raise ContinuityError("DOCUMENT_DIVERGED", f"{PROJECT_DECISIONS_PATH} is missing")
+    source = project_decision_source(content, expected)
+    records = {item["id"]: item for item in read_project_decisions(source)}
     admissions = {
         item["id"]: item["content_digest"]
         for item in state.get("decision_admissions", []) if item["feature_id"] is None

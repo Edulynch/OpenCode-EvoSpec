@@ -70,6 +70,7 @@ from .continuity_documents import (
 )
 from .continuity_documents import (
     plan_write as _write_plan,
+    project_decision_source,
     project_decisions_write as _write_project_decision,
 )
 from .continuity_documents import (
@@ -1045,6 +1046,9 @@ def _scoped_clarify(
     if feature_id is not None and project_owned:
         project_content = store.read_document_bytes(PROJECT_DECISIONS_PATH)
     project_records = admitted_project_decisions(project_content, state)
+    if project_content is not None:
+        read_set[PROJECT_DECISIONS_PATH] = sha256(project_content).hexdigest()
+        project_content = project_decision_source(project_content, state["documents"].get(PROJECT_DECISIONS_PATH))
     if feature_id is None:
         if not project_owned:
             _check_project_path_claim(
@@ -2395,6 +2399,9 @@ def _publish_mutation(
                 )
     if approved_paths is not None and writes.keys() != approved_paths:
         raise ContinuityError("STALE_REVISION", "decision publication does not match the preflight targets")
+    # Keep the write guard bound to the actual checkout, including its line endings.
+    if PROJECT_DECISIONS_PATH in writes and PROJECT_DECISIONS_PATH in read_set:
+        writes[PROJECT_DECISIONS_PATH] = (writes[PROJECT_DECISIONS_PATH][0], read_set[PROJECT_DECISIONS_PATH])
     _refresh_document_metadata(candidate, writes)
     store.commit(
         state, candidate, writes, read_set=read_set,
@@ -2494,7 +2501,11 @@ def _stage_constitution(
         "revision": candidate["revision"],
     })
     previous = writes.get(PROJECT_DECISIONS_PATH)
-    writes.update(_write_project_decision(decisions if previous is None else previous[0], candidate, record))
+    if previous is not None:
+        decisions = previous[0]
+    elif decisions is not None:
+        decisions = project_decision_source(decisions, state["documents"].get(PROJECT_DECISIONS_PATH))
+    writes.update(_write_project_decision(decisions, candidate, record))
     writes[PROJECT_CONSTITUTION_PATH] = (content, before)
 
 

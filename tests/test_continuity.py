@@ -2664,6 +2664,38 @@ class ContinuityTests(unittest.TestCase):
             saved = execute(root, "clarify", revision, "s1", payload)
             self.assertEqual(saved["revision"], revision + 1)
 
+    def test_project_decision_crlf_checkout_preserves_history_and_write_guards(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            payload = self.scoped_record_data(root, 0, "s1", "m1", "constitution", **_tool_constitution_request())
+            _ = execute(root, "constitution", 0, "s1", payload, opencode_observed=True)
+            path = root / "specs" / "decisions.md"
+            lf = path.read_bytes()
+            crlf = lf.replace(b"\n", b"\r\n")
+            for invalid in (lf + b" ", lf.replace(b"\n", b"\r\n", 1), b"\xef\xbb\xbf" + lf):
+                _ = path.write_bytes(invalid)
+                status = execute(root, "status", None, "s2")
+                self.assertEqual(status["status"], "DOCUMENT_CONFLICT")
+                conflicts = cast(dict[str, list[dict[str, str]]], status["document_changes"])["identity_ref_conflicts"]
+                self.assertEqual(conflicts[0]["path"], "specs/decisions.md")
+                with self.assertRaises(ContinuityError) as blocked:
+                    _ = execute(root, "specify", 1, "s2", spec_request())
+                self.assertEqual(blocked.exception.code, "DOCUMENT_DIVERGED")
+            _ = path.write_bytes(crlf)
+            self.assertNotEqual(execute(root, "status", None, "s2").get("status"), "DOCUMENT_CONFLICT")
+            self.assertEqual(execute(root, "specify", 1, "s2", spec_request())["revision"], 2)
+            self.assertEqual(path.read_bytes(), crlf)
+            record = self.scoped_record_data(root, 2, "s2", "m2", decision_scope="PROJECT",
+                                             question="Which format?", decision="Plain text")
+            _ = path.write_bytes(lf)
+            with self.assertRaises(ContinuityError):
+                _ = execute(root, "clarify", 2, "s2", record, opencode_observed=True)
+            _ = path.write_bytes(crlf)
+            result = execute(root, "clarify", 2, "s2", record, opencode_observed=True)
+            self.assertEqual(result["revision"], 3)
+            self.assertNotIn(b"\r", path.read_bytes())
+            self.assertNotEqual(execute(root, "status", None, "s2").get("status"), "DOCUMENT_CONFLICT")
+
     def test_project_decision_journal_recovers_once_and_refuses_foreign_bytes(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
