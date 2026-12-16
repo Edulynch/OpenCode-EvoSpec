@@ -293,12 +293,21 @@ behavior even when a peer is blocked. If the first suggested check still
 needs later effects, leave it pending and consider the other advisory checks
 for that Task.
 
-For a subjective decision, `/evospec.review` presents the exact Tasks, criteria
-and evidence with a recommendation and any material uncertainty, then ends the
-turn. Reply in ordinary chat; for example, “I accept groups A and B” or
-“Approve item 1; leave group B pending.” One clear reply can record distinct
-verdicts for several reports. You can also reject, request changes, or review
-individually. No OpenCode workflow question, token, or rationale is required.
+Start with `/evospec.review`. If later observations can fill an evidence
+gap, the assistant should propose the specific reports to add or update
+before requesting verdicts. A missing report does not establish that a test
+was skipped. Ask to register supported evidence to authorize that separate
+step. Review itself does not write or repeat tests.
+
+For a decision, the assistant shows a short recommendation, the observation
+behind it and any important uncertainty. Spanish and English presentations
+separate actionable groups from pending work. Ask for the full report before
+deciding if you need the original evidence. T004/AC05 and T010/AC05 are
+separate reports even though they share a criterion.
+
+Reply in ordinary chat. For example, "Accept group A and leave B pending."
+One clear reply can record distinct verdicts for several reports. You can
+also reject, request changes or review individually.
 The model interprets your reply in your language. If your intent or scope is
 materially unclear, it should ask in chat before recording anything. A
 dismissal such as “No, thanks” leaves reports pending; to reject, make clear

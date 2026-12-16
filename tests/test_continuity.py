@@ -12008,6 +12008,35 @@ if __name__ == "__main__":
             self.assertEqual(_document_changes(status)["semantic"], [])
             self.assertEqual(_document_changes(status)["identity_ref_conflicts"], [])
 
+    def test_review_separates_superseded_reports_from_missing_registration(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            current = self.call(root, "specify", 0, data={
+                "title": "Review the updated dashboard", "outcome": "Both panels are readable.",
+                "criteria": [
+                    {"description": panel, "check_kind": "review", "check_target": panel}
+                    for panel in ("Summary", "Detail")
+                ],
+                "tasks": [{"title": "Render the panels", "criteria": [0, 1]}],
+            })
+            feature = _selected_feature(current)
+            task, = feature["tasks"]
+            current = self.report_success(root, current, task)
+            current = self.call(root, "verify", current["revision"], data={
+                "task_id": task["id"], "criterion_id": feature["criteria"][0]["id"],
+                "check_kind": "review", "check_target": "Summary", "report": "Original layout inspected.",
+            })
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            spec.write_text(spec.read_text(encoding="utf-8").replace("Summary", "Revised summary"), encoding="utf-8")
+            current = self.call(root, "plan", current["revision"], data={"plan": "Inspect the revised summary."})
+            before = _tree_snapshot(root)
+            result = execute(root, "review", current["revision"], "reader", {"feature_id": feature["id"]})
+            self.assertEqual(result["review_reconciliation"], {
+                "missing_reports": ["T001/AC02"], "stale_reports": ["T001/AC01"],
+                "shared_attempts": {}, "undecided_items": [], "prior_verdict_items": [],
+            })
+            self.assertEqual(_tree_snapshot(root), before)
+
     def test_review_reconciles_task_reports_before_shared_verdict(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -12030,6 +12059,11 @@ if __name__ == "__main__":
             before = marker.read_bytes()
             session = "ses_ac0_primary_123"
             review = execute(root, "review", current["revision"], session, scope)
+            self.assertEqual(review["review_reconciliation"], {
+                "missing_reports": ["T001/AC01"], "stale_reports": [],
+                "shared_attempts": {"AC01": ["T001", "T002"]},
+                "undecided_items": [1], "prior_verdict_items": [],
+            })
             detail = cast(dict[str, object], review["review_feature"])
             rows = cast(list[dict[str, object]], detail["pending_review_decisions"])
             self.assertEqual([row["task_id"] for row in rows], [second["id"]])

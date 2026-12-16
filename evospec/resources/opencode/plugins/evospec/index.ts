@@ -327,7 +327,7 @@ function reviewCards(rows) {
         ![review.item_number, review.criterion_number, review.task_number].every((number) =>
           Number.isSafeInteger(number) && number > 0)) return []
     return [{
-      item_number: review.item_number, criterion_number: review.criterion_number,
+      task_number: review.task_number, item_number: review.item_number, criterion_number: review.criterion_number,
       criterion_id: review.criterion_id, evidence_ref: review.evidence_ref, task_id: review.task_id,
       task: `Task ${review.task_number}: ${review.task_title}`,
       criterion: `Criterion ${review.criterion_number}: ${review.description}`,
@@ -336,43 +336,61 @@ function reviewCards(rows) {
   })
 }
 
-function reviewPresentation(feature, cards, groups) {
+function reviewPresentation(feature, cards, groups, language) {
   const seen = new Set()
   const byItem = new Map(cards.map((card) => [card.item_number, card]))
-  const words = { ACCEPTED: "accept / aceptar", REJECTED: "reject / rechazar", PENDING: "leave pending / dejar pendiente" }
+  const es = language === "es"
+  const words = es
+    ? { ACCEPTED: "Recomiendo aceptar", REJECTED: "Recomiendo rechazar", PENDING: "Pendiente" }
+    : { ACCEPTED: "Recommend accepting", REJECTED: "Recommend rejecting", PENDING: "Pending" }
   const line = (text) => text.replace(/[\s\u202a-\u202e\u2066-\u2069]+/gu, " ").trim()
     .replace(/[\\`*_{}\[\]<>&!|~]/g, "\\$&")
-  if (!Array.isArray(groups) || !groups.length || groups.length > 26 || feature.status !== "OPEN") {
-    throw decisionAgreementRequired("present a bounded set of open review reports")
+  if (!["en", "es"].includes(language) || !Array.isArray(groups) || !groups.length ||
+      groups.length > 26 || feature.status !== "OPEN") {
+    throw decisionAgreementRequired("present a bounded set of open review reports in en or es")
   }
-  const sections = groups.map(({ items, recommendation, rationale, uncertainty }, index) => {
+  const sections = groups.map(({ items, recommendation, rationale, uncertainty, full = false }, index) => {
     if (!Array.isArray(items) || !items.length || !Object.hasOwn(words, recommendation) ||
-        typeof rationale !== "string" || !rationale.trim() || rationale.length > 512 ||
+        typeof full !== "boolean" || typeof rationale !== "string" || !line(rationale) || rationale.length > 512 ||
         (uncertainty !== undefined && (typeof uncertainty !== "string" || uncertainty.length > 512))) {
       throw decisionAgreementRequired("give a recommendation and rationale for each review group")
     }
-    const label = String.fromCharCode(65 + index)
-    const rows = items.map((item) => {
+    const refs = items.map((item) => {
       if (!byItem.has(item) || seen.has(item) || seen.size >= 200) {
         throw decisionAgreementRequired("review groups must use distinct current report numbers")
       }
       seen.add(item)
       const card = byItem.get(item)
-      const task = line(card.task).replace(/^Task /, "Task/Tarea ")
-      const criterion = line(card.criterion).replace(/^Criterion /, "Criterion/Criterio ")
-      return `- Item/Elemento ${item}: ${task} — ${criterion}. Report/Informe: ${line(card.report)}`
+      return `T${String(card.task_number).padStart(3, "0")}/AC${String(card.criterion_number).padStart(2, "0")} (#${item})`
     })
-    return [`**Group/Grupo ${label} — Recommend / Se recomienda: ${words[recommendation]}.** ${line(rationale)}`,
-      ...(uncertainty?.trim() ? [`Uncertainty/Incertidumbre: ${line(uncertainty)}`] : []), ...rows].join("\n")
+    const label = String.fromCharCode(65 + index)
+    const heading = `**${label} · ${words[recommendation]} · ${refs.join(", ")}**`
+    const parts = [heading, line(rationale)]
+    if (uncertainty?.trim()) parts.push(`${es ? "Falta aclarar" : "Uncertainty"}: ${line(uncertainty)}`)
+    if (full) items.forEach((item, i) => {
+      const card = byItem.get(item)
+      const source = [card.task, card.criterion, card.report].join("\n\n")
+      // Keep untrusted report text literal even when it contains Markdown fences.
+      const fence = "~".repeat(Math.max(3, ...(source.match(/~+/g) ?? []).map((run) => run.length + 1)))
+      parts.push(`${refs[i]}\n${fence}\n${source}\n${fence}`)
+    })
+    return { pending: recommendation === "PENDING", text: parts.join("\n\n") }
   })
-  const text = [`### Review decision / Decisión de revisión · ${line(feature.title)}`, ...sections,
-    "Reply in chat: accept all or part, reject all or a named scope, request changes or individual review, or leave items pending.\n" +
-    "Responde en el chat: acepta todo o una parte, rechaza todo o indica qué rechazas, pide cambios o una revisión individual, o deja elementos pendientes."].join("\n\n")
+  const actionable = sections.filter((section) => !section.pending)
+  const pending = sections.filter((section) => section.pending)
+  const parts = [`### ${es ? "Revisión" : "Review"} · ${line(feature.title)}`]
+  parts.push(...actionable.map((section) => section.text))
+  if (pending.length) parts.push(es ? "#### Sin decisión por ahora" : "#### No decision needed yet",
+    ...pending.map((section) => section.text))
+  if (actionable.length) parts.push(es
+    ? "Indica qué grupo o informe aceptas o rechazas. Puedes pedir el informe completo o dejarlo pendiente."
+    : "Name the group or report you accept or reject. You can request the full report or leave it pending.")
+  const text = parts.join("\n\n")
   if (Buffer.byteLength(text, "utf8") > 48 * 1024) throw decisionAgreementRequired("present a smaller decision set")
   return text
 }
 
-async function readReviewPresentation(runtime, context, root, revision, featureID, groups) {
+async function readReviewPresentation(runtime, context, root, revision, featureID, groups, language = "en") {
   if (!Number.isSafeInteger(revision) || !Array.isArray(groups) || !groups.length || groups.length > 26 ||
       groups.some((group) => !Array.isArray(group?.items) || !group.items.length)) {
     throw decisionAgreementRequired("present a bounded review set at the inspected revision")
@@ -426,12 +444,12 @@ async function readReviewPresentation(runtime, context, root, revision, featureI
   return {
     mode: "COMPOSED", revision, review_feature: feature, review_presentations: cards,
     review_root: realpathSync(root), review_session: context.sessionID,
-    review_presentation: reviewPresentation(feature, cards, groups),
+    review_presentation: reviewPresentation(feature, cards, groups, language),
   }
 }
 
 async function observedReviewReply(runtime, context, root, decisions) {
-  const required = () => decisionAgreementRequired("present the exact current reports, end the turn and wait for a subsequent ordinary-chat reply")
+  const required = () => decisionAgreementRequired("show the current review presentation exactly, end the turn and wait for a subsequent ordinary-chat reply")
   const session = await runtime.session.get({ sessionID: context.sessionID })
   if (session.parentID != null || session.agent !== context.agent || realpathSync(session.location.directory) !== root) throw required()
   const history = await runtime.session.context({ sessionID: context.sessionID })
@@ -485,7 +503,7 @@ async function observedReviewReply(runtime, context, root, decisions) {
   const groups = marker.state.input.data.review_groups
   const trace = [user.id, user.text, user.time.created, visible.id, visible.time.completed, read.id, marker.id, marker.time.completed]
   return {
-    shown, groups, userID: user.id,
+    shown, groups, language: marker.state.input.data.review_language, userID: user.id,
     trace: createHash("sha256").update(JSON.stringify(trace)).digest("hex"),
   }
 }
@@ -502,7 +520,7 @@ async function executeReviewDecision(runtime, args, context, root) {
   const { shown, groups, userID } = reply
   const { revision, review_feature: feature } = shown
   const read = async () => {
-    const fresh = await readReviewPresentation(runtime, context, root, revision, feature.id, groups)
+    const fresh = await readReviewPresentation(runtime, context, root, revision, feature.id, groups, reply.language)
     if (!isDeepStrictEqual(fresh, shown)) {
       throw decisionAgreementRequired("review scope or reports changed; present the current basis")
     }
@@ -982,12 +1000,12 @@ async function executeContinuity(runtime, args, context) {
     return executeReviewDecision(runtime, args, context, root)
   }
   if (operation === "review") {
-    const { review_groups, ...query } = data
+    const { review_groups, review_language, ...query } = data
     if (review_groups !== undefined) {
       if (Object.keys(query).some((key) => key !== "feature_id")) {
         throw decisionAgreementRequired("a decision set selects review item numbers, not a work page")
       }
-      const continuity = await readReviewPresentation(runtime, context, root, args.expected_revision, query.feature_id, review_groups)
+      const continuity = await readReviewPresentation(runtime, context, root, args.expected_revision, query.feature_id, review_groups, review_language)
       const reply = JSON.stringify({ continuity })
       if (Buffer.byteLength(reply, "utf8") > MAX_PROTOCOL_RESPONSE_CHARACTERS) {
         throw decisionAgreementRequired("present a smaller decision set")
@@ -1328,11 +1346,13 @@ const continuityData = object({
   reason: string,
   reconcile: { type: "string", enum: ["COMPLETE", "INCOMPLETE"] },
   evidence_ref: string,
+  review_language: { type: "string", enum: ["es", "en"] },
   review_groups: { type: "array", minItems: 1, maxItems: 26, items: object({
     items: { type: "array", minItems: 1, maxItems: 200, items: { type: "integer", minimum: 1 } },
     recommendation: { type: "string", enum: ["ACCEPTED", "REJECTED", "PENDING"] },
     rationale: string,
     uncertainty: string,
+    full: { type: "boolean" },
   }, ["items", "recommendation", "rationale"]) },
   decisions: { type: "array", maxItems: 200, items: object({
     criterion_id: string,
