@@ -155,6 +155,7 @@ from .continuity_status import (
     _feature_mandate,
     _file_digest,
     _latest_acceptance,
+    _completion_target,
     _project_status,
     _review_report_superseded,
     _task_owner,
@@ -1387,9 +1388,9 @@ def _mutate(
     else:
         feature_id = _selected_feature(state, session_id, data.get("feature_id"))
     if operation == "complete" and (
-        data.get("feature_id") != feature_id or state["session_features"].get(session_id) != feature_id
+        data.get("feature_id") != feature_id or _completion_target(state, session_id) != feature_id
     ):
-        raise ContinuityError("FEATURE_REQUIRED", "complete requires the exact session-selected Feature")
+        raise ContinuityError("FEATURE_REQUIRED", "complete requires a session selection or an unambiguous reviewed default")
     if operation == "resume" and set(data) <= {"feature_id"} and state["features"][feature_id]["status"] == "CLOSED":
         return _project(store, state, session_id)
     if observed_message_id is not None:

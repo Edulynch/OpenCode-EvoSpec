@@ -316,7 +316,11 @@ tool call or a Core write. The agent uses the same protocol as for ordinary chat
 
 **OpenCode completion.** The native `/evospec.complete` handler alone sends
 `complete`. The model-facing tool cannot call it, and the older split
-`accept` and `close` routes are no longer admitted on the wire. The handler binds the session-selected
+`accept` and `close` routes are no longer admitted on the wire. In the completion projection, `selection_scope` is
+`session` for an explicit selection or `reviewed_default` for the sole open
+worktree default when the session's latest recorded verdict is a human
+acceptance for the current Feature and cycle. Other scopes require
+selection. Core resolves the target again on write. The handler binds the
 Feature, cycle, worktree, revision and exact Markdown digest, then checks both existing host permissions
 before a single Core write (only the close permission for current acceptance).
 Denial advances neither receipt. Fresh acceptance and closure share one

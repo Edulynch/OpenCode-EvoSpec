@@ -515,6 +515,26 @@ def _feature_mandate(
     return legacy if legacy is not None and legacy["feature_id"] == feature_id else None
 
 
+def _completion_target(state: ContinuityStateData, session_id: str) -> str | None:
+    """Resolve the command without changing the session or trusting a caller-supplied ID."""
+    explicit = state["session_features"].get(session_id)
+    if explicit is not None:
+        return explicit
+    default = state["default_feature_id"]
+    if not default or [key for key, item in state["features"].items() if item["status"] == "OPEN"] != [default]:
+        return None
+    latest = next((record for record in reversed(state.get("review_decisions", []))
+                   if record["session_id"] == session_id), None)
+    # Carried evidence retains its original mandate. Closure validates the current scope separately.
+    if (
+        latest is not None and _review_is_observed(latest)
+        and latest["feature_id"] == default
+        and latest["feature_cycle"] == state["features"][default]["cycle"]
+    ):
+        return default
+    return None
+
+
 def _current_mandates(
     state: ContinuityStateData,
 ) -> dict[str, ContinuityMandate]:
@@ -914,6 +934,8 @@ def _project_status(
         "default_feature_id": state["default_feature_id"],
         "selected_feature_id": selected,
         "selection_scope": "session" if session_id in state["session_features"] else "worktree",
+        **({"reviewed_default": True} if session_id not in state["session_features"]
+           and _completion_target(state, session_id) is not None else {}),
         "features": feature_views,
         "execution": state["execution"],
         "execution_feature_id": (
@@ -1659,11 +1681,13 @@ def compact_continuity_result(
 
 
 def completion_continuity_result(result: dict[str, object]) -> dict[str, object]:
-    """Return the session-selected completion basis without transmitting histories."""
+    """Return the completion basis without transmitting histories."""
     response = {
         key: result[key] for key in ("mode", "revision", "status", "selection_scope")
         if key in result
     }
+    if result.get("reviewed_default") is True:
+        response["selection_scope"] = "reviewed_default"
     feature = cast(dict[str, object] | None, result.get("selected_feature"))
     if feature is None:
         return response

@@ -675,7 +675,7 @@ async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
   } catch {
     return report({ outcome: "BLOCKED", reason: "CURRENT_STATUS_UNAVAILABLE", next: "/evospec.status" })
   }
-  const feature = snapshot.selection_scope === "session" ? snapshot.feature : undefined
+  const feature = ["session", "reviewed_default"].includes(snapshot.selection_scope) ? snapshot.feature : undefined
   if (!feature || !decisionIdentity(feature.id)) {
     return report({ outcome: "BLOCKED", reason: "SESSION_FEATURE_REQUIRED", next: "/evospec.use" })
   }
