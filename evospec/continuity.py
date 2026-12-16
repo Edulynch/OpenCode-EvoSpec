@@ -161,6 +161,7 @@ from .continuity_status import (
     compact_continuity_result,
     feature_directory_code,
     feature_selection_summary,
+    review_reconciliation,
     review_work_page,
 )
 from .persistence import (
@@ -484,7 +485,9 @@ def _execute_operation(
             return projection
         return {
             "mode": "COMPOSED", "revision": state["revision"],
-            **(review_work_page(feature, work_view, work_offset) if isinstance(work_view, str) else {"review_feature": feature}),
+            **(review_work_page(feature, work_view, work_offset) if isinstance(work_view, str) else {
+                "review_feature": feature, "review_reconciliation": review_reconciliation(feature, state),
+            }),
         }
     if operation == "use" and not data:
         return _project(store, state, session_id)

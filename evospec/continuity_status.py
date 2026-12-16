@@ -1388,6 +1388,34 @@ def _work_page(rows: list[dict[str, object]], offset: int, budget: int) -> list[
     return page
 
 
+def review_reconciliation(feature: dict[str, object], state: ContinuityStateData) -> dict[str, object]:
+    """Index sources for inspection. A matching criterion never transfers a verdict."""
+    tasks = cast(list[dict[str, object]], feature["tasks"])
+    criteria = cast(list[dict[str, object]], feature["criteria"])
+    labels = {row["id"]: f"AC{i:02}" for i, row in enumerate(criteria, 1) if row["check_kind"] == "review"}
+    prior = {(check.get("task_id"), check["criterion_id"]) for check in state["checks"]
+             if check.get("check_kind") == "review" and check.get("feature_id") == feature["id"]}
+    missing: list[str] = []
+    stale: list[str] = []
+    sources: dict[str, list[str]] = {}
+    for index, task in enumerate(tasks, 1):
+        name = f"T{index:03}"
+        if task["status"] in ("REPORTED", "COMPLETED") and task["attempt_history"]:
+            for key in cast(list[str], task["criteria_ids"]):
+                if key in labels:
+                    sources.setdefault(labels[key], []).append(name)
+        for key in cast(list[str], task.get("missing_review_criterion_ids", [])):
+            target = stale if (task["id"], key) in prior else missing
+            target.append(f"{name}/{labels[key]}")
+    reports = cast(list[dict[str, object]], feature["pending_review_decisions"])
+    return {
+        "missing_reports": missing, "stale_reports": stale,
+        "shared_attempts": {key: names for key, names in sources.items() if len(names) > 1},
+        "undecided_items": [row["item_number"] for row in reports if "decision" not in row],
+        "prior_verdict_items": [row["item_number"] for row in reports if "decision" in row],
+    }
+
+
 def review_work_page(
     feature: dict[str, object], view: str, offset: int,
 ) -> dict[str, object]:

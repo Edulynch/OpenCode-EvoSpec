@@ -255,19 +255,24 @@ report. Compare full or paged Tasks with pending reports at the same revision.
 Missing registration does not establish that a check was never performed.
 Report numbers and verdicts remain specific to their own evidence references.
 
-For `review`, the model-facing adapter accepts optional `review_groups` of
-`review_presentations` item numbers, with a recommendation, rationale and any
-material uncertainty. Groups read only the requested reports through bounded
-revision-bound review pages. Item numbers identify pending reports; criterion
-numbers instead identify Feature criteria and resolve only when one displayed
-report matches. The adapter generates `review_presentation` for
-an exact visible assistant reply. The assistant ends the turn before a
-subsequent user message. The model interprets that reply in the user's language
-and submits only decided reports in `review_decision` as `data.decisions`, with
-`criterion_id`, `evidence_ref`, and `decision` (`ACCEPTED` or `REJECTED`) per
-report. Pending reports are omitted; an empty set writes nothing. The model
-supplies neither revision nor provenance and must clarify material ambiguity
-in ordinary chat without calling `review_decision`.
+An unpaged `review` returns `review_reconciliation` at the same revision as
+the Feature. `missing_reports` and `stale_reports` identify Task/criterion
+pairs. `shared_attempts` points to related work to inspect. These references
+do not certify that evidence applies. `undecided_items` separates new decisions
+from `prior_verdict_items` with incomplete attribution. On paged reads, join
+Task, criterion and review pages by ID at one revision. Inspect gaps before
+requesting verdicts. The read never registers evidence.
+
+For a decision set, the adapter accepts `review_groups` of report item numbers,
+recommendation, a short evidence summary in `rationale` and optional
+`uncertainty`. Set `review_language` to `es` or `en` (default). The summary
+identifies each Task, criterion and report. Set `full: true` on a group to
+include its original text. Full reports remain in `review_presentations`.
+Send `review_presentation` verbatim and end the turn. A subsequent explicit
+reply can decide any subset via `review_decision` with `data.decisions`
+containing `criterion_id`, `evidence_ref` and `decision` (`ACCEPTED` or
+`REJECTED`). Omit pending reports. An empty set writes nothing. Clarify
+ambiguous scope in chat. Supply neither revision nor provenance for a verdict.
 
 The adapter binds the structured set to the exact completed presentation and
 subsequent user reply in the executing session and repository. It rejects

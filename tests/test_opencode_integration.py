@@ -3347,7 +3347,7 @@ const card = shown.review_presentations.find((item) => item.criterion_id === cri
 // The fixture supplies the model's proposed verdicts; it does not infer intent.
 const vote = ({ criterion_id, evidence_ref }, decision = "ACCEPTED") => ({ criterion_id, evidence_ref, decision })
 const decide = (decisions) => call("review_decision", undefined, { decisions })
-assert(card.evidence_ref === reportedReview.evidence_ref && shown.review_presentation.includes(reviewReport) &&
+assert(card.evidence_ref === reportedReview.evidence_ref && !shown.review_presentation.includes(reviewReport) && card.report === reviewReport &&
   !Object.hasOwn(card, "verdict_token"), "the visible presentation binds the exact report without a user-managed token")
 const presentedReview = (snapshot, groups = oneGroup) => ({ type: "assistant", agent: "assistant",
   id: `review-read-${snapshot.revision}`, content: [{
@@ -4099,10 +4099,28 @@ if (!efficiencyMetrics) {
   assert(prior.length === 2, "the first two verdicts exist before the grouped approval")
   const finalGroups = [group([1, 2, 3]), group([4, 5, 6]), group([7, 8, 9])]
   const groupedPresentation = await show(finalGroups)
-  assert(["Decisión de revisión", "Group/Grupo A", "Item/Elemento 1", "Criterion/Criterio 3",
-    "Report/Informe: Observed Judgment 3.", "Responde en el chat"].every((label) =>
-    groupedPresentation.review_presentation.includes(label)),
-    "the exact returned presentation offers Spanish labels without rewriting evidence")
+  assert(["Recommend accepting", "AC03 (#1)", "Name the group"].every((label) =>
+    groupedPresentation.review_presentation.includes(label)) &&
+    !groupedPresentation.review_presentation.includes("Observed Judgment 3."),
+    "English summaries use the criterion number and omit full evidence by default")
+  const spanishGroups = [
+    { items: [2], recommendation: "PENDING", rationale: "Falta comprobar el resultado." },
+    { items: [1], recommendation: "ACCEPTED", rationale: "Resultado observado.", full: true },
+  ]
+  const spanish = await call("review", grouped.revision, {
+    feature_id: target.feature_id, review_language: "es", review_groups: spanishGroups,
+  })
+  const textES = spanish.review_presentation
+  assert(textES.includes("Recomiendo aceptar") && textES.includes("Observed Judgment 3.") &&
+    !textES.includes("Observed Judgment 4.") && !textES.includes("Recommend accepting") &&
+    textES.indexOf("Recomiendo aceptar") < textES.indexOf("Sin decisión por ahora"),
+    "Spanish leads with the actionable scope and shows only requested original reports")
+  reviewHistory = chat(spanish, reply("detail-request", "Quiero más detalles"), spanishGroups)
+  let languageMismatch = false
+  try { await decide([]) } catch (error) { languageMismatch = /DECISION_AGREEMENT_REQUIRED/.test(String(error)) }
+  assert(languageMismatch, "changing the presentation language invalidates the reply binding")
+  reviewHistory[1].content[0].state.input.data.review_language = "es"
+  assert((await decide([])).review_pending, "a detail request leaves the exact Spanish set undecided")
   const beforeGroup = grouped.revision
   const beforeGroupState = await Bun.file(".evospec/continuity.json").text()
   const [a, b, c] = finalGroups.map(({ items }) => items)
