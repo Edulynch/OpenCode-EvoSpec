@@ -884,7 +884,8 @@ def _project_status(
             constitution_id = constitutions[-1]["id"] if constitutions else None
         except ContinuityError as error:
             cast(list[dict[str, str]], document_changes["identity_ref_conflicts"]).append({
-                "feature_id": "", "path": PROJECT_CONSTITUTION_PATH, "detail": str(error),
+                "feature_id": "", "detail": str(error),
+                "path": PROJECT_DECISIONS_PATH if str(error).startswith(PROJECT_DECISIONS_PATH) else PROJECT_CONSTITUTION_PATH,
             })
     if admissions:
         try:
