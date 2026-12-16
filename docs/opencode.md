@@ -60,13 +60,27 @@ only on that copy. There is no State converter.
 
 ### Refreshing Composed Markdown
 
-To make existing v0.11.0 Feature documents easier to read, explicitly ask
+To update the layout of clean Feature documents, explicitly ask
 EvoSpec to refresh the project's Composed Markdown. The existing permissioned
 `upgrade_markdown` action checks the current revision and admitted bytes
 before writing. Preserve and reconcile legitimate unadmitted edits first;
 do not reset documents to force a refresh. Ordinary reads and installing a
 new version do not refresh project documents. The refresh does not accept
 work, reset evidence, or rewrite the Constitution or Stack.
+
+New specifications put agreed increments before acceptance scenarios.
+New plans can use headings for approach, phases and verification. Refresh
+preserves existing plan prose, notes, decision history and current Spec text.
+It moves the managed progress block above Task definitions and updates its
+snapshot. Large files may retain a compact snapshot or defer the layout
+change to preserve authored content.
+
+Read the Task checklist first. T001 and AC01 link to the underlying Task
+and criterion. US01 identifies an existing increment. These labels follow
+document order and can change. Use canonical IDs for operations. A shared
+criterion counts once, while each Task still needs its own evidence.
+A reported result, a verified check, a human verdict and Feature closure
+are separate events. Use status for the latest state between publications.
 
 There is no `request_scoped_objective` tool, static-heading shortcut,
 personal-task browser objective, Playwright verifier, or dedicated Windows

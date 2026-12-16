@@ -1743,9 +1743,9 @@ await Bun.write("receipt.txt", receiptBefore)
 const closedDirectory = JSON.parse(closedWithoutPrompt).features[a.feature_id].directory
 const closedTasksPath = `specs/${closedDirectory}/tasks.md`
 const originalTasks = await Bun.file(closedTasksPath).text()
-await Bun.write(closedTasksPath, originalTasks.replace("<!-- evospec-generated:start -->",
+await Bun.write(closedTasksPath, originalTasks.replace("<!-- evospec-notes:start -->",
   `### \`T-follow-up\` — Follow-up work\n\n- Increment: none\n- Criteria: ${closedSummary.criteria[0].id}\n` +
-  "- Depends on: none\n- Description:\n  Not part of the accepted scope.\n\n<!-- evospec-generated:start -->"))
+  "- Depends on: none\n- Description:\n  Not part of the accepted scope.\n\n<!-- evospec-notes:start -->"))
 let blocked = await blockedBeforeWrite(() => complete(), "FEATURE_NOT_READY_TO_CLOSE")
 assert.ok(blocked.blockers.some((item) => item.includes("admit the changed Markdown")))
 assert.equal(blocked.historical_completion_retained, true)
