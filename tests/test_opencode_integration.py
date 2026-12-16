@@ -104,6 +104,10 @@ class OpenCodeIntegrationTests(unittest.TestCase):
         rows = {row.split("`")[1]: row for row in skill.splitlines() if row.startswith("| `")}
         self.assertEqual(tuple(rows), NATIVE_COMMANDS)
         self.assertTrue(all("IMPLEMENTATION.md" not in row for row in rows.values()))
+        self.assertIn('name === "evospec.clarify"', plugin)
+        self.assertIn("Follow **Clarify**", rows["clarify"])
+        self.assertIn("evospec-notes", skill)
+        self.assertIn("existing ID and approved wording", skill)
         self.assertIn("`constitution_markdown`", rows["constitution"])
         self.assertIn("No rationale", rows["constitution"])
         self.assertIn("`rationale`", rows["adopt"])

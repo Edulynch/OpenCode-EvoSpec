@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping
 from functools import cache
@@ -1557,6 +1558,13 @@ def compact_continuity_result(
         )
     }
     compact["feature"] = current
+    # Summarize advisory questions without copying private author notes into compact status.
+    spec_notes = cast(dict[str, str], feature.get("notes", {})).get("spec", "")
+    open_questions = sum(
+        bool(re.match(r"^- \[ \] Q[0-9]+\s+\S", line)) for line in spec_notes.splitlines()
+    )
+    if open_questions:
+        current["open_question_count"] = open_questions
     current["unique_title"] = sum(
         item["id"] == feature["title"] or item["title"] == feature["title"]
         for item in features

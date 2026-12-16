@@ -409,7 +409,7 @@ def _project_decision_layout(text: str) -> tuple[str, tuple[int, int] | None]:
     return layout[:start] + " " * length + layout[start + length:], (start, start + length)
 
 
-def project_decision_source(content: bytes, expected: str | None) -> bytes:
+def _admitted_source(content: bytes, expected: str | None) -> bytes | None:
     """Recover the admitted representation only for a uniform Git EOL conversion."""
     if sha256(content).hexdigest() == expected:
         return content
@@ -419,6 +419,13 @@ def project_decision_source(content: bytes, expected: str | None) -> bytes:
         alternate = lf if content == crlf else crlf
         if content in (lf, crlf) and sha256(alternate).hexdigest() == expected:
             return alternate
+    return None
+
+
+def project_decision_source(content: bytes, expected: str | None) -> bytes:
+    source = _admitted_source(content, expected)
+    if source is not None:
+        return source
     raise ContinuityError(
         "DOCUMENT_DIVERGED", f"{PROJECT_DECISIONS_PATH} must match admitted bytes; restore it before continuing",
     )
@@ -743,10 +750,14 @@ def admitted_constitutions(
         if history:
             raise ContinuityError("DOCUMENT_DIVERGED", f"{PROJECT_CONSTITUTION_PATH} is missing")
         return history
+    # Compare the admitted text while publication guards still observe the checkout bytes.
+    source = _admitted_source(publication_bytes, state["documents"].get(PROJECT_CONSTITUTION_PATH))
+    matches_digest = source is not None
+    if source is not None:
+        publication_bytes = source
     markdown = constitution_text(publication_bytes)
     head = history[-1] if history else None
     recorded = head is not None and markdown == head.get("constitution_markdown")
-    matches_digest = sha256(publication_bytes).hexdigest() == state["documents"].get(PROJECT_CONSTITUTION_PATH)
     product: ContinuityConstitution | None = None
     if head is None or "terms" in head:
         try:

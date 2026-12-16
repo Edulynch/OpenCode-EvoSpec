@@ -34,6 +34,19 @@ Increments and Tasks as work grows without dispatching them. Review can be used
 before or after implementation; use an explicit convergence or change request
 to act on findings. For clarification, state the decision in plain language
 or use `/evospec.clarify`; only unresolved material choices need a question.
+A bare `/evospec.clarify` asks the agent to analyze the active specification
+against existing decisions and constraints. It can finish without questions.
+Only choices that affect user-visible behavior, scope or acceptance need an
+answer. Technical methods and test matrices belong in Plan.
+
+When edits are authorized, the agent can keep unresolved questions as
+`- [ ] Q01 — AC03 — Which workspace may receive the result?` inside the
+existing notes block in `spec.md`. Compact status exposes `open_question_count`
+when present. These advisory notes never grant approval or block work. The
+agent records agreed decisions through Core, applies agreed criterion changes
+by ID and checks both before clearing the corresponding note. A new session
+can recover remaining questions by reading the specification.
+
 Specify observable behavior without choosing tests or file layout. Plan or
 implementation can bind an unbound criterion without changing its meaning.
 An unbound, missing, stale, or insufficient check does not pass. Implementation
