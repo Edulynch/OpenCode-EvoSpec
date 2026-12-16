@@ -200,6 +200,90 @@ class AgentProtocolTests(unittest.TestCase):
                 ), compact=True))["continuity"]["feature"]
                 self.assertEqual((selected["id"], selected["title"]), (feature_id, title))
 
+    def test_write_receipts_keep_checkpoint_recovery_and_full_work_available(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def call(op: str, rev: int, *, session: str = "s1", compact: bool = True, **data: JsonValue) -> Any:
+                payload = request("continuity", operation=op, expected_revision=rev, session_id=session, data=data)
+                return json.loads(execute(root, payload, compact=compact))["continuity"]
+
+            created = call("specify", 0, title="Exports", outcome="Export the selected report.",
+                           criteria=[{"description": "Layout", "check_kind": "review", "check_target": "Inspect layout"},
+                                     {"description": "File", "check_kind": "artifact-present", "check_target": "out.txt"}],
+                           tasks=[{"title": "First", "criteria": [0]}, {"title": "Second", "criteria": [1]}])
+            started = call("implement", 1, phase="start", feature_id=created["feature"]["id"], mode="ALL")
+            feature = started["feature"]
+            first, second = feature["tasks"]
+            layout, file = feature["criteria"]
+            self.assertNotIn("receipt", started)
+            scope = {"task_id": first["id"], "mandate_id": feature["mandate"]["id"]}
+            begun = call("implement", 2, phase="begin", **scope)
+            self.assertEqual(begun["receipt"]["phase"], "begin")
+            self.assertIn("Checkpoint recorded", begun["next_action"])
+            self.assertEqual(begun["execution"]["status"], "OUTCOME_UNKNOWN")
+            self.assertEqual([r["id"] for r in begun["feature"]["tasks"]], [first["id"]])
+            for session in ("s1", "s2"):
+                status = call("status", 3, session=session)
+                self.assertNotIn("receipt", status)
+                self.assertIn("Reconcile", status["next_action"])
+                self.assertEqual(status["execution"], begun["execution"])
+                self.assertEqual(len(status["feature"]["tasks"]), 2)
+            reported = call("implement", 3, phase="report", result="SUCCEEDED", report="Layout built.", **scope)
+            self.assertEqual(reported["receipt"]["phase"], "report")
+            self.assertEqual(reported["next_task"], second["id"])
+            self.assertEqual(reported["feature"]["progress"]["tasks_total"], 2)
+            self.assertEqual(reported["feature"]["criteria"][0]["evidence_status"], "REPORTED")
+            verified = call("verify", 4, criterion_id=layout["id"], check_kind="review",
+                            check_target="Inspect layout", report="Spacing reviewed.", **scope)
+            receipt = verified["receipt"]
+            self.assertEqual(receipt["phase"], "verify")
+            self.assertEqual(receipt["criterion_id"], layout["id"])
+            self.assertEqual(receipt["evidence_status"], "REPORTED")
+            self.assertEqual(receipt["evidence_ref"], verified["feature"]["criteria"][0]["evidence"]["evidence_ref"])
+            self.assertEqual(len(verified["feature"]["criteria"]), 1)
+            self.assertEqual(verified["feature"]["progress"]["criteria_verified"], 0)
+            full = call("status", 5, compact=False)["selected_feature"]
+            self.assertEqual(len(full["tasks"]), 2)
+            self.assertEqual(full["criteria"][0]["evidence"]["evidence_ref"], receipt["evidence_ref"])
+            scope["task_id"] = second["id"]
+            call("implement", 5, phase="begin", **scope)
+            result = call("implement", 6, phase="report", result="SUCCEEDED", report="Ready.", **scope)
+            self.assertEqual(result["next_verification"]["criterion_id"], file["id"])
+            def verify_file(revision: int) -> Any:
+                return call("verify", revision, criterion_id=file["id"], check_kind="artifact-present",
+                            check_target="out.txt", **scope)
+
+            failed = verify_file(7)
+            self.assertNotIn("receipt", failed)
+            self.assertEqual(failed["feature"]["criteria"][1]["evidence_status"], "FAILED")
+            (root / "out.txt").write_text("export", encoding="utf-8")
+            passed = verify_file(8)
+            self.assertEqual(passed["receipt"]["evidence_status"], "VERIFIED")
+            self.assertEqual(passed["receipt"]["task_id"], second["id"])
+            self.assertEqual(passed["feature"]["progress"]["criteria_verified"], 1)
+
+    def test_compact_blocked_or_unknown_report_keeps_recovery_detail(self) -> None:
+        for outcome in ("BLOCKED", "UNKNOWN"):
+            with self.subTest(outcome=outcome), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+
+                def call(op: str, rev: int, **data: JsonValue) -> Any:
+                    payload = request("continuity", operation=op, expected_revision=rev, session_id="s", data=data)
+                    return json.loads(execute(root, payload, compact=True))["continuity"]
+
+                created = call("specify", 0, title="Reports", outcome="Export",
+                               criteria=[{"description": "Exists", "check_kind": "artifact-present",
+                                          "check_target": "out.txt"}],
+                               tasks=[{"title": "Write", "criteria": [0]}, {"title": "Read", "criteria": [0]}])
+                feature = call("implement", 1, phase="start", feature_id=created["feature"]["id"])["feature"]
+                scope = {"task_id": feature["tasks"][0]["id"], "mandate_id": feature["mandate"]["id"]}
+                call("implement", 2, phase="begin", **scope)
+                result = call("implement", 3, phase="report", result=outcome, report="Unavailable.", **scope)
+                self.assertNotIn("receipt", result)
+                self.assertEqual(result, call("status", 4))
+                self.assertIn("Unavailable.", json.dumps(result))
+
     def test_compact_large_feature_receipt_is_bounded_but_work_can_be_paged(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
