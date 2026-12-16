@@ -16,7 +16,7 @@ const COMMANDS = [
   ["evospec.stack", "Show agreed technology choices or explicitly define or amend them in plain language."],
   ["evospec.adopt", "Adopt existing project history without changing its sources."],
   ["evospec.specify", "Define a Feature and its observable outcomes."],
-  ["evospec.clarify", "Resolve a material project or Feature decision."],
+  ["evospec.clarify", "Analyze the specification, resolve material questions and refine agreed requirements."],
   ["evospec.plan", "Inspect or refine the selected Feature's plan."],
   ["evospec.review", "Review the selected Feature and its evidence without making changes."],
   ["evospec.implement", "Implement and verify the agreed work."],
@@ -1506,6 +1506,12 @@ export default {
         type: "text",
         text: "Use the evospec skill and call `evospec_continuity` directly. Treat reads as observation, not authority to start, resume or accept work.",
       })
+      if (name === "evospec.clarify") {
+        event.system.push({
+          type: "text",
+          text: "Follow Clarify in the evospec skill. Start with status and the current specification. Recover open questions before asking. A scan alone grants no decision or implementation authority.",
+        })
+      }
       if (name !== COMPLETE_NAME && COMMANDS.some(([registered]) => registered === name)) {
         event.system.push({
           type: "text",

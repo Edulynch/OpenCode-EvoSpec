@@ -2664,6 +2664,31 @@ class ContinuityTests(unittest.TestCase):
             saved = execute(root, "clarify", revision, "s1", payload)
             self.assertEqual(saved["revision"], revision + 1)
 
+    def test_constitution_checkout_does_not_create_a_markdown_amendment(self) -> None:
+        for actual_edit in (False, True):
+            with self.subTest(actual_edit=actual_edit), self._temp() as temporary:
+                root = Path(temporary)
+                payload = self.scoped_record_data(root, 0, "s1", "m1", "constitution", **_tool_constitution_request())
+                _ = execute(root, "constitution", 0, "s1", payload, opencode_observed=True)
+                journal = root / ".evospec" / "continuity.json"
+                original = json.loads(journal.read_bytes())["decision_admissions"]
+                for name in ("decisions", "constitution"):
+                    path = root / "specs" / f"{name}.md"
+                    _ = path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+                decisions = root / "specs" / "decisions.md"
+                before = decisions.read_bytes()
+                publication = root / "specs" / "constitution.md"
+                if actual_edit:
+                    _ = publication.write_bytes(publication.read_bytes() + b"New requirement.\r\n")
+                source = publication.read_bytes()
+                _ = execute(root, "specify", 1, "s2", spec_request())
+                admissions = json.loads(journal.read_bytes())["decision_admissions"]
+                self.assertEqual(admissions[:len(original)], original)
+                self.assertEqual(len(admissions), len(original) + int(actual_edit))
+                self.assertEqual(publication.read_bytes(), source)
+                self.assertEqual(decisions.read_bytes() != before, actual_edit)
+                self.assertNotEqual(execute(root, "status", None, "s3").get("status"), "DOCUMENT_CONFLICT")
+
     def test_project_decision_crlf_checkout_preserves_history_and_write_guards(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
@@ -4109,6 +4134,47 @@ class ContinuityTests(unittest.TestCase):
             closed = self.close_accepted(root, accepted)
             self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
             self.assertEqual(len(_selected_feature(closed)["closure_history"]), 1)
+
+    def test_clarify_recovers_pending_notes_across_sessions_without_granting_authority(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            initial = self.call(root, "specify", 0, data=spec_request())
+            feature = _selected_feature(initial)
+            spec = root / "specs" / feature["directory"] / "spec.md"
+            question = "- [ ] Q01 - AC01 - Which workspace?"
+            note = "Private author example"
+            end = "<!-- evospec-notes:end -->"
+            _ = spec.write_bytes(spec.read_bytes().replace(end.encode(), f"{note}\n{question}\n{end}".encode()))
+            before = _tree_snapshot(root)
+            for session in ("new", "another"):
+                status = execute(root, "status", None, session, compact=True)
+                summary = cast(dict[str, object], status["feature"])
+                self.assertEqual(summary["open_question_count"], 1)
+                self.assertNotIn(note, str(status))
+                self.assertNotIn(question, str(status))
+            self.assertEqual(_tree_snapshot(root), before)
+            self.assertFalse(feature["decisions"])
+            payload = self.scoped_record_data(root, 1, "new", "reply1", decision_scope="FEATURE",
+                                             feature_id=feature["id"], question="Which workspace?",
+                                             decision="Use the selected workspace.")
+            _ = execute(root, "clarify", 1, "new", payload, opencode_observed=True)
+            identity = feature["criteria"][0]["id"]
+            description = "Show results in the selected workspace."
+            updated = self.call(root, "change", 2, "new", {
+                "feature_id": feature["id"], "criteria": [{"id": identity, "description": description}],
+            })
+            current = _selected_feature(updated)
+            self.assertEqual(current["criteria"][0]["id"], identity)
+            self.assertEqual(current["criteria"][0]["description"], description)
+            persisted = execute(root, "status", None, "new")
+            agreements = cast(list[dict[str, object]], persisted["current_decisions"])
+            self.assertEqual([row["decision"] for row in agreements], ["Use the selected workspace."])
+            self.assertIn(question, spec.read_text(encoding="utf-8"))
+            _ = spec.write_bytes(spec.read_bytes().replace(question.encode(), b""))
+            status = execute(root, "status", None, "last", compact=True)
+            self.assertNotIn("open_question_count", cast(dict[str, object], status["feature"]))
+            self.assertIn(note, spec.read_text(encoding="utf-8"))
+            self.assertEqual(status["revision"], 3)
 
     def test_format_notes_and_generated_checkbox_are_separate_from_semantics(self) -> None:
         with self._temp() as temporary:

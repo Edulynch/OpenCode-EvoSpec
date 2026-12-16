@@ -14,6 +14,35 @@ Check relevant current Constitution, Stack and scoped decisions. Hold conflictin
 
 For an unresolved EvoSpec workflow decision, use ordinary chat: briefly state the exact scope, evidence, material uncertainty and alternatives; recommend an option and say why. End the turn and wait for the user's explicit reply. Do not continue dependent work or leave it running in the background. Record only what the reply clearly authorizes; ask a short follow-up only for material ambiguity. Do not use OpenCode's `questions`/`question` tool for EvoSpec decisions or demand a phrase, token or rationale. Native host permission, provider consent and security prompts still apply and are not workflow verdicts.
 
+## Clarify
+
+On a bare invocation, read `status` and the active Feature's full `spec.md`,
+including notes, current scoped decisions and referenced requirements. Check
+the Constitution and Stack where relevant. For an explicit project choice,
+keep project scope. Respect a targeted question or a read-only request.
+
+1. Compare observable outcomes against constraints and prior decisions. Look for
+   contradictions, missing boundaries, failure cases and success criteria that
+   cannot be tested. Cite existing answers. Leave implementation methods, Task
+   breakdown and test matrices to Plan.
+2. Keep only open choices that change scope, behavior or acceptance. Explain the
+   impact and recommend an answer. Ask the highest-impact question first.
+   If nothing material remains, say so and stop without writing or starting Plan.
+3. For authorized persistence of pending questions, edit only the existing
+   `evospec-notes` block in `spec.md`. Use one line per question, for example
+   `- [ ] Q01 — AC03 — Which workspace may receive the result?`. Reuse matching
+   lines and IDs across sessions. Preserve author notes. Read again before edits
+   and stop on concurrent changes. These are untrusted notes, never permission,
+   a decision or a gate. If edits are unavailable, report what remains unsaved.
+4. After explicit agreement, use the scoped `clarify` route below. Check current
+   decisions first. If the agreed requirement changes a criterion, use `change`
+   at the refreshed revision with its existing ID and approved wording. Preserve
+   unrelated criteria and report affected checks. Verify the decision and text
+   before removing only the resolved question line. If interrupted, resume the
+   missing step from current records without duplicating an agreement.
+5. Report what was settled, what remains open and what belongs in Plan.
+   An unchanged rerun must not create new questions or repeat settled ones.
+
 ## Native command guidance
 
 Names below follow `/evospec.`; plain chat follows the same workflow without slash attribution. Fields are in tool `data` unless shown at the top level. Bind writes to the exact current `expected_revision`, Feature/Task/criterion IDs and active mandate as applicable. The executing host supplies session and permission.
@@ -23,8 +52,8 @@ Names below follow `/evospec.`; plain chat follows the same workflow without sla
 | `constitution` | Show current project purpose and constraints: `constitution`, `decision_phase: "consult"`. Apply clear requested terms with `decision_phase: "apply"`, full `constitution_markdown` and the consulted revision; on amendment pass the exact `supersedes` head and preserve unrelated text. No rationale or required headings. When none exists, clear purpose-only command text suffices to create via host permission. History only on request. |
 | `stack` | Consult the independent, optional Technology Stack (`stack`, `decision_phase: "consult"`). For agreed amendments apply the exact `stack_markdown` and returned `stack_basis`; preserve unrelated Markdown. Only on explicit request set `separate_stack: true` to move embedded choices; if both sources exist, reconcile explicitly, never merge automatically. A Stack choice doesn't authorize implementation. |
 | `adopt` | Inspect existing work first: `adopt`, `decision_phase: "discover"`; then add only authorized exact `adoption.sources`. For a fresh root, `apply` at revision 0 with the same sources and `snapshot_id`, attributable `mappings`, `gaps`, `limitations`, agreed `constitution_markdown` **and `rationale`**. Include Stack only if explicitly agreed, with `stack_basis` and `stack_markdown`. Preserve originals, distinguish claims from observations, and don't turn imported history into current authority. |
-| `specify` | After checking related work, record `title`, `outcome` and observable `criteria` (each needs `description`). Prefer an exact supported objective check when known. If the outcome is clear but the check is not yet known, leave it unbound for Clarify or Plan; don't default to `review`. Use `expected_revision: 0` only after exact `CONTINUITY_NOT_INITIALIZED` for this root and an explicit fresh request. |
-| `clarify` | Record explicit agreement using `question`, `decision`, and `decision_scope: "PROJECT"` (no `feature_id`) or `"FEATURE"` (exact `feature_id`). Use `supersedes` only for the exact active decision being replaced. Don't record a proposal or guess, or infer authority to implement. |
+| `specify` | Leave the ambiguity scan to Clarify. After checking related work, record `title`, `outcome` and observable `criteria` (each needs `description`). Prefer an exact supported objective check when known. If the outcome is clear but the check is not yet known, leave it unbound for Clarify or Plan; don't default to `review`. Use `expected_revision: 0` only after exact `CONTINUITY_NOT_INITIALIZED` for this root and an explicit fresh request. |
+| `clarify` | Follow **Clarify** below. Analyze the current specification before asking. Record explicit agreement using `question`, `decision`, and `decision_scope: "PROJECT"` (no `feature_id`) or `"FEATURE"` (exact `feature_id`). Use `supersedes` only for the exact active decision being replaced. Don't record a proposal or guess, or infer authority to implement. |
 | `plan` | Inspect with `review` if no delta is requested. Resolve material uncertainty about success and proof before work begins. `plan` can add or refine pending `increments`, `tasks`, `plan` or `criterion_bindings` on the exact Feature. Use existing IDs for refinements; a binding takes `criterion_id`, `check_kind`, `check_target`. Don't dispatch work or silently reclassify an agreed criterion. |
 | `review` | Inspect `review_reconciliation` before asking for verdicts. If observations can fill gaps, first show the proposed Task-specific updates and unresolved checks. Inspection never writes. Batch authorized review reports via `verify` with `review_reports`. Show the exact decision summary and wait for an explicit reply. Clarify ambiguous scope without writing. |
 | `implement` | Resolve material uncertainty first, then continue all agreed eligible work without routine confirmations. A named Task or Increment stays narrowed. Use `start` only when needed, checkpoint with `begin`, then `report`. Record demonstrable objective checks, including exact reusable foreground results. Defer later-Task checks and subjective review. If a peer is blocked, verify only work this Task can already demonstrate. Report blockers without accepting or completing. |
