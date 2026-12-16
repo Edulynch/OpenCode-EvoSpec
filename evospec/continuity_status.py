@@ -1046,6 +1046,8 @@ def _project_status(
             task_checks = continuity_current_checks(
                 continuity_state, continuity_feature, tasks=task_views, task_id=task["id"],
             ) if status == "COMPLETED" or review_ids else {}
+            missing_reviews: list[str] = []
+            in_review_scope = current_status == "OPEN" and (review_scope is None or task["id"] in review_scope)
             for identity in review_ids:
                 criterion = criteria_by_id[identity]
                 check = task_checks.get(identity)
@@ -1054,11 +1056,15 @@ def _project_status(
                 )
                 if not _review_is_observed(decision):
                     reviews_observed = False
+                    if not in_review_scope:
+                        continue
                     if (
-                        current_status == "OPEN" and check is not None and check.get("status") == "REPORTED"
-                        and (review_scope is None or task["id"] in review_scope)
-                        and not _review_report_superseded(state, task["id"], check.get("recorded_revision"))
+                        check is None or check.get("status") != "REPORTED"
+                        or _review_report_superseded(state, task["id"], check.get("recorded_revision"))
                     ):
+                        if status == "REPORTED":
+                            missing_reviews.append(identity)
+                    else:
                         pending_review_decisions.append({
                             "item_number": len(pending_review_decisions) + 1,
                             "criterion_number": criterion_numbers[identity], "task_number": task_number,
@@ -1091,6 +1097,8 @@ def _project_status(
                         for criterion_id in task["criteria_ids"]
                     ],
                 }
+            if missing_reviews:
+                task_projection_item["missing_review_criterion_ids"] = missing_reviews
             task_projection.append(task_projection_item)
         criterion_projection: list[dict[str, object]] = []
         for criterion in feature["criteria"]:
@@ -1277,6 +1285,8 @@ def _compact_criterion(criterion: dict[str, object]) -> dict[str, object]:
 
 def _compact_task(task: dict[str, object], repeated_description: object) -> dict[str, object]:
     item = {key: task[key] for key in ("id", "title", "status", "criteria_ids")}
+    if "missing_review_criterion_ids" in task:
+        item["missing_review_criterion_ids"] = task["missing_review_criterion_ids"]
     if task.get("markdown_checked"):
         item["markdown_checked"] = True
     item.update({key: task[key] for key in ("increment_id", "depends_on") if task[key]})

@@ -249,6 +249,12 @@ return `LIMIT_EXCEEDED`. Denial and failure do not advance a version; an
 unconfirmed outcome requires consultation before another effect. The subprocess
 flag is not authentication against code running as the same OS user.
 
+For an open Feature, a reported Task in review scope lists
+`missing_review_criterion_ids` only when subjective links lack a current
+report. Compare full or paged Tasks with pending reports at the same revision.
+Missing registration does not establish that a check was never performed.
+Report numbers and verdicts remain specific to their own evidence references.
+
 For `review`, the model-facing adapter accepts optional `review_groups` of
 `review_presentations` item numbers, with a recommendation, rationale and any
 material uncertainty. Groups read only the requested reports through bounded
