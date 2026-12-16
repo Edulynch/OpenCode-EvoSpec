@@ -128,7 +128,7 @@ The utility stops on conflicts instead of overwriting unrelated files. An exact 
 
 ## uv Distribution
 
-Use these v0.15.0 examples once the official [stable v0.15.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.15.0)
+Use these v0.16.0 examples once the official [stable v0.16.0 release](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.16.0)
 is publicly available. For another published version, use the CLI guide at its
 [release tag](https://github.com/Edulynch/OpenCode-EvoSpec/releases).
 The wheel is the end-user install; the sdist is provided for source builds.
@@ -144,7 +144,7 @@ EvoSpec is distributed through GitHub Releases, not PyPI. Do not install by pack
    EvoSpec needs Python 3.11 or newer; the example requests 3.11.
 
    ```text
-   uv tool install --no-index --python 3.11 ./evospec-0.15.0-py3-none-any.whl
+   uv tool install --no-index --python 3.11 ./evospec-0.16.0-py3-none-any.whl
    ```
 
 3. Confirm `evospec --version` matches the tag without `v`, and run

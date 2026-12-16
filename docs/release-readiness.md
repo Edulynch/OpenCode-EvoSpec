@@ -2,6 +2,12 @@
 
 ## Current distribution and decision
 
+**v0.16.0 release preparation** is tracked in
+[#196](https://github.com/Edulynch/OpenCode-EvoSpec/issues/196).
+Qualification covers the exact candidate and its installed distribution.
+The isolated dashboard Plan trial exercises a single workflow. It does
+not qualify every agent, model or native command.
+
 **v0.15.0 release preparation:** [#160](https://github.com/Edulynch/OpenCode-EvoSpec/pull/160)
 and [#161](https://github.com/Edulynch/OpenCode-EvoSpec/pull/161) integrated Task review
 coverage and readable Feature Markdown. [Source CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49703485089)

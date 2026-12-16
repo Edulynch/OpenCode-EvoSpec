@@ -2,6 +2,19 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.16.0 - Planning, clarification and review
+
+- Plan can register increments, tasks, earlier-row dependencies and checks
+  together. The command guides initial registration, read-only previews,
+  evidence ownership and qualification without starting implementation.
+- Clarify uses scoped decisions and Core question identifiers. Selection
+  falls back to the most recently created open Feature when appropriate.
+- Review can collect multiple reports and group explicit decisions.
+  Complete checks the selected scope and earlier approvals before closure.
+- Task progress shows short criterion and prerequisite references. Refresh
+  managed OpenCode resources separately from updating project Markdown.
+  Existing plans and decisions are not reassigned by installation.
+
 ## 0.15.0 - Readable Feature Markdown and Task Review
 
 - [Task evidence](https://github.com/Edulynch/OpenCode-EvoSpec/pull/160) now identifies missing review reports for each reported Task, including shared criteria. Review guidance checks existing observations before suggesting another verification. Human verdicts and explicit Complete remain separate.
