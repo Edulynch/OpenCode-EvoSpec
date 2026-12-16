@@ -2,6 +2,13 @@
 
 ## Current distribution and decision
 
+**v0.17.0 candidate.** Includes compact receipts (#201), Clarify continuity
+(#202), Implement guidance (#204) and simpler Adopt (#205). Keep Core and
+the OpenCode integration in sync. See [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72)
+for evidence and limitations. Source checks, installed distribution checks
+and native model behavior are separate results. Publication requires the
+[release checklist](#future-release-checklist).
+
 **v0.16.0 release preparation** is tracked in
 [#196](https://github.com/Edulynch/OpenCode-EvoSpec/issues/196).
 Qualification covers the exact candidate and its installed distribution.
