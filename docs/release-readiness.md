@@ -2,6 +2,13 @@
 
 ## Current distribution and decision
 
+**v0.15.0 release preparation:** [#160](https://github.com/Edulynch/OpenCode-EvoSpec/pull/160)
+and [#161](https://github.com/Edulynch/OpenCode-EvoSpec/pull/161) integrated Task review
+coverage and readable Feature Markdown. [Source CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/49703485089)
+passed at `efbe4870a1803f8afa7dbad7390f9da4b84a75d8`.
+See [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) for qualification and publication evidence.
+Native OpenCode inference is separate from distribution checks.
+
 **v0.14.0 release preparation:** [#154](https://github.com/Edulynch/OpenCode-EvoSpec/issues/154)
 tracks objective evidence reuse and grouped ordinary-chat acceptance.
 [#156](https://github.com/Edulynch/OpenCode-EvoSpec/pull/156) integrated
