@@ -1068,7 +1068,11 @@ class ContinuityTests(unittest.TestCase):
                 session="later-session",
             )
             self.assertEqual(cast(dict[str, object], closed["feature"])["status"], "CLOSED")
-            full = self.call(root, "status", None)
+            self.assertEqual(execute(root, "status", None, "later-session")["selection_scope"], "none")
+            chosen = self.call(root, "use", cast(int, closed["revision"]), "later-session",
+                               {"feature_id": scope["feature_id"]})
+            closed["revision"] = chosen["revision"]
+            full = self.call(root, "status", None, "later-session")
             finished = _selected_feature(full)
             self.assertEqual(finished["tasks"][0]["attempts"], 1)
             self.assertEqual(_mandate_id(full), mandate["id"])
@@ -4248,7 +4252,7 @@ class ContinuityTests(unittest.TestCase):
             historical["mandate_history"] = [mandate]
             del historical["acceptances"][0]["outcome_digest"]
             _ = ledger.write_text(json.dumps(historical), encoding="utf-8")
-            archived = cast(dict[str, object], execute(root, "status", None, "reader", compact=True)["feature"])
+            archived = cast(dict[str, object], execute(root, "status", None, "ses_ac0_primary_123", compact=True)["feature"])
             self.assertEqual(archived["status"], "CLOSED")
             self.assertNotIn("historical_outcome_unknown", archived)
 
@@ -4262,7 +4266,7 @@ class ContinuityTests(unittest.TestCase):
                         del mandate["outcome_digest"]
                         _ = ledger.write_text(json.dumps(historical), encoding="utf-8")
                     before = _tree_snapshot(root)
-                    status = execute(root, "status", None, "reader", compact=True)
+                    status = execute(root, "status", None, "ses_ac0_primary_123", compact=True)
                     projected = cast(dict[str, object], status["feature"])
                     self.assertEqual((projected["status"], projected["outcome"]), ("OPEN", "Deliver a revised Outcome."))
                     self.assertIs(projected["unaccepted_scope"], True)
@@ -10937,7 +10941,7 @@ if __name__ == "__main__":
             self.assertEqual(closed_state["checks"], persisted["checks"])
 
             def compact_closed() -> dict[str, object]:
-                status = execute(root, "status", None, "observer", compact=True)
+                status = execute(root, "status", None, "ses_ac0_primary_123", compact=True)
                 self.assertEqual(status["revision"], closed["revision"])
                 self.assertNotIn("next_verification", status)
                 summary = cast(dict[str, object], status["feature"])
@@ -11750,7 +11754,7 @@ if __name__ == "__main__":
             )
             closed = self.close_accepted(root, accepted)
             self.assertEqual(_selected_feature(closed)["status"], "CLOSED")
-            status = execute(root, "status", None, "observer", compact=True)
+            status = execute(root, "status", None, "ses_ac0_primary_123", compact=True)
             summary = cast(dict[str, object], status["feature"])
             accepted_review, = cast(list[dict[str, object]], summary["criteria"])
             progress = cast(dict[str, object], summary["progress"])
@@ -12100,8 +12104,55 @@ if __name__ == "__main__":
             self.assertEqual(len(json.loads(marker.read_bytes())["attempts"]), 2)
             self.assertEqual(_selected_feature(current)["status"], "OPEN")
 
-    def test_complete_uses_only_the_same_sessions_reviewed_default(self) -> None:
-        from evospec.continuity_status import _completion_target, completion_continuity_result
+    def test_automatic_selection_advances_after_close_and_ignores_last_activity(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            first = self.call(root, "specify", 0, data=spec_request("First"))
+            first_id = _selected_feature(first)["id"]
+            second = self.call(root, "specify", first["revision"], data=spec_request("Second"))
+            second_id = _selected_feature(second)["id"]
+            pinned = self.call(root, "use", second["revision"], "pinned", {"feature_id": first_id})
+            newest = self.call(root, "specify", pinned["revision"], data={
+                **spec_request("Third"), "increments": [],
+                "criteria": [{"description": "Clear", "check_kind": "review", "check_target": "Inspect"}],
+                "tasks": [{"title": "Show text", "criteria": [0]}],
+            })
+            feature = _selected_feature(newest)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            current = self.report_success(root, newest, task)
+            report = self.call(root, "verify", current["revision"], data={
+                "feature_id": feature["id"], "criterion_id": criterion["id"], "check_kind": "review",
+                "check_target": "Inspect", "task_id": task["id"], "report": "Text is clear.",
+            })
+            reviewed = self.observed_review(root, report["revision"], "third-review", {
+                "feature_id": feature["id"], "criterion_id": criterion["id"],
+                "evidence_ref": _criterion_check(_selected_feature(report)["criteria"][0]).get("evidence_ref"),
+                "decision": "ACCEPTED", "reason": "Clear.",
+            })
+            edited = self.call(root, "plan", reviewed["revision"], "pinned",
+                               {"feature_id": first_id, "plan": "Updated after the third Feature."})
+            before = _tree_snapshot(root)
+            self.assertEqual(_selected_feature(self.call(root, "status", None, "pinned"))["id"], first_id)
+            explicit = execute(root, "review", None, "fresh", {"feature_id": first_id})
+            self.assertEqual(cast(dict[str, object], explicit["review_feature"])["id"], first_id)
+            self.assertEqual(_selected_feature(self.call(root, "status", None, "fresh"))["id"], feature["id"])
+            listed = cast(list[dict[str, object]], execute(root, "list", None, "fresh")["features"])
+            self.assertEqual([row["id"] for row in listed if row["selected"]], [feature["id"]])
+            self.assertEqual(_tree_snapshot(root), before)
+            basis = self.completion_view(root, "fresh")
+            command = {"feature_id": feature["id"], "basis_digest": basis["basis_digest"],
+                       "acceptance_id": "D-" + "a" * 32, "record_acceptance": True}
+            with self.assertRaises(ContinuityError) as mismatch:
+                _ = execute(root, "complete", edited["revision"], "pinned", command, opencode_observed=True)
+            self.assertEqual(mismatch.exception.code, "FEATURE_REQUIRED")
+            closed = execute(root, "complete", edited["revision"], "fresh", command, opencode_observed=True)
+            self.assertEqual(_selected_feature(_continuity_view(closed))["id"], feature["id"])
+            for session in ("fresh", "restarted"):
+                self.assertEqual(_selected_feature(self.call(root, "status", None, session))["id"], second_id)
+            self.assertEqual(_selected_feature(self.call(root, "status", None, "pinned"))["id"], first_id)
+
+    def test_complete_automatically_selects_latest_open_across_sessions(self) -> None:
+        from evospec.continuity_status import completion_continuity_result
 
         with self._temp() as temporary:
             root = Path(temporary)
@@ -12120,37 +12171,26 @@ if __name__ == "__main__":
             })
             _ = execute(root, "review", None, session)
             self.assertEqual(completion_continuity_result(execute(root, "status", None, session))["selection_scope"],
-                             "worktree")
+                             "automatic")
             reviewed = self.observed_review(root, report["revision"], "accept-view", {
                 "feature_id": feature["id"], "criterion_id": criterion["id"],
                 "evidence_ref": _criterion_check(_selected_feature(report)["criteria"][0]).get("evidence_ref"),
                 "decision": "ACCEPTED", "reason": "Clear view.",
             }, session)
             status = execute(root, "status", None, session)
-            self.assertEqual(status["selection_scope"], "worktree")
-            self.assertEqual(completion_continuity_result(status)["selection_scope"], "reviewed_default")
+            self.assertEqual(status["selection_scope"], "automatic")
+            self.assertEqual(completion_continuity_result(status)["selection_scope"], "automatic")
             marker = root / ".evospec" / "continuity.json"
             before = marker.read_bytes()
-            state = cast(ContinuityStateData, json.loads(before))
-            state["features"]["other"] = {"directory": "other", "status": "OPEN", "cycle": 1}
-            self.assertIsNone(_completion_target(state, session))
-            state["session_features"][session] = "other"
-            self.assertEqual(_completion_target(state, session), "other")
-            del state["session_features"][session], state["features"]["other"]
-            state["features"][feature["id"]]["cycle"] += 1
-            self.assertIsNone(_completion_target(state, session))
-            state["features"][feature["id"]]["cycle"] -= 1
-            state.get("review_decisions", [])[-1]["feature_id"] = "other"
-            self.assertIsNone(_completion_target(state, session))
             command = {"feature_id": feature["id"], "basis_digest": self.completion_view(root, session)["basis_digest"],
                        "acceptance_id": "D-" + "a" * 32, "record_acceptance": True}
-            with self.assertRaises(ContinuityError) as missing:
-                _ = execute(root, "complete", reviewed["revision"], "another", command, opencode_observed=True)
-            self.assertEqual(missing.exception.code, "FEATURE_REQUIRED")
             self.assertEqual(marker.read_bytes(), before)
-            closed = execute(root, "complete", reviewed["revision"], session, command, opencode_observed=True)
+            closed = execute(root, "complete", reviewed["revision"], "fresh", command, opencode_observed=True)
             self.assertEqual(_selected_feature(_continuity_view(closed))["status"], "CLOSED")
-            self.assertNotIn(session, json.loads(marker.read_bytes())["session_features"])
+            self.assertNotIn("fresh", json.loads(marker.read_bytes())["session_features"])
+            empty = completion_continuity_result(execute(root, "status", None, "fresh"))
+            self.assertEqual(empty["selection_scope"], "none")
+            self.assertNotIn("feature", empty)
 
     def test_complete_binds_each_task_review_and_rejects_unadmitted_task_removal(self) -> None:
         with self._temp() as temporary:

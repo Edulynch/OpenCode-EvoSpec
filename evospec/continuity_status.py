@@ -516,24 +516,14 @@ def _feature_mandate(
     return legacy if legacy is not None and legacy["feature_id"] == feature_id else None
 
 
-def _completion_target(state: ContinuityStateData, session_id: str) -> str | None:
-    """Resolve the command without changing the session or trusting a caller-supplied ID."""
+def _active_feature_id(state: ContinuityStateData, session_id: str) -> str | None:
+    """Session choices win. The append-only ID ledger retains creation order across JSON sorting."""
     explicit = state["session_features"].get(session_id)
     if explicit is not None:
         return explicit
-    default = state["default_feature_id"]
-    if not default or [key for key, item in state["features"].items() if item["status"] == "OPEN"] != [default]:
-        return None
-    latest = next((record for record in reversed(state.get("review_decisions", []))
-                   if record["session_id"] == session_id), None)
-    # Carried evidence retains its original mandate. Closure validates the current scope separately.
-    if (
-        latest is not None and _review_is_observed(latest)
-        and latest["feature_id"] == default
-        and latest["feature_cycle"] == state["features"][default]["cycle"]
-    ):
-        return default
-    return None
+    features = state["features"]
+    return next((key for key in reversed(state["ids"])
+                 if key in features and features[key]["status"] == "OPEN"), None)
 
 
 def _current_mandates(
@@ -869,7 +859,7 @@ def feature_selection_summary(feature: dict[str, object]) -> dict[str, object]:
 
 def _project_status(
     root: Path, state: ContinuityStateData, session_id: str,
-    *, decision_view: str | None = None, decision_offset: int = 0,
+    *, decision_view: str | None = None, decision_offset: int = 0, receipt_feature: str | None = None,
 ) -> dict[str, object]:
     artifact_hash = cache(ContinuityPersistence(root).artifact_hash)
     document_changes = _document_diagnostics(root, state, artifact_hash)
@@ -877,7 +867,7 @@ def _project_status(
         dict[str, dict[str, object]],
         document_changes.pop("_parsed_documents", {}),
     )
-    selected = state["session_features"].get(session_id) or state["default_feature_id"]
+    selected = receipt_feature or _active_feature_id(state, session_id)
     admissions = state.get("decision_admissions", [])
     scoped_ids = {item["id"] for item in admissions}
     decision_history: list[dict[str, object]] = []
@@ -934,9 +924,9 @@ def _project_status(
         "mode": "COMPOSED", "revision": state["revision"],
         "default_feature_id": state["default_feature_id"],
         "selected_feature_id": selected,
-        "selection_scope": "session" if session_id in state["session_features"] else "worktree",
-        **({"reviewed_default": True} if session_id not in state["session_features"]
-           and _completion_target(state, session_id) is not None else {}),
+        "selection_scope": "session" if session_id in state["session_features"] else (
+            "automatic" if selected is not None else "none"
+        ),
         "features": feature_views,
         "execution": state["execution"],
         "execution_feature_id": (
@@ -1562,6 +1552,9 @@ def compact_continuity_result(
         feature = next((item for item in features if item["id"] == feature_id), feature)
     compact = {key: result[key] for key in ("mode", "revision", "constitution_id") if key in result}
     if feature is None:
+        if features and result.get("selection_scope") == "none":
+            compact["selection_scope"] = "none"
+            compact["next_action"] = "specify"
         return compact
 
     current: dict[str, object] = {
@@ -1699,8 +1692,6 @@ def completion_continuity_result(result: dict[str, object]) -> dict[str, object]
         key: result[key] for key in ("mode", "revision", "status", "selection_scope")
         if key in result
     }
-    if result.get("reviewed_default") is True:
-        response["selection_scope"] = "reviewed_default"
     feature = cast(dict[str, object] | None, result.get("selected_feature"))
     if feature is None:
         return response

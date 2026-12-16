@@ -78,7 +78,7 @@ running as the same OS user. Model-free adapter tests are not evidence of host
 execution or a real permission dialog.
 
 Completion uses the native command boundary, not an observed chat message.
-The argument-free command binds the selected Feature or eligible reviewed default and its cycle once,
+The argument-free command binds the active Feature and its cycle once,
 then checks the existing acceptance and closure permissions before one Core
 transaction; a current accepted-but-open decision needs only the closure
 permission. The existing journal carries both receipts together. A title,

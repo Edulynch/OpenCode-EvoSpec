@@ -445,7 +445,7 @@ The packaged OpenCode V2 integration exposes the dedicated
 | `/evospec.status` | `status` | Read the Composed projection; there is no legacy fallback. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct relevant gaps without completing. |
 | `/evospec.list` | `list` | List Features without selecting one. |
-| `/evospec.complete` | `accept`, `close` | Explicitly complete the session-selected Feature when the evidence is ready. |
+| `/evospec.complete` | `accept`, `close` | Explicitly complete the active Feature when the evidence is ready. Without a session choice, use the latest-created open Feature. |
 
 All operations use the same provider-neutral request envelope:
 

@@ -150,12 +150,12 @@ from .continuity_status import (
     _completed_scope_changed,
     _continuity_state_view,
     _continuity_task_view,
+    _active_feature_id,
     _current_mandates,
     _decision_history,
     _feature_mandate,
     _file_digest,
     _latest_acceptance,
-    _completion_target,
     _project_status,
     _review_report_superseded,
     _task_owner,
@@ -354,7 +354,7 @@ def execute(
         feature = cast(dict[str, object] | None, result.get("selected_feature"))
         return {
             "mode": result["mode"], "revision": result["revision"],
-            "feature": feature_selection_summary(feature) if feature and result["selection_scope"] == "session" else None,
+            "feature": feature_selection_summary(feature) if feature else None,
         }
     return compact_continuity_result(result, data.get("feature_id")) if compact else result
 
@@ -459,7 +459,7 @@ def _execute_operation(
                 "mode": "COMPOSED", "revision": state["revision"],
                 "selection": feature_selection_summary(_match_feature(features, data["feature_selector"])),
             }
-        session_selection = state["session_features"].get(session_id)
+        session_selection = _active_feature_id(state, session_id)
         return {
             "mode": "COMPOSED", "revision": state["revision"],
             "features": [
@@ -1388,9 +1388,9 @@ def _mutate(
     else:
         feature_id = _selected_feature(state, session_id, data.get("feature_id"))
     if operation == "complete" and (
-        data.get("feature_id") != feature_id or _completion_target(state, session_id) != feature_id
+        data.get("feature_id") != feature_id or _active_feature_id(state, session_id) != feature_id
     ):
-        raise ContinuityError("FEATURE_REQUIRED", "complete requires a session selection or an unambiguous reviewed default")
+        raise ContinuityError("FEATURE_REQUIRED", "complete requires the current active Feature")
     if operation == "resume" and set(data) <= {"feature_id"} and state["features"][feature_id]["status"] == "CLOSED":
         return _project(store, state, session_id)
     if observed_message_id is not None:
@@ -2317,6 +2317,7 @@ def _mutate(
         store, state, candidate, writes, session_id,
         commit_guard=commit_guard, read_set=read_set, refresh_index=operation in ("plan", "change"),
         stage_governance=operation != "complete",
+        receipt_feature=feature_id if operation in ("complete", "close") else None,
         previous_spec=previous_spec, constitution_assessed=constitution_assessed,
     )
 
@@ -2328,6 +2329,7 @@ def _publish_mutation(
     decision_id: str | None = None,
     read_set: dict[str, str | None] | None = None,
     refresh_index: bool = False,
+    receipt_feature: str | None = None,
     stage_governance: bool = True,
     approved_paths: set[str] | None = None,
     previous_spec: ContinuityFeatureDocument | None = None,
@@ -2402,6 +2404,9 @@ def _publish_mutation(
         return {"mode": "COMPOSED", "revision": candidate["revision"], "recorded_decision_id": decision_id}
     saved = store.load()
     assert saved is not None
+    # Render the receipt against the closed target, never the next automatic choice.
+    if receipt_feature is not None and receipt_feature != _active_feature_id(saved, session_id):
+        return _project_status(store.root, saved, session_id, receipt_feature=receipt_feature)
     return _project(store, saved, session_id)
 
 
@@ -3583,7 +3588,9 @@ def _match_feature(features: list[dict[str, object]], supplied: object) -> dict[
 def _selected_feature(
     state: ContinuityStateData, session_id: str, supplied: object,
 ) -> str:
-    feature_id = supplied or state["session_features"].get(session_id) or state["default_feature_id"]
+    feature_id = supplied if supplied is not None else _active_feature_id(state, session_id)
+    if feature_id is None:
+        raise ContinuityError("FEATURE_REQUIRED", "no open Feature; specify one or select existing history with use")
     if not isinstance(feature_id, str) or feature_id not in state["features"]:
         raise ContinuityError("FEATURE_REQUIRED", "select an existing Feature before this operation")
     return feature_id
