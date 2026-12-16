@@ -44,7 +44,9 @@ the project. A layout refresh alone cannot establish either observation.
 
 Read `review` without groups first. Use one Feature and revision. Inspect
 `review_reconciliation` and the underlying reports, including the latest
-successful Task attempts. On large Features page `work_view: "tasks"`,
+successful Task attempts. Task `report` contains the most recent result.
+Ask for `review_detail: "full"` only when earlier attempts matter.
+On large Features page `work_view: "tasks"`,
 `"criteria"` and `"reviews"` through `work_next_offset` at that revision.
 
 1. Match each Task to its own criterion and current observations. Check
@@ -62,10 +64,15 @@ successful Task attempts. On large Features page `work_view: "tasks"`,
    proposal in the user's language. Separate ready observations, partial or
    stale evidence and specific checks still needed. Explain what remains
    unknown. On inspection only, stop here before asking for verdicts.
-4. Only with authorization use `verify` for each supported Task and criterion
-   with its exact current scope and a factual `report`. Keep qualifications
-   and sources. Re-read at the new revision after each write. Never transfer
-   a verdict, overwrite a valid acceptance or repeat successful work by default.
+4. With authorization, register multiple supported reports in one `verify`
+   call at the inspected revision. Supply `feature_id`, the current
+   `mandate_id` when present, and `review_reports` with 1–20 distinct
+   `{task_id, criterion_id, report}` rows. Use exact IDs and factual text.
+   Only include missing, stale or undecided review links. Never transfer a
+   verdict or replace an acceptance. Keep partial observations qualified.
+   Read `review` once after the batch. Each write has a distinct revision.
+   If interrupted, inspect current reports before retrying. Never replay the
+   entire batch blindly. The single-report path remains available.
 5. Use `undecided_items` for current decisions. `prior_verdict_items` already
    have a decision but lack current reply attribution. Preserve that history.
    Explain a required confirmation separately if it blocks completion.
@@ -76,7 +83,11 @@ with distinct current `item_number` values in `items`. Set `recommendation` to
 `ACCEPTED`, `REJECTED` or `PENDING`. In `rationale` summarize the observation
 and reason in one short sentence in the same language. Include material
 `uncertainty`. Separate different evidence or limits even on a shared criterion.
-A pending observation does not need a verdict. On request, set `full: true`
+Combine matching evidence into one short rationale where possible. The
+adapter assigns letters by recommendation. A letter covers every item under
+its visible heading, regardless of input order. Resolve replies against the
+visible presentation only. Keep significant limitations with the exact
+affected items. A pending observation does not need a verdict. On request, set `full: true`
 only on the relevant group to display original evidence before any decision.
 Use a fresh presentation after a detail request. It is never consent.
 

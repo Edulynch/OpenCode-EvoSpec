@@ -1475,6 +1475,30 @@ def compact_continuity_result(
     result: dict[str, object], feature_id: object = None,
 ) -> dict[str, object]:
     """Shape a model reply only; full projections remain available to callers."""
+    if "review_feature" in result and "work_view" not in result:
+        review = cast(dict[str, object], result["review_feature"])
+        criteria = cast(list[dict[str, object]], review["criteria"])
+        tasks = cast(list[dict[str, object]], review["tasks"])
+        rows = [_compact_criterion(item) for item in criteria]
+        # Keep each pending report once, keyed by Task as well as criterion.
+        pending = cast(list[dict[str, object]], review["pending_review_decisions"])
+        refs = {row["evidence_ref"] for row in pending}
+        for row in rows:
+            evidence = cast(dict[str, object] | None, row.get("evidence"))
+            if evidence and evidence.get("evidence_ref") in refs:
+                evidence.pop("report", None)
+        task_rows: list[dict[str, object]] = []
+        for task in tasks:
+            item = _compact_task(task, None)
+            item["attempts"] = task["attempts"]
+            history = cast(list[ContinuityAttempt], task["attempt_history"])
+            if history and task["status"] == "COMPLETED":
+                item["report"] = history[-1]["result"]
+            task_rows.append(item)
+        summary = {**review, "criteria": rows, "tasks": task_rows}
+        if review.get("mandate"):
+            summary["mandate"] = _compact_mandate(cast(dict[str, object], review["mandate"]))
+        return {**result, "review_feature": summary}
     if "status" in result and not (
         result["status"] == "DOCUMENT_CONFLICT" and isinstance(feature_id, str)
         and any(item["id"] == feature_id for item in cast(list[dict[str, object]], result.get("features", [])))

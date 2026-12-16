@@ -299,6 +299,16 @@ before requesting verdicts. A missing report does not establish that a test
 was skipped. Ask to register supported evidence to authorize that separate
 step. Review itself does not write or repeat tests.
 
+For several authorized reports, the assistant can submit up to 20 together
+under one permission. EvoSpec records each with its own revision. If a write
+stops, inspect the saved reports before authorizing any outstanding work.
+Registration does not approve a report.
+
+Review groups reports by recommendation. For example, group A can recommend
+accepting eleven reports, while group B lists three that still need evidence.
+You can decide one numbered report without deciding the rest of its group.
+If two tasks share a criterion, use the task and criterion together.
+
 For a decision, the assistant shows a short recommendation, the observation
 behind it and any important uncertainty. Spanish and English presentations
 separate actionable groups from pending work. Ask for the full report before

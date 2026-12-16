@@ -11688,10 +11688,11 @@ if __name__ == "__main__":
             })
             self.assertNotIn("check", compact_criterion)
             details_data: dict[str, object] = {"feature_id": feature["id"]}
-            self.assertEqual(
-                execute(root, "review", None, "observer", details_data, compact=True),
-                execute(root, "review", None, "observer", details_data),
-            )
+            brief = execute(root, "review", None, "observer", details_data, compact=True)
+            full = execute(root, "review", None, "observer", details_data)
+            self.assertEqual(brief["review_reconciliation"], full["review_reconciliation"])
+            self.assertLess(len(json.dumps(brief)), len(json.dumps(full)))
+            self.assertEqual(json.dumps(brief).count("The review report is caller supplied."), 1)
             with self.assertRaises(ContinuityError) as raised:
                 self.accept_feature(root, reported)
             self.assertEqual(raised.exception.code, "ACCEPTANCE_BLOCKED")
