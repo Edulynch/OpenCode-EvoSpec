@@ -902,7 +902,7 @@ def _project_status(
     conflicted_features = {item["feature_id"] for item in conflicts}
     decision_page = _decision_page(
         decision_history, decision_view or "current", decision_offset,
-        size=1 if decision_view is not None else 2,
+        dedicated=decision_view is not None,
     )
     if any(
         conflict["path"] in (PROJECT_DECISIONS_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_ADOPTION_PATH)
@@ -1177,6 +1177,7 @@ def _project_status(
             "increments": feature["increments"], "tasks": task_projection,
             "plan": cast(dict[str, object], parsed["plan"])["plan"],
             "notes": parsed["notes"],
+            "next_question_id": _next_question_id(parsed, scoped_ids),
             "decisions": [
                 item for item in cast(list[ContinuityDecisionDocument], parsed["decisions"])
                 if item["id"] not in scoped_ids
@@ -1558,6 +1559,7 @@ def compact_continuity_result(
         )
     }
     compact["feature"] = current
+    current["next_question_id"] = feature["next_question_id"]
     # Summarize advisory questions without copying private author notes into compact status.
     spec_notes = cast(dict[str, str], feature.get("notes", {})).get("spec", "")
     open_questions = sum(
@@ -1761,14 +1763,40 @@ def _decision_history(
     return result
 
 
+def _next_question_id(parsed: dict[str, object], scoped_ids: set[str]) -> str:
+    """Advisory Feature label. Supersession never frees an earlier number."""
+    notes = cast(dict[str, str], parsed["notes"]).get("spec", "")
+    labels = [
+        int(match[1]) for match in re.finditer(r"(?m)^- \[ \] Q([0-9]{1,9})\s+\S", notes)
+    ]
+    for record in cast(list[ContinuityDecisionDocument], parsed["decisions"]):
+        if record["id"] in scoped_ids:
+            match = re.match(r"Q([0-9]{1,9})\b", record["question"])
+            if match:
+                labels.append(int(match[1]))
+    return f"Q{max(labels, default=0) + 1:02d}"
+
+
 def _decision_page(
-    history: list[dict[str, object]], view: str, offset: int, *, size: int,
+    history: list[dict[str, object]], view: str, offset: int, *, dedicated: bool,
 ) -> dict[str, object]:
     records = history if view == "history" else [item for item in history if item["active"]]
     if offset > len(records):
         raise ContinuityError("INVALID_REQUEST", "decision_offset is past the end of the selected projection")
-    # One dedicated record allows 24 KiB for ASCII-escaped text and <5 KiB for provenance.
-    page = records[offset:offset + size]
+    if dedicated:
+        # Match agent_protocol's ASCII wire encoding. A single maximum-sized
+        # record may exceed the batch budget but still fits the 32 KiB reply.
+        page: list[dict[str, object]] = []
+        remaining = 24 * 1024 - 2
+        for index in range(offset, len(records)):
+            record = records[index]
+            size = len(json.dumps(record, ensure_ascii=True, separators=(",", ":"))) + bool(page)
+            if page and size > remaining:
+                break
+            page.append(record)
+            remaining -= size
+    else:
+        page = records[offset:offset + 2]
     next_offset = offset + len(page)
     return {
         "decision_history" if view == "history" else "current_decisions": page,

@@ -26,8 +26,11 @@ Respect a targeted request, explicit project scope and read-only limits.
    as `data.decision_offset` with the same view and top-level
    `expected_revision`. Restart the read on stale state. Use only these data
    fields. Never use `clarify` with `consult` or substitute `review`.
-   Read `decision_view: "history"` the same way when checking prior labels
-   or superseded choices. Only active decisions govern current behavior.
+   Each page can contain several records. Use `history` only to inspect a
+   superseded choice, never for numbering or alongside a complete current
+   read. Only active decisions govern current behavior. Reuse a complete
+   read within the same root, session, Feature and revision while the
+   relevant files and selection remain unchanged.
 2. **Scan before asking.** Follow the user journey across the whole spec.
    Consider alternate paths, state transitions on success, failure or Stop,
    recovery after reload, permissions, concurrency and conflicting criteria
@@ -36,11 +39,11 @@ Respect a targeted request, explicit project scope and read-only limits.
    methods and test matrices to Plan. Keep only choices that materially affect
    scope, behavior or acceptance. This is not a questionnaire.
 3. **Keep the queue across sessions.** Match by meaning and affected criteria,
-   even when wording or labels differ. Reuse pending IDs. For new questions,
-   use the next unused Q number above all labels in this Feature's notes and
-   decision history, including superseded entries. Never reuse a retired label.
-   If earlier labels are unknown, use the AC and a short title instead of
-   guessing. Never renumber existing records.
+   even when wording or labels differ. Reuse pending IDs. Start new questions
+   at `feature.next_question_id` from compact status. Core accounts for this
+   Feature's pending notes and labeled decisions, including superseded entries.
+   Number additional new items in the same batch consecutively. Never renumber
+   existing records. If the hint is missing, use the AC and a short title.
    When authorized, save all material pending questions before the first prompt
    in the existing `evospec-notes` block of `spec.md`, one line each, e.g.
    `- [ ] Q01 — AC03 — Which workspace may receive the result?`
@@ -61,7 +64,10 @@ Respect a targeted request, explicit project scope and read-only limits.
    Explain the recommendation in one sentence. Wait for the reply. Bind a
    single letter only to the visible options for that question and unchanged
    scope. If the mapping is unclear, ask before writing.
-5. **Apply one answer.** Recheck current agreements. Record explicit agreement
+5. **Apply one answer.** Confirm the same scope and basis. A compact status
+   check suffices after a reply if the previous read is still valid. On drift
+   or missing context, refresh affected inputs and confirm the answer still
+   applies. Do not replay all pages by default. Record explicit agreement
    once using the scoped `clarify` route below at the current revision. Include
    the stable label and affected AC in `question` when known. Check related
    criteria for contradictions. If the requirement changes, use `change` at
