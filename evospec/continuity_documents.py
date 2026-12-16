@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import textwrap
 from collections.abc import Callable, Sequence
 from hashlib import sha256
 from html import escape, unescape
@@ -170,8 +171,21 @@ def refresh_feature_documents(
             )
             if markdown_progress(rendered) != marked:
                 raise ContinuityError("UPGRADE_UNSAFE", f"{relative} would change its manual progress marks")
+        elif name in ("spec", "plan"):
+            rendered = original
+            if name == "spec" and _FLOW not in original:
+                first = "## Acceptance criteria\n"
+                second = f"## {_INCREMENTS_SECTION}\n"
+                source, marker, notes = original.partition(_NOTES_START)
+                if source.count(first) == source.count(second) == 1 and source.index(first) < source.index(second):
+                    before, criteria = source.split(first)
+                    criteria, increments = criteria.split(second)
+                    if increments.endswith("\n\n") and _GENERATED_START not in increments + criteria:
+                        rendered = before + second + increments + first + criteria + marker + notes
         else:
             continue
+        if name in ("spec", "plan", "tasks"):
+            rendered = _flow_layout(rendered)
         if rendered == original:
             continue
         content = rendered.encode("utf-8")
@@ -775,7 +789,7 @@ def stack_index(content: bytes | None, *, include_constitution: bool) -> bytes:
         raise ContinuityError("DOCUMENT_DIVERGED", "specs/README.md has an incomplete or ambiguous EvoSpec index")
     before, _, rest = original.partition(_INDEX_START)
     block, _, after = rest.partition(_INDEX_END)
-    rows = block.splitlines(keepends=True)
+    rows = _index_lines(block)
     present = {row.rstrip("\r\n") for row in rows}
     rows = [
         _CONSTITUTION_LINK + row[len(_LEGACY_CONSTITUTION_LINK):]
@@ -789,6 +803,15 @@ def stack_index(content: bytes | None, *, include_constitution: bool) -> bytes:
 
 
 def render_document(
+    name: str, value: dict[str, object], state: ContinuityStateData,
+    feature_id: str, feature: dict[str, object], *, anchors: set[str] | None = None,
+    artifact_hash: Callable[[str], str | None] | None = None,
+) -> str:
+    text = _render_source(name, value, state, feature_id, feature, anchors=anchors, artifact_hash=artifact_hash)
+    return _flow_layout(text) if name in ("spec", "plan", "tasks") else text
+
+
+def _render_source(
     name: str, value: dict[str, object], state: ContinuityStateData,
     feature_id: str, feature: dict[str, object], *, anchors: set[str] | None = None,
     artifact_hash: Callable[[str], str | None] | None = None,
@@ -1108,6 +1131,9 @@ def _rewrite_records(
     text: str, aliases: dict[str, str], *, name: str,
     increment_titles: dict[str, str] | None = None,
 ) -> str:
+    source = _flow_layout(text, decode=True)
+    if source != text:
+        return _flow_layout(_rewrite_records(source, aliases, name=name, increment_titles=increment_titles))
     section = ""
     block_end: str | None = None
     fence: str | None = None
@@ -1186,7 +1212,22 @@ def _replace_reference(part: str, aliases: dict[str, str]) -> str:
     return part[:start] + replacement + part[start + len(token):]
 
 
+def _index_lines(block: str) -> list[str]:
+    """Group just the generated navigation and identity with their own row."""
+    rows: list[str] = []
+    for line in block.splitlines(keepends=True):
+        if rows and rows[-1].startswith("- [") and (
+            (rows[-1].rstrip().endswith("/spec.md)") and line.startswith(("  — Open · [Tasks](", "  — Closed · [Tasks](")))
+            or (rows[-1].rstrip().endswith("/tasks.md)") and line.startswith("  <!-- `"))
+        ):
+            rows[-1] += line
+        else:
+            rows.append(line)
+    return rows
+
+
 def _index_title(line: str, folder: str, feature_id: str) -> str | None:
+    line = re.sub(r"\r?\n  ", " ", line.rstrip("\r\n"))
     if line.startswith("- [") and f"`{feature_id}`" in line:
         title, marker, tail = line[3:].partition(f"]({folder}/spec.md) — ")
         if marker and (
@@ -1199,7 +1240,7 @@ def _index_title(line: str, folder: str, feature_id: str) -> str | None:
 
 def _index_row(title: str, folder: str, feature_id: str, status: str) -> str:
     progress = "Closed" if status == "CLOSED" else "Open"
-    return f"- [{title}]({folder}/spec.md) — {progress} · [Tasks]({folder}/tasks.md) <!-- `{feature_id}` -->"
+    return f"- [{title}]({folder}/spec.md)\n  — {progress} · [Tasks]({folder}/tasks.md)\n  <!-- `{feature_id}` -->"
 
 
 def refresh_index(content: bytes, state: ContinuityStateData) -> bytes:
@@ -1208,14 +1249,16 @@ def refresh_index(content: bytes, state: ContinuityStateData) -> bytes:
     original = content.decode("utf-8")
     before, _, rest = original.partition(_INDEX_START)
     block, _, after = rest.partition(_INDEX_END)
-    rows = block.splitlines(keepends=True)
+    rows = _index_lines(block)
     for feature_id, feature in state["features"].items():
         folder = feature["directory"]
         for index, line in enumerate(rows):
             row = line.rstrip("\r\n")
             title = _index_title(row, folder, feature_id)
-            if title is not None and f"]({folder}/spec.md) — `{feature_id}` — " in row:
-                rows[index] = _index_row(_link_label(title), folder, feature_id, feature["status"]) + line[len(row):]
+            if title is not None and "\n" not in row:
+                newline = "\r\n" if line.endswith("\r\n") else "\n"
+                updated = _index_row(_link_label(title), folder, feature_id, feature["status"])
+                rows[index] = updated.replace("\n", newline) + line[len(row):]
     refreshed = (before + _INDEX_START + "".join(rows) + _INDEX_END + after).encode("utf-8")
     # Keep the admitted index if only the new navigation would exceed the document limit.
     return content if len(refreshed) > 512 * 1024 else refreshed
@@ -1242,7 +1285,7 @@ def index_write(
     ):
         raise ContinuityError("DOCUMENT_DIVERGED", "specs/README.md has ambiguous EvoSpec index markers")
     existing = (
-        original.partition(_INDEX_START)[2].partition(_INDEX_END)[0].splitlines()
+        _index_lines(original.partition(_INDEX_START)[2].partition(_INDEX_END)[0])
         if _INDEX_START in original else []
     )
     entries: list[str] = []
@@ -1257,7 +1300,7 @@ def index_write(
             title = _link_label(read_feature(root, state, feature_id)["title"])
         else:
             raise ContinuityError("DOCUMENT_DIVERGED", "an existing Feature has an ambiguous index row")
-        entries.append(_index_row(title, folder, feature_id, item["status"]))
+        entries.extend(_index_row(title, folder, feature_id, item["status"]).splitlines())
     newline = "\r\n" if "\r\n" in original else "\n"
     block = newline.join((
         _INDEX_START, "## EvoSpec Feature specifications", "",
@@ -1304,7 +1347,7 @@ def index_write_selected(
     start = original.index(_INDEX_START) + len(_INDEX_START)
     end = original.index(_INDEX_END)
     block = original[start:end]
-    lines = block.splitlines(keepends=True)
+    lines = _index_lines(block)
     matches = [
         index for index, line in enumerate(lines)
         if f"`{feature_id}`" in line.rstrip("\r\n")
@@ -1322,7 +1365,7 @@ def index_write_selected(
             "the selected Feature index row is malformed or points to another document",
         )
     ending = lines[row_index][len(old_row):]
-    lines[row_index] = replacement + ending
+    lines[row_index] = replacement.replace("\n", ending or "\n") + ending
     updated = original[:start] + "".join(lines) + original[end:]
     return {relative: (updated.encode("utf-8"), before)}
 
@@ -1422,7 +1465,7 @@ def pending_index_preservation_issue(
     block = text[
         text.index(_INDEX_START) + len(_INDEX_START):text.index(_INDEX_END)
     ]
-    lines = block.splitlines()
+    lines = _index_lines(block)
     for feature_id, feature in state["features"].items():
         matches = [line for line in lines if f"`{feature_id}`" in line]
         if len(matches) != 1 or _index_title(matches[0], feature["directory"], feature_id) is None:
@@ -1486,6 +1529,7 @@ def _parse_markdown_document(
 ) -> dict[str, object]:
     if len(text.encode("utf-8")) > 512 * 1024:
         raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} exceeds the document size bound")
+    text = _flow_layout(text, decode=True)
     marker_ids = _FEATURE.findall(text)
     if marker_ids != [feature_id]:
         raise ContinuityError("DOCUMENT_DIVERGED", f"{relative} has a missing, duplicate or wrong Feature ID")
@@ -1699,7 +1743,7 @@ _TASK_REFERENCE = re.compile(r"- (Increment|Criteria|Depends on):\s*(.*)")
 def spec_criterion_anchors(text: str, relative: str) -> set[str]:
     if not text or _DATA_START in text and _DATA_END in text:
         return set()
-    body = _without_block(text, _GENERATED_START, _GENERATED_END, relative)
+    body = _without_block(_flow_layout(text, decode=True), _GENERATED_START, _GENERATED_END, relative)
     body = _without_block(body, _NOTES_START, _NOTES_END, relative)
     lines = body.splitlines()
     if (metadata := _spec_kind_marker(lines)) is not None:
@@ -1933,7 +1977,7 @@ def refresh_task_progress(
     artifact_hash: Callable[[str], str | None] | None = None,
 ) -> str:
     marked = markdown_progress(text) if checked is None else checked
-    body = _without_block(text, _GENERATED_START, _GENERATED_END, "tasks.md")
+    body = _without_block(_flow_layout(text, decode=True), _GENERATED_START, _GENERATED_END, "tasks.md")
     body = _without_block(body, _NOTES_START, _NOTES_END, "tasks.md")
     task_anchors = {
         record["identity"] for line in _sections(body.splitlines(), "tasks.md").get("Tasks", [])
@@ -1971,6 +2015,104 @@ def refresh_task_progress(
         elif line.startswith("## Tasks"):
             break
     return "".join(lines)
+
+
+def _reader_line(line: str, indent: str = "") -> str:
+    """Wrap generated prose, keeping links, inline code and long tokens intact."""
+    if len(line) <= 80 or "\n" in line:
+        return line
+    parts = re.split(r"(\x60[^\x60]+\x60|\[[^\]]+\]\([^)]+\))", line)
+    if any("\x60" in part for part in parts[::2]):
+        return line
+    # Keep Markdown spans together without changing their contents.
+    sentinel = "\x00"
+    if sentinel in line:
+        return line
+    for index in range(1, len(parts), 2):
+        parts[index] = parts[index].replace(" ", sentinel)
+    return textwrap.fill(
+        "".join(parts), width=80, break_long_words=False, break_on_hyphens=False,
+        subsequent_indent=indent, replace_whitespace=False, expand_tabs=False,
+    ).replace(sentinel, " ")
+
+
+_FLOW = "<!-- evospec-flow -->"
+
+
+def _flow_layout(text: str, *, decode: bool = False) -> str:
+    """Fold plain managed paragraphs. Three spaces mark a continuation.
+
+    Never interpret indentation in old files, author notes, progress or code.
+    Only opt in when the inverse preserves the entire source.
+    """
+    if decode and "\r\n" in text and "\r" not in text.replace("\r\n", ""):
+        return _flow_layout(text.replace("\r\n", "\n"), decode=True).replace("\n", "\r\n")
+    header, sep, body = text.partition("\n")
+    prefix = "\n" + _FLOW + "\n"
+    if not sep or body.startswith(prefix) != decode:
+        return text
+    if decode:
+        body = body.removeprefix(prefix)
+    elif "\r" in body or _FLOW in body:
+        return text
+    result: list[str] = []
+    end = fence = None
+    for line in body.splitlines(keepends=True):
+        raw = line.removesuffix("\n")
+        if end is None:
+            if _GENERATED_START in raw:
+                end = _GENERATED_END
+            elif _NOTES_START in raw:
+                end = _NOTES_END
+        if end is not None:
+            result.append(line)
+            if end in raw:
+                end = None
+            continue
+        literal, fence = _scan_fence(raw, fence, increment=True)
+        if literal:
+            result.append(line)
+            continue
+        if decode:
+            if result and result[-1].strip() and raw.startswith("   ") and not raw.startswith("    "):
+                result[-1] = result[-1].removesuffix("\n") + " " + line[3:]
+            elif result and raw.startswith("### ") and re.fullmatch(r'<a name="T-[\w-]+"></a>\n', result[-1]):
+                result[-1] = "### " + result[-1].rstrip() + " " + line[4:]
+            else:
+                result.append(line)
+            continue
+        if len(raw) <= 80 or raw.startswith(("    ", "|", ">", "## ")) or "\t" in raw:
+            result.append(line)
+            continue
+        if raw.startswith("### "):
+            line = re.sub(r'^### (<a name="T-[\w-]+"></a>) ', r'\1\n### ', line)
+        elif not raw.startswith("#"):
+            bullet = re.match(r'^(- <a name="[CS]-[\w-]+"></a>) (.+)$', raw)
+            if bullet:
+                wrapped = bullet[1] + "\n" + _reader_line("   " + bullet[2], "   ")
+            else:
+                wrapped = _reader_line(raw, "   ")
+            if not re.search(r"\n   (?:[#>|~]|[-+*] |\d+[.)] |<|={2,})", wrapped):
+                line = wrapped + line[len(raw):]
+        result.append(line)
+    updated = "".join(result)
+    if decode or updated == body:
+        return header + sep + updated
+    candidate = header + sep + prefix + updated
+    if len(candidate.encode("utf-8")) > 512 * 1024 or _flow_layout(candidate, decode=True) != text:
+        return text
+    return candidate
+
+
+def _scenario_label(description: str) -> str:
+    first = description.partition("\n")[0]
+    title, separator, _ = first.partition(": ")
+    if separator and 4 <= len(title) <= 48:
+        return _link_label(title)
+    if len(first) <= 48:
+        return _link_label(first)
+    # Never manufacture a partial requirement from the first N characters.
+    return ""
 
 
 def _generated_checklist(
@@ -2055,6 +2197,11 @@ def _generated_checklist(
     feature_checks = continuity_current_checks(view_state, view_feature, tasks=view_tasks)
     criterion_rows: list[str] = []
     evidence_rows: list[str] = []
+    task_labels = {task["id"]: f"T{number:03}" for number, task in enumerate(tasks, 1)}
+    owners: dict[str, list[str]] = {}
+    for task in tasks:
+        for key in task["criteria_ids"]:
+            owners.setdefault(key, []).append(task["id"])
     satisfied = awaiting_review = 0
     for criterion in criteria:
         identity = criterion["id"]
@@ -2070,18 +2217,22 @@ def _generated_checklist(
         detail = _criterion_progress(check, verdict)
         awaiting_review += check.get("status") == "REPORTED" and verdict is None
         if not compact:
-            label = _link_label(criterion["description"].splitlines()[0])
-            if len(label) > 72:
-                # Prefer an authored scenario name. Never clip a sentence at a character limit.
-                title, separator, _ = label.partition(": ")
-                if separator and 4 <= len(title) <= 72:
-                    label = title
-            criterion_rows.append(f"- [{'x' if done else ' '}] [{labels[identity]}] {label} — {detail}")
-            revision = check.get("recorded_revision") if review is None else review["revision"]
-            if type(revision) is int:
-                evidence_rows.append(
-                    f"- {labels[identity]} — {detail} at revision {revision}{_check_summary(check, verdict)}."
+            label = _scenario_label(criterion["description"])
+            if label:
+                summary = f"{label} — {detail}"
+            else:
+                related = ", ".join(
+                    f"[{task_labels[key]}]" if key in task_anchors else task_labels[key]
+                    for key in owners.get(identity, ())
                 )
+                summary = f"{detail} · {related}" if related else detail
+            criterion_rows.append(_reader_line(
+                f"- [{'x' if done else ' '}] [{labels[identity]}] {summary}", "  ",
+            ))
+            if check and check.get("method") != "review":
+                evidence_rows.append(_reader_line(
+                    f"- {labels[identity]} — {detail}{_check_summary(check)}.", "  ",
+                ))
     lines.extend((
         '<a name="evospec-progress"></a>', "", "## Progress", "",
         f"- {completed} of {len(tasks)} tasks complete; {reported} reported but not complete.",
@@ -2096,7 +2247,6 @@ def _generated_checklist(
     else:
         if not tasks:
             lines.append("No tasks yet.")
-        task_labels = {task["id"]: f"T{number:03}" for number, task in enumerate(tasks, 1)}
         references = [f"[{label}]: #{key}" for key, label in task_labels.items() if key in task_anchors]
         references.extend(f"[{label}]: {links[key]}" for key, label in labels.items())
         attempts = {item["task_id"]: item for item in state["attempts"]}
@@ -2131,7 +2281,9 @@ def _generated_checklist(
                     ) if waiting else "Not eligible to start"
                 code = task_labels[identity]
                 ref = f"[{code}]" if identity in task_anchors else code
-                lines.append(f"- [{'x' if status == 'COMPLETED' else ' '}] {ref} {_link_label(task['title'])} — {label}.")
+                lines.append(_reader_line(
+                    f"- [{'x' if status == 'COMPLETED' else ' '}] {ref} {_link_label(task['title'])} — {label}.", "  ",
+                ))
                 if status == "BLOCKED":
                     event = latest_events.get(identity)
                     attempt = attempts.get(identity)
@@ -2141,7 +2293,7 @@ def _generated_checklist(
                         lines.append(f"  - Attempt {attempt['attempt']} reported a blocker. Read Core status before resuming.")
                     else:
                         lines.append("  - No blocker details available here. Read Core status before resuming.")
-                if status == "REPORTED":
+                if status in ("REPORTED", "COMPLETED"):
                     checks = coverage["reported_task_checks"].get(identity)
                     if checks is None:
                         checks = continuity_current_checks(view_state, view_feature, tasks=view_tasks, task_id=identity)
@@ -2156,7 +2308,17 @@ def _generated_checklist(
                             else _review_decision_current(view_state, view_feature, criterion_id, check)
                         )
                         verdict = None if review is None else review["decision"]
-                        if criterion_id not in pending and (check and check.get("passed") or verdict == "ACCEPTED"):
+                        if check and criterion_id not in pending and check.get("method") == "review":
+                            # Reports may include credentials or terminal output. Publish only
+                            # the outcome and the Task it belongs to, never the private payload.
+                            outcome = {
+                                "ACCEPTED": "Review accepted",
+                                "REJECTED": "Review rejected. Check the requested changes.",
+                            }.get(verdict or "", "Review pending. Inspect the reported result.")
+                            evidence_rows.append(f"- [{labels[criterion_id]}] · {ref} — {outcome}")
+                        if status == "COMPLETED" or (
+                            criterion_id not in pending and (check and check.get("passed") or verdict == "ACCEPTED")
+                        ):
                             continue
                         outstanding += 1
                         if outstanding <= _TASK_EVIDENCE_PREVIEW:
@@ -2171,8 +2333,8 @@ def _generated_checklist(
         if criterion_rows:
             lines.extend(("### Acceptance", "", *criterion_rows, ""))
         if evidence_rows:
-            lines.extend(("### Evidence", "", *evidence_rows, ""))
-        lines.extend(("See Core review for full evidence and attribution.", "", *references))
+            lines.extend(("### Verification evidence", "", *evidence_rows, ""))
+        lines.extend(("Use /evospec.review for full reports and remaining decisions.", "", *references))
         if checked:
             lines.extend(("", "Previously marked by hand (not evidence):"))
             lines.extend(
@@ -2197,7 +2359,7 @@ def _criterion_progress(check: dict[str, object], verdict: str | None) -> str:
     )
 
 
-def _check_summary(check: dict[str, object], verdict: str | None) -> str:
+def _check_summary(check: dict[str, object]) -> str:
     method = check.get("method")
     target = check.get("descriptor")
     if method == "artifact-present":
@@ -2206,10 +2368,6 @@ def _check_summary(check: dict[str, object], verdict: str | None) -> str:
             "prior artifact receipt" if check.get("status") == "STALE"
             else "artifact found" if present is True else "artifact missing" if present is False else "artifact check"
         )
-    elif method == "review":
-        revision = check.get("recorded_revision")
-        receipt = f" at revision {revision}" if verdict is not None and type(revision) is int else ""
-        outcome = f"review report recorded{receipt}"
     elif method in ("python-unittest", "node-test", "observed-shell"):
         name = (
             "host-observed shell" if check.get("source") == "OPENCODE_SHELL_OBSERVED"
