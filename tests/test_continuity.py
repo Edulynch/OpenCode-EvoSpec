@@ -4300,7 +4300,11 @@ class ContinuityTests(unittest.TestCase):
             spec = root / "specs" / feature["directory"] / "spec.md"
             questions = ["Q01 - AC01 - Switch projects?", "Q02 - AC02 - Reload?"]
             end = "<!-- evospec-notes:end -->"
-            notes = "".join(f"- [ ] {q}\n" for q in questions)
+            pending = [
+                f"- [ ] {questions[0]}\n  - A - Hide.\n  - B - Keep visible.\n",
+                f"- [ ] {questions[1]}\n  - A - Restore.\n  - B - Start closed.\n",
+            ]
+            notes = "Preserve this note.\n" + "".join(pending)
             _ = spec.write_bytes(spec.read_bytes().replace(end.encode(), (notes + end).encode()))
             for index, answer in enumerate(("Hide the panel.", "Restore visible panels.")):
                 session = f"session-{index}"
@@ -4309,7 +4313,8 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(cast(dict[str, object], view["feature"])["open_question_count"], 2 - index)
                 self.assertEqual(cast(dict[str, object], view["feature"])["next_question_id"], "Q03")
                 question = questions[index]
-                self.assertIn(question, spec.read_text(encoding="utf-8"))
+                self.assertIn(pending[index], spec.read_text(encoding="utf-8"))
+                self.assertNotIn(pending[index], str(view))
                 payload = self.scoped_record_data(root, revision, session, f"answer-{index}",
                                                   decision_scope="FEATURE", feature_id=feature["id"],
                                                   question=question, decision=answer)
@@ -4323,7 +4328,14 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(updated[index]["description"], answer)
                 if not index:
                     self.assertEqual(updated[1]["description"], "Reload the board.")
-                _ = spec.write_bytes(spec.read_bytes().replace(f"- [ ] {question}\n".encode(), b""))
+                # Recovery sees the recorded choice before the host clears its note.
+                recovery = execute(root, "status", revision + 2, "resume", {"decision_view": "current"}, compact=True)
+                decisions = cast(list[dict[str, object]], recovery["current_decisions"])
+                self.assertIn(question, [row["question"] for row in decisions])
+                self.assertIn(pending[index], spec.read_text(encoding="utf-8"))
+                _ = spec.write_bytes(spec.read_bytes().replace(pending[index].encode(), b""))
+                self.assertIn("Preserve this note.", spec.read_text(encoding="utf-8"))
+                self.assertNotIn(pending[index], spec.read_text(encoding="utf-8"))
             before = _tree_snapshot(root)
             for session in ("fresh", "repeat"):
                 status = execute(root, "status", None, session, compact=True)
