@@ -22,7 +22,7 @@ fifteen Composed slash commands:
 | `/evospec.implement` | `implement`, `verify` | Start or continue agreed work and verify it. |
 | `/evospec.test` | Project tools | Exercise implemented behavior with isolated data; no workflow or product edits. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct gaps in the agreed scope and recheck without completing. |
-| `/evospec.complete` | Native `complete` | Explicitly accept and close the session-selected Feature in one transaction when current evidence and host permissions allow it. |
+| `/evospec.complete` | Native `complete` | Explicitly accept and close the selected Feature or eligible reviewed default in one transaction when current evidence and host permissions allow it. |
 | `/evospec.list` | `list` | List all Features and their states without selecting any. |
 | `/evospec.status` | `status` | Read the Composed projection. |
 | `/evospec.use` | `use` | Read or explicitly change Feature selection. |
@@ -472,12 +472,12 @@ authentication or permission to implement. Routine commands use the Skill and
 native tools directly. Use Read on the installed `IMPLEMENTATION.md` only for
 the relevant advanced implementation or recovery procedure.
 
-To complete, run `/evospec.complete` yourself, without arguments. It acts only
-on the Feature selected for your session. Creating a Feature selects it;
-`/evospec.use` explicitly selects a different one. A new session with only a
-shared worktree default must select its Feature first. List, status, review
-and planning do not change the selection; reviewing another Feature does not
-select it. The command binds the current Feature ID and cycle before permission.
+Run `/evospec.complete` yourself, without arguments. Your session selection
+takes priority. If you have none, the command can use the worktree default
+when it is the only open Feature and your session's latest recorded review
+decision is a human acceptance for that Feature and cycle.
+Reading a review alone does not qualify. This shortcut leaves your session
+selection unchanged. The command binds the current Feature ID and cycle before permission.
 `/evospec.list` shows Feature codes, titles, states and this session's selection;
 `/evospec.use 001` selects by unique directory code, not list position. Empty
 `use` only reports selection. Status shows named work, progress, criteria and

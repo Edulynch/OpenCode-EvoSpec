@@ -12100,6 +12100,58 @@ if __name__ == "__main__":
             self.assertEqual(len(json.loads(marker.read_bytes())["attempts"]), 2)
             self.assertEqual(_selected_feature(current)["status"], "OPEN")
 
+    def test_complete_uses_only_the_same_sessions_reviewed_default(self) -> None:
+        from evospec.continuity_status import _completion_target, completion_continuity_result
+
+        with self._temp() as temporary:
+            root = Path(temporary)
+            session = "reviewer"
+            current = self.call(root, "specify", 0, data={
+                "title": "Single review", "outcome": "Clear view.",
+                "criteria": [{"description": "Clear view", "check_kind": "review", "check_target": "View"}],
+                "tasks": [{"title": "Show view", "criteria": [0]}],
+            })
+            feature = _selected_feature(current)
+            task, criterion = feature["tasks"][0], feature["criteria"][0]
+            current = self.report_success(root, current, task)
+            report = self.call(root, "verify", current["revision"], data={
+                "feature_id": feature["id"], "criterion_id": criterion["id"], "check_kind": "review",
+                "check_target": "View", "task_id": task["id"], "report": "View is clear.",
+            })
+            _ = execute(root, "review", None, session)
+            self.assertEqual(completion_continuity_result(execute(root, "status", None, session))["selection_scope"],
+                             "worktree")
+            reviewed = self.observed_review(root, report["revision"], "accept-view", {
+                "feature_id": feature["id"], "criterion_id": criterion["id"],
+                "evidence_ref": _criterion_check(_selected_feature(report)["criteria"][0]).get("evidence_ref"),
+                "decision": "ACCEPTED", "reason": "Clear view.",
+            }, session)
+            status = execute(root, "status", None, session)
+            self.assertEqual(status["selection_scope"], "worktree")
+            self.assertEqual(completion_continuity_result(status)["selection_scope"], "reviewed_default")
+            marker = root / ".evospec" / "continuity.json"
+            before = marker.read_bytes()
+            state = cast(ContinuityStateData, json.loads(before))
+            state["features"]["other"] = {"directory": "other", "status": "OPEN", "cycle": 1}
+            self.assertIsNone(_completion_target(state, session))
+            state["session_features"][session] = "other"
+            self.assertEqual(_completion_target(state, session), "other")
+            del state["session_features"][session], state["features"]["other"]
+            state["features"][feature["id"]]["cycle"] += 1
+            self.assertIsNone(_completion_target(state, session))
+            state["features"][feature["id"]]["cycle"] -= 1
+            state.get("review_decisions", [])[-1]["feature_id"] = "other"
+            self.assertIsNone(_completion_target(state, session))
+            command = {"feature_id": feature["id"], "basis_digest": self.completion_view(root, session)["basis_digest"],
+                       "acceptance_id": "D-" + "a" * 32, "record_acceptance": True}
+            with self.assertRaises(ContinuityError) as missing:
+                _ = execute(root, "complete", reviewed["revision"], "another", command, opencode_observed=True)
+            self.assertEqual(missing.exception.code, "FEATURE_REQUIRED")
+            self.assertEqual(marker.read_bytes(), before)
+            closed = execute(root, "complete", reviewed["revision"], session, command, opencode_observed=True)
+            self.assertEqual(_selected_feature(_continuity_view(closed))["status"], "CLOSED")
+            self.assertNotIn(session, json.loads(marker.read_bytes())["session_features"])
+
     def test_complete_binds_each_task_review_and_rejects_unadmitted_task_removal(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)

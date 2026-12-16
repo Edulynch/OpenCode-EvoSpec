@@ -381,7 +381,8 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
       strict.equal(data.task_id, receipts === 4 ? "task-b" : scope.task_id)
       strict.equal(data.exit_code, receipts === 3 ? 1 : probe.exitCode)
     }
-    const status = { ...basis, selection_scope: "session", feature: {
+    // A reviewed default still requires attributable evidence for every review.
+    const status = { ...basis, selection_scope: "reviewed_default", feature: {
       id: scope.feature_id, status: "OPEN", basis_digest: "a".repeat(64), task_count: 2, criterion_count: 1,
       close_readiness: { status: "ACCEPTANCE_REQUIRED" }, reviews_observed: false,
     } }
