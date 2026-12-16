@@ -360,6 +360,12 @@ for (const { text, metadata } of prompts) {
   const name = metadata.evospec_command
   const instructions = context([{ role: "user", content: [{ type: "text", text }], metadata }])
   strict.ok(instructions.includes(`Native invocation: /${name}`))
+  if (name === "evospec.clarify") {
+    strict.match(instructions, /unresolved material differences/)
+    strict.match(instructions, /recommend Plan and stop without writes/)
+    strict.match(instructions, /stable options in spec.md notes before asking/)
+    strict.match(instructions, /read-only, denied or conflicting/)
+  }
   if (name === "evospec.plan") {
     strict.match(instructions, /without a second chat approval/)
     strict.match(instructions, /previews and unchanged plans read-only/)

@@ -1523,7 +1523,7 @@ export default {
       if (name === "evospec.clarify") {
         event.system.push({
           type: "text",
-          text: "Follow Clarify in the evospec skill. Start with status and the current specification. Use status with decision_view current for decisions and feature.next_question_id from compact status for numbering. Reuse valid reads. Scan all relevant transitions before asking. Present comparable options in a table in the user’s language. A scan alone grants no decision or implementation authority.",
+          text: "Follow Clarify in the evospec skill. Start with status and the current specification. Use status with decision_view current for decisions and feature.next_question_id from compact status for numbering. Reuse valid reads. Ask only about unresolved material differences. When ready, recommend Plan and stop without writes. Otherwise save pending Feature questions and stable options in spec.md notes before asking unless read-only, denied or conflicting. Resume saved options in a table in the user's language. A scan alone grants no decision or implementation authority.",
         })
       }
       if (name !== COMPLETE_NAME && COMMANDS.some(([registered]) => registered === name)) {

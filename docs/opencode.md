@@ -41,12 +41,16 @@ against existing decisions and constraints. It can finish without questions.
 Only choices that affect user-visible behavior, scope or acceptance need an
 answer. Technical methods and test matrices belong in Plan.
 
-When edits are authorized, the agent can keep unresolved questions as
-`- [ ] Q01 — AC03 — Which workspace may receive the result?` inside the
-existing notes block in `spec.md`. Compact status exposes `open_question_count`
+An explicit Clarify request includes saving material Feature questions
+and their lettered options inside the existing notes block in `spec.md`
+before asking. Read-only requests, host denials and conflicting edits
+leave unsaved items visible in chat. Reopening Clarify presents the same
+options before a new letter can be applied. A sufficient specification
+requires no notes edit, decision or automatic transition to Plan.
+Compact status exposes `open_question_count`
 when present. These advisory notes never grant approval or block work. The
 agent records agreed decisions through Core, applies agreed criterion changes
-by ID and checks both before clearing the corresponding note. A new session
+by ID and checks both before clearing the question and its options. A new session
 can recover remaining questions by reading the specification.
 
 Before asking, the agent checks current decisions with `status` and
