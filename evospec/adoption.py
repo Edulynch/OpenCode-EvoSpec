@@ -43,13 +43,6 @@ _SPEC_KIT_ROLES = {
     "tasks.md": ["TASK"],
     "research.md": ["DECISION", "EVIDENCE"],
 }
-_GAP_TRANSITIONS = {
-    "UNDOCUMENTED": {"PARTIAL", "DOCUMENTED", "CONFLICTING", "INDETERMINABLE"},
-    "PARTIAL": {"DOCUMENTED", "CONFLICTING", "INDETERMINABLE"},
-    "CONFLICTING": {"PARTIAL", "DOCUMENTED", "INDETERMINABLE"},
-    "INDETERMINABLE": {"PARTIAL", "DOCUMENTED", "CONFLICTING"},
-    "DOCUMENTED": {"CONFLICTING"},
-}
 
 
 def encode(value: object) -> bytes:
@@ -209,7 +202,19 @@ def _git_bytes(root: Path, selector: dict[str, object]) -> bytes:
     return _git(root, "cat-file", object_type, oid) or b""
 
 
+def local_paths(value: object) -> list[str]:
+    """Keep historical selectors confined to recovery of already admitted archives."""
+    paths = _items(value, _MAX_SOURCES)
+    if any(not isinstance(path, str) for path in paths):
+        raise ContinuityError("INVALID_REQUEST", "adoption sources must be local relative paths")
+    return cast(list[str], paths)
+
+
 def _selector(value: object) -> dict[str, object]:
+    if isinstance(value, str):
+        return {"kind": "LOCAL", "path": _path(value, source=True)}
+    if type(value) is dict and set(value) == {"kind", "path"} and value["kind"] == "LOCAL":
+        return {"kind": "LOCAL", "path": _path(value["path"], source=True)}
     if type(value) is not dict or value.get("kind") not in ("LOCAL", "GIT_FILE", "GIT_COMMIT", "PUBLIC_COPY"):
         raise ContinuityError("INVALID_REQUEST", "adoption requires a supported exact source kind")
     kind = value["kind"]
@@ -278,7 +283,7 @@ def observe(root: Path, repository_id: str, source_selectors: object) -> tuple[d
                 candidates = _SPEC_KIT_ROLES.get(path.rsplit("/", 1)[-1])
                 if candidates:
                     observed["spec_kit_candidates"] = candidates
-        if item["disposition"] == "SELECTED":
+        if item.get("disposition", "SELECTED") == "SELECTED":
             kind = item["kind"]
             if kind in ("GIT_FILE", "GIT_COMMIT"):
                 if head is None:
@@ -305,20 +310,12 @@ def observe(root: Path, repository_id: str, source_selectors: object) -> tuple[d
     return {**material, "id": "SNAP-" + _digest(material)}, originals
 
 
-def _refs(value: object, selected: set[str]) -> list[str]:
-    refs = [_line(ref, 68) for ref in _items(value, 8)]
-    if len(refs) != len(set(refs)) or not set(refs) <= selected:
-        raise ContinuityError("ADOPTION_IDENTITY_CONFLICT", "historical references must name distinct selected source IDs")
-    return refs
-
-
 def material(
     snapshot: dict[str, object], originals: dict[str, str], proposal: dict[str, object],
     markdown: str, rationale: str, stack: bytes | None = None,
 ) -> dict[str, object]:
-    """Validate the assessor's non-authoritative mapping and documented gap transitions."""
-    selected = set(originals)
-    if not selected:
+    """Bind the selected originals and stated limitations to the proposed governance."""
+    if not originals:
         raise ContinuityError("INVALID_REQUEST", "adoption requires at least one selected original")
     if any(_SECRET.search(text.encode("utf-8")) for text in (markdown, rationale)) or (
         stack is not None and _SECRET.search(stack)
@@ -328,73 +325,16 @@ def material(
     if stack is not None:
         extra = (PROJECT_STACK_PATH, "specs/README.md")
         if any(
-            item["disposition"] == "SELECTED" and item["kind"] != "GIT_FILE"
-            and path_key(str(item.get("path", ""))) in {path_key(path) for path in extra}
-            for item in selectors(proposal["sources"])
+            path_key(source) in {path_key(path) for path in extra}
+            for source in local_paths(proposal["sources"])
         ):
             raise ContinuityError("ADOPTION_SOURCE_CONFLICT", "keep Stack publication targets separate from selected originals")
         targets.extend(extra)
-    mappings: list[dict[str, object]] = []
-    keys: dict[str, str] = {}
-    identities: set[str] = set()
-    for raw in _items(proposal["mappings"], 24):
-        item = fields(raw, {"key", "source", "anchor", "target", "classification", "summary"}, {"original_id", "supersedes"})
-        key, source, anchor, target = (
-            _line(item["key"], 48), _line(item["source"], 68), _line(item["anchor"], 160), _line(item["target"], 16),
-        )
-        if (
-            source not in selected or target not in (
-                "CONSTITUTION", "FEATURE", "INCREMENT", "PLAN", "TASK", "DECISION", "CRITERION", "EVIDENCE", "HISTORY",
-            )
-            or item["classification"] not in ("SOURCE_CLAIM", "OBSERVED_FACT")
-        ):
-            raise ContinuityError("INVALID_REQUEST", "mapping requires a selected source and a historical target kind")
-        original = _line(item["original_id"], 120) if "original_id" in item else anchor
-        identity = "MAP-" + _digest([source, original, target])
-        prior = _line(item["supersedes"], 48) if "supersedes" in item else None
-        if key in keys or identity in identities or (prior is not None and keys.get(prior) != target) or any(
-            prior is not None and old.get("supersedes") == prior for old in mappings
-        ):
-            raise ContinuityError("ADOPTION_IDENTITY_CONFLICT", "mapping identities or supersession conflict")
-        keys[key] = target
-        identities.add(identity)
-        mappings.append({**item, "id": identity, "summary": _line(item["summary"], 280)})
-    if not mappings:
-        raise ContinuityError("INVALID_REQUEST", "proposal requires at least one attributable mapping")
-    mapped_sources = {item["source"] for item in mappings}
-    gaps: list[dict[str, object]] = []
-    for raw in _items(proposal["gaps"], 12):
-        gap = fields(raw, {"question", "paths", "assessments"})
-        question = _line(gap["question"], 180)
-        paths = sorted(relevance_paths(gap["paths"], maximum=8))
-        assessments: list[dict[str, object]] = []
-        previous: str | None = None
-        gap_id = "GAP-" + _digest([question, paths])
-        if not paths or any(old["id"] == gap_id for old in gaps):
-            raise ContinuityError("ADOPTION_IDENTITY_CONFLICT", "gaps require distinct identities and exact relevance paths")
-        for raw_event in _items(gap["assessments"], 5):
-            event = fields(raw_event, {"status", "sources", "findings", "missing"})
-            status = _line(event["status"], 16)
-            refs = _refs(event["sources"], selected)
-            missing = "" if event["missing"] == "" else _line(event["missing"], 180)
-            if (
-                status not in _GAP_TRANSITIONS
-                or (previous is not None and status not in _GAP_TRANSITIONS[previous])
-                or len(refs) < (2 if status == "CONFLICTING" else 1)
-                or (status == "DOCUMENTED") != (not missing)
-            ):
-                raise ContinuityError("INVALID_REQUEST", "Knowledge Gap state, transition, evidence, or missing knowledge is invalid")
-            assessments.append({"status": status, "sources": refs, "findings": _line(event["findings"], 240), "missing": missing})
-            previous = status
-        if not assessments:
-            raise ContinuityError("INVALID_REQUEST", "a Knowledge Gap needs an attributable assessment")
-        gaps.append({"id": gap_id, "question": question, "paths": paths, "assessments": assessments})
     limits = [_line(value, 240) for value in _items(proposal["limitations"], 8)]
     if not limits:
         raise ContinuityError("INVALID_REQUEST", "describe source scope and unobserved material explicitly")
     return {
-        "version": 1, "snapshot": snapshot, "mappings": mappings, "gaps": gaps, "limitations": limits,
-        "selected_unmapped_sources": sorted(selected - mapped_sources),
+        "version": 2, "snapshot": snapshot, "limitations": limits,
         "targets": targets, "constitution_markdown": markdown, "rationale": rationale,
     }
 
@@ -404,7 +344,7 @@ def read_archive(content: bytes) -> tuple[dict[str, object], dict[str, str]]:
     try:
         payload = json.loads(content)
         if (
-            type(payload) is not dict or payload.get("version") != 1
+            type(payload) is not dict or payload.get("version") not in (1, 2)
             or type(payload.get("snapshot")) is not dict or type(payload["snapshot"].get("sources")) is not list
             or type(payload.get("originals")) is not dict
         ):
@@ -424,13 +364,24 @@ def verify_snapshot(root: Path, repository_id: str, archive: bytes) -> None:
         raise ContinuityError("ADOPTION_SOURCE_DRIFT", "selected source or inventory changed; preserve the exact approved snapshot")
 
 
-def source_page(originals: dict[str, str], source_id: object, offset: object) -> dict[str, object]:
+def source_page(originals: dict[str, str], source_id: object, offset: object, *, text: bool = False) -> dict[str, object]:
     if not isinstance(source_id, str) or source_id not in originals or type(offset) is not int or offset < 0:
         raise ContinuityError("INVALID_REQUEST", "source page requires a selected source ID and a nonnegative byte offset")
     raw = base64.b64decode(originals[source_id], validate=True)
     if offset > len(raw):
         raise ContinuityError("INVALID_REQUEST", "source page offset is past the end")
     end = min(len(raw), offset + _SOURCE_PAGE)
+    if text:
+        try:
+            while end < len(raw) and raw[end] & 0xC0 == 0x80:
+                end -= 1
+            content = raw[offset:end].decode("utf-8")
+        except UnicodeError as error:
+            raise ContinuityError("INVALID_REQUEST", "source page offset must be a UTF-8 boundary") from error
+        return {
+            "source_id": source_id, "encoding": "utf-8", "offset": offset, "bytes": len(raw),
+            "content": content, "next_offset": end if end < len(raw) else None,
+        }
     return {
         "source_id": source_id, "encoding": "base64", "offset": offset, "bytes": len(raw),
         "content": base64.b64encode(raw[offset:end]).decode("ascii"),

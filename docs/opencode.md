@@ -393,35 +393,31 @@ project, consult or explicitly amend its Constitution. Keep the original
 framework and records intact; adoption does not convert, cut over, delete or
 publish them.
 
-1. **Select sources.** Discovery checks fixed layout markers and local Git
-   identity. Inventory only authorized files, full local Git revisions or
-   authorized local copies of public issues and PRs. A URL identifies a copy,
-   not a Core fetch or authentication. Keep sensitive material out. Limit a
-   proposal to 16 selectors, 64 KiB per original, 192 KiB total and 8 KiB of
-    proposal metadata besides Constitution Markdown and rationale. Narrow the selection rather
-   than truncate originals.
-2. **Map and review.** Separate source claims, observations, gaps and proposed
-   current terms. Retain exact locators, conflicting evidence, exclusions
-   and unobserved sources; a checked item in a former task file is not an
-    EvoSpec attempt. Resolve material terms the original request did not decide.
-    The adapter preflights the exact snapshot, scope, and terms with Core,
-    requests ordinary host permission, then checks that the same basis holds.
+1. **Read and select.** Read authorized files normally and supply their exact
+   local relative paths. Discovery checks fixed layout markers, local Git
+   identity and selected bytes. Keep sensitive material out. Select at most
+   16 files, 64 KiB each and 192 KiB total; proposal metadata is limited to
+   8 KiB besides Constitution Markdown and rationale. Narrow rather than truncate.
+2. **Review.** Explain unobserved material and uncertainty in `limitations`;
+   distinguish historical claims from agreed current terms. A checked item in
+   a former task file is not an EvoSpec attempt. Resolve material terms the
+   request did not decide. The adapter shows the approver selected references,
+   hashes and limitations, preflights the snapshot and terms, and rechecks them.
 3. **Recover and consult.** The journal publishes the approved Constitution,
    project decision and `specs/adoption-history.json` together. Explicitly agreed
    technology choices may be published separately as `specs/stack.md` in
-   the same operation. The immutable
-   archive preserves exact source bytes, not current Feature or evidence
-   authority. For interrupted publication, inspect status and use supported
+   the same operation. The archive preserves exact source bytes. It does
+   not create Features or verify work. For interrupted publication, inspect status and use supported
    recovery with the exact revision and journal inputs. Retain conflicting
     bytes separately. Governed continuity journals retain the
    archive digest as a read dependency. An older adoption journal without a
    read set can recover only when recorded digests prove the archive,
     Constitution and project decisions unchanged. After a lost completed reply,
     inspect status or adoption history instead of replaying the write. Request
-   revision-bound history and a source page only as needed; offline exports
-   can decode original bytes and verify their recorded digests.
+    revision-bound history and a source page only as needed. New source pages
+    return text; legacy archive pages retain their original encoding.
 
-When a historical gap affects current work, ask Core for impact on the exact
+When a legacy historical gap affects current work, ask Core for impact on the exact
 paths and research those sources first. If a current decision is still needed,
 use the canonical question and complete path set in scoped clarification,
 with the exact `supersedes` ID if replacing a rule. A subset cannot clear the

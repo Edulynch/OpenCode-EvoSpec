@@ -818,7 +818,11 @@ async function applyDecision(runtime, operation, revision, data, context, root) 
       expected_revision: revision,
       ...(hasConstitution ? { constitution_markdown: data.constitution_markdown } : {}),
       ...(hasStack ? { stack_markdown: stackMarkdown } : {}),
-      ...(adoption ? { rationale: data.rationale, snapshot_id: adoption.history.snapshot.id, archive_sha256: adoption.archive_sha256 } : {}),
+      ...(adoption ? {
+        rationale: data.rationale, snapshot_id: adoption.history.snapshot.id, archive_sha256: adoption.archive_sha256,
+        sources: adoption.history.snapshot.sources.map(({ selector, sha256, bytes }) => ({ path: selector.path, sha256, bytes })),
+        limitations: adoption.history.limitations,
+      } : {}),
     },
   )
   context.signal?.throwIfAborted()
@@ -1339,29 +1343,11 @@ const continuityCriterion = object({
   check_target: string,
 }, [])
 const adoptionLine = { type: "string", minLength: 1, maxLength: 240 }
-const adoptionSource = object({
-  kind: { type: "string", enum: ["LOCAL", "GIT_FILE", "GIT_COMMIT", "PUBLIC_COPY"] },
-  disposition: { type: "string", enum: ["SELECTED", "EXCLUDED", "NOT_OBSERVED"] },
-  role: { type: "string", enum: ["DOCUMENT", "CODE", "TEST", "HISTORY", "ISSUE", "PR"] },
-  path: adoptionLine, revision: string, url: adoptionLine, note: adoptionLine,
-}, ["kind", "disposition", "role"])
 const adoptionData = object({
-  sources: { type: "array", items: adoptionSource, maxItems: 16 },
+  sources: { type: "array", items: adoptionLine, maxItems: 16 },
   snapshot_id: string, source_id: string, offset: nonnegativeInteger,
   view: { type: "string", enum: ["summary", "sources", "mappings", "gaps", "source"] },
   paths: { type: "array", items: adoptionLine, maxItems: 32 },
-  mappings: { type: "array", maxItems: 24, items: object({
-    key: string, source: string, anchor: string, target: string, classification: string,
-    summary: string, original_id: string, supersedes: string,
-  }, ["key", "source", "anchor", "target", "classification", "summary"]) },
-  gaps: { type: "array", maxItems: 12, items: object({
-    question: string,
-    paths: { type: "array", items: adoptionLine, maxItems: 8 },
-    assessments: { type: "array", maxItems: 5, items: object({
-      status: string, sources: { type: "array", items: string, maxItems: 8 },
-      findings: string, missing: string,
-    }) },
-  }) },
   limitations: { type: "array", items: adoptionLine, maxItems: 8 },
 }, [])
 const continuityData = object({

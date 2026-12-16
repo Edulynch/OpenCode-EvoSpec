@@ -156,44 +156,28 @@ Set `data.decision_phase` and pass the fields below as `data.adoption`.
 | --- | --- | --- |
 | `discover` | Optional `sources` list; omit to probe only fixed structure and local Git HEAD. | `null` or exact current revision |
 | `source` | `sources`, `snapshot_id`, `source_id`, `offset` (byte offset). | Exact inventory revision |
-| `apply` | `sources`, `snapshot_id`, `mappings`, `gaps`, `limitations`; also supply `data.constitution_markdown` and `data.rationale`. Optional `data.stack_markdown` plus the consulted `data.stack_basis` publishes explicitly agreed technology choices separately. The adapter calls the read-only `preview` internally. | `0`, fresh continuity only |
+| `apply` | `sources`, `snapshot_id`, `limitations`; also supply `data.constitution_markdown` and `data.rationale`. Optional `data.stack_markdown` plus the consulted `data.stack_basis` publishes explicitly agreed technology choices separately. The adapter calls the read-only `preview` internally. | `0`, fresh continuity only |
 | `history` | Optional `view: "summary"`, `"sources"`, `"mappings"`, `"gaps"` or `"source"`, and `offset`; `"source"` additionally requires `source_id`. | Exact current revision |
 | `impact` | `paths`: exact repository-relative relevance paths. | Exact current revision |
 
-A source has `kind`, `disposition`, and `role`. Use `LOCAL` with `path`,
-`GIT_FILE` with `path` and full commit `revision`, `GIT_COMMIT` with full commit
-`revision`, or `PUBLIC_COPY` with `path` and canonical HTTPS GitHub issue or
-pull request `url`. Roles: `DOCUMENT`, `CODE`, `TEST`, `HISTORY`, `ISSUE`, or
-`PR`. `SELECTED` reads bytes; `EXCLUDED` and `NOT_OBSERVED` read no bytes and
-require a short `note`. Core returns `SRC-…` source IDs, hashes and byte
-counts. `source` and history source pages return base64 and `next_offset`;
-metadata pages return at most one item, with a page-index `next_offset`.
+Use authorized repository-relative file paths, for example
+`"sources": ["README.md", "docs/architecture.md"]`. For new adoptions,
+Core accepts local files only. Read older Git and public-copy references
+through `history` without resubmitting them.
+Read files normally before selecting them. Core returns `SRC-…` source IDs,
+hashes and byte counts. New `source` and history source pages return UTF-8 text
+and `next_offset` at a UTF-8 byte boundary; legacy history retains base64 pages.
+Metadata pages return at most one item, with a page-index `next_offset`.
 Safe Unicode path spellings are retained exactly. Case and Unicode
 normalization are used only for conservative alias checks, not to rewrite
 the supplied source path.
 
-Each mapping requires `key`, `source` (selected `SRC-…`), `anchor` (an exact
-locator in that source), `target` (`CONSTITUTION`, `FEATURE`, `INCREMENT`,
-`PLAN`, `TASK`, `DECISION`, `CRITERION`, `EVIDENCE`, `HISTORY`),
-`classification` (`SOURCE_CLAIM` or `OBSERVED_FACT`), and `summary`. Optional
-`original_id` preserves a source identity; optional `supersedes` names the
-earlier mapping key of the same kind. Classification is the mapper's
-assessment, not Core's authentication or verification. Gaps require
-`question`, `paths`, and chronological `assessments`; each assessment includes
-`status`, selected source IDs in `sources`, `findings`, and `missing`
-(empty only for `DOCUMENTED`). `limitations` is a nonempty list of bounded
-study-scope statements. Historical assessment states are:
-
-| Status | Meaning | Later historical assessment may be |
-| --- | --- | --- |
-| `DOCUMENTED` | Sufficient selected evidence. | `CONFLICTING` |
-| `PARTIAL` | Selected evidence answers part of the question. | `DOCUMENTED`, `CONFLICTING`, `INDETERMINABLE` |
-| `UNDOCUMENTED` | No answer in assessed sources. | `PARTIAL`, `DOCUMENTED`, `CONFLICTING`, `INDETERMINABLE` |
-| `CONFLICTING` | At least two attributable sources give incompatible answers. | `PARTIAL`, `DOCUMENTED`, `INDETERMINABLE` |
-| `INDETERMINABLE` | Proportionate inquiry left the answer unknown. | `PARTIAL`, `DOCUMENTED`, `CONFLICTING` |
-
-These are assessment transitions, not edits to an admitted chain or proof no
-decision existed. See the [adoption guide](opencode.md#adopt-an-existing-project).
+`limitations` is a nonempty list of bounded statements describing source scope,
+unobserved material and material uncertainty. The approver sees references,
+hashes and limitations, not original contents. Original bytes are archived and
+rechecked for drift during publication and recovery. Existing version 1
+archives retain their mappings, assessments and impact holds without migration.
+See the [adoption guide](opencode.md#adopt-an-existing-project).
 
 For governed operations already requiring `constitution_review`, optional
 `data.adoption_paths` supplies additional exact effect paths for impact

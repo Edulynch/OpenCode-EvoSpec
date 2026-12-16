@@ -776,7 +776,7 @@ def _adopt(
         )
         if expected_revision is not None or phase == "source":
             _expect_revision(expected_revision, state["revision"])
-        snapshot, originals = adoption.observe(store.root, store.repository_id, selection.get("sources", []))
+        snapshot, originals = adoption.observe(store.root, store.repository_id, adoption.local_paths(selection.get("sources", [])))
         if phase == "discover":
             governance = _constitution_history(store, state)
             return {
@@ -789,7 +789,7 @@ def _adopt(
             }
         if selection["snapshot_id"] != snapshot["id"]:
             raise ContinuityError("ADOPTION_SOURCE_DRIFT", "refresh discovery before retrieving source bytes")
-        return {**result, "adoption_source": adoption.source_page(originals, selection["source_id"], selection["offset"])}
+        return {**result, "adoption_source": adoption.source_page(originals, selection["source_id"], selection["offset"], text=True)}
 
     admitted = next((item for item in state.get("decision_admissions", []) if "adoption_digest" in item), None)
     if phase in ("history", "impact"):
@@ -809,7 +809,9 @@ def _adopt(
         ):
             raise ContinuityError("INVALID_REQUEST", "adoption history requires an exact view and offset")
         if view == "source":
-            return {**result, "adoption_source": adoption.source_page(originals, entry["source_id"], offset)}
+            return {**result, "adoption_source": adoption.source_page(
+                originals, entry["source_id"], offset, text=history["version"] == 2,
+            )}
         inventory = cast(dict[str, object], history["snapshot"])
         if view == "summary" and offset == 0:
             return {**result, "adoption_history": {
@@ -817,15 +819,15 @@ def _adopt(
                 "snapshot": {key: value for key, value in inventory.items() if key != "sources"},
                 "counts": {
                     "sources": len(cast(list[object], inventory["sources"])),
-                    "gaps": len(cast(list[object], history["gaps"])),
-                    "mappings": len(cast(list[object], history["mappings"])),
+                    **({"gaps": len(cast(list[object], history["gaps"])),
+                        "mappings": len(cast(list[object], history["mappings"]))} if history["version"] == 1 else {}),
                 },
                 "adoption_decision_id": admitted["id"],
                 "current_constitution_id": _constitution_history(store, state)[-1]["id"],
             }}
         if view not in ("sources", "mappings", "gaps"):
             raise ContinuityError("INVALID_REQUEST", "unsupported adoption history view")
-        records = cast(list[object], inventory["sources"] if view == "sources" else history[view])
+        records = cast(list[object], inventory["sources"] if view == "sources" else history.get(view, []))
         if offset > len(records):
             raise ContinuityError("INVALID_REQUEST", "adoption history offset is past the end")
         return {**result, "adoption_history": {
@@ -844,7 +846,7 @@ def _adopt(
     store.check_documents(state)
     for relative in (PROJECT_ADOPTION_PATH, PROJECT_CONSTITUTION_PATH, PROJECT_DECISIONS_PATH):
         _check_project_path_claim(store, state, relative, include_historical=True)
-    selection = adoption.fields(data.get("adoption"), {"sources", "snapshot_id", "mappings", "gaps", "limitations"})
+    selection = adoption.fields(data.get("adoption"), {"sources", "snapshot_id", "limitations"})
     markdown = document_markdown(data.get("constitution_markdown"), "Constitution")
     rationale = document_markdown(data.get("rationale"), "Adoption rationale")
     stack = document_markdown(data["stack_markdown"], "Stack").encode("utf-8") if "stack_markdown" in data else None
@@ -856,7 +858,7 @@ def _adopt(
         _check_project_path_claim(store, state, PROJECT_STACK_PATH, include_historical=True)
     elif "stack_basis" in data:
         raise ContinuityError("INVALID_REQUEST", "adoption stack_basis requires explicitly agreed Stack Markdown")
-    snapshot, originals = adoption.observe(store.root, store.repository_id, selection["sources"])
+    snapshot, originals = adoption.observe(store.root, store.repository_id, adoption.local_paths(selection["sources"]))
     if selection["snapshot_id"] != snapshot["id"]:
         raise ContinuityError("ADOPTION_SOURCE_DRIFT", "refresh the exact inventory and evaluate the changed snapshot")
     history = adoption.material(snapshot, originals, selection, markdown, rationale, stack)
@@ -895,7 +897,7 @@ def _adoption_impact(
     admissions = state.get("decision_admissions", [])
     superseded = {item["supersedes"] for item in admissions}
     result: list[dict[str, object]] = []
-    for gap in cast(list[dict[str, object]], history["gaps"]):
+    for gap in cast(list[dict[str, object]], history.get("gaps", [])):
         gap_paths = cast(list[str], gap["paths"])
         if not (paths & {adoption.path_key(path) for path in gap_paths}):
             continue
@@ -1110,7 +1112,7 @@ def _scoped_clarify(
                 raise ContinuityError("INVALID_DECISION_REFERENCE", "there is no adopted history")
             archived, _ = adoption.read_archive(_adoption_archive(store, adopted))
             gap = next((
-                item for item in cast(list[dict[str, object]], archived["gaps"])
+                item for item in cast(list[dict[str, object]], archived.get("gaps", []))
                 if question == f"Adoption gap {item['id']}"
             ), None)
             if gap is None:
