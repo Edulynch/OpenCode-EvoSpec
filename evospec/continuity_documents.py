@@ -17,6 +17,7 @@ from .domain import (
     CONSTITUTION_TEXT_FIELDS,
     PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
+    PROJECT_STACK_PATH,
     ContinuityConstitution,
     ContinuityError,
     ContinuityCriterionDocument,
@@ -1261,13 +1262,34 @@ def _index_row(title: str, folder: str, feature_id: str, status: str) -> str:
     return f"- [{title}]({folder}/spec.md)\n  — {progress} · [Tasks]({folder}/tasks.md)\n  <!-- `{feature_id}` -->"
 
 
-def refresh_index(content: bytes, state: ContinuityStateData) -> bytes:
+def _project_links(root: Path, state: ContinuityStateData, *, include_constitution: bool = False) -> list[str]:
+    """The first Feature can stage a human-authored Constitution after building the index."""
+    links: list[str] = []
+    for relative, link in ((PROJECT_CONSTITUTION_PATH, _CONSTITUTION_LINK), (PROJECT_STACK_PATH, _STACK_LINK)):
+        if relative == PROJECT_CONSTITUTION_PATH and (include_constitution or relative in state["documents"]):
+            links.append(link)
+            continue
+        path = root / relative
+        if not path.is_symlink() and path.is_file():
+            links.append(link)
+    return links
+
+
+def refresh_index(root: Path, content: bytes, state: ContinuityStateData) -> bytes:
     if (issue := pending_index_preservation_issue(content, state)) is not None:
         raise ContinuityError("UPGRADE_UNSAFE", issue)
     original = content.decode("utf-8")
     before, _, rest = original.partition(_INDEX_START)
     block, _, after = rest.partition(_INDEX_END)
     rows = _index_lines(block)
+    present = {row.rstrip("\r\n") for row in rows}
+    if _LEGACY_CONSTITUTION_LINK in present:
+        present.add(_CONSTITUTION_LINK)
+    missing = [link for link in _project_links(root, state) if link not in present]
+    if missing:
+        newline = "\r\n" if "\r\n" in block else "\n"
+        position = next((i for i, row in enumerate(rows) if row.startswith("- [")), len(rows))
+        rows[position:position] = [link + newline * 2 for link in missing]
     for feature_id, feature in state["features"].items():
         folder = feature["directory"]
         for index, line in enumerate(rows):
@@ -1322,9 +1344,8 @@ def index_write(
     newline = "\r\n" if "\r\n" in original else "\n"
     block = newline.join((
         _INDEX_START, "## EvoSpec Feature specifications", "",
-        *((_CONSTITUTION_LINK, "")
-          if include_constitution or PROJECT_CONSTITUTION_PATH in state["documents"] else ()),
-        *((_STACK_LINK, "") if _STACK_LINK in existing else ()),
+        *(line for link in _project_links(root, state, include_constitution=include_constitution)
+          for line in (link, "")),
         *entries, _INDEX_END,
     ))
     if _INDEX_START in original:

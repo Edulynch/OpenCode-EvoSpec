@@ -3751,6 +3751,43 @@ class ContinuityTests(unittest.TestCase):
                 [],
             )
 
+    def test_generated_index_keeps_project_links_across_feature_writes(self) -> None:
+        for newline in (b"\n", b"\r\n"):
+            with self.subTest(newline=newline), self._temp() as temporary:
+                root = Path(temporary)
+                specs = root / "specs"
+                specs.mkdir()
+                (specs / "constitution.md").write_bytes(b"# Keep drafts local." + newline)
+                (specs / "stack.md").write_bytes(b"# SQLite" + newline)
+                index = specs / "README.md"
+                index.write_bytes(b"# Local drafts" + newline)
+                revision = 0
+                for title in ("Save a draft", "Restore a draft"):
+                    result = self.call(root, "specify", revision, data=spec_request(title))
+                    revision = result["revision"]
+                    content = index.read_bytes()
+                    self.assertTrue(content.startswith(b"# Local drafts" + newline))
+                    for link in (b"](constitution.md)", b"](stack.md)"):
+                        self.assertEqual(content.count(link), 1)
+                    self.assertNotIn(b"\n", content.replace(newline, b""))
+                self.assertEqual(self.call(root, "upgrade_markdown", revision)["revision"], revision)
+
+    def test_refresh_restores_link_to_a_later_stack_without_editing_it(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            created = self.call(root, "specify", 0, data=spec_request())
+            index = root / "specs" / "README.md"
+            self.assertNotIn(b"](stack.md)", index.read_bytes())
+            stack = root / "specs" / "stack.md"
+            content = b"# Stack\r\n\r\nUse SQLite.\r\n"
+            stack.write_bytes(content)
+            refreshed = self.call(root, "upgrade_markdown", created["revision"])
+            self.assertEqual(index.read_bytes().count(b"](stack.md)"), 1)
+            self.assertNotIn(b"](constitution.md)", index.read_bytes())
+            self.assertEqual(stack.read_bytes(), content)
+            revision = refreshed["revision"]
+            self.assertEqual(self.call(root, "upgrade_markdown", revision)["revision"], revision)
+
     def test_generated_index_tracks_worktree_default_and_lifecycle(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)

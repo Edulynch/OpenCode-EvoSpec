@@ -3229,7 +3229,7 @@ def _upgrade_markdown(
             digest = state["documents"][relative_index]
             if index is None or sha256(index).hexdigest() != digest:
                 raise ContinuityError("DOCUMENT_DIVERGED", "the admitted Feature index changed during refresh")
-            refreshed_index = refresh_index(index, state)
+            refreshed_index = refresh_index(store.root, index, state)
             if refreshed_index != index:
                 writes[relative_index] = (refreshed_index, digest)
         if not writes:
