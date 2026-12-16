@@ -75,6 +75,20 @@ It moves the managed progress block above Task definitions and updates its
 snapshot. Large files may retain a compact snapshot or defer the layout
 change to preserve authored content.
 
+For plain Markdown, aim for 80 columns including indentation. The index
+places navigation and identity below each title. In a Feature document
+marked `evospec-flow`, three leading spaces continue the preceding line
+with one space. Keep that indentation when editing wrapped prose. Use a
+blank line for a new paragraph. Fences, notes and generated progress have
+their own rules. Keep exact literals and historical documents intact.
+
+For an editorial rewrite, request a proposed diff separately. Check the
+scope, exceptions, phases and verification steps before adopting it.
+Author short scenario titles followed by a colon and an observable outcome.
+Without a title the checklist points to related work. Record approved public
+observations in notes, including what remains untested. Core retains private
+reports and the exact review history.
+
 Read the Task checklist first. T001 and AC01 link to the underlying Task
 and criterion. US01 identifies an existing increment. These labels follow
 document order and can change. Use canonical IDs for operations. A shared

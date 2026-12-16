@@ -53,6 +53,25 @@ For new records and agreed amendments, use direct technical English. State one i
 
 Use short reference labels that link to exact definitions without replacing their IDs. Progress is a snapshot from authorized publication, not authority: distinguish reports, verification, review, completion and acceptance. Consult Core if the snapshot may be stale. Reply in the user's language.
 
+### Easy Read and 80 columns
+
+Apply this to README, Constitution, Stack, Decisions, Spec, Plan and Tasks.
+Start with the outcome, decision or next action. Use short sentences and one
+idea per paragraph. Check plain Markdown at 80 columns by 24 rows and inspect
+the rendered links. Include indentation in the width. Leave indivisible code,
+commands, URLs and exact historical text intact. Check beyond the overview.
+
+Keep layout refresh separate from rewriting. On an explicit rewrite request,
+read the full source, propose a diff and wait for approval before adoption.
+Preserve constraints, exclusions, notes, identities and history. Use existing
+admission workflows for changed meaning. Never infer acceptance from formatting.
+
+For public evidence notes, state the method, observation, limits and next
+action when known. Retain meaningful run names such as LIVE5 when authorized.
+Use only established dates. Keep revision counters, private reports, terminal
+output and credentials out of reader summaries. Never infer a result for a
+different Task that shares a criterion.
+
 ## Projection reuse and stops
 
 Reuse a successful Core work projection for the next operation only while session, root, exact scope, revision and relevant inputs still match and it contains the needed fields. A receipt alone isn't a projection. Read fresh status on explicit request or drift. Only exact `CONTINUITY_NOT_INITIALIZED` establishes a fresh root. Missing tools/results, unknown or corrupt authority, blocked publication and pre-Composed `.evospec/state.json` (even unreadable) are not fresh starts. Never edit the ledger or replace source bytes to get past a guard.

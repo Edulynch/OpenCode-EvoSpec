@@ -3642,7 +3642,7 @@ class ContinuityTests(unittest.TestCase):
             )
             spec_path.write_text(spec, encoding="utf-8")
             tasks = tasks_path.read_text(encoding="utf-8")
-            start = tasks.index(f'### <a name="{old_task["id"]}"></a> Implement the unfiltered list')
+            start = tasks.index(f'<a name="{old_task["id"]}"></a>\n### Implement the unfiltered list')
             end = tasks.index("<!-- evospec-notes:start -->", start)
             definition = (
                 "### `T-filter-task` — Implement filtered search\n"
@@ -3765,7 +3765,7 @@ class ContinuityTests(unittest.TestCase):
 
             def index_entry(feature_id: str) -> str:
                 matches = [
-                    line for line in readme.read_text(encoding="utf-8").splitlines()
+                    line for line in readme.read_text(encoding="utf-8").replace("\n  ", " ").splitlines()
                     if f"`{feature_id}`" in line
                 ]
                 self.assertEqual(len(matches), 1)
@@ -4367,7 +4367,7 @@ class ContinuityTests(unittest.TestCase):
                 "criterion_changed",
             )
             self.assertIn(
-                f" — Open · [Tasks]({feature['directory']}/tasks.md) <!-- `{feature['id']}` -->",
+                f"\n  — Open · [Tasks]({feature['directory']}/tasks.md)\n  <!-- `{feature['id']}` -->",
                 (root / "specs" / "README.md").read_text(encoding="utf-8"),
             )
             for path, content in legacy_files.items():
@@ -4534,9 +4534,41 @@ class ContinuityTests(unittest.TestCase):
                 task_document,
             )
             self.assertIn(
-                f" — Open · [Tasks]({feature['directory']}/tasks.md) <!-- `{feature['id']}` -->",
+                f"\n  — Open · [Tasks]({feature['directory']}/tasks.md)\n  <!-- `{feature['id']}` -->",
                 (root / "specs" / "README.md").read_text(encoding="utf-8"),
             )
+
+    def test_readable_markdown_folds_long_source_and_preserves_literals(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            paragraph = " ".join(["Keep the draft available after restarting the editor."] * 4)
+            literal = "    " + "x" * 90
+            plan = f"### Storage\n\n{paragraph}\n\n~~~text\n{literal}\n~~~"
+            created = self.call(root, "specify", 0, data={
+                **spec_request("Recover a draft"), "outcome": paragraph, "plan": plan,
+                "criteria": [{"description": "Draft recovery: " + paragraph,
+                              "check_kind": "artifact-present", "check_target": "draft.txt"}],
+                "tasks": [{"title": "Restore a saved draft after restarting the editor",
+                           "description": paragraph, "criteria": [0]}],
+                "increments": [],
+            })
+            feature = _selected_feature(created)
+            folder = root / "specs" / feature["directory"]
+            for path in [folder / name for name in ("spec.md", "plan.md", "tasks.md")] + [folder.parent / "README.md"]:
+                text = path.read_text(encoding="utf-8")
+                self.assertEqual([line for line in text.splitlines() if len(line) > 80],
+                                 [literal] if path.name == "plan.md" else [])
+            progress = (folder / "tasks.md").read_text(encoding="utf-8")
+            self.assertIn("[AC01] Draft recovery", progress)
+            self.assertNotIn("revision", progress.lower())
+            state = ContinuityPersistence(root).load()
+            assert state is not None
+            parsed = parse_all_documents(root, state, feature["id"])
+            self.assertEqual(parsed["plan"], {"feature_id": feature["id"], "plan": plan})
+            self.assertEqual(_selected_feature(self.call(root, "status", None))["outcome"], paragraph)
+            snapshot = _tree_snapshot(root)
+            self.assertEqual(self.call(root, "upgrade_markdown", created["revision"])["revision"], created["revision"])
+            self.assertEqual(_tree_snapshot(root), snapshot)
 
     def test_readable_markdown_refresh_preserves_admitted_v011_documents_and_history(self) -> None:
         with self._temp() as temporary:
@@ -4643,7 +4675,7 @@ class ContinuityTests(unittest.TestCase):
             self.assertIn(f"[T002]: #{second['id']}", tasks)
             self.assertIn(
                 "- AC01"
-                f" — Verified at revision {verified['revision']} — artifact found (`draft.txt`).",
+                " — Verified — artifact found (`draft.txt`).",
                 tasks,
             )
             self.assertIn(f"[AC02]: spec.md#{restored['id']}", tasks)
@@ -4660,13 +4692,13 @@ class ContinuityTests(unittest.TestCase):
             snapshot = _tree_snapshot(root)
             self.assertEqual(self.call(root, "upgrade_markdown", refreshed["revision"])["revision"], refreshed["revision"])
             self.assertEqual(_tree_snapshot(root), snapshot)
-            failed = self.call(root, "verify", refreshed["revision"], data={
+            _ = self.call(root, "verify", refreshed["revision"], data={
                 "task_id": second["id"], "criterion_id": restored["id"],
                 "check_kind": "artifact-present", "check_target": "restored.txt",
             })
             self.assertIn(
                 "- AC02"
-                f" — Check failed at revision {failed['revision']} — artifact missing (`restored.txt`).",
+                " — Check failed — artifact missing (`restored.txt`).",
                 (root / folder / "tasks.md").read_text(encoding="utf-8"),
             )
 
@@ -4883,7 +4915,7 @@ class ContinuityTests(unittest.TestCase):
             ).encode()
             new_detail = (
                 "- AC01"
-                f" — Verified at revision {verified['revision']} — artifact found (`draft.txt`)."
+                " — Verified — artifact found (`draft.txt`)."
             ).encode()
             old = tasks_path.read_bytes().replace(new_detail, old_detail).replace(
                 end, f"- [x] `{task['id']}`\n".encode() + end,
@@ -5554,7 +5586,7 @@ class ContinuityTests(unittest.TestCase):
                 index_original = readme.read_text(encoding="utf-8")
                 self.assertIn(f"`{selected['id']}`", index_original)
                 unrelated_row = next(
-                    line for line in index_original.splitlines()
+                    line for line in index_original.split("\n- ")
                     if f"`{unrelated['id']}`" in line
                 )
 
@@ -5598,7 +5630,7 @@ class ContinuityTests(unittest.TestCase):
                 unrelated_bytes = unrelated_spec.read_bytes()
                 unrelated_row_bytes = next(
                     line.encode("utf-8")
-                    for line in readme.read_text(encoding="utf-8").splitlines()
+                    for line in readme.read_text(encoding="utf-8").split("\n- ")
                     if f"`{unrelated['id']}`" in line
                 )
 
@@ -5643,12 +5675,12 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(
                     next(
                         line.encode("utf-8")
-                        for line in readme.read_text(encoding="utf-8").splitlines()
+                        for line in readme.read_text(encoding="utf-8").split("\n- ")
                         if f"`{unrelated['id']}`" in line
                     ),
                     unrelated_row_bytes,
                 )
-                after_rows = readme.read_text(encoding="utf-8").splitlines()
+                after_rows = readme.read_text(encoding="utf-8").split("\n- ")
                 self.assertEqual(
                     [line for line in after_rows if f"`{unrelated['id']}`" in line],
                     [unrelated_row.replace(
@@ -5668,7 +5700,7 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(
                     next(
                         line.encode("utf-8")
-                        for line in readme.read_text(encoding="utf-8").splitlines()
+                        for line in readme.read_text(encoding="utf-8").split("\n- ")
                         if f"`{unrelated['id']}`" in line
                     ),
                     unrelated_row_bytes,
@@ -5698,11 +5730,11 @@ class ContinuityTests(unittest.TestCase):
                 self.assertEqual(unrelated_final["title"], "Unrelated human title")
                 self.assertEqual(_stable_feature_ids(selected_final), selected_ids)
                 self.assertEqual(_stable_feature_ids(unrelated_final), unrelated_ids)
-                final_rows = readme.read_text(encoding="utf-8").splitlines()
+                final_rows = readme.read_text(encoding="utf-8").split("\n- ")
                 self.assertIn(
-                    f"- [Unrelated human title]({unrelated['directory']}/spec.md) — "
-                    f"Open · [Tasks]({unrelated['directory']}/tasks.md) <!-- `{unrelated['id']}` -->",
-                    final_rows,
+                    f"[Unrelated human title]({unrelated['directory']}/spec.md)\n  — "
+                    f"Open · [Tasks]({unrelated['directory']}/tasks.md)\n  <!-- `{unrelated['id']}` -->",
+                    [row.split("\n<!-- evospec-index:end -->")[0] for row in final_rows],
                 )
 
     def test_more_than_three_dynamic_tasks_and_worktree_session_selection(self) -> None:
@@ -12116,8 +12148,8 @@ if __name__ == "__main__":
             self.assertEqual(_mandate(reported)["status"], "REPORTED")
             tasks_path = root / "specs" / feature["directory"] / "tasks.md"
             preview = tasks_path.read_text(encoding="utf-8")
-            self.assertIn("Review pending at revision", preview)
-            self.assertIn("review report recorded", preview)
+            self.assertIn("[AC01] · [T001] — Review pending", preview)
+            self.assertNotIn("at revision", preview)
             assert isinstance(reference, str)
             self.assertNotIn(reference, preview)
             self.assertNotIn("Readability was inspected; no executable check ran.", preview)
@@ -12129,8 +12161,8 @@ if __name__ == "__main__":
             })
             self.assertEqual(_mandate(decided)["status"], "FINISHED")
             preview = tasks_path.read_text(encoding="utf-8")
-            self.assertIn("Review accepted at revision", preview)
-            self.assertIn(f"review report recorded at revision {reported['revision']}", preview)
+            self.assertIn("[AC01] · [T001] — Review accepted", preview)
+            self.assertNotIn("at revision", preview)
             self.assertEqual(_criterion_check(_selected_feature(decided)["criteria"][0]).get("evidence_ref"), reference)
             self.assertIn("Feature remains open; task reports and checks do not close it.", preview)
             marker = root / ".evospec" / "continuity.json"
