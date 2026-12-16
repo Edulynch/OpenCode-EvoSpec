@@ -1442,7 +1442,7 @@ const reviewed = (await call("review", later.revision, { feature_id }, "later-se
 assert.equal(reviewed.criteria[0].id, criterion_id)
 assert.equal(reviewed.criteria[0].description, behavior)
 assert.equal(reviewed.criteria[0].evidence_status, "VERIFIED")
-assert.equal(reviewed.tasks[0].attempt_history.length, 1)
+assert.equal(reviewed.tasks[0].attempts, 1)
 assert.equal((await call("constitution", null, { decision_phase: "consult" }, "later-session"))
   .continuity.constitution.id, constitution_review.id)
 ''',
@@ -4025,7 +4025,7 @@ if (!efficiencyMetrics) {
     shared = await call("implement", shared.revision, { ...target, phase: "report", result: "SUCCEEDED", report: reviewReport })
     shared = await call("verify", shared.revision, { ...target, criterion_id: criterion.id, report: reviewReport })
   }
-  const groups = [group([1]), group([2])]
+  const groups = [group([1]), group([2], "REJECTED")]
   let shownShared = await call("review", shared.revision, { feature_id, review_groups: groups })
   const [first, second] = shownShared.review_presentations
   assert(first.task_id === tasks[0].id && second.task_id === tasks[1].id &&
@@ -4085,10 +4085,36 @@ if (!efficiencyMetrics) {
   const target = { feature_id: entireFeature.id, task_id: entireFeature.tasks[0].id }
   grouped = await call("implement", grouped.revision, { ...target, phase: "begin" })
   grouped = await call("implement", grouped.revision, { ...target, phase: "report", result: "SUCCEEDED", report: reviewReport })
-  for (const criterion of entireFeature.criteria) {
-    grouped = await call("verify", grouped.revision, { ...target, criterion_id: criterion.id, report: `Observed ${criterion.description}.` })
+  const batch = entireFeature.criteria.map((criterion) => ({
+    task_id: target.task_id, criterion_id: criterion.id, report: `Observed ${criterion.description}.`,
+  }))
+  const register = (rows) => call("verify", grouped.revision, { feature_id: target.feature_id, review_reports: rows })
+  const originalBatchState = await Bun.file(".evospec/continuity.json").text()
+  const beforeBatchPermissions = permissions.length
+  for (const invalid of [[batch[0], batch[0]], [batch[0], { ...batch[1], report: " " }],
+      [{ ...batch[0], criterion_id: "C-missing" }]]) {
+    let blocked = false
+    try { await register(invalid) } catch (error) { blocked = /INVALID_REQUEST/.test(String(error)) }
+    assert(blocked && permissions.length === beforeBatchPermissions, "validate every link before asking")
   }
+  denyNextPermission = true
+  let batchDenied = false
+  try { await register(batch.slice(0, 2)) } catch (error) { batchDenied = /SIMULATED_HOST_DENIED/.test(String(error)) }
+  finally { denyNextPermission = false }
+  assert(batchDenied && await Bun.file(".evospec/continuity.json").text() === originalBatchState,
+    "denied registration does not create reports")
+  const batchRevision = grouped.revision
+  grouped = await register(batch)
+  const allowed = JSON.parse(permissions.at(-1).resources[0])
+  assert(grouped.registered === 11 && grouped.revision === batchRevision + 11 &&
+    permissions.length === beforeBatchPermissions + 2 && allowed.review_reports.length === 11 &&
+    allowed.review_reports.every((item, i) => item.report === batch[i].report),
+    "one permission scopes the whole set while each check retains its own revision")
   const show = (groups) => call("review", grouped.revision, { feature_id: target.feature_id, review_groups: groups })
+  const combined = await show([group([1]), group([2]), group([3], "PENDING")])
+  assert(combined.review_presentation.split("Recommend accepting").length === 2 &&
+    combined.review_presentation.includes("B · No decision needed yet") &&
+    !combined.review_presentation.includes("#### C"), "aligned recommendations share one visible group")
   const initialGroups = [group([1, 2])]
   const initialPresentation = await show(initialGroups)
   reviewHistory = chat(initialPresentation, reply("original-two", "I approve group A"), initialGroups)
@@ -4097,7 +4123,7 @@ if (!efficiencyMetrics) {
     .filter((record) => record.feature_id === target.feature_id)
   const prior = await records()
   assert(prior.length === 2, "the first two verdicts exist before the grouped approval")
-  const finalGroups = [group([1, 2, 3]), group([4, 5, 6]), group([7, 8, 9])]
+  const finalGroups = [group([1, 2, 3]), group([4, 5, 6], "REJECTED"), group([7, 8, 9], "PENDING")]
   const groupedPresentation = await show(finalGroups)
   assert(["Recommend accepting", "AC03 (#1)", "Name the group"].every((label) =>
     groupedPresentation.review_presentation.includes(label)) &&
@@ -4186,7 +4212,7 @@ if (!efficiencyMetrics) {
     })
   }
   let tooLarge = false
-  try { await call("review", large.revision, { feature_id: largeFeature.id }) }
+  try { await call("review", large.revision, { feature_id: largeFeature.id, review_detail: "full" }) }
   catch (error) { tooLarge = /PROTOCOL_RESPONSE_TOO_LARGE/.test(String(error)) }
   assert(tooLarge, "the full Feature exceeds the unchanged wire limit")
   const page = await call("review", large.revision, { feature_id: largeFeature.id, work_view: "reviews", work_offset: 35 })

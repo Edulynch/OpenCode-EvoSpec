@@ -263,11 +263,28 @@ from `prior_verdict_items` with incomplete attribution. On paged reads, join
 Task, criterion and review pages by ID at one revision. Inspect gaps before
 requesting verdicts. The read never registers evidence.
 
+The OpenCode adapter requests a compact unpaged review by default. Use
+`review_feature.pending_review_decisions` for the reports and Task `report`
+for the latest observation. Set `review_detail: "full"` for complete history
+when it fits the response limit. Direct Core reads remain full by default.
+
+For batch registration, call adapter `verify` with a current revision,
+`feature_id`, optional current `mandate_id` and `review_reports`. Each of
+1–20 entries contains `task_id`, `criterion_id` and `report` (up to 4096 UTF-8
+bytes). Only missing, stale or undecided review links are eligible. The
+adapter checks all targets before requesting permission for the exact set.
+It uses the existing Core verification operation with a distinct revision
+per report. The batch is not atomic. On interruption re-read current state,
+including the unconfirmed write, before retrying remaining links.
+
 For a decision set, the adapter accepts `review_groups` of report item numbers,
 recommendation, a short evidence summary in `rationale` and optional
 `uncertainty`. Set `review_language` to `es` or `en` (default). The summary
 identifies each Task, criterion and report. Set `full: true` on a group to
-include its original text. Full reports remain in `review_presentations`.
+include its original text. Decision sets retain `review_presentations`.
+Visible letters are assigned to present recommendations in accept, reject,
+pending order. Each covers all displayed items under that heading. A report
+number still selects just one item. Reconstruct scope from the visible text.
 Send `review_presentation` verbatim and end the turn. A subsequent explicit
 reply can decide any subset via `review_decision` with `data.decisions`
 containing `criterion_id`, `evidence_ref` and `decision` (`ACCEPTED` or

@@ -321,6 +321,76 @@ function sameRequester(context, requester) {
   return ["sessionID", "agent", "messageID", "id"].every((key) => context?.[key] === requester[key])
 }
 
+async function registerReviewReports(runtime, context, root, expected, data) {
+  const { feature_id, mandate_id, review_reports } = data
+  if (!decisionIdentity(feature_id) || !Number.isSafeInteger(expected) || expected < 1 ||
+      Object.keys(data).some((key) => !["feature_id", "mandate_id", "review_reports"].includes(key)) ||
+      !Array.isArray(review_reports) || !review_reports.length || review_reports.length > 20) {
+    throw new Error("INVALID_REQUEST: provide 1–20 review reports for one Feature at its inspected revision")
+  }
+  const canonicalRoot = realpathSync(root)
+  const scope = { feature_id, ...(mandate_id === undefined ? {} : { mandate_id }) }
+  const read = async (operation, target) => continuityValue(await rawExecuteRequest(runtime,
+    continuityRequest(operation, expected, context.sessionID, target), context, root, false, "compact"))
+  const review = await read("review", { feature_id })
+  const feature = review.review_feature
+  if (review.revision !== expected || feature?.id !== feature_id || feature.status !== "OPEN" ||
+      feature.mandate?.id !== mandate_id || review.status) {
+    throw new Error("STALE_REVISION: inspect the current Feature and mandate before registration")
+  }
+  const seen = new Set()
+  const receipts = []
+  for (const row of review_reports) {
+    if (!row || Object.keys(row).sort().join(",") !== "criterion_id,report,task_id" ||
+        !decisionIdentity(row.task_id) || !decisionIdentity(row.criterion_id) ||
+        typeof row.report !== "string" || !row.report.trim() || Buffer.byteLength(row.report) > 4096 ||
+        /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(row.report)) {
+      throw new Error("INVALID_REQUEST: each review report needs exact Task and criterion IDs and valid text")
+    }
+    const { task_id, criterion_id, report } = row
+    const pair = JSON.stringify([task_id, criterion_id])
+    const task = feature.tasks.find((item) => item.id === task_id)
+    const openReport = feature.pending_review_decisions.find((item) =>
+      item.task_id === task_id && item.criterion_id === criterion_id && !item.decision)
+    if (seen.has(pair) || !(task?.missing_review_criterion_ids?.includes(criterion_id) || openReport)) {
+      throw new Error("INVALID_REQUEST: register each missing or undecided review link only once")
+    }
+    seen.add(pair)
+    const ids = { ...scope, task_id, criterion_id }
+    const check = await read("verify_preflight", ids)
+    if (check.revision !== expected || check.feature_id !== feature_id || check.task_id !== task_id ||
+        check.criterion_id !== criterion_id || check.mandate_id !== (mandate_id ?? null) || check.check_kind !== "review") {
+      throw new Error("STALE_CRITERION: review target changed before registration")
+    }
+    receipts.push({ ...ids, report, check_kind: "review", check_target: check.check_target,
+      verification_basis: verificationBasis(check) })
+  }
+  const requester = await authorizeContinuityWrite(runtime, context, root, "verify", scope,
+    "evospec_continuity_verify", { expected_revision: expected, review_reports: receipts })
+  // Each evidence reference owns a distinct Core revision. Never retry a write with an unknown outcome.
+  let revision = expected
+  for (const receipt of receipts) {
+    try {
+      context.signal?.throwIfAborted()
+      if (!sameRequester(context, requester) || realpathSync(await sessionRoot(runtime, context)) !== canonicalRoot ||
+          realpathSync(root) !== canonicalRoot) throw new Error("Review requester or root changed")
+      const result = continuityValue(await rawExecuteRequest(runtime,
+        continuityRequest("verify", revision, requester.sessionID, receipt), context, root, false, "compact"))
+      if (result.revision !== revision + 1) throw new Error("Unexpected receipt revision")
+      revision = result.revision
+    } catch (error) {
+      throw new Error("Registration stopped after " + (revision - expected) + " confirmed reports. " +
+        "Read Review before retrying any remaining link. " + String(error))
+    }
+  }
+  return JSON.stringify({ continuity: { mode: "COMPOSED", feature_id, revision, registered: receipts.length } })
+}
+
+function verificationBasis({ feature_cycle, task_digest, criterion_digest, outcome_digest, increment_digest }) {
+  return { feature_cycle, task_digest, criterion_digest, outcome_digest,
+    ...(increment_digest === undefined ? {} : { increment_digest }) }
+}
+
 function reviewCards(rows) {
   return rows.flatMap((review) => {
     if (typeof review.report !== "string" || typeof review.evidence_ref !== "string" ||
@@ -349,7 +419,7 @@ function reviewPresentation(feature, cards, groups, language) {
       groups.length > 26 || feature.status !== "OPEN") {
     throw decisionAgreementRequired("present a bounded set of open review reports in en or es")
   }
-  const sections = groups.map(({ items, recommendation, rationale, uncertainty, full = false }, index) => {
+  const sections = groups.map(({ items, recommendation, rationale, uncertainty, full = false }) => {
     if (!Array.isArray(items) || !items.length || !Object.hasOwn(words, recommendation) ||
         typeof full !== "boolean" || typeof rationale !== "string" || !line(rationale) || rationale.length > 512 ||
         (uncertainty !== undefined && (typeof uncertainty !== "string" || uncertainty.length > 512))) {
@@ -363,9 +433,7 @@ function reviewPresentation(feature, cards, groups, language) {
       const card = byItem.get(item)
       return `T${String(card.task_number).padStart(3, "0")}/AC${String(card.criterion_number).padStart(2, "0")} (#${item})`
     })
-    const label = String.fromCharCode(65 + index)
-    const heading = `**${label} · ${words[recommendation]} · ${refs.join(", ")}**`
-    const parts = [heading, line(rationale)]
+    const parts = [`- **${refs.join(", ")}** · ${line(rationale)}`]
     if (uncertainty?.trim()) parts.push(`${es ? "Falta aclarar" : "Uncertainty"}: ${line(uncertainty)}`)
     if (full) items.forEach((item, i) => {
       const card = byItem.get(item)
@@ -374,15 +442,18 @@ function reviewPresentation(feature, cards, groups, language) {
       const fence = "~".repeat(Math.max(3, ...(source.match(/~+/g) ?? []).map((run) => run.length + 1)))
       parts.push(`${refs[i]}\n${fence}\n${source}\n${fence}`)
     })
-    return { pending: recommendation === "PENDING", text: parts.join("\n\n") }
+    return { recommendation, text: parts.join("\n\n") }
   })
-  const actionable = sections.filter((section) => !section.pending)
-  const pending = sections.filter((section) => section.pending)
   const parts = [`### ${es ? "Revisión" : "Review"} · ${line(feature.title)}`]
-  parts.push(...actionable.map((section) => section.text))
-  if (pending.length) parts.push(es ? "#### Sin decisión por ahora" : "#### No decision needed yet",
-    ...pending.map((section) => section.text))
-  if (actionable.length) parts.push(es
+  let count = 0
+  for (const key of ["ACCEPTED", "REJECTED", "PENDING"]) {
+    const rows = sections.filter((section) => section.recommendation === key)
+    if (!rows.length) continue
+    const label = String.fromCharCode(65 + count++)
+    const title = key === "PENDING" ? (es ? "Sin decisión por ahora" : "No decision needed yet") : words[key]
+    parts.push(`#### ${label} · ${title}`, rows.map((row) => row.text).join("\n\n"))
+  }
+  if (sections.some((row) => row.recommendation !== "PENDING")) parts.push(es
     ? "Indica qué grupo o informe aceptas o rechazas. Puedes pedir el informe completo o dejarlo pendiente."
     : "Name the group or report you accept or reject. You can request the full report or leave it pending.")
   const text = parts.join("\n\n")
@@ -1000,7 +1071,7 @@ async function executeContinuity(runtime, args, context) {
     return executeReviewDecision(runtime, args, context, root)
   }
   if (operation === "review") {
-    const { review_groups, review_language, ...query } = data
+    const { review_groups, review_language, review_detail, ...query } = data
     if (review_groups !== undefined) {
       if (Object.keys(query).some((key) => key !== "feature_id")) {
         throw decisionAgreementRequired("a decision set selects review item numbers, not a work page")
@@ -1013,11 +1084,12 @@ async function executeContinuity(runtime, args, context) {
       return reply
     }
     const response = JSON.parse(await rawExecuteRequest(runtime,
-      continuityRequest(operation, args.expected_revision ?? null, context.sessionID, query), context, root))
+      continuityRequest(operation, args.expected_revision ?? null, context.sessionID, query), context, root, false,
+      review_detail === "full" || query.work_view ? null : "compact"))
     const view = response.continuity
     if (view?.work_view === "reviews") {
       view.review_presentations = reviewCards(view.work_items)
-    } else if (view?.review_feature) {
+    } else if (view?.review_feature && review_detail === "full") {
       view.review_presentations = reviewCards(view.review_feature.pending_review_decisions)
     }
     return JSON.stringify(response)
@@ -1065,6 +1137,9 @@ async function executeContinuity(runtime, args, context) {
     )
   }
 
+  if (Object.hasOwn(data, "review_reports")) {
+    return registerReviewReports(runtime, context, root, args.expected_revision, data)
+  }
   const canonicalRoot = realpathSync(root)
   const ids = {
     task_id: data.task_id, criterion_id: data.criterion_id,
@@ -1094,13 +1169,7 @@ async function executeContinuity(runtime, args, context) {
   const { revision, check_kind, check_target, feature_id } = requested
   const target = { ...ids, feature_id }
   const evidence = { ...target, check_kind, check_target }
-  const verification_basis = {
-    feature_cycle: requested.feature_cycle,
-    task_digest: requested.task_digest,
-    criterion_digest: requested.criterion_digest,
-    outcome_digest: requested.outcome_digest,
-    ...(Object.hasOwn(requested, "increment_digest") ? { increment_digest: requested.increment_digest } : {}),
-  }
+  const verification_basis = verificationBasis(requested)
   if (data.phase !== undefined && (check_kind !== "observed-shell" || data.phase !== "prepare")) {
     throw new Error("Observation preparation applies only to an observed-shell criterion")
   }
@@ -1346,6 +1415,10 @@ const continuityData = object({
   reason: string,
   reconcile: { type: "string", enum: ["COMPLETE", "INCOMPLETE"] },
   evidence_ref: string,
+  review_reports: { type: "array", minItems: 1, maxItems: 20, items: object({
+    task_id: string, criterion_id: string, report: string,
+  }) },
+  review_detail: { type: "string", enum: ["full"] },
   review_language: { type: "string", enum: ["es", "en"] },
   review_groups: { type: "array", minItems: 1, maxItems: 26, items: object({
     items: { type: "array", minItems: 1, maxItems: 200, items: { type: "integer", minimum: 1 } },
