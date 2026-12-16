@@ -1488,8 +1488,9 @@ def validate_continuity_state(
         return (
             source is not None
             and source.get("digest") == criterion_digest
-            and current is not None
-            and current.get("digest") == criterion_digest
+            # A final partial implementation may omit earlier Feature criteria.
+            # The receipt digest must still match the source and every scope that names it.
+            and (current is not None or chain[-1].get("mode") == "PARTIAL")
             and not any(
                 reference is not None
                 and reference.get("digest") != criterion_digest
@@ -1635,12 +1636,11 @@ def validate_continuity_state(
                 return False
             criterion_id = cast(str, check["criterion_id"])
             criterion_digest = cast(str, check["criterion_digest"])
+            current_reference = mandate_reference(chain[-1], "criteria", criterion_id)
             if (
                 mandate_reference(source, "criteria", criterion_id) is None
-                or (current_reference := mandate_reference(
-                    chain[-1], "criteria", criterion_id,
-                )) is None
-                or current_reference.get("digest") != criterion_digest
+                or (current_reference is None and chain[-1].get("mode") != "PARTIAL")
+                or (current_reference is not None and current_reference.get("digest") != criterion_digest)
             ):
                 return False
         return True

@@ -1041,6 +1041,10 @@ def continuity_objective_coverage(
     }
 
 
+def _review_is_observed(review: Mapping[str, object] | None) -> bool:
+    return review is not None and review["decision"] == "ACCEPTED" and bool(review.get("verdict_message_id"))
+
+
 def _review_decision_current(
     state: ContinuityStateView,
     feature: ContinuityFeatureView,
@@ -1079,9 +1083,6 @@ def _review_decision_current(
     return None
 
 
-PARTIAL_SCOPE_BLOCKER = "a partial implementation mandate cannot authorize whole-Feature closure"
-
-
 def continuity_close_blockers(
     state: ContinuityStateView,
     feature_id: str,
@@ -1104,11 +1105,6 @@ def continuity_close_blockers(
         blockers.append("paused work must be explicitly resumed before closure")
     if not feature.get("mandate_scope_current", True):
         blockers.append("the current implementation mandate scope is stale")
-    if any(
-        mandate["feature_id"] == feature_id and mandate["mode"] == "PARTIAL"
-        for mandate in state.get("mandates", ())
-    ):
-        blockers.append(PARTIAL_SCOPE_BLOCKER)
     if objective_coverage["missing_increment_task_ids"]:
         blockers.append(
             "Increments have no linked Tasks: "

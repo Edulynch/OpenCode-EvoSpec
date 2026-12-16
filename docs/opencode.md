@@ -486,16 +486,15 @@ Run `/evospec.complete` yourself, without arguments. Check `/evospec.status`
 if you are unsure which Feature is active. The command binds the Feature ID
 and cycle before permission. The receipt always describes the Feature closed.
 
-If all work is covered but the last implementation covered only part of the
-Feature, Complete asks whether to include all completed tasks in the closure
-review. Reply in the same session. Declining leaves the scope unchanged.
-Agreeing permits only the scope change, subject to host permission. It does
-not start another run, approve evidence or close the Feature.
+Use `/evospec.review` to resolve outstanding decisions across the entire
+Feature. A partial implementation limits what can be run. It does not limit
+which current reports you can review. If a prior approval lacks a linked
+human reply, Review identifies the task and criterion and shows the existing
+report. You can confirm it without rerunning the work.
 
-Earlier decisions without a linked human reply may need confirmation.
-Complete identifies the affected task and criterion pairs. Review the
-existing reports and decide which to accept. After any outstanding decisions,
-run `/evospec.complete` again for final acceptance and closure.
+Once all tasks and criteria have current evidence and the necessary approvals,
+`/evospec.complete` requests final acceptance and closure directly. The last
+implementation scope and evidence history stay intact.
 
 `/evospec.list` shows Feature codes, titles, states and this session's selection;
 `/evospec.use 001` selects by unique directory code, not list position. Empty

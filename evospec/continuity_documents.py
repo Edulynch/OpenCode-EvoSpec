@@ -43,6 +43,7 @@ from .lifecycle import (
     _mandate_task_scope_matches,
     _definition_prose,
     _review_decision_current,
+    _review_is_observed,
     continuity_current_checks,
     continuity_objective_coverage,
     continuity_pending_verifications,
@@ -2241,6 +2242,21 @@ def _generated_checklist(
     for task in tasks:
         for key in task["criteria_ids"]:
             owners.setdefault(key, []).append(task["id"])
+    # A shared criterion can have an earlier approval on a different Task.
+    # Only inspect those links when the history contains unattributed approvals.
+    unlinked_tasks = {
+        row["task_id"] for row in state.get("review_decisions", ())
+        if row["feature_id"] == feature_id and row["decision"] == "ACCEPTED" and not _review_is_observed(row)
+    } if state["features"][feature_id]["status"] == "OPEN" else set()
+    confirmations: set[tuple[str, str]] = set()
+    for owner in unlinked_tasks & task_labels.keys():
+        for key, evidence in continuity_current_checks(
+            view_state, view_feature, tasks=view_tasks, task_id=owner,
+        ).items():
+            prior = _review_decision_current(view_state, view_feature, key, evidence)
+            if prior and prior["decision"] == "ACCEPTED" and not _review_is_observed(prior):
+                confirmations.add((owner, key))
+    pending_confirmation = {key for _, key in confirmations}
     satisfied = awaiting_review = 0
     for criterion in criteria:
         identity = criterion["id"]
@@ -2251,9 +2267,11 @@ def _generated_checklist(
             check = {}
         review = _review_decision_current(view_state, view_feature, identity, check)
         verdict = None if review is None else review["decision"]
+        if identity in pending_confirmation and verdict == "ACCEPTED":
+            verdict = None
         done = check.get("passed") is True or verdict == "ACCEPTED"
         satisfied += done
-        detail = _criterion_progress(check, verdict)
+        detail = "Confirm earlier approval" if identity in pending_confirmation else _criterion_progress(check, verdict)
         awaiting_review += check.get("status") == "REPORTED" and verdict is None
         if not compact:
             label = _scenario_label(criterion["description"])
@@ -2356,6 +2374,8 @@ def _generated_checklist(
                                 "ACCEPTED": "Review accepted",
                                 "REJECTED": "Review rejected. Check the requested changes.",
                             }.get(verdict or "", "Review pending. Inspect the reported result.")
+                            if (identity, criterion_id) in confirmations:
+                                outcome = "Confirm earlier approval in /evospec.review."
                             evidence_rows.append(f"- [{labels[criterion_id]}] · {ref} — {outcome}")
                         if status == "COMPLETED" or (
                             criterion_id not in pending and (check and check.get("passed") or verdict == "ACCEPTED")

@@ -2045,8 +2045,6 @@ def _mutate(
                 or _review_report_superseded(state, review_task["id"], current.get("recorded_revision"))
             ):
                 raise ContinuityError("REVIEW_EVIDENCE_STALE", "review requires the exact current report")
-            if mandate is not None and not _mandate_allows_task(mandate, review_task):
-                raise ContinuityError("MANDATE_SCOPE", "review Task is outside the current mandate")
             verdict, reason = ballot.get("decision"), ballot.get("reason", "")
             if verdict not in ("ACCEPTED", "REJECTED"):
                 raise ContinuityError("INVALID_REQUEST", "decision must be ACCEPTED or REJECTED")
@@ -2099,7 +2097,9 @@ def _mutate(
         mandate = _validate_mandate_request(
             candidate, feature_id, data, feature, tasks, equivalent_accepted_scope=accepted_scope,
         )
-        if mandate is not None and mandate["mode"] == "PARTIAL":
+        # Only native Complete supplies independent whole-Feature authority.
+        # Its evidence checks below cover every task, even outside the last implementation.
+        if operation != "complete" and mandate is not None and mandate["mode"] == "PARTIAL":
             verb = "CLOSE" if operation == "close" else "ACCEPT"
             raise ContinuityError(
                 f"PARTIAL_MANDATE_CANNOT_{verb}", "partial work cannot complete the whole Feature",
