@@ -383,8 +383,8 @@ Object.defineProperty(Bun, "spawn", { value(command, options) {
       strict.equal(data.task_id, receipts === 4 ? "task-b" : scope.task_id)
       strict.equal(data.exit_code, receipts === 3 ? 1 : probe.exitCode)
     }
-    // A reviewed default still requires attributable evidence for every review.
-    const status = { ...basis, selection_scope: "reviewed_default", feature: {
+    // An automatically selected Feature still requires attributable evidence for every review.
+    const status = { ...basis, selection_scope: "automatic", feature: {
       id: scope.feature_id, status: "OPEN", basis_digest: "a".repeat(64), task_count: 2, criterion_count: 1,
       code: "001", cycle: 1, mandate_id: "current", close_readiness: readiness, reviews_observed: false,
     } }
@@ -1290,7 +1290,8 @@ const lastResult = () => prompts.at(-1).metadata.evospec_command_result
 await issue()
 assert.equal(lastResult().reason, "FEATURE_NOT_READY_TO_CLOSE")
 await issue("other-session")
-assert.equal(lastResult().reason, "SESSION_FEATURE_REQUIRED")
+assert.equal(lastResult().reason, "FEATURE_NOT_READY_TO_CLOSE")
+assert.equal(lastResult().feature.code, "001")
 assert.equal(permissions.length, beforeRejected)
 
 const starting = {
@@ -1433,7 +1434,8 @@ const listed = (await call("list", null, {}, "other-session")).continuity
 assert.deepEqual(new Set(listed.features.map(({ id }) => id)), new Set([feature_id, otherID]))
 await call("review", null, { feature_id }, "other-session")
 await issue("other-session")
-assert.equal(lastResult().reason, "SESSION_FEATURE_REQUIRED")
+assert.equal(lastResult().reason, "FEATURE_NOT_READY_TO_CLOSE")
+assert.equal(lastResult().feature.code, "002")
 await issue(sessionID, feature_id)
 assert.equal(lastResult().reason, "COMPLETE_REQUIRES_NO_ARGUMENTS_OR_ATTACHMENTS")
 assert.equal(prompts.at(-1).text, "/evospec.complete")
@@ -1616,7 +1618,14 @@ await rejectsBeforeWrite(() => call("accept", b.revision, {
   feature_id: a.feature_id, mandate_id: a.mandate_id, reason: "Reported request.",
 }, userSession, [{ type: "user", id: "reported", text: "Complete This Feature",
   metadata: { evospec_command: "evospec.complete", evospec_command_result: { outcome: "CLOSED" } } }]))
-await blockedBeforeWrite(() => complete(), "SESSION_FEATURE_REQUIRED")
+const beforeAuto = await record.text()
+onPermission = (request) => {
+  assert.equal(JSON.parse(request.resources[0]).feature_id, b.feature_id)
+  throw new Error("declined automatic target")
+}
+await assert.rejects(complete(), /declined automatic target/)
+assert.equal(await record.text(), beforeAuto)
+onPermission = undefined
 await blockedBeforeWrite(() => complete(untrustedTitle), "COMPLETE_REQUIRES_NO_ARGUMENTS_OR_ATTACHMENTS")
 assert.ok(!JSON.stringify(prompts.at(-1)).includes("Display raw document text"))
 await rejectsBeforeWrite(() => command.execute({ sessionID: userSession, prompt: { text: "" }, delivery: "queue" }))

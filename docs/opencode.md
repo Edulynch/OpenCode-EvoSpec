@@ -22,7 +22,7 @@ fifteen Composed slash commands:
 | `/evospec.implement` | `implement`, `verify` | Start or continue agreed work and verify it. |
 | `/evospec.test` | Project tools | Exercise implemented behavior with isolated data; no workflow or product edits. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct gaps in the agreed scope and recheck without completing. |
-| `/evospec.complete` | Native `complete` | Explicitly accept and close the selected Feature or eligible reviewed default in one transaction when current evidence and host permissions allow it. |
+| `/evospec.complete` | Native `complete` | Explicitly accept and close the active Feature in one transaction when current evidence and host permissions allow it. |
 | `/evospec.list` | `list` | List all Features and their states without selecting any. |
 | `/evospec.status` | `status` | Read the Composed projection. |
 | `/evospec.use` | `use` | Read or explicitly change Feature selection. |
@@ -472,12 +472,20 @@ authentication or permission to implement. Routine commands use the Skill and
 native tools directly. Use Read on the installed `IMPLEMENTATION.md` only for
 the relevant advanced implementation or recovery procedure.
 
-Run `/evospec.complete` yourself, without arguments. Your session selection
-takes priority. If you have none, the command can use the worktree default
-when it is the only open Feature and your session's latest recorded review
-decision is a human acceptance for that Feature and cycle.
-Reading a review alone does not qualify. This shortcut leaves your session
-selection unchanged. The command binds the current Feature ID and cycle before permission.
+### How EvoSpec chooses a Feature
+
+An explicit target for a command takes priority. Otherwise EvoSpec uses the
+session selection established by creating a Feature or running `/evospec.use`.
+Without a selection, Core chooses the most recently created open Feature.
+Editing, reviewing or reopening an older Feature does not change creation order.
+Automatic selection is read-only and follows the next newest open Feature
+after closure. For example, with 001 and 003 open and 004 closed, a new
+session uses 003. If none is open, use `/evospec.list` to find historical work.
+
+Run `/evospec.complete` yourself, without arguments. Check `/evospec.status`
+if you are unsure which Feature is active. The command binds the Feature ID
+and cycle before permission. The receipt always describes the Feature closed.
+
 If all work is covered but the last implementation covered only part of the
 Feature, Complete asks whether to include all completed tasks in the closure
 review. Reply in the same session. Declining leaves the scope unchanged.

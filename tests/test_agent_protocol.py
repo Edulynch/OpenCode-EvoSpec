@@ -398,7 +398,7 @@ class AgentProtocolTests(unittest.TestCase):
                 for path in root.rglob("*") if path.is_file()
             }
             self.assertEqual(before_status, after_status)
-            self.assertEqual(recovered["selection_scope"], "worktree")
+            self.assertEqual(recovered["selection_scope"], "automatic")
             self.assertEqual(recovered["selected_feature_id"], feature_id)
             self.assertEqual(recovered["execution"], begun["execution"])
             duplicate = json.loads(execute(root, request(
