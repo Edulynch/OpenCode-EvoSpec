@@ -2,7 +2,13 @@
 
 ## Current distribution and decision
 
-**v0.17.0 candidate.** Includes compact receipts (#201), Clarify continuity
+**v0.18.0 release preparation.** The [delegated turn contract](opencode.md#continuity-in-delegated-turns)
+adds opt-in continuity filtering for compatible prompt API clients (#207).
+Full Linux discovery runs across three groups (#209). The distribution checks
+cover installed packages and adapter fixtures. Live model behavior and native
+permission dialogs require separate evidence. See the [release checklist](#future-release-checklist).
+
+**[v0.17.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.17.0).** Includes compact receipts (#201), Clarify continuity
 (#202), Implement guidance (#204) and simpler Adopt (#205). Keep Core and
 the OpenCode integration in sync. See [#72](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72)
 for evidence and limitations. Source checks, installed distribution checks
