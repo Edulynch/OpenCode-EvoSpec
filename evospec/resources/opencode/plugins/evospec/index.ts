@@ -1456,6 +1456,17 @@ const tools = [
   ),
 ]
 
+// A host may narrow this user turn only. Never cache the choice on the session.
+async function confirmedChild(runtime, sessionID) {
+  if (!decisionIdentity(sessionID)) return false
+  try {
+    const session = await runtime.session.get({ sessionID })
+    return session.id === sessionID && decisionIdentity(session.parentID) && session.parentID !== sessionID
+  } catch {
+    return false
+  }
+}
+
 export default {
   id: "evospec",
   async setup(runtime) {
@@ -1483,7 +1494,7 @@ export default {
     const names = new Set(registered.map((tool) => tool.id))
     const missing = runtimeTools.map((tool) => tool.name).filter((name) => !names.has(name))
     if (missing.length) throw new Error(`EvoSpec Composed tool was not registered: ${missing.join(", ")}`)
-    await runtime.session.hook("context", (event) => {
+    await runtime.session.hook("context", async (event) => {
       // Admission metadata attributes the latest user turn; it is not authority to act.
       const metadata = event.messages?.findLast((message) => message.role === "user")?.metadata
       const name = metadata?.evospec_command
@@ -1496,21 +1507,31 @@ export default {
         )
         return
       }
-      event.system.push({
-        type: "text",
-        text: "Use the evospec skill and call `evospec_continuity` directly. Treat reads as observation, not authority to start, resume or accept work.",
-      })
-      if (name === "evospec.plan") {
-        event.system.push({
-          type: "text",
-          text: "Follow Plan in the evospec skill. For a clear initial plan, register the agreed scope in one plan operation without a second chat approval. Keep previews and unchanged plans read-only. Assign each criterion to the Task proving it. Avoid blanket regression links. Inspect checks before binding and distinguish missing tests from human judgment. Respect host permissions. Never start implementation.",
-        })
+      const available = event.tools && Object.hasOwn(event.tools, "evospec_continuity") &&
+        event.tools.evospec_continuity != null
+      if (available && metadata?.evospec_continuity_required === false &&
+          !Object.hasOwn(metadata, "evospec_command") && !Object.hasOwn(metadata, "evospec_command_result") &&
+          await confirmedChild(runtime, event.sessionID)) {
+        delete event.tools.evospec_continuity
+        return
       }
-      if (name === "evospec.clarify") {
+      if (available) {
         event.system.push({
           type: "text",
-          text: "Follow Clarify in the evospec skill. Start with status and the current specification. Use status with decision_view current for decisions and feature.next_question_id from compact status for numbering. Reuse valid reads. Ask only about unresolved material differences. When ready, recommend Plan and stop without writes. Otherwise save pending Feature questions and stable options in spec.md notes before asking unless read-only, denied or conflicting. Resume saved options in a table in the user's language. A scan alone grants no decision or implementation authority.",
+          text: "Use the evospec skill and call `evospec_continuity` directly. Treat reads as observation, not authority to start, resume or accept work.",
         })
+        if (name === "evospec.plan") {
+          event.system.push({
+            type: "text",
+            text: "Follow Plan in the evospec skill. For a clear initial plan, register the agreed scope in one plan operation without a second chat approval. Keep previews and unchanged plans read-only. Assign each criterion to the Task proving it. Avoid blanket regression links. Inspect checks before binding and distinguish missing tests from human judgment. Respect host permissions. Never start implementation.",
+          })
+        }
+        if (name === "evospec.clarify") {
+          event.system.push({
+            type: "text",
+            text: "Follow Clarify in the evospec skill. Start with status and the current specification. Use status with decision_view current for decisions and feature.next_question_id from compact status for numbering. Reuse valid reads. Ask only about unresolved material differences. When ready, recommend Plan and stop without writes. Otherwise save pending Feature questions and stable options in spec.md notes before asking unless read-only, denied or conflicting. Resume saved options in a table in the user's language. A scan alone grants no decision or implementation authority.",
+          })
+        }
       }
       if (name !== COMPLETE_NAME && COMMANDS.some(([registered]) => registered === name)) {
         event.system.push({
