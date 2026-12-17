@@ -8,6 +8,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: release-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
 env:
   GH_REPO: Edulynch/OpenCode-EvoSpec
   SHA: ${{ github.event.workflow_run.head_sha }}
@@ -53,6 +57,7 @@ jobs:
     if: needs.plan.outputs.tag != ''
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/ci.yml
 
   tag:
@@ -105,12 +110,14 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     outputs:
       id: ${{ steps.draft.outputs.id }}
       inventory: ${{ steps.draft.outputs.inventory }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
+          github-token: ${{ github.token }}
           artifact-ids: ${{ needs.qualify.outputs.artifact-id }}
           path: assets
           merge-multiple: true

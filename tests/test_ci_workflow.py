@@ -57,7 +57,8 @@ class CIWorkflowTests(unittest.TestCase):
         ):
             self.assertNotIn(removed, workflow)
         self.assertIn("\npermissions:\n  contents: read\n\njobs:\n", workflow)
-        self.assertEqual(re.findall(r"(?m)^[ \t]*permissions:", workflow), ["permissions:"])
+        self.assertEqual(re.findall(r"(?m)^[ \t]*permissions:", workflow), ["permissions:", "    permissions:"])
+        self.assertIn("    permissions:\n      contents: read\n      actions: read\n", job_block(WORKFLOW, "release-candidate"))
         self.assertNotIn("contents: write", workflow)
         for old_workflow in ("phase4c-validation.yml", "phase4c-qualification.yml"):
             self.assertFalse(WORKFLOW.with_name(old_workflow).exists())
@@ -352,6 +353,8 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertIn("ARTIFACT_ID: ${{ steps.upload-candidate.outputs.artifact-id }}", guard)
         self.assertIn('if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then', guard)
         self.assertLess(guard.index("exit 1"), guard.index('printf \'release-candidate artifact-id=%s\\n\' "$ARTIFACT_ID"'))
+        self.assertIn("actions/runs/$GITHUB_RUN_ID/artifacts", guard)
+        self.assertIn("github-token: ${{ github.token }}", download)
         self.assertIn("uses: actions/download-artifact@", download)
         self.assertIn("artifact-ids: ${{ steps.upload-candidate.outputs.artifact-id }}", download)
         self.assertNotIn("name:", download)

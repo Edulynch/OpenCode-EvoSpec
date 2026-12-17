@@ -249,6 +249,9 @@ jobs:
 
   release-candidate:
     name: Release candidate
+    permissions:
+      contents: read
+      actions: read
     outputs:
       artifact-id: ${{ steps.upload-candidate.outputs.artifact-id }}
     if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && success() }}
@@ -293,15 +296,26 @@ jobs:
         shell: bash
         env:
           ARTIFACT_ID: ${{ steps.upload-candidate.outputs.artifact-id }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
             echo 'Expected one positive release-candidate artifact ID.' >&2
             exit 1
           fi
           printf 'release-candidate artifact-id=%s\n' "$ARTIFACT_ID"
+          for delay in 1 2 4 8 16; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" |
+              jq -e --arg id "$ARTIFACT_ID" 'any(.artifacts[]; (.id|tostring) == $id and .name == "release-candidate" and .expired == false)'; then
+              exit 0
+            fi
+            sleep "$delay"
+          done
+          echo "Candidate not visible in this run" >&2
+          exit 1
       - name: Download uploaded release candidate
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
+          github-token: ${{ github.token }}
           artifact-ids: ${{ steps.upload-candidate.outputs.artifact-id }}
           path: ${{ runner.temp }}/release-candidate-download
           merge-multiple: true
