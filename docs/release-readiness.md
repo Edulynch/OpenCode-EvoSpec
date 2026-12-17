@@ -100,9 +100,24 @@ tagged release, not every subsequent master commit.
 [CI](../.github/workflows/ci.yml) uses only GitHub-hosted
 `ubuntu-22.04` and `windows-2022` runners, with `contents: read` and SHA-pinned actions.
 
-- **Ordinary validation:** Pull requests and pushes to `master`, including docs/specs-only changes,
-  run only the deterministic Python 3.11 unittest subset on both runners. This fast lane targets
-  roughly 20 seconds; it does not build or upload artifacts.
+### Protected branches and tags
+
+- Open contributor PRs against `develop`. Both `develop` and `master` require a PR and
+  `FAST / Windows`. This aggregate requires **both** Windows and Linux source checks to pass.
+  A failed, cancelled or skipped matrix cannot satisfy the aggregate. See the
+  [first hosted run](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/50009235568).
+- Promote `develop` to `master` with a merge commit. Other non-master branches in the same
+  repository are eligible too. The [promotion guard](../.github/workflows/promotion-guard.yml)
+  sets `Promotion source` on the PR head for open, non-draft PRs from those branches.
+  It reads base-owned event metadata, never checks out PR code and has only `statuses: write`.
+- Both branches block deletion and force pushes. Version tags matching `v*` block updates
+  and deletion. The rules allow tag creation. A merge does not publish a release.
+
+### Workflow coverage
+
+- **Ordinary validation:** Pull requests and pushes to `master`, including documentation changes,
+  run the deterministic Python 3.11 subset on both platforms and aggregate the results.
+  These jobs do not build or upload artifacts.
 - **Targeted qualification:** Distribution qualification runs only on manual dispatch, with no inputs.
   A build job audits the wheel and sdist and checksums both in the `distribution-input` artifact.
   While the build runs, Linux runs full unittest discovery, including the portable permutations.
