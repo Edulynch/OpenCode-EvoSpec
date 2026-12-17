@@ -110,7 +110,8 @@ tagged release, not every subsequent master commit.
   repository are eligible too. The [promotion guard](../.github/workflows/promotion-guard.yml)
   sets `Promotion source` to pending for valid drafts and rechecks the head on ready for review.
   Invalid sources still fail. Converting back to draft restores pending.
-  It reads base-owned event metadata, never checks out PR code and has only `statuses: write`.
+  Runs serialize per PR and read live metadata with `pull-requests: read`. The guard ignores
+  superseded heads, never checks out PR code and writes only commit statuses.
 - Both branches block deletion and force pushes. Version tags matching `v*` block updates
   and deletion. The rules allow tag creation. Ordinary merges do not publish releases.
 

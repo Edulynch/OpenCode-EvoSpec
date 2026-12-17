@@ -1,6 +1,7 @@
 """Exercise release planning and the actual metadata-only guard without network access."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import textwrap
@@ -27,12 +28,14 @@ class PromotionTests(unittest.TestCase):
                 (True, REPO, "pending"), (False, REPO, "success"), (True, REPO, "pending"),
                 (None, REPO, "failure"), (False, "fork/repo", "failure"), (True, "fork/repo", "failure"),
             ):
-                pr = {"state": "open", "draft": draft, "base": {"ref": "master", "repo": repo},
+                pr = {"number": 1, "state": "open", "draft": draft, "base": {"ref": "master", "repo": repo},
                       "head": {"sha": "a" * 40, "ref": "develop", "repo": {"full_name": source}}}
-                path.write_text(json.dumps({"repository": repo, "pull_request": pr}), encoding="utf-8")
+                path.write_text(json.dumps({"number": 1, "repository": repo, "pull_request": pr | {"draft": not draft}}), encoding="utf-8")
                 env = {"GITHUB_EVENT_PATH": str(path), "REPOSITORY": REPO, "GITHUB_TOKEN": "mock", "RUN_ID": "1"}
                 with patch.dict(os.environ, env, clear=True), patch("urllib.request.urlopen") as send:
-                    send.return_value.__enter__.return_value.status = 201
+                    posted = send.return_value
+                    posted.__enter__.return_value.status = 201
+                    send.side_effect = [io.BytesIO(json.dumps(pr).encode()), posted]
                     if expected == "failure":
                         with self.assertRaisesRegex(SystemExit, "PROMOTION_SOURCE_INVALID"):
                             exec(script, {})
@@ -82,7 +85,7 @@ class PromotionTests(unittest.TestCase):
         workflow = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
         self.assertIn("github.event.workflow_run.head_sha == github.sha", workflow)
         self.assertIn("uses: ./.github/workflows/ci.yml", workflow)
-        self.assertIn("artifact-ids: " + "$" + "{{ needs.qualify.outputs.artifact-id }}", workflow)
+        self.assertIn("artifact-ids: ${{ needs.qualify.outputs.artifact-id }}", workflow)
         self.assertEqual(workflow.count("contents: write"), 3)
         for job in ("tag", "draft", "publish"):
             block = workflow.split("\n  " + job + ":\n")[1].split("\n\n  ")[0]
