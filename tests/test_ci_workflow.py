@@ -67,6 +67,7 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertTrue(workflow.startswith("name: CI\n"))
         checks = (
             ("validate", "${{ matrix.os }} / Python ${{ matrix.python }}", "${{ matrix.os }}"),
+            ("fast", "FAST / Windows", "windows-2022"),
             ("release-identity", "Exact release tag identity", "ubuntu-22.04"),
             ("build-distribution", "Assemble distribution input", "ubuntu-22.04"),
             ("full-validation", "Full suite / ${{ matrix.os }} / ${{ matrix.shard }} / Python ${{ matrix.python }}", "${{ matrix.os }}"),
@@ -99,6 +100,24 @@ class CIWorkflowTests(unittest.TestCase):
             '          - { os: windows-2022, python: "3.11", shard: windows-b }\n'
             '          - { os: windows-2022, python: "3.11", shard: windows-c }\n',
         )
+
+    def test_required_checks_keep_source_and_metadata_separate(self) -> None:
+        fast = job_block(WORKFLOW, "fast")
+        self.assertIn("needs: validate", fast)
+        self.assertIn("always() && (github.event_name == 'pull_request'", fast)
+        self.assertIn("RESULT: ${{ needs.validate.result }}", fast)
+        self.assertIn('run: test "$RESULT" = success', fast)
+        self.assertNotIn("uses:", fast)
+        guard = WORKFLOW.with_name("promotion-guard.yml").read_text(encoding="utf-8")
+        self.assertIn("pull_request_target:\n    branches: [master]", guard)
+        self.assertIn("permissions: {}", guard)
+        self.assertEqual(re.findall(r"(?m)^ +([\w-]+): write$", guard), ["statuses"])
+        self.assertNotRegex(guard, r"(?m)^\s+(?:- )?uses:")
+        self.assertNotIn("${{ github.event.", guard)
+        self.assertIn('repository = "Edulynch/OpenCode-EvoSpec"', guard)
+        self.assertIn('head_repo.casefold() == repository.casefold()', guard)
+        self.assertIn('head_ref not in ("@", "master")', guard)
+        self.assertIn('"context": "Promotion source"', guard)
 
     def test_ordinary_matrix_runs_only_the_explicit_source_subset(self) -> None:
         validate = job_block(WORKFLOW, "validate")
