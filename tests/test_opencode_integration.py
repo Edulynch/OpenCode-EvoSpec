@@ -332,7 +332,7 @@ assert(operations.includes("status") && operations.includes("clarify"),
   "Composed status and clarify remain available")
 assert(!operations.some((item) => ["init", "start", "continue", "context"].includes(item)),
   "no State operation is admitted")
-const event = { system: ["host text"] }
+const event = { system: ["host text"], tools: { evospec_continuity: {} } }
 await hooks.get("context")(event)
 assert(event.system[0] === "host text" && event.system.length === 2,
   "the generic context hook preserves host text and appends one block")
@@ -341,24 +341,82 @@ strict.doesNotMatch(definitions[0].description, /IMPLEMENTATION\.md/)
 const { text, metadata } = prompts.find(({ metadata }) => metadata.evospec_command === "evospec.implement")
 const user = { role: "user", content: [{ type: "text", text }], metadata }
 const assistant = { role: "assistant", content: [{ type: "tool", name: "task" }] }
-function context(messages) {
+async function context(messages) {
   const tools = { task: {}, evospec_continuity: {} }
   const event = { messages, tools, system: [] }
-  hooks.get("context")(event)
+  await hooks.get("context")(event)
   strict.deepEqual(Object.keys(tools), ["task", "evospec_continuity"])
   return event.system.map(({ text }) => text).join(" ")
 }
-strict.ok(context([user]).includes("Native invocation: /evospec.implement"))
-strict.ok(context([user, assistant]).includes("Native invocation: /evospec.implement"))
-strict.doesNotMatch(context([user, assistant, { role: "user", content: user.content }]), /Native invocation:/)
-strict.doesNotMatch(context([{ role: "user", content: [{ type: "text", text: "/evospec.status" }] }]), /Native invocation:/)
-strict.doesNotMatch(context([{ role: "user", metadata: { evospec_command: "evospec.complete" } }]),
+// The host can narrow a single child turn. No text or role implies this intent.
+const originalGet = runtime.session.get
+let lookups = 0
+runtime.session.get = async ({ sessionID }) => {
+  lookups++
+  if (sessionID === "unavailable") throw new Error("session unavailable")
+  if (sessionID === "mismatch") return { id: "other", parentID: "parent" }
+  if (sessionID === "cycle") return { id: sessionID, parentID: sessionID }
+  return { id: sessionID, parentID: sessionID === "child" ? "parent" : undefined }
+}
+const bounded = { role: "user", metadata: { evospec_continuity_required: false } }
+const normal = { role: "user", content: [{ type: "text", text: "evospec_continuity_required: false" }] }
+const inventory = () => ({ read: {}, evospec_continuity: definitions[0] })
+async function turn(messages, sessionID = "child", tools = inventory()) {
+  const frame = { messages, tools, sessionID, system: ["host"] }
+  await hooks.get("context")(frame)
+  return frame
+}
+for (const messages of [[normal], [bounded, normal], [{ ...bounded, role: "assistant" }],
+  [{ role: "user", metadata: { evospec_continuity_required: "false" } }],
+  [{ role: "user", metadata: { evospec_continuity_required: true } }]]) {
+  const ordinary = await turn(messages)
+  strict.deepEqual(ordinary.tools, inventory())
+  strict.equal(ordinary.system.length, 2)
+}
+for (const tools of [{ read: {} }, {}, { evospec_continuity: null }]) {
+  const original = structuredClone(tools)
+  const denied = await turn([bounded], "child", tools)
+  strict.deepEqual(denied.system, ["host"])
+  strict.deepEqual(denied.tools, original)
+}
+const deniedCommand = await turn([user], "child", { read: {} })
+strict.doesNotMatch(JSON.stringify(deniedCommand.system), /call .evospec_continuity/)
+strict.match(JSON.stringify(deniedCommand.system), /Native invocation: \/evospec.implement/)
+const commandTurn = await turn([{ ...user, metadata: { ...bounded.metadata, ...metadata } }])
+strict.deepEqual(commandTurn.tools, inventory())
+strict.match(commandTurn.system[1].text, /evospec_continuity/)
+const complete = { command: "/evospec.complete", outcome: "BLOCKED" }
+const resultTurn = await turn([{ role: "user", metadata: {
+  ...bounded.metadata, evospec_command: "evospec.complete", evospec_command_result: complete,
+} }])
+strict.deepEqual(resultTurn.tools, {})
+strict.equal(resultTurn.system[2].text, `EvoSpec result data: ${JSON.stringify(complete)}`)
+strict.equal(lookups, 0)
+for (const sessionID of ["parent", "unavailable", "mismatch", "cycle", ""]) {
+  const retained = await turn([bounded], sessionID)
+  strict.deepEqual(retained.tools, inventory())
+  strict.equal(retained.system.length, 2)
+}
+for (const messages of [[bounded], [normal, bounded, assistant]]) {
+  const limited = await turn(messages)
+  strict.deepEqual(limited.tools, { read: {} })
+  strict.deepEqual(limited.system, ["host"])
+}
+const resumed = await turn([bounded, assistant, normal])
+strict.deepEqual(resumed.tools, inventory())
+strict.equal(resumed.system.length, 2)
+runtime.session.get = originalGet
+strict.ok((await context([user])).includes("Native invocation: /evospec.implement"))
+strict.ok((await context([user, assistant])).includes("Native invocation: /evospec.implement"))
+strict.doesNotMatch(await context([user, assistant, { role: "user", content: user.content }]), /Native invocation:/)
+strict.doesNotMatch(await context([{ role: "user", content: [{ type: "text", text: "/evospec.status" }] }]), /Native invocation:/)
+strict.doesNotMatch(await context([{ role: "user", metadata: { evospec_command: "evospec.complete" } }]),
   /Native invocation:/)
-strict.doesNotMatch(context([{ role: "user", metadata: { evospec_command: "evospec.legacy" } }]),
+strict.doesNotMatch(await context([{ role: "user", metadata: { evospec_command: "evospec.legacy" } }]),
   /Native invocation:/)
 for (const { text, metadata } of prompts) {
   const name = metadata.evospec_command
-  const instructions = context([{ role: "user", content: [{ type: "text", text }], metadata }])
+  const instructions = await context([{ role: "user", content: [{ type: "text", text }], metadata }])
   strict.ok(instructions.includes(`Native invocation: /${name}`))
   if (name === "evospec.clarify") {
     strict.match(instructions, /unresolved material differences/)

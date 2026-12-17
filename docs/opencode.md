@@ -589,6 +589,28 @@ checkpoint. Record only directly observed host permission
 behavior. The historical host pin and automated fixtures are not current
 native qualification; see [release readiness](release-readiness.md).
 
+## Continuity in delegated turns
+
+OpenCode integrations can omit the continuity schema from a child turn
+when the entire assignment can be completed without workflow reads or
+writes. Send the following metadata on the **user message** through the
+[OpenCode prompt API](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/plugin/skill/opencode/api/session/prompt.md).
+
+```json
+{"metadata":{"evospec_continuity_required":false}}
+```
+
+The adapter checks the current session's parent and the latest user message
+on each request. The omission lasts through tool calls for that turn only.
+Omit the flag for a status check, a changed assignment or any uncertain scope.
+The next unmarked turn uses the normal host inventory. Native EvoSpec commands
+keep their existing routing. No metadata grants permission or changes Core state.
+
+The [built-in subagent tool in OpenCode 2.5.1](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/tool/plugin/subagent.ts)
+does not forward this metadata. Text in a prompt, an agent name and session
+metadata cannot opt in. If the host already excludes the tool, EvoSpec
+suppresses its invocation guidance and leaves other tools alone.
+
 ## Refresh after an EvoSpec update
 
 After [updating and verifying the runtime](standalone-cli.md#update-or-uninstall),
