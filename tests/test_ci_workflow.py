@@ -48,12 +48,12 @@ class CIWorkflowTests(unittest.TestCase):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(
-            triggers.strip("\n"),
+            triggers.split("  workflow_call:", 1)[0].strip("\n"),
             '  pull_request:\n  push:\n    branches: [master]\n    tags: ["v*"]\n  workflow_dispatch:',
         )
         for removed in (
             "runner_target", "RUNNER_TARGET", "self-hosted", "pull_request_target",
-            "smoke_only", "workflow_call", "Verify runner identity",
+            "smoke_only", "Verify runner identity",
         ):
             self.assertNotIn(removed, workflow)
         self.assertIn("\npermissions:\n  contents: read\n\njobs:\n", workflow)
@@ -134,15 +134,15 @@ class CIWorkflowTests(unittest.TestCase):
         )
 
     def test_event_routing_dependencies_and_non_success_blocking(self) -> None:
-        manual = "github.event_name == 'workflow_dispatch'"
+        qualification = "(github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')"
         guarded_jobs = (
             ("validate", "github.event_name == 'pull_request' || "
              "(github.event_name == 'push' && github.ref == 'refs/heads/master')", []),
             ("release-identity", "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')", []),
-            ("build-distribution", manual, []),
-            ("full-validation", manual, []),
-            ("installed-smoke", manual + " && success()", ["build-distribution"]),
-            ("release-candidate", manual + " && success()", ["[build-distribution, full-validation, installed-smoke]"]),
+            ("build-distribution", qualification, []),
+            ("full-validation", qualification, []),
+            ("installed-smoke", qualification + " && success()", ["build-distribution"]),
+            ("release-candidate", qualification + " && success()", ["[build-distribution, full-validation, installed-smoke]"]),
         )
         for name, condition, needs in guarded_jobs:
             with self.subTest(job=name):
@@ -454,7 +454,7 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertIn("does not build or upload artifacts", ordinary)
         self.assertNotRegex(ordinary, r"typecheck|wheel/sdist|installed-artifact smoke")
         for required in (
-            "runs only on manual dispatch, with no inputs", "`v*` tag pushes run only the exact-tag identity job",
+            "runs on manual dispatch with no inputs or during automatic release", "`v*` tag pushes run only the exact-tag identity job",
             "Linux runs full unittest discovery", "Windows runs the focused source set in three parallel shards",
             "While the build runs", "Independent Linux and Windows jobs wait only for the build",
             "typecheck the checkout", "After the build, all six source lanes, and both installed-smoke jobs pass",

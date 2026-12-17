@@ -6,6 +6,12 @@ on:
     branches: [master]
     tags: ["v*"]
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact-id:
+        value: ${{ jobs.release-candidate.outputs.artifact-id }}
+      manifest:
+        value: ${{ jobs.build-distribution.outputs.manifest-sha256 }}
 
 permissions:
   contents: read
@@ -93,7 +99,7 @@ jobs:
 
   build-distribution:
     name: Assemble distribution input
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     outputs:
@@ -131,7 +137,7 @@ jobs:
 
   full-validation:
     name: Full suite / ${{ matrix.os }} / ${{ matrix.shard }} / Python ${{ matrix.python }}
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-2022' && 60 || 45 }}
     strategy:
@@ -196,7 +202,7 @@ jobs:
 
   installed-smoke:
     name: Typecheck and installed smoke / ${{ matrix.os }}
-    if: ${{ github.event_name == 'workflow_dispatch' && success() }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && success() }}
     needs: build-distribution
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -243,7 +249,9 @@ jobs:
 
   release-candidate:
     name: Release candidate
-    if: ${{ github.event_name == 'workflow_dispatch' && success() }}
+    outputs:
+      artifact-id: ${{ steps.upload-candidate.outputs.artifact-id }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && success() }}
     needs: [build-distribution, full-validation, installed-smoke]
     runs-on: ubuntu-22.04
     timeout-minutes: 10

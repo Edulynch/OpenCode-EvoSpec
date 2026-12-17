@@ -66,7 +66,7 @@ jobs:
               os.environ["REPOSITORY"].casefold() == repository.casefold()
               and (event.get("repository") or {}).get("full_name", "").casefold() == repository.casefold()
               and pr.get("state") == "open"
-              and pr.get("draft") is False
+              and isinstance(pr.get("draft"), bool)
               and base_repo.casefold() == repository.casefold()
               and base.get("ref") == "master"
               and head_repo.casefold() == repository.casefold()
@@ -74,6 +74,9 @@ jobs:
           )
           state = "success" if valid else "failure"
           description = "Canonical same-repository master source" if valid else "PR must use a valid canonical same-repository branch other than master"
+          if valid and pr["draft"]:
+              state = "pending"
+              description = "Waiting for ready for review"
           payload = json.dumps({
               "state": state,
               "context": "Promotion source",
@@ -98,7 +101,7 @@ jobs:
                       raise SystemExit("PROMOTION_STATUS_WRITE_FAILED")
           except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
               raise SystemExit("PROMOTION_STATUS_WRITE_FAILED")
-          print(f"PROMOTION_SOURCE: {'PASS' if valid else 'FAIL'} (metadata only; no PR code executed)")
+          print(f"PROMOTION_SOURCE: {state} (metadata only; no PR code executed)")
           if not valid:
               raise SystemExit("PROMOTION_SOURCE_INVALID")
           PY

@@ -108,17 +108,18 @@ tagged release, not every subsequent master commit.
   [first hosted run](https://github.com/Edulynch/OpenCode-EvoSpec/actions/runs/50009235568).
 - Promote `develop` to `master` with a merge commit. Other non-master branches in the same
   repository are eligible too. The [promotion guard](../.github/workflows/promotion-guard.yml)
-  sets `Promotion source` on the PR head for open, non-draft PRs from those branches.
+  sets `Promotion source` to pending for valid drafts and rechecks the head on ready for review.
+  Invalid sources still fail. Converting back to draft restores pending.
   It reads base-owned event metadata, never checks out PR code and has only `statuses: write`.
 - Both branches block deletion and force pushes. Version tags matching `v*` block updates
-  and deletion. The rules allow tag creation. A merge does not publish a release.
+  and deletion. The rules allow tag creation. Ordinary merges do not publish releases.
 
 ### Workflow coverage
 
 - **Ordinary validation:** Pull requests and pushes to `master`, including docs/specs-only changes,
   run only the deterministic Python 3.11 unittest subset on both platforms. The aggregate
   checks the matrix result. Ordinary validation does not build or upload artifacts.
-- **Targeted qualification:** Distribution qualification runs only on manual dispatch, with no inputs.
+- **Targeted qualification:** Distribution qualification runs on manual dispatch with no inputs or during automatic release.
   A build job audits the wheel and sdist and checksums both in the `distribution-input` artifact.
   While the build runs, Linux runs full unittest discovery, including the portable permutations.
   Three parallel groups cover the composed ALL mandate, the remaining OpenCode integration tests,
@@ -258,13 +259,26 @@ The following applies to a new release, not outstanding work for v0.7.0:
 
 - Confirm supported scope and document the actual qualification limits. Reconcile
   current documentation and changelog with the candidate.
-- Run [manual CI qualification](#github-hosted-ci) on the exact final commit.
+- Update `.project-version` (exactly `vX.Y.Z`, no newline) and put a single
+  `## X.Y.Z - Title` section with release notes first in `CHANGELOG.md`.
+  The version must exceed both the previous master version and the latest release.
+- Open a same-repository PR to `master` titled exactly `release: vX.Y.Z`.
+  The repository owner's merge of this named PR explicitly authorizes publication.
+  Keep both changes in that merge. Never merge a version bump as routine maintenance.
+- [Automatic promotion](../.github/workflows/release.yml) starts after successful
+  master push CI. It checks the exact FAST attempt and invokes the same
+  [qualification](#github-hosted-ci) as a manual rehearsal on that commit.
   Verify source checks, typecheck, package metadata/license/resources/entry points,
   archive safety, both installed uv lifecycles and the three-file candidate round trip.
   Record commit, artifact ID and all three SHA-256 digests; do not reuse PASS across
   different source commits.
-- Obtain explicit owner publication authorization. Create the annotated release
-  tag and require actual exact-tag CI success before publishing the qualified assets.
+- The workflow creates or verifies the annotated tag, runs the exact-tag validator
+  in a read-only job and attaches the qualified files to a draft. It verifies
+  the draft digests and master SHA before publishing. No rebuild or PyPI upload.
+- Keep immutable releases enabled. Set `EVOSPEC_RELEASE_IMMUTABILITY_CONFIRMED=true`
+  after an administrator verifies the setting. Clear it if that setting changes.
+  On failure inspect the run, tag and draft. Retry a failed job only for the same
+  master SHA. Stop on conflicting tags or existing drafts and never replace assets.
 - Verify the public tag, asset inventory, and each downloaded file's SHA-256
   against the qualified candidate and `SHA256SUMS`. Do not rebuild or overwrite
   published assets just to reproduce the recorded result.
@@ -279,8 +293,8 @@ A release tag must be an annotated `v<version>` tag whose version exactly
 matches `.project-version`. Create it only after the pre-publication gates pass
 and the owner authorizes it. The release identity validator checks the
 exact stable tag name, annotated object type and target at HEAD. Alternate
-spellings, prereleases and build metadata are refused. It is read-only. The current CI builds
-and validates candidates; it does not create tags or publish release assets.
+spellings, prereleases and build metadata are refused. It is read-only. CI builds and validates candidates. Only the separate
+release workflow can create tags and publish qualified GitHub assets.
 
 The inspected reference source contains no `uv.lock`. Do not claim
 lockfile-based reproducibility or change dependency authority during
