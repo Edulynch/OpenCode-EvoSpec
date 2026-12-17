@@ -2,3 +2,4 @@
 /.project-version -text !eol
 ops/actions-runner/*.sh text eol=lf
 tests/fixtures/opencode-v0.3.3-windows-x86_64/resources/** -text !eol whitespace=cr-at-eol
+/docs/assets/evospec-cover.png -text !eol

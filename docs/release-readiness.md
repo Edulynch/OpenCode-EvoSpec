@@ -190,6 +190,20 @@ separately validated Python artifacts. See [current CI behavior](#github-hosted-
 are not uploaded EvoSpec release assets. Release-provided checksums do not
 independently authenticate a publisher. See [uv distribution](standalone-cli.md#uv-distribution).
 
+## Platform checks
+
+The README badges cover the [v0.18.0 wheel](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.18.0).
+We checked its SHA-256 against the published checksums and installed it with uv in isolated environments.
+
+| Platform | Python | Result |
+| --- | --- | --- |
+| Windows | 3.11.16 | READY |
+| Linux on WSL 2 (Ubuntu 24.04) | 3.12.3 | READY |
+
+In each disposable project, we checked the version, ran `evospec integrate opencode`, confirmed
+`Readiness: READY` with `evospec doctor` and removed the integration. Live model calls and native
+OpenCode permission dialogs are outside these checks.
+
 ## Product and platform qualification boundaries
 
 - **Current Composed workflow:** source/Core/protocol/adapter fixtures and
