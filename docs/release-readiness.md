@@ -1,5 +1,14 @@
 # Release Readiness
 
+## OpenCode badge
+
+On Windows, [OpenCode v2.6.0](https://github.com/anomalyco/opencode/commit/9399e28ed575268f8fedd04d790b7c32c0352b54)
+loaded the integration from the published [EvoSpec v0.18.1 wheel](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.18.1)
+in an isolated project. A local simulated model called `evospec_continuity` with `status`.
+Core returned `CONTINUITY_NOT_INITIALIZED` as expected for an empty project.
+This checks tool discovery and a read-only request. Provider behavior, permission
+dialogs and full workflow execution remain unverified by this check.
+
 ## Current distribution and decision
 
 **v0.18.0 release preparation.** The [delegated turn contract](opencode.md#continuity-in-delegated-turns)

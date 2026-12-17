@@ -8,7 +8,7 @@
 
 🌐 **[English](README.md) · Español**
 
-[![Última versión](https://img.shields.io/github/v/release/Edulynch/OpenCode-EvoSpec?style=flat-square)](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) [![Windows validado](https://img.shields.io/badge/Windows-validado-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![Linux (WSL 2)](https://img.shields.io/badge/Linux-WSL%202-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![OpenCode v2.5.1](https://img.shields.io/badge/OpenCode-v2.5.1-2563eb?style=flat-square)](https://github.com/anomalyco/opencode/releases/tag/v2.5.1) [![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-f59e0b?style=flat-square)](LICENSE)
+[![Última versión](https://img.shields.io/github/v/release/Edulynch/OpenCode-EvoSpec?style=flat-square)](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) [![Windows validado](https://img.shields.io/badge/Windows-validado-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![Linux (WSL 2)](https://img.shields.io/badge/Linux-WSL%202-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![OpenCode v2.6.0](https://img.shields.io/badge/OpenCode-v2.6.0-2563eb?style=flat-square)](https://github.com/anomalyco/opencode/releases/tag/v2.6.0) [![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-f59e0b?style=flat-square)](LICENSE)
 
 **[⚡ Instala](#fast-install) · [🎯 Primera funcionalidad](#your-first-task) · [🔄 Retoma](#resume) ·
 [🧭 OpenCode](#opencode-commands) · [🛠️ CLI](#evospec-cli) · [🩺 Ayuda](#help) · [📚 Guías](#guides)**
