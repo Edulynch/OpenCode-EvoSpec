@@ -141,6 +141,7 @@ class CIWorkflowTests(unittest.TestCase):
             "        if: ${{ runner.os == 'Linux' }}\n"
             "        run: uv run --python ${{ matrix.python }} python -m tests.linux_suite ${{ matrix.shard }}\n",
         )
+        self.assertIn("fetch-depth: ${{ matrix.shard == 'linux' && '0' || '1' }}", validate)
         lanes = re.findall(r'os: ubuntu-22.04, python: "3.11", shard: ([\w-]+)', validate)
         self.assertCountEqual(lanes, linux_suite.LANES)
         groups = linux_suite.partition()
