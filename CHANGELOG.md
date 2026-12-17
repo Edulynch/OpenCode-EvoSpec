@@ -2,6 +2,17 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.18.0 - Continuity in delegated turns
+
+- Prompt API clients can omit the continuity schema for a child turn that
+  needs no workflow reads or writes. Set `evospec_continuity_required` to
+  `false` in the user message metadata. The next unmarked turn restores
+  normal behavior. Existing permissions and Core state stay unchanged.
+- Refresh the [OpenCode integration](docs/opencode.md#refresh-after-an-evospec-update)
+  after upgrading. Built-in OpenCode 2.5.1 delegation forwards only text.
+- Full Linux qualification now runs three groups in parallel and includes
+  the pinned adoption history check.
+
 ## 0.17.0 - Simpler adoption and workflow continuity
 
 - Adopt existing projects using local file paths, an agreed Constitution
