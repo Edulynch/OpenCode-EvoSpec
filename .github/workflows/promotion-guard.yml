@@ -7,12 +7,17 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: promotion-source-${{ github.event.number }}
+  cancel-in-progress: false
+
 jobs:
   source:
     if: ${{ github.repository == 'Edulynch/OpenCode-EvoSpec' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      pull-requests: read
       statuses: write
     steps:
       - name: Validate base-owned pull request metadata and set head status
@@ -38,12 +43,27 @@ jobs:
                   event = json.load(stream)
           except OSError:
               raise SystemExit("PROMOTION_EVENT_PATH_UNREADABLE")
-          pr = event.get("pull_request") or {}
+          sha = ((event.get("pull_request") or {}).get("head") or {}).get("sha")
+          if not isinstance(sha, str) or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha) is None:
+              raise SystemExit("PROMOTION_HEAD_SHA_INVALID")
+          number = event.get("number")
+          if type(number) is not int or number < 1:
+              raise SystemExit("PROMOTION_NUMBER_INVALID")
+          request = urllib.request.Request(
+              f"https://api.github.com/repos/{repository}/pulls/{number}",
+              headers={"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"},
+          )
+          with urllib.request.urlopen(request, timeout=20) as response:
+              pr = json.load(response)
+          if pr.get("number") != number:
+              raise SystemExit("PROMOTION_NUMBER_MISMATCH")
+          if (pr.get("head") or {}).get("sha") != sha:
+              print("Superseded PR head. Leaving its replacement to the synchronize event.")
+              raise SystemExit(0)
           base = pr.get("base") or {}
           head = pr.get("head") or {}
           base_repo = (base.get("repo") or {}).get("full_name", "")
           head_repo = (head.get("repo") or {}).get("full_name", "")
-          sha = head.get("sha", "")
           head_ref = head.get("ref")
           source_ref_allowed = (
               isinstance(head_ref, str)
@@ -60,13 +80,11 @@ jobs:
                   for part in head_ref.split("/")
               )
           )
-          if not isinstance(sha, str) or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha) is None:
-              raise SystemExit("PROMOTION_HEAD_SHA_INVALID")
           valid = (
               os.environ["REPOSITORY"].casefold() == repository.casefold()
               and (event.get("repository") or {}).get("full_name", "").casefold() == repository.casefold()
               and pr.get("state") == "open"
-              and pr.get("draft") is False
+              and isinstance(pr.get("draft"), bool)
               and base_repo.casefold() == repository.casefold()
               and base.get("ref") == "master"
               and head_repo.casefold() == repository.casefold()
@@ -74,6 +92,9 @@ jobs:
           )
           state = "success" if valid else "failure"
           description = "Canonical same-repository master source" if valid else "PR must use a valid canonical same-repository branch other than master"
+          if valid and pr["draft"]:
+              state = "pending"
+              description = "Waiting for ready for review"
           payload = json.dumps({
               "state": state,
               "context": "Promotion source",
@@ -98,7 +119,7 @@ jobs:
                       raise SystemExit("PROMOTION_STATUS_WRITE_FAILED")
           except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError):
               raise SystemExit("PROMOTION_STATUS_WRITE_FAILED")
-          print(f"PROMOTION_SOURCE: {'PASS' if valid else 'FAIL'} (metadata only; no PR code executed)")
+          print(f"PROMOTION_SOURCE: {state} (metadata only; no PR code executed)")
           if not valid:
               raise SystemExit("PROMOTION_SOURCE_INVALID")
           PY

@@ -6,6 +6,12 @@ on:
     branches: [master]
     tags: ["v*"]
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact-id:
+        value: ${{ jobs.release-candidate.outputs.artifact-id }}
+      manifest:
+        value: ${{ jobs.build-distribution.outputs.manifest-sha256 }}
 
 permissions:
   contents: read
@@ -93,7 +99,7 @@ jobs:
 
   build-distribution:
     name: Assemble distribution input
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     outputs:
@@ -131,7 +137,7 @@ jobs:
 
   full-validation:
     name: Full suite / ${{ matrix.os }} / ${{ matrix.shard }} / Python ${{ matrix.python }}
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-2022' && 60 || 45 }}
     strategy:
@@ -196,7 +202,7 @@ jobs:
 
   installed-smoke:
     name: Typecheck and installed smoke / ${{ matrix.os }}
-    if: ${{ github.event_name == 'workflow_dispatch' && success() }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && success() }}
     needs: build-distribution
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -243,7 +249,12 @@ jobs:
 
   release-candidate:
     name: Release candidate
-    if: ${{ github.event_name == 'workflow_dispatch' && success() }}
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.upload-candidate.outputs.artifact-id }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && success() }}
     needs: [build-distribution, full-validation, installed-smoke]
     runs-on: ubuntu-22.04
     timeout-minutes: 10
@@ -285,15 +296,26 @@ jobs:
         shell: bash
         env:
           ARTIFACT_ID: ${{ steps.upload-candidate.outputs.artifact-id }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
             echo 'Expected one positive release-candidate artifact ID.' >&2
             exit 1
           fi
           printf 'release-candidate artifact-id=%s\n' "$ARTIFACT_ID"
+          for delay in 1 2 4 8 16; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" |
+              jq -e --arg id "$ARTIFACT_ID" 'any(.artifacts[]; (.id|tostring) == $id and .name == "release-candidate" and .expired == false)'; then
+              exit 0
+            fi
+            sleep "$delay"
+          done
+          echo "Candidate not visible in this run" >&2
+          exit 1
       - name: Download uploaded release candidate
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
+          github-token: ${{ github.token }}
           artifact-ids: ${{ steps.upload-candidate.outputs.artifact-id }}
           path: ${{ runner.temp }}/release-candidate-download
           merge-multiple: true

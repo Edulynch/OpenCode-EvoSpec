@@ -48,16 +48,17 @@ class CIWorkflowTests(unittest.TestCase):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(
-            triggers.strip("\n"),
+            triggers.split("  workflow_call:", 1)[0].strip("\n"),
             '  pull_request:\n  push:\n    branches: [master]\n    tags: ["v*"]\n  workflow_dispatch:',
         )
         for removed in (
             "runner_target", "RUNNER_TARGET", "self-hosted", "pull_request_target",
-            "smoke_only", "workflow_call", "Verify runner identity",
+            "smoke_only", "Verify runner identity",
         ):
             self.assertNotIn(removed, workflow)
         self.assertIn("\npermissions:\n  contents: read\n\njobs:\n", workflow)
-        self.assertEqual(re.findall(r"(?m)^[ \t]*permissions:", workflow), ["permissions:"])
+        self.assertEqual(re.findall(r"(?m)^[ \t]*permissions:", workflow), ["permissions:", "    permissions:"])
+        self.assertIn("    permissions:\n      contents: read\n      actions: read\n", job_block(WORKFLOW, "release-candidate"))
         self.assertNotIn("contents: write", workflow)
         for old_workflow in ("phase4c-validation.yml", "phase4c-qualification.yml"):
             self.assertFalse(WORKFLOW.with_name(old_workflow).exists())
@@ -113,7 +114,8 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertIn("permissions: {}", guard)
         self.assertEqual(re.findall(r"(?m)^ +([\w-]+): write$", guard), ["statuses"])
         self.assertNotRegex(guard, r"(?m)^\s+(?:- )?uses:")
-        self.assertNotIn("${{ github.event.", guard)
+        self.assertIn("group: promotion-source-${{ github.event.number }}", guard)
+        self.assertNotIn("${{ github.event.", guard.split("jobs:", 1)[1])
         self.assertIn('repository = "Edulynch/OpenCode-EvoSpec"', guard)
         self.assertIn('head_repo.casefold() == repository.casefold()', guard)
         self.assertIn('head_ref not in ("@", "master")', guard)
@@ -134,15 +136,15 @@ class CIWorkflowTests(unittest.TestCase):
         )
 
     def test_event_routing_dependencies_and_non_success_blocking(self) -> None:
-        manual = "github.event_name == 'workflow_dispatch'"
+        qualification = "(github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run')"
         guarded_jobs = (
             ("validate", "github.event_name == 'pull_request' || "
              "(github.event_name == 'push' && github.ref == 'refs/heads/master')", []),
             ("release-identity", "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')", []),
-            ("build-distribution", manual, []),
-            ("full-validation", manual, []),
-            ("installed-smoke", manual + " && success()", ["build-distribution"]),
-            ("release-candidate", manual + " && success()", ["[build-distribution, full-validation, installed-smoke]"]),
+            ("build-distribution", qualification, []),
+            ("full-validation", qualification, []),
+            ("installed-smoke", qualification + " && success()", ["build-distribution"]),
+            ("release-candidate", qualification + " && success()", ["[build-distribution, full-validation, installed-smoke]"]),
         )
         for name, condition, needs in guarded_jobs:
             with self.subTest(job=name):
@@ -352,6 +354,8 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertIn("ARTIFACT_ID: ${{ steps.upload-candidate.outputs.artifact-id }}", guard)
         self.assertIn('if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then', guard)
         self.assertLess(guard.index("exit 1"), guard.index('printf \'release-candidate artifact-id=%s\\n\' "$ARTIFACT_ID"'))
+        self.assertIn("actions/runs/$GITHUB_RUN_ID/artifacts", guard)
+        self.assertIn("github-token: ${{ github.token }}", download)
         self.assertIn("uses: actions/download-artifact@", download)
         self.assertIn("artifact-ids: ${{ steps.upload-candidate.outputs.artifact-id }}", download)
         self.assertNotIn("name:", download)
@@ -454,7 +458,7 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertIn("does not build or upload artifacts", ordinary)
         self.assertNotRegex(ordinary, r"typecheck|wheel/sdist|installed-artifact smoke")
         for required in (
-            "runs only on manual dispatch, with no inputs", "`v*` tag pushes run only the exact-tag identity job",
+            "runs on manual dispatch with no inputs or during automatic release", "`v*` tag pushes run only the exact-tag identity job",
             "Linux runs full unittest discovery", "Windows runs the focused source set in three parallel shards",
             "While the build runs", "Independent Linux and Windows jobs wait only for the build",
             "typecheck the checkout", "After the build, all six source lanes, and both installed-smoke jobs pass",

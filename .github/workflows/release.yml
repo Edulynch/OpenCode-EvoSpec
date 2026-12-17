@@ -1,0 +1,194 @@
+name: Release / immutable master promotion
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [master]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+env:
+  GH_REPO: Edulynch/OpenCode-EvoSpec
+  SHA: ${{ github.event.workflow_run.head_sha }}
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'Edulynch/OpenCode-EvoSpec' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      notes: ${{ steps.plan.outputs.notes }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          IMMUTABLE_CONFIRMED: ${{ vars.EVOSPEC_RELEASE_IMMUTABILITY_CONFIRMED }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          gh api "repos/$GH_REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" |
+            jq -e '[.jobs[] | select(.name == "FAST / Windows" and .conclusion == "success")] | length == 1'
+          python3 -B scripts/release_plan.py
+
+  qualify:
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/ci.yml
+
+  tag:
+    needs: [plan, qualify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create or verify annotated tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/master" --jq .object.sha)" = "$SHA"
+          refs="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG")"
+          if ! jq -e --arg ref "refs/tags/$TAG" 'any(.[]; .ref == $ref)' <<< "$refs"; then
+            object="$(gh api "repos/$GH_REPO/git/tags" -f tag="$TAG" -f message="EvoSpec $TAG" -f object="$SHA" -f type=commit --jq .sha)"
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$object"
+          fi
+          oid="$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq 'select(.object.type == "tag") | .object.sha')"
+          gh api "repos/$GH_REPO/git/tags/$oid" |
+            jq -e --arg tag "$TAG" --arg sha "$SHA" '.tag == $tag and .object.type == "commit" and .object.sha == $sha'
+
+  identity:
+    needs: [plan, tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exact release tag identity
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test "$(cat .project-version)" = "$TAG"
+          python3 -B scripts/validate_release_identity.py
+
+  draft:
+    needs: [plan, qualify, identity]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+      inventory: ${{ steps.draft.outputs.inventory }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ needs.qualify.outputs.artifact-id }}
+          path: assets
+          merge-multiple: true
+      - id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          NOTES: ${{ needs.plan.outputs.notes }}
+          MANIFEST: ${{ needs.qualify.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          cd assets
+          files=(SHA256SUMS "evospec-$version-py3-none-any.whl" "evospec-$version.tar.gz")
+          test "$(find . -mindepth 1 | wc -l)" = 3
+          for file in "${files[@]}"; do test -f "$file" && ! test -L "$file" || exit 1; done
+          test "$(sha256sum SHA256SUMS | cut -d' ' -f1)" = "$MANIFEST"
+          sha256sum --strict -c SHA256SUMS
+          inventory="$(sha256sum "${files[@]}" | LC_ALL=C sort | base64 -w0)"
+          echo "inventory=$inventory" >> "$GITHUB_OUTPUT"
+          printf %s "$NOTES" | base64 -d > ../notes.md
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/master" --jq .object.sha)" = "$SHA"
+          gh release create "$TAG" --verify-tag --draft --target "$SHA" --title "EvoSpec $TAG" --notes-file ../notes.md "${files[@]}"
+          id="$(gh release view "$TAG" --json databaseId,isDraft --jq 'select(.isDraft) | .databaseId')"
+          [[ "$id" =~ ^[1-9][0-9]*$ ]]
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [plan, draft]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Verify draft before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          NOTES: ${{ needs.plan.outputs.notes }}
+          ID: ${{ needs.draft.outputs.id }}
+          INVENTORY: ${{ needs.draft.outputs.inventory }}
+          CONFIRMED: ${{ vars.EVOSPEC_RELEASE_IMMUTABILITY_CONFIRMED }}
+        run: |
+          set -euo pipefail
+          test "$CONFIRMED" = true
+          gh api "repos/$GH_REPO/releases/$ID" > draft.json
+          jq -e --arg tag "$TAG" --arg sha "$SHA" '.draft and (.prerelease | not) and .tag_name == $tag and .target_commitish == $sha and (.assets | length == 3)' draft.json
+          test "$(jq -r .body draft.json)" = "$(printf %s "$NOTES" | base64 -d)"
+          test "$(jq -r '.assets[] | (.digest | ltrimstr("sha256:")) + "  " + .name' draft.json | LC_ALL=C sort | base64 -w0)" = "$INVENTORY"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/master" --jq .object.sha)" = "$SHA"
+          gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=false --jq .html_url
+
+  verify:
+    needs: [plan, draft, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Verify immutable public release and downloaded bytes
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          ID: ${{ needs.draft.outputs.id }}
+          INVENTORY: ${{ needs.draft.outputs.inventory }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 --retry-all-errors "https://api.github.com/repos/$GH_REPO/releases/tags/$TAG" > public.json
+          jq -e --arg id "$ID" '(.id|tostring) == $id and .immutable and (.draft | not) and (.prerelease | not) and (.assets | length == 3)' public.json
+          mkdir public && cd public
+          for name in SHA256SUMS "evospec-${TAG#v}-py3-none-any.whl" "evospec-${TAG#v}.tar.gz"; do
+            curl -fsSL --retry 4 --retry-all-errors -o "$name" "https://github.com/$GH_REPO/releases/download/$TAG/$name"
+          done
+          test "$(sha256sum * | LC_ALL=C sort | base64 -w0)" = "$INVENTORY"
+          sha256sum --strict -c SHA256SUMS
