@@ -25,11 +25,11 @@ qué cambió, qué pruebas pasaron y qué falta por aprobar.
 📦 **Necesitas** [uv](https://docs.astral.sh/uv/getting-started/installation/), Git y OpenCode V2.
 La CLI requiere Python 3.11 o posterior. Los comandos funcionan en Windows y Linux.
 
-**1. Instala la CLI** en tu terminal. Para instalar otra versión, cambia `v0.18.0` por la
+**1. Instala la CLI** en tu terminal. Para instalar otra versión, cambia `v0.18.1` por la
 [etiqueta publicada][releases] que prefieras (`vX.Y.Z`).
 
 ```sh
-uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.18.0
+uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.18.1
 ```
 
 **2. Conecta tu proyecto.** Abre una terminal nueva en la raíz del proyecto y ejecuta estos comandos.

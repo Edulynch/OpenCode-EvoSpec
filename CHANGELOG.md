@@ -2,6 +2,18 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.18.1 - Release automation and contributor checks
+
+- Follow the installation and quick-start guides in English or Spanish.
+- Valid draft pull requests now keep the promotion check pending until
+  review. The check reads the current PR state and ignores superseded commits.
+- Owner-approved releases now qualify the same distribution on Linux and
+  Windows before publishing the wheel, source archive and SHA256SUMS as
+  immutable GitHub release assets.
+
+This patch updates documentation and delivery tooling. CLI behavior and
+project data formats are unchanged.
+
 ## 0.18.0 - Continuity in delegated turns
 
 - Prompt API clients can omit the continuity schema for a child turn that
