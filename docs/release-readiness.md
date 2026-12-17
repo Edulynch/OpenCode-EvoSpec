@@ -115,9 +115,9 @@ tagged release, not every subsequent master commit.
 
 ### Workflow coverage
 
-- **Ordinary validation:** Pull requests and pushes to `master`, including documentation changes,
-  run the deterministic Python 3.11 subset on both platforms and aggregate the results.
-  These jobs do not build or upload artifacts.
+- **Ordinary validation:** Pull requests and pushes to `master`, including docs/specs-only changes,
+  run only the deterministic Python 3.11 unittest subset on both platforms. The aggregate
+  checks the matrix result. Ordinary validation does not build or upload artifacts.
 - **Targeted qualification:** Distribution qualification runs only on manual dispatch, with no inputs.
   A build job audits the wheel and sdist and checksums both in the `distribution-input` artifact.
   While the build runs, Linux runs full unittest discovery, including the portable permutations.
@@ -168,7 +168,7 @@ is historical candidate-input evidence only. Neither that run nor the
 reference below qualifies v0.7.0; its exact-release qualification is recorded above.
 
 The frozen [#93](https://github.com/Edulynch/OpenCode-EvoSpec/pull/93)
-snapshot `dbeea3df…` had G1–G3 PASS and a controlled G4 pass. Those historical
+snapshot `dbeea3dfâ€¦` had G1â€“G3 PASS and a controlled G4 pass. Those historical
 results do not transfer to the #69 candidate.
 
 Reference snapshot: master [`00875503b881b1d7c5f834e44d2406b809546ec7`](https://github.com/Edulynch/OpenCode-EvoSpec/commit/00875503b881b1d7c5f834e44d2406b809546ec7),
