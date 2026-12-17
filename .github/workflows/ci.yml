@@ -43,6 +43,7 @@ jobs:
           tests.test_agent_protocol
           tests.test_release_assets
           tests.test_ci_workflow
+          tests.test_release_promotion
 
   fast:
     name: FAST / Windows

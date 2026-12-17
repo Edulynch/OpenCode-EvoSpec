@@ -18,9 +18,29 @@ REPO = "Edulynch/OpenCode-EvoSpec"
 
 
 class PromotionTests(unittest.TestCase):
-    def test_draft_ready_and_invalid_source(self) -> None:
+    def test_superseded_head_cannot_post_a_status(self) -> None:
+        script = self.guard_script()
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "event.json"
+            path.write_text(json.dumps({
+                "number": 7, "pull_request": {"head": {"sha": "a" * 40}},
+            }), encoding="utf-8")
+            env = {"GITHUB_EVENT_PATH": str(path), "GITHUB_TOKEN": "offline-test-token"}
+            current = {"number": 7, "head": {"sha": "b" * 40}}
+            with patch.dict(os.environ, env, clear=True), patch("urllib.request.urlopen") as send:
+                send.side_effect = [io.BytesIO(json.dumps(current).encode())]
+                with self.assertRaises(SystemExit) as stopped:
+                    exec(script, {})
+                self.assertEqual(stopped.exception.code, 0)
+                send.assert_called_once()
+                self.assertEqual(send.call_args.args[0].get_method(), "GET")
+
+    def guard_script(self) -> str:
         workflow = (WORKFLOWS / "promotion-guard.yml").read_text(encoding="utf-8")
-        script = textwrap.dedent(workflow.split("<<'PY'\n")[1].rsplit("\n          PY", 1)[0])
+        return textwrap.dedent(workflow.split("<<'PY'\n")[1].rsplit("\n          PY", 1)[0])
+
+    def test_draft_ready_and_invalid_source(self) -> None:
+        script = self.guard_script()
         repo = {"full_name": REPO}
         with TemporaryDirectory() as temp:
             path = Path(temp) / "event.json"
