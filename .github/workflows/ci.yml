@@ -38,6 +38,19 @@ jobs:
           tests.test_release_assets
           tests.test_ci_workflow
 
+  fast:
+    name: FAST / Windows
+    needs: validate
+    if: ${{ always() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/master')) }}
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Require both Windows and Linux source checks
+        shell: bash
+        env:
+          RESULT: ${{ needs.validate.result }}
+        run: test "$RESULT" = success
+
   release-identity:
     name: Exact release tag identity
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
