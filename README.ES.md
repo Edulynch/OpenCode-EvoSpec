@@ -10,13 +10,8 @@
 
 [![Latest release](https://img.shields.io/github/v/release/Edulynch/OpenCode-EvoSpec?style=flat-square)](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) [![CI](https://github.com/Edulynch/OpenCode-EvoSpec/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Edulynch/OpenCode-EvoSpec/actions/workflows/ci.yml) [![Windows and Linux](https://img.shields.io/badge/uv-Windows%20%26%20Linux-2563eb?style=flat-square)](docs/release-readiness.md) [![MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)](LICENSE)
 
-**[⚡ Instala o actualiza](#fast-install) ·
-[🎯 Tu primera funcionalidad](#your-first-task) ·
-[🔄 Retoma el trabajo en otra sesión](#resume)**<br>
-**[🧭 Comandos de OpenCode](#opencode-commands) ·
-[🛠️ CLI de EvoSpec](#evospec-cli) ·
-[🩺 Solución de problemas](#help) ·
-[📚 Guías](#guides)**
+**[⚡ Instala](#fast-install) · [🎯 Primera funcionalidad](#your-first-task) · [🔄 Retoma](#resume) ·
+[🧭 OpenCode](#opencode-commands) · [🛠️ CLI](#evospec-cli) · [🩺 Ayuda](#help) · [📚 Guías](#guides)**
 
 </div>
 
@@ -145,7 +140,7 @@ Empieza con `specify`, `implement` y `complete`. Usa los demás cuando necesites
 
 <a id="evospec-cli"></a>
 
-## 🛠️ CLI de EvoSpec
+## 🛠️ Comandos CLI
 
 Usa estos comandos en la terminal. Los comandos con barra se ejecutan dentro de OpenCode.
 
@@ -174,7 +169,7 @@ leer ni modificar el flujo de trabajo. La delegación nativa de OpenCode 2.5.1 s
 
 <a id="help"></a>
 
-## 🩺 Solución de problemas
+## 🩺 Ayuda y solución de problemas
 
 | ¿Qué ocurre? | Prueba esto |
 | --- | --- |
