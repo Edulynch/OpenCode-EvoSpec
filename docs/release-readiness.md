@@ -99,14 +99,17 @@ tagged release, not every subsequent master commit.
   roughly 20 seconds; it does not build or upload artifacts.
 - **Targeted qualification:** Distribution qualification runs only on manual dispatch, with no inputs.
   A build job audits the wheel and sdist and checksums both in the `distribution-input` artifact.
-  While the build runs, Linux runs full unittest discovery, including the portable permutations. Windows runs the
-  focused source set in three parallel shards. A covers refresh and worktrees, B covers
+  While the build runs, Linux runs full unittest discovery, including the portable permutations.
+  Three parallel groups cover the composed ALL mandate, the remaining OpenCode integration tests,
+  and all other discovered cases. Each runner rejects discovery errors, duplicate IDs and empty groups.
+  Only the last group fetches full history for the pinned adoption test.
+  Windows runs the focused source set in three parallel shards. A covers refresh and worktrees, B covers
   integration registration, Unicode pipes, and unsafe locators, and C keeps persistence
   together with the remaining platform and integration checks. Independent Linux and Windows jobs
   wait only for the build, typecheck the checkout, then download the same artifact by ID and verify
   the exact checkout commit, manifest digest, and package contents. Both rebuild a wheel from that
   sdist and exercise the isolated uv tool lifecycle and installed runtime outside the checkout.
-- **Candidate assembly:** After the build, all four source lanes, and both installed-smoke jobs pass,
+- **Candidate assembly:** After the build, all six source lanes, and both installed-smoke jobs pass,
   the workflow uploads the same three files as `release-candidate`. It downloads that artifact by ID,
   checks exact file names and all three digests, verifies `SHA256SUMS`, and reaudits the wheel and sdist.
 - **Version tags:** `v*` tag pushes run only the exact-tag identity job. CI does not publish a release
