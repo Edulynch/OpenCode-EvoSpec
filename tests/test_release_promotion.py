@@ -4,6 +4,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
+import subprocess
 import textwrap
 import unittest
 from pathlib import Path
@@ -100,6 +102,82 @@ class PromotionTests(unittest.TestCase):
                 with patch.object(release_plan, "command", side_effect=answers):
                     release_plan.main()
                 self.assertIn("tag=" + tag, output.read_text(encoding="utf-8"))
+
+    def test_verification_credentials_are_metadata_only(self) -> None:
+        workflow = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        verify = workflow.split("\n  verify:\n", 1)[1]
+        metadata, downloads = verify.split("      - name: Verify anonymous downloads")
+        self.assertIn("permissions:\n      contents: read\n    steps:", metadata)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", metadata)
+        self.assertIn('gh api "repos/$GH_REPO/releases/tags/$TAG"', metadata)
+        self.assertNotIn("curl ", metadata)
+        self.assertNotRegex(downloads.lower(), r"token|authorization|secrets\.|gh api")
+        self.assertIn("curl -q -fsSL --proto '=https' --retry 4 --retry-all-errors", downloads)
+        self.assertIn('= "$INVENTORY"', downloads)
+        self.assertIn("sha256sum --strict -c SHA256SUMS", downloads)
+
+    def test_verification_scripts_offline(self) -> None:
+        bash = shutil.which("bash")
+        if os.name == "nt":
+            git = shutil.which("git")
+            shell = Path(git).resolve().parent.parent / "bin" / "bash.exe" if git else None
+            bash = str(shell) if shell and shell.is_file() else None
+        if not bash or not shutil.which("jq"):
+            self.skipTest("verification scripts require Bash and jq")
+
+        workflow = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        verify = workflow.split("\n  verify:\n", 1)[1]
+        metadata, downloads = [
+            textwrap.dedent(step.split("        run: |\n", 1)[1])
+            for step in verify.split("      - name: ")[1:]
+        ]
+        env = {"PATH": os.environ["PATH"], "GH_REPO": REPO, "TAG": "v1.2.3", "ID": "42"}
+        fixture = """
+            sleep() { :; }
+            gh() {
+              [[ "$GH_TOKEN" == synthetic && "$1" == api ]] || exit 99
+              echo request >> calls
+              if [[ "$MODE" == denied || ! -f retried ]]; then
+                touch retried
+                echo 'HTTP 403' >&2
+                return 1
+              fi
+              echo "$RELEASE"
+            }
+        """
+        release = {"id": 42, "tag_name": "v1.2.3", "immutable": True,
+                   "draft": False, "prerelease": False, "assets": [{}, {}, {}]}
+        for mode, fields, expected in (
+            ("retry", {}, True), ("denied", {}, False), ("retry", {"immutable": False}, False),
+            ("retry", {"id": 43}, False), ("retry", {"draft": True}, False),
+            ("retry", {"tag_name": "v1.2.4"}, False),
+        ):
+            with self.subTest(mode=mode, fields=fields), TemporaryDirectory() as tmp:
+                result = subprocess.run(
+                    [bash, "-c", fixture + metadata], cwd=tmp, capture_output=True,
+                    env=env | {"MODE": mode, "GH_TOKEN": "synthetic", "RELEASE": json.dumps(release | fields)},
+                )
+                self.assertEqual(result.returncode == 0, expected, result.stderr)
+                self.assertEqual(len((Path(tmp) / "calls").read_text().splitlines()), 5 if mode == "denied" else 2)
+
+        fixture = """
+            curl() {
+              [[ ! -v GH_TOKEN && "$*" != *Authorization* ]] || exit 99
+              if [[ "$MODE" == denied ]]; then echo 'HTTP 403' >&2; return 22; fi
+              cp "../$name" "$name"
+            }
+            printf wheel > evospec-1.2.3-py3-none-any.whl
+            printf source > evospec-1.2.3.tar.gz
+            sha256sum evospec-* > SHA256SUMS
+            INVENTORY="$(sha256sum * | LC_ALL=C sort | base64 -w0)"
+            if [[ "$MODE" == tampered ]]; then printf bad > evospec-1.2.3.tar.gz; fi
+        """
+        for mode in ("ok", "denied", "tampered"):
+            with self.subTest(mode=mode), TemporaryDirectory() as tmp:
+                result = subprocess.run(
+                    [bash, "-c", fixture + downloads], cwd=tmp, capture_output=True, env=env | {"MODE": mode},
+                )
+                self.assertEqual(result.returncode == 0, mode == "ok", result.stderr)
 
     def test_writers_are_isolated(self) -> None:
         workflow = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")

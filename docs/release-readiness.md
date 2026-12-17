@@ -280,6 +280,10 @@ The following applies to a new release, not outstanding work for v0.7.0:
   after an administrator verifies the setting. Clear it if that setting changes.
   On failure inspect the run, tag and draft. Retry a failed job only for the same
   master SHA. Stop on conflicting tags or existing drafts and never replace assets.
+- The read-only verification job authenticates the GitHub API request for release
+  metadata with the workflow token. A separate step downloads all three public
+  files without credentials. For a 403, check which step failed and the asset
+  name in the log. Retry only the failed verification after confirming publication.
 - Verify the public tag, asset inventory, and each downloaded file's SHA-256
   against the qualified candidate and `SHA256SUMS`. Do not rebuild or overwrite
   published assets just to reproduce the recorded result.

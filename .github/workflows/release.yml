@@ -177,18 +177,38 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Verify immutable public release and downloaded bytes
+      - name: Verify immutable release metadata
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.tag }}
           ID: ${{ needs.draft.outputs.id }}
+        run: |
+          set -euo pipefail
+          for delay in 0 1 2 4 8; do
+            sleep "$delay"
+            if gh api "repos/$GH_REPO/releases/tags/$TAG" > public.json; then
+              break
+            fi
+            if [[ "$delay" == 8 ]]; then
+              echo "::error::Could not retrieve release metadata for $TAG"
+              exit 1
+            fi
+          done
+          unset GH_TOKEN
+          jq -e --arg id "$ID" --arg tag "$TAG" '
+            (.id|tostring) == $id and .tag_name == $tag and .immutable == true
+            and .draft == false and .prerelease == false and (.assets | length == 3)
+          ' public.json
+      - name: Verify anonymous downloads against the qualified inventory
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
           INVENTORY: ${{ needs.draft.outputs.inventory }}
         run: |
           set -euo pipefail
-          curl -fsSL --retry 4 --retry-all-errors "https://api.github.com/repos/$GH_REPO/releases/tags/$TAG" > public.json
-          jq -e --arg id "$ID" '(.id|tostring) == $id and .immutable and (.draft | not) and (.prerelease | not) and (.assets | length == 3)' public.json
           mkdir public && cd public
           for name in SHA256SUMS "evospec-${TAG#v}-py3-none-any.whl" "evospec-${TAG#v}.tar.gz"; do
-            curl -fsSL --retry 4 --retry-all-errors -o "$name" "https://github.com/$GH_REPO/releases/download/$TAG/$name"
+            echo "Downloading $name without credentials"
+            curl -q -fsSL --proto '=https' --retry 4 --retry-all-errors -o "$name" "https://github.com/$GH_REPO/releases/download/$TAG/$name"
           done
           test "$(sha256sum * | LC_ALL=C sort | base64 -w0)" = "$INVENTORY"
           sha256sum --strict -c SHA256SUMS
