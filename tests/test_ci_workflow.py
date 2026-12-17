@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Final
 from unittest.mock import patch
 
-from tests import installed_runtime_smoke
+from tests import installed_runtime_smoke, linux_suite
 from tests._tempdir import TemporaryDirectory
 
 ROOT: Final = Path(__file__).parents[1]
@@ -93,6 +93,8 @@ class CIWorkflowTests(unittest.TestCase):
             strategy,
             "      fail-fast: false\n      matrix:\n        include:\n"
             '          - { os: ubuntu-22.04, python: "3.11", shard: linux }\n'
+            '          - { os: ubuntu-22.04, python: "3.11", shard: linux-integration }\n'
+            '          - { os: ubuntu-22.04, python: "3.11", shard: linux-mandate }\n'
             '          - { os: windows-2022, python: "3.11", shard: windows-a }\n'
             '          - { os: windows-2022, python: "3.11", shard: windows-b }\n'
             '          - { os: windows-2022, python: "3.11", shard: windows-c }\n',
@@ -137,8 +139,16 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertEqual(
             linux,
             "        if: ${{ runner.os == 'Linux' }}\n"
-            "        run: uv run --python ${{ matrix.python }} python -m unittest discover -v\n",
+            "        run: uv run --python ${{ matrix.python }} python -m tests.linux_suite ${{ matrix.shard }}\n",
         )
+        lanes = re.findall(r'os: ubuntu-22.04, python: "3.11", shard: ([\w-]+)', validate)
+        self.assertCountEqual(lanes, linux_suite.LANES)
+        groups = linux_suite.partition()
+        selected = [case.id() for lane in lanes for case in linux_suite.cases(groups[lane])]
+        all_cases = [case.id() for case in linux_suite.cases(unittest.TestLoader().discover("."))]
+        self.assertCountEqual(selected, all_cases)
+        self.assertEqual(len(selected), len(set(selected)))
+        self.assertEqual(groups["linux-mandate"].countTestCases(), 1)
         self.assertEqual(windows[::2], ["A", "B", "C"])
         shards: dict[str, list[str]] = {}
         prefix = "uv run --python ${{ matrix.python }} python -m unittest -v".split()
@@ -186,12 +196,25 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertEqual(len(expanded), len(set(expanded)), "shards must not overlap")
         self.assertCountEqual(expanded, selected_test_ids(prior))
 
+    def test_linux_discovery_rejects_partial_or_ambiguous_groups(self) -> None:
+        with patch.object(unittest.TestLoader, "discover", return_value=unittest.TestSuite()):
+            with self.assertRaisesRegex(RuntimeError, "Empty Linux test group"):
+                _ = linux_suite.partition()
+        repeated = unittest.TestSuite([self, self])
+        with patch.object(unittest.TestLoader, "discover", return_value=repeated):
+            with self.assertRaisesRegex(RuntimeError, "Duplicate test ID"):
+                _ = linux_suite.partition()
+        with patch("tests.linux_suite.unittest.TestLoader") as loader:
+            loader.return_value.errors = ["failed to import a module"]
+            with self.assertRaisesRegex(RuntimeError, "Linux discovery failed"):
+                _ = linux_suite.partition()
+
     def test_pinned_checks_qualify_the_same_wheel_and_sdist_on_both_platforms(self) -> None:
         workflow = WORKFLOW.read_text(encoding="utf-8")
         source = job_block(WORKFLOW, "full-validation")
         self.assertIn("uv python install ${{ matrix.python }}", source)
         bun = source.split("      - uses: oven-sh/setup-bun@", 1)[1].split("      - uses:", 1)[0]
-        self.assertIn("if: ${{ matrix.shard == 'linux' || matrix.shard == 'windows-c' }}", bun)
+        self.assertIn("if: ${{ runner.os == 'Linux' || matrix.shard == 'windows-c' }}", bun)
         self.assertIn('bun-version: "1.3.11"', bun)
         smoke = job_block(WORKFLOW, "installed-smoke")
         before_download, after_download = smoke.split("      - name: Download exact distribution input\n", 1)
@@ -414,7 +437,7 @@ class CIWorkflowTests(unittest.TestCase):
             "runs only on manual dispatch, with no inputs", "`v*` tag pushes run only the exact-tag identity job",
             "Linux runs full unittest discovery", "Windows runs the focused source set in three parallel shards",
             "While the build runs", "Independent Linux and Windows jobs wait only for the build",
-            "typecheck the checkout", "After the build, all four source lanes, and both installed-smoke jobs pass",
+            "typecheck the checkout", "After the build, all six source lanes, and both installed-smoke jobs pass",
             "exact checkout commit, manifest digest", "isolated uv tool lifecycle",
             "`distribution-input`", "`release-candidate`",
             "full qualification on the exact final candidate commit",
