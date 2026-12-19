@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import cast
 from uuid import UUID, uuid4
@@ -13,7 +14,7 @@ from .codex_integration import CodexIntegrationProvider
 from .continuity import is_read_operation
 from .continuity_status import completion_continuity_result
 from .domain import ContinuityError
-from .opencode_integration import project_directory_id
+from .opencode_integration import _redirected, project_directory_id
 from .persistence import JsonValue
 from .workflow import WorkflowService
 
@@ -94,8 +95,16 @@ class Project:
     root: Path
     directory_id: tuple[int, int]
 
+    def _at_root(self) -> bool:
+        cwd = Path.cwd()
+        if os.name != "nt" or str(cwd) == str(self.root):
+            return cwd == self.root
+        # Windows can inherit an 8.3 spelling of TEMP. Never follow a junction to the pinned root.
+        return (not any(_redirected(p.lstat()) for p in (cwd, *cwd.parents))
+                and cwd.resolve(strict=True) == self.root and cwd.samefile(self.root))
+
     def check(self) -> None:
-        if (Path.cwd() != self.root or project_directory_id(self.root) != self.directory_id
+        if (not self._at_root() or project_directory_id(self.root) != self.directory_id
                 or CodexIntegrationProvider().inspect(self.root).state != "CURRENT"):
             raise ContinuityError("INVALID_PROJECT", "start Codex at the integrated root and check evospec doctor")
 

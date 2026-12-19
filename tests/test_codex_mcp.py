@@ -145,7 +145,42 @@ class CodexMcpTests(unittest.TestCase):
         self.call("write", "specify", 0, data=_SPEC, thread=_OTHER, error="STALE_REVISION")
         self.assertEqual(snapshot(self.root), before)
 
+    @unittest.skipUnless(os.name == "nt", "Windows short names only")
+    def test_stdio_accepts_short_spelling_of_the_same_physical_root(self) -> None:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetShortPathNameW(str(self.root), buf, len(buf))
+        self.assertTrue(0 < size < len(buf))
+        alias = Path(buf.value)
+        if alias == self.root:
+            self.skipTest("8.3 name creation disabled on this volume")
+        self.assertTrue(alias.samefile(self.root))
+        before = snapshot(self.root)
+        server = tomllib.loads((self.root / CONFIG).read_text(encoding="utf8"))["mcp_servers"]["evospec"]
+        result = subprocess.run([server["command"], *server["args"]], cwd=alias, capture_output=True,
+                                input=handshake() + request("read", "list", None, {}), timeout=20, check=True)
+        record = json.loads(json.loads(result.stdout.splitlines()[-1])["result"]["content"][0]["text"])
+        self.assertEqual(record["continuity"]["revision"], 0)
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_redirected_ancestor_cannot_substitute_for_a_short_name(self) -> None:
+        link = self.root.parent / "redirected"
+        try:
+            link.symlink_to(self.root.parent, target_is_directory=True)
+        except OSError:
+            self.skipTest("directory links unavailable on host")
+        try:
+            redirected = link / self.root.name
+            self.assertTrue(redirected.samefile(self.root))
+            with patch.object(Path, "cwd", return_value=redirected), self.assertRaises(ContinuityError):
+                self.project.check()
+        finally:
+            link.unlink()
+
     def test_stdio_binding_crosses_hosts_and_rejects_copies_or_removed_resources(self) -> None:
+        with self.assertRaises(ContinuityError):
+            Project(self.root, (0, 0)).check()
         server = tomllib.loads((self.root / CONFIG).read_text(encoding="utf8"))["mcp_servers"]["evospec"]
         command = [server["command"], *server["args"]]
         shadow = self.root / "evospec"
