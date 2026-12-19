@@ -171,12 +171,25 @@ class ContinuityDecisionDocument(TypedDict):
     decision: str
 
 
+ToolDecisionSource = Literal["OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION"]
+TOOL_DECISION_SOURCES = ("OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION")
+
+
+def codex_elicitation_identity(session: object, message: object) -> bool:
+    """Bind a native form response to a Codex thread, never to a chat message."""
+    return (
+        isinstance(session, str) and isinstance(message, str)
+        and re.fullmatch(r"codex:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", session) is not None
+        and re.fullmatch(r"codex-elicitation:[0-9a-f]{32}", message) is not None
+    )
+
+
 class ContinuityDecisionAdmission(TypedDict):
     id: str
     feature_id: str | None
     supersedes: str | None
     content_digest: str
-    source: Literal["OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "OPENCODE_TOOL_PERMISSION", "CALLER_SUPPLIED", "MARKDOWN"]
+    source: Literal["OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "CALLER_SUPPLIED", "MARKDOWN"] | ToolDecisionSource
     message_id: str | None
     session_id: str | None
     revision: int
@@ -618,7 +631,7 @@ def _validate_decision_admissions(
             or not isinstance(entry["content_digest"], str)
             or re.fullmatch(r"[0-9a-f]{64}", entry["content_digest"]) is None
             or entry["source"] not in (
-                "OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "OPENCODE_TOOL_PERMISSION", "CALLER_SUPPLIED", "MARKDOWN",
+                "OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", *TOOL_DECISION_SOURCES, "CALLER_SUPPLIED", "MARKDOWN",
             )
             or (
                 entry["source"] == "MARKDOWN"
@@ -640,6 +653,8 @@ def _validate_decision_admissions(
         ):
             invalid("decision admission identity or provenance is invalid")
         message, session = entry["message_id"], entry["session_id"]
+        if entry["source"] == "CODEX_MCP_ELICITATION" and not codex_elicitation_identity(session, message):
+            invalid("Codex decision requires its native thread and form request")
         if entry["source"] != "MARKDOWN" and message is not None:
             if not isinstance(message, str) or not isinstance(session, str):
                 invalid("decision admission identity or provenance is invalid")
@@ -674,14 +689,14 @@ def _validate_decision_admissions(
             archive, issuance = entry.get("adoption_digest"), entry.get("adoption_issuance")
             if (
                 adoption_digest is not None or entry.get("kind") != "CONSTITUTION"
-                or entry["source"] not in ("OPENCODE_SESSION_CONTEXT", "OPENCODE_TOOL_PERMISSION")
+                or entry["source"] not in ("OPENCODE_SESSION_CONTEXT", *TOOL_DECISION_SOURCES)
                 or entry["revision"] != 1 or target is not None
                 or not isinstance(archive, str) or re.fullmatch(r"[0-9a-f]{64}", archive) is None
                 or (
                     entry["source"] == "OPENCODE_SESSION_CONTEXT"
                     and (not isinstance(issuance, str) or re.fullmatch(r"[0-9a-f]{64}", issuance) is None)
                 )
-                or (entry["source"] == "OPENCODE_TOOL_PERMISSION" and "adoption_issuance" in entry)
+                or (entry["source"] in TOOL_DECISION_SOURCES and "adoption_issuance" in entry)
             ):
                 invalid("adoption history requires the first observed Constitution admission")
             adoption_digest = archive
@@ -1699,12 +1714,15 @@ def validate_continuity_state(
         ref = cast(str, decision["evidence_ref"])
         verdict_id = decision.get("verdict_message_id")
         identity = (decision["feature_id"], decision["session_id"], verdict_id)
-        if isinstance(verdict_id, str) and verdict_id.startswith("chat:"):
+        form = codex_elicitation_identity(decision["session_id"], verdict_id)
+        if isinstance(verdict_id, str) and verdict_id.startswith("codex-elicitation:") and not form:
+            invalid("Codex review requires its native thread and form request")
+        if isinstance(verdict_id, str) and (verdict_id.startswith("chat:") or form):
             key = (cast(str, decision["session_id"]), verdict_id)
             if not verdict_id[5:].strip() or chat_revisions.setdefault(key, cast(int, decision["revision"])) != decision["revision"]:
                 invalid("Grouped review reply was reused across revisions")
         if decision["revision"] == previous_review_revision:
-            if identity != review_group or not isinstance(verdict_id, str) or not verdict_id.startswith("chat:") or ref in review_refs:
+            if identity != review_group or not isinstance(verdict_id, str) or not (verdict_id.startswith("chat:") or form) or ref in review_refs:
                 invalid("Grouped review decisions do not identify one distinct set from the same reply")
         else:
             review_group = identity
@@ -1748,6 +1766,8 @@ def validate_continuity_state(
                 legacy_acceptance_fields | {"increment_coverage"},
             )
             or ("observed_message_id" in record and not valid_text(record["observed_message_id"], 256))
+            or (str(record.get("observed_message_id")).startswith("codex-elicitation:")
+                and not codex_elicitation_identity(record.get("session_id"), record["observed_message_id"]))
             or not isinstance(record.get("id"), str)
             or _CONTINUITY_ID.fullmatch(cast(str, record.get("id"))) is None
             or cast(str, record.get("id"))[0] != "D"
@@ -2193,6 +2213,8 @@ def validate_continuity_state(
                 },
             )
             or ("observed_message_id" in item and not valid_text(item["observed_message_id"], 256))
+            or (str(item.get("observed_message_id")).startswith("codex-elicitation:")
+                and not codex_elicitation_identity(item.get("session_id"), item["observed_message_id"]))
             or not isinstance(item["id"], str) or _CONTINUITY_ID.fullmatch(item["id"]) is None
             or item["id"][0] != "D" or item["id"] not in ids
             or not isinstance(item["feature_id"], str)
@@ -2502,7 +2524,7 @@ def _validate_continuity_journal(
             or manual_then_tool and (
                 appended != next_constitutions[len(prior_constitutions):]
                 or appended[0] != manual[0]
-                or appended[1].get("source") != "OPENCODE_TOOL_PERMISSION"
+                or appended[1].get("source") not in TOOL_DECISION_SOURCES
                 or "adoption_digest" in appended[1]
             )
             or not governance_paths <= write_digests.keys()

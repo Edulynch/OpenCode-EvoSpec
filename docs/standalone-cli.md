@@ -19,6 +19,8 @@ The CLI is not a second Composed lifecycle writer. The retained commands are:
 - `evospec integrate opencode`, `evospec integrate --refresh`, and
   `evospec integrate opencode --remove` — manage manifest-owned OpenCode
   resources while preserving unowned or modified files.
+- `evospec integrate codex` and `evospec integrate codex --remove` manage the
+  [Codex project skill and MCP server](codex.md). Use `--dry-run` to inspect either change.
 - `evospec version`, `evospec --version`, and `evospec -v` - print the same
   normalized version offline.
 - `evospec update` — check the official GitHub repository for its latest
@@ -29,7 +31,7 @@ Version, status, and doctor do not check for updates. Runtime installation and
 project integration refresh are separate actions.
 
 There is no standalone CLI mutation parity for Composed workflow operations.
-Use the installed OpenCode Composed integration for authority changes.
+Use a connected OpenCode or Codex session for authority changes.
 Status and doctor do not initialize or recover state. The `ui` command and
 embedded dashboard, already absent in v0.7.0, are retired in the current CLI.
 A ready integration on a fresh project may report
@@ -72,6 +74,23 @@ evospec doctor
 ```
 
 No PyPI release is used. See the distribution options below.
+
+## Codex and shared projects
+
+The [Codex preview](codex.md) manages one project skill and a delimited MCP entry.
+The manifest is `.evospec/codex-resources.json`. An existing unowned skill, a conflicting server,
+invalid TOML, an edited block or a redirected path stops installation. The rest of the configuration
+stays in place. Removal deletes a newly created config file only when it would be empty.
+
+`doctor` inspects the connected hosts and reports the most severe result. It checks files and bindings
+offline. Client trust, skill discovery and actual approval behavior need a running host.
+
+Both integrations use `.evospec/integrations.json`. Run `evospec integrate --refresh --dry-run`
+to preview the changes for all registered hosts. Local refresh preflights all providers and rolls
+back a failed publication together. Indexed updates require existing registration, ownership and
+the same physical project. Removing one provider keeps the other enrolled.
+A generated Codex binding includes the local interpreter, package and project identity.
+Use a local refresh to rebind a moved checkout, then reopen Codex at that root.
 
 ## OpenCode Installation Utility
 
@@ -186,7 +205,8 @@ No project integration is installed or modified by these steps.
   refresh on already-current documents is a no-op.
 - **Uninstall:** Before removing the runtime, refresh enrolled projects to a
   different working runtime or explicitly remove their integrations with
-  `evospec --project <project> integrate opencode --remove`. Then run
+  `evospec --project <project> integrate opencode --remove` and, where applicable,
+  `evospec --project <project> integrate codex --remove`. Then run
   `uv tool uninstall evospec`. This removes the uv-managed runtime and its
   launchers, not project integration files, specifications or workflow authority.
 

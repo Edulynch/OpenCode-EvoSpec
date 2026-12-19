@@ -93,6 +93,9 @@ from .continuity_documents import (
     tasks_write as _write_tasks,
 )
 from .domain import (
+    TOOL_DECISION_SOURCES,
+    ToolDecisionSource,
+    codex_elicitation_identity,
     CONTINUITY_CHECK_METHODS,
     UNBOUND_CHECK,
     PROJECT_ADOPTION_PATH,
@@ -268,6 +271,21 @@ def _render_spec_write(
 
 
 
+def is_read_operation(operation: str, data: Mapping[str, object]) -> bool:
+    """Use the same effect classification for host tools and Core synchronization."""
+    return (
+        operation in ("status", "list", "review", "verify_preflight")
+        or operation in ("adopt", "constitution", "stack") and data.get("decision_phase") != "apply"
+        or operation == "clarify" and data.get("decision_phase") == "preview"
+        or operation == "tasks" and set(data) <= {"feature_id"}
+        or operation == "use" and not data
+        or operation == "implement" and (
+            data.get("phase") == "preflight"
+            or data.get("phase", "queue") == "queue" and "task_id" not in data
+        )
+    )
+
+
 def execute(
     root: Path,
     operation: str,
@@ -277,6 +295,7 @@ def execute(
     operations: FileOperations | None = None,
     *,
     opencode_observed: bool = False,
+    codex_elicitation: str | None = None,
     compact: bool = False,
 ) -> dict[str, object]:
     """Run a read or revision-bound write; compact only the outward reply if requested."""
@@ -288,13 +307,24 @@ def execute(
         data = {}
     if type(data) is not dict:
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
-    if operation == "complete" and not opencode_observed:
+    source: ToolDecisionSource | None = "OPENCODE_TOOL_PERMISSION" if opencode_observed else None
+    if codex_elicitation is not None:
+        observation = data.get("decision_observation")
+        direct = (operation in ("complete", "review_decision")
+                  and isinstance(data.get("feature_id"), str) and bool(data["feature_id"]))
+        bound = (operation in ("constitution", "stack", "clarify", "adopt")
+                 and data.get("decision_phase") == "apply" and isinstance(observation, dict)
+                 and observation.get("message_id") == codex_elicitation)
+        if opencode_observed or not codex_elicitation_identity(session_id, codex_elicitation) or not (direct or bound):
+            raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "invalid Codex decision observation")
+        source = "CODEX_MCP_ELICITATION"
+    if operation == "complete" and not source:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "complete requires the native human command")
-    if operation == "review_decision" and not opencode_observed:
+    if operation == "review_decision" and not source:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "review requires a host-observed human verdict")
     if operation == "verify" and "shell_observation" in data and not opencode_observed:
         raise ContinuityError("OBSERVATION_REQUIRED", "only the host observation route can record a shell result")
-    observed_message_id = None
+    observed_message_id = codex_elicitation if operation in ("complete", "review_decision") else None
     if operation in ("review_decision", "accept", "close"):
         provenance_key = "verdict_message_id" if operation == "review_decision" else "observed_message_id"
         if opencode_observed:
@@ -308,16 +338,16 @@ def execute(
             observed_message_id = _text(data.get(provenance_key), "host message identity", maximum=256)
             data = {key: value for key, value in data.items() if key != provenance_key}
         elif provenance_key in data:
-            raise ContinuityError("INVALID_REQUEST", "only the OpenCode observation route supplies user attribution")
+            raise ContinuityError("INVALID_REQUEST", "only the host observation route supplies user attribution")
     constitution_phase = data.get("decision_phase") if operation == "constitution" else None
-    if constitution_phase == "apply" and not opencode_observed:
-        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "Constitution updates require the OpenCode permission-gated tool")
+    if constitution_phase == "apply" and not source:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "Constitution updates require the host's permission-gated tool")
     stack_phase = data.get("decision_phase") if operation == "stack" else None
-    if stack_phase == "apply" and not opencode_observed:
-        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "Stack updates require the OpenCode permission-gated tool")
+    if stack_phase == "apply" and not source:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "Stack updates require the host's permission-gated tool")
     if constitution_phase in ("record", "propose"):
         raise ContinuityError("INVALID_REQUEST", "the legacy Constitution proposal and recording route is retired")
-    if operation == "adopt" and data.get("decision_phase") == "apply" and not opencode_observed:
+    if operation == "adopt" and data.get("decision_phase") == "apply" and not source:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "adoption requires the permission-gated host tool")
     store = ContinuityPersistence(root, operations)
 
@@ -327,19 +357,7 @@ def execute(
         store.check_constitution_paths()
     if operation == "adopt" and data.get("decision_phase") == "apply":
         store.check_adoption_paths()
-    if (
-        operation in ("status", "list", "review", "verify_preflight")
-        or operation == "adopt" and data.get("decision_phase") != "apply"
-        or operation == "constitution" and constitution_phase != "apply"
-        or operation == "stack" and stack_phase != "apply"
-        or operation == "clarify" and data.get("decision_phase") == "preview"
-        or operation == "tasks" and set(data) <= {"feature_id"}
-        or operation == "use" and not data
-        or operation == "implement" and (
-            data.get("phase") == "preflight"
-            or data.get("phase", "queue") == "queue" and "task_id" not in data
-        )
-    ):
+    if is_read_operation(operation, data):
         result = store.read_consistent(
             lambda: _execute_operation(
                 store, operation, expected_revision, session_id, data,
@@ -348,7 +366,7 @@ def execute(
     else:
         with store.transaction():
             result = _execute_operation(
-                store, operation, expected_revision, session_id, data, opencode_observed,
+                store, operation, expected_revision, session_id, data, source,
                 observed_message_id=observed_message_id,
             )
     if compact and operation == "use" and not data and "status" not in result:
@@ -376,7 +394,7 @@ def execute(
 
 def _execute_operation(
     store: ContinuityPersistence, operation: str, expected_revision: int | None,
-    session_id: str, data: dict[str, object], opencode_observed: bool = False,
+    session_id: str, data: dict[str, object], observation_source: ToolDecisionSource | None = None,
     *, observed_message_id: str | None = None,
 ) -> dict[str, object]:
     """Preserve existing semantics after the caller selects synchronization."""
@@ -388,14 +406,14 @@ def _execute_operation(
     if operation == "constitution":
         return _constitution(
             store, state if state is not None else _empty_state(root),
-            expected_revision, session_id, data, opencode_observed,
+            expected_revision, session_id, data, observation_source,
         )
     if operation == "stack":
         return _stack(store, state if state is not None else _empty_state(root), expected_revision, session_id, data)
     if operation == "adopt":
         return _adopt(
             store, state if state is not None else _empty_state(root),
-            expected_revision, session_id, data, opencode_observed,
+            expected_revision, session_id, data, observation_source,
         )
     if state is None:
         if operation == "list":
@@ -541,7 +559,7 @@ def _execute_operation(
         return _project(store, state, session_id, decision_view=view, decision_offset=offset)
     _expect_revision(expected_revision, state["revision"])
     gap_decision = operation == "clarify" and _is_gap_decision(data)
-    if gap_decision and data.get("decision_phase") != "preview" and not opencode_observed:
+    if gap_decision and data.get("decision_phase") != "preview" and not observation_source:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a gap rule requires the permission-gated host tool")
     constitution_assessed = None
     if (
@@ -552,7 +570,7 @@ def _execute_operation(
         data, constitution_assessed = _check_constitution_review(store, state, data, gap_decision=gap_decision)
     if operation == "clarify":
         return _scoped_clarify(
-            store, state, session_id, data, opencode_observed, constitution_assessed=constitution_assessed,
+            store, state, session_id, data, observation_source, constitution_assessed=constitution_assessed,
         )
     return _mutate(store, state, operation, session_id, data, observed_message_id=observed_message_id,
                    constitution_assessed=constitution_assessed)
@@ -560,7 +578,7 @@ def _execute_operation(
 
 def _constitution(
     store: ContinuityPersistence, state: ContinuityStateData, expected_revision: int | None,
-    session_id: str, data: dict[str, object], opencode_observed: bool,
+    session_id: str, data: dict[str, object], observation_source: ToolDecisionSource | None,
 ) -> dict[str, object]:
     if state["pending"] is not None:
         raise ContinuityError("RECOVERY_REQUIRED", "a publication is pending; inspect status and recover before consulting or changing governance")
@@ -614,7 +632,7 @@ def _constitution(
         store, state, session_id, {
              **{key: value for key, value in data.items() if key != "constitution_markdown"},
              "decision_scope": "PROJECT",
-         }, opencode_observed, constitution=(markdown, None if head is None else head.get("rationale")),
+         }, observation_source, constitution=(markdown, None if head is None else head.get("rationale")),
         constitution_tool=True, constitution_before=_document_digest(publication),
         constitution_head=None if head is None else head["id"],
     )
@@ -761,7 +779,7 @@ def _stack(
 
 def _adopt(
     store: ContinuityPersistence, state: ContinuityStateData, expected_revision: int | None,
-    session_id: str, data: dict[str, object], opencode_observed: bool,
+    session_id: str, data: dict[str, object], observation_source: ToolDecisionSource | None,
 ) -> dict[str, object]:
     if state["pending"] is not None:
         raise ContinuityError("RECOVERY_REQUIRED", "inspect status and resume the existing publication before adopting")
@@ -871,7 +889,7 @@ def _adopt(
              **{key: value for key, value in data.items()
                 if key not in ("constitution_markdown", "rationale", "adoption", "stack_markdown", "stack_basis")},
             "decision_scope": "PROJECT",
-          }, opencode_observed, constitution=(markdown, rationale), adoption_publication=(material, archive),
+          }, observation_source, constitution=(markdown, rationale), adoption_publication=(material, archive),
         adoption_stack=(stack, cast(str, data["stack_basis"])) if stack is not None else None,
     )
 
@@ -906,7 +924,7 @@ def _adoption_impact(
         decision = next((
             item["id"] for item in reversed(admissions)
             if item["id"] not in superseded and item["source"] in (
-                "OPENCODE_SESSION_CONTEXT", "OPENCODE_TOOL_PERMISSION",
+                "OPENCODE_SESSION_CONTEXT", *TOOL_DECISION_SOURCES,
             )
             and item["id"] in records and records[item["id"]]["question"] == question
         ), None)
@@ -1008,7 +1026,7 @@ def _decision_observation_message(observation: object, binding: str) -> str:
 
 def _scoped_clarify(
     store: ContinuityPersistence, state: ContinuityStateData, session_id: str,
-    data: dict[str, object], opencode_observed: bool,
+    data: dict[str, object], observation_source: ToolDecisionSource | None,
     *, constitution: tuple[str, str | None] | None = None,
     adoption_publication: tuple[dict[str, object], bytes] | None = None,
     adoption_stack: tuple[bytes, str] | None = None,
@@ -1023,7 +1041,7 @@ def _scoped_clarify(
     fields = {"decision_phase", "decision_scope", "feature_id", "question", "decision", "supersedes"}
     if _is_gap_decision(data):
         fields.add("adoption_paths")
-    _keys(data, fields | {"decision_observation"} if phase == "apply" and opencode_observed else fields)
+    _keys(data, fields | {"decision_observation"} if phase == "apply" and observation_source else fields)
     scope = data.get("decision_scope", "FEATURE")
     feature: ContinuityFeatureDocument | None = None
     feature_id: str | None = None
@@ -1189,8 +1207,8 @@ def _scoped_clarify(
             "mode": "COMPOSED", "revision": state["revision"],
             "decision_proposal": {**proposal, "binding": binding},
         }
-    message_id = _decision_observation_message(data.get("decision_observation"), binding) if opencode_observed else None
-    source = "OPENCODE_TOOL_PERMISSION" if opencode_observed else "CALLER_SUPPLIED"
+    message_id = _decision_observation_message(data.get("decision_observation"), binding) if observation_source else None
+    source = observation_source or "CALLER_SUPPLIED"
     if message_id is not None and any(
         (item["source"], item["session_id"], item["message_id"]) == (source, session_id, message_id)
         for item in history
@@ -2172,7 +2190,8 @@ def _mutate(
                 "id": new_acceptance_id, "feature_id": feature_id, "cycle": feature_state["cycle"],
                 "basis_revision": state["revision"], "revision": state["revision"] + 1,
                 "session_id": session_id,
-                "reason": "Requested through /evospec.complete." if record_acceptance
+                "reason": "Confirmed through the Codex MCP form." if codex_elicitation_identity(session_id, observed_message_id)
+                else "Requested through /evospec.complete." if record_acceptance
                 else _text(data.get("reason"), "reason", maximum=2048),
                 "mandate_id": mandate_id, "outcome_digest": _acceptance_definition_digest(feature, tasks),
                 "criteria": criteria, "tasks": accepted_tasks, "increment_coverage": increment_coverage,

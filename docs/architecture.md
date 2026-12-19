@@ -9,34 +9,27 @@
 ## Current architecture: Composed continuity
 
 ```text
-OpenCode skill / fifteen Composed commands
-  (e.g. /evospec.adopt or an explicit adoption request)
-                 |
-                 v
-       evospec_continuity tool
-                 |
-                 v
-        provider-neutral protocol
-                 |
-                 v
-            WorkflowService
-                  |
-                  v
-         continuity.execute
-                  |
-                  v
-         ContinuityPersistence
-           /             \
-          v               v
-.evospec/continuity.json  managed documents in specs/
+OpenCode skill and commands          Codex project skill
+            |                                 |
+    evospec_continuity                  local stdio MCP
+            |                                 |
+      agent_protocol                    codex_tools
+            |                                 |
+            +------- WorkflowService ---------+
+                            |
+                    continuity.execute
+                            |
+                  ContinuityPersistence
+                    /               \
+      .evospec/continuity.json     specs/ Markdown
 ```
 
 Composed continuity is the sole supported operational authority in the selected
 AC4.R1 target. Core owns revision checks, validation, canonical Feature and
-Task projections, publication, journaling and recovery. OpenCode is a request
-surface and supplies its executing session; it is not a second writer or state
-owner. `.evospec/continuity.json` stores workflow identity and lifecycle state;
-managed Markdown under `specs/<feature-directory>/` holds human-readable Feature,
+Task projections, publication, journaling and recovery. OpenCode supplies the executing session.
+The [Codex adapter](codex.md) uses its host thread, the same workflow facade and the same project lock.
+`.evospec/continuity.json` stores workflow identity and lifecycle state.
+Managed Markdown under `specs/<feature-directory>/` holds human-readable Feature,
 criterion, Increment, Task, plan and decision definitions. The delimited
 `specs/README.md` index links to Feature documents but is not a separate
 authority.
@@ -63,7 +56,16 @@ Pre-admission state needs no migration. Older Core versions do not understand
 the optional admission history or the managed project decision path; do not
 downgrade a ledger after adding scoped decisions.
 
-The adapter uses the same structured path for Constitution, Adopt and Clarify
+OpenCode also searches `.agents/skills`. The Codex skill opts out of automatic invocation there.
+When both hosts are integrated, the project OpenCode skill takes precedence over the compatibility path.
+
+The [Codex MCP contract](agent-protocol.md#codex-mcp) uses a fresh native form reply for protected
+decisions. The additional `CODEX_MCP_ELICITATION` admission source records the thread and request ID.
+A Codex review or closure keeps the form ID in its existing verdict or observation field.
+Old records retain their provenance. Refresh both adapters to the same build before writing from Codex.
+Older readers can reject the new source, even after removing the Codex integration.
+
+The OpenCode adapter uses the same structured path for Constitution, Adopt and Clarify
 in chat and slash commands. It obtains a revision-bound Core preflight,
 requests ordinary host permission, and rechecks the exact terms, scope,
 requester, root and any adoption snapshot before writing. It does not

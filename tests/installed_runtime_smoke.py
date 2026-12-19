@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -337,6 +338,45 @@ def _verify_rendered_core_binding(
         raise AssertionError("Core binding checks changed project bytes")
 
 
+def _verify_installed_codex(
+    cli: Path, python: Path, installed_module: Path, root: Path,
+    status: dict[str, object], context: RuntimeContext,
+) -> None:
+    """Exercise the exact wheel-bound MCP process with a synthetic thread, without a host or model."""
+    before = _snapshot_files(root)
+    command = (str(cli), "--project", str(root), "integrate", "codex")
+    _ = subprocess.run(command, cwd=context.workspace, env=context.environment, check=True)
+    config = tomllib.loads((root / ".codex/config.toml").read_text(encoding="utf-8"))
+    server = config["mcp_servers"]["evospec"]
+    if (Path(server["command"]) != python.resolve(strict=True)
+            or Path(server["args"][-4]) != installed_module.parent
+            or server["args"][:4] != ["-I", "-S", "-B", "-c"]
+            or server["default_tools_approval_mode"] != "writes"
+            or (root / ".agents/skills/evospec/SKILL.md").read_bytes()
+            != (installed_module.parent / "resources/codex/SKILL.md").read_bytes()):
+        raise AssertionError("Codex did not bind the isolated interpreter, package and skill")
+    packets = [
+        {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}}},
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/call", "params": {
+            "name": "read", "arguments": {"operation": "status"},
+            "_meta": {"threadId": "00000000-0000-4000-8000-000000000001"},
+        }},
+    ]
+    stream = "".join(json.dumps({"jsonrpc": "2.0", **row}) + "\n" for row in packets)
+    replies = subprocess.check_output(
+        [server["command"], *server["args"]], input=stream.encode(), cwd=root, env=context.environment, timeout=30,
+    ).splitlines()
+    info, result = (json.loads(reply)["result"] for reply in replies)
+    observed = json.loads(result["content"][0]["text"])["continuity"]
+    if (info["serverInfo"]["version"] != context.expected_version or observed["revision"] != status["revision"]
+            or observed["feature"]["id"] != status["selected_feature_id"]):
+        raise AssertionError("wheel MCP did not read the same Composed Feature")
+    _ = subprocess.run((*command, "--remove"), cwd=context.workspace, env=context.environment, check=True)
+    if _snapshot_files(root) != before:
+        raise AssertionError("Codex removal changed OpenCode resources or workflow state")
+
+
 def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = None) -> None:
     """Use real uv tool commands and launchers outside the checkout without user state."""
     runtime_root = context.workspace / f"{wheel.parent.name}-{wheel.stem}"
@@ -474,6 +514,7 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
     if status.get("mode") != "COMPOSED":
         raise AssertionError("installed protocol did not preserve Composed authority")
     _verify_rendered_core_binding(plugin_text, python, installed_module, root, status, context)
+    _verify_installed_codex(cli, python, installed_module, root, status, context)
 
     empty_legacy_root = workspace / "legacy-cli-root"
     empty_legacy_root.mkdir()
