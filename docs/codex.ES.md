@@ -70,6 +70,16 @@ en el `PATH`. Su terminal debe encontrar el mismo `evospec`. Pídele que ejecute
 para comprobar la conexión. En un proyecto vacío verás la revisión 0. Si el hilo no tiene una funcionalidad
 seleccionada, usa la lista para identificarla antes de continuar.
 
+🔒 **¿Puedes leer pero no guardar?** Cambiar de carpeta en la terminal conserva los
+[permisos del hilo](https://developers.openai.com/codex/permissions/). Si aparece `WRITE_PERMISSION_DENIED`
+
+1. Abre la misma carpeta del proyecto en Codex como espacio de trabajo con escritura o concede acceso
+   solo a esa carpeta. Mantén el proyecto en su ubicación original. Copiar el registro rompe el vínculo.
+2. Ejecuta `evospec direct read status` y comprueba la funcionalidad y la revisión. Si el proyecto es
+   nuevo o el hilo no tiene una selección, ejecuta `evospec direct read list`.
+3. Continúa desde esa revisión. Si aparece `RECOVERY_REQUIRED`, revisa el cambio pendiente y sigue
+   las indicaciones de recuperación antes de hacer otro cambio.
+
 🖐️ **¿Qué queda pendiente?** Aprobar una propuesta, aceptar o rechazar un informe, introducir el resultado
 de una prueba y cerrar una funcionalidad requieren un canal de confianza. Direct permite ver la propuesta
 y guardar el progreso. Una respuesta del chat o un permiso de terminal no acreditan la confirmación.

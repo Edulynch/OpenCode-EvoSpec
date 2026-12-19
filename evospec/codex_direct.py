@@ -50,6 +50,11 @@ def run(name: str, operation: str, revision: int | None, payload: str, output: T
         return 0
     except ContinuityError as error:
         code, detail = error.code, str(error)
+        if code == "WRITE_PERMISSION_DENIED":
+            detail = (
+                "Cannot write the continuity journal. Open this same project as a writable Codex workspace "
+                "or request write access to it. Run evospec direct read status before retrying."
+            )
     except ProtocolError as error:
         code, detail = "INVALID_REQUEST", str(error)
     except (IntegrationRegistryError, RecoveryError, OSError, RuntimeError, ValueError):
