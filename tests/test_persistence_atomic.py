@@ -10,6 +10,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import cast
 from unittest.mock import patch
+from uuid import uuid4
 
 from evospec.continuity import ContinuityError, _empty_state, execute as execute_continuity
 from evospec.domain import ContinuityStateData
@@ -71,6 +72,74 @@ class AtomicPersistenceTests(unittest.TestCase):
         if current is None:
             raise AssertionError("expected initialized continuity state")
         return store, current
+
+    def test_denied_journal_creation_is_not_a_name_collision(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store, current = self._seed_continuity(root)
+            before = self._tree_snapshot(root)
+            candidate = deepcopy(current)
+            candidate["revision"] += 1
+            denied = PermissionError(errno.EACCES, "fixture refused creation")
+            # Windows can report W_OK even when the sandbox rejects every create.
+            # Bound the old mkstemp path as well so a regression cannot stall CI.
+            with patch.object(tempfile, "TMP_MAX", 4), patch.object(os, "access", return_value=True), \
+                    patch.object(os, "open", side_effect=denied) as create:
+                with self.assertRaises(ContinuityError) as raised:
+                    store.commit(current, candidate, {})
+            self.assertEqual(create.call_count, 1)
+            self.assertEqual(raised.exception.code, "WRITE_PERMISSION_DENIED")
+            self.assertEqual(self._tree_snapshot(root), before)
+
+    def test_staging_retries_only_real_collisions_without_touching_the_other_file(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            save_integration_providers(root, {"opencode"})
+            directory = root / ".evospec"
+            occupied = uuid4()
+            other = directory / f".integrations.json.{occupied.hex}.tmp"
+            other.write_bytes(b"someone else's staging file")
+            with patch("evospec.persistence.uuid4", side_effect=[occupied, uuid4()]) as names:
+                save_integration_providers(root, {"codex"})
+            self.assertEqual(names.call_count, 2)
+            self.assertEqual(other.read_bytes(), b"someone else's staging file")
+            self.assertEqual(load_integration_providers(root), ("codex",))
+            self.assertEqual(list(directory.glob("*.tmp")), [other])
+            before = self._tree_snapshot(root)
+            with patch("evospec.persistence.uuid4", side_effect=[occupied] * 9) as names:
+                with self.assertRaises(IntegrationRegistryError):
+                    save_integration_providers(root, {"opencode"})
+            self.assertEqual(names.call_count, 8)
+            self.assertEqual(self._tree_snapshot(root), before)
+
+    def test_registry_staging_is_private_and_exclusive(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(os, "open", wraps=os.open) as opened:
+                save_integration_providers(root, {"opencode"})
+            staged = [call.args for call in opened.call_args_list if call.args[1] & os.O_CREAT]
+            self.assertEqual(len(staged), 1)
+            path, flags, mode = staged[0]
+            self.assertEqual(Path(path).parent.resolve(), (root / ".evospec").resolve())
+            self.assertTrue(flags & os.O_EXCL)
+            self.assertEqual(mode, 0o600)
+            self.assertFalse(Path(path).exists())
+
+    def test_directory_sync_denial_after_replacement_still_requires_inspection(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            store, current = self._seed_continuity(root)
+            candidate = deepcopy(current)
+            candidate["revision"] += 1
+            with patch.object(FileOperations, "fsync_directory", side_effect=PermissionError):
+                with self.assertRaises(ContinuityError) as raised:
+                    store.commit(current, candidate, {})
+            self.assertEqual(raised.exception.code, "PUBLICATION_UNCERTAIN")
+            pending = store.load()
+            assert pending is not None
+            self.assertIsNotNone(pending["pending"])
+            store.recover_pending(pending)
+            self.assertEqual(store.load(), candidate)
 
     def test_integration_registry_is_independent_of_composed_authority(self) -> None:
         with TemporaryDirectory(prefix="evospec-composed-integration-registry-") as temporary:

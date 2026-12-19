@@ -32,6 +32,11 @@ Use `evospec direct write OPERATION --revision N --data -` with one UTF-8 JSON o
 Use the last observed revision and exact IDs. For small objects, `--data` also accepts inline JSON.
 After a conflict, read again and reconcile with the user. Do not replay a write blindly.
 
+On `WRITE_PERMISSION_DENIED`, stop. Ask the user to open the same project as a writable Codex workspace
+or grant scoped write access. Never copy the ledger, change permissions or switch tools to retry.
+Once access is available, read status again and check the Feature and revision. For `RECOVERY_INCOMPLETE`
+or `PUBLICATION_UNCERTAIN`, inspect status and reconcile pending work before making another change.
+
 - Use `use` with `feature_id` to select a Feature. Agree on the outcome and checks before `specify`.
   Example data for `specify` on an empty project
 

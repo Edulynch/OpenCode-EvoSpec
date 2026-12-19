@@ -31,6 +31,15 @@ The real Codex shell read an empty list, created a Feature bound to the host thr
 refusal in each fixture. Shell permissions were scripted for those commands only. This checks the
 engine and shell boundary. It establishes neither GUI behavior nor human confirmation.
 
+[Issue #225](https://github.com/Edulynch/OpenCode-EvoSpec/issues/225) covers Direct outside a writable
+workspace. On Windows with [MXC](https://developers.openai.com/codex/windows/), CLI 0.179.0 and the
+Desktop engine 0.179.0-alpha.5.1, an external project remained byte-identical after a denied plan.
+Adding that project as a writable root allowed revision 2. A journal-only grant left the next change
+pending. Restoring project access let Core recover it at revision 3, verified by the OpenCode protocol.
+Run `python -I -B tests/codex_windows_sandbox.py` with MXC and a compatible `codex.exe` on PATH.
+The [test](../tests/codex_windows_sandbox.py) uses temporary profiles, a synthetic thread ID and
+zero model turns. It does not test the graphical permission prompt.
+
 A separate private [OpenCode 2.6.4](https://github.com/anomalyco/opencode/commit/a448ad5c1c124f63b3395a2099a9f19269282247)
 skill listing on Windows returned `autoinvoke: false` for each Codex-only skill, including Direct.
 OpenCode selected `.opencode/skills/evospec` when both hosts were installed. Wait for discovery to

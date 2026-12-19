@@ -68,6 +68,16 @@ environment on `PATH`. The Codex shell must find the same `evospec`. Ask it to r
 `evospec direct read list` to check the connection. An empty project returns revision 0.
 If the thread has no selection, use the list to identify the Feature before continuing.
 
+🔒 **Can read but can't save?** Changing directories in the shell does not expand the thread's
+[write permissions](https://developers.openai.com/codex/permissions/). On `WRITE_PERMISSION_DENIED`
+
+1. Open the same project folder as a writable workspace in Codex, or grant access to just that folder.
+   Keep the original project in place. Copying its ledger breaks the project binding.
+2. Run `evospec direct read status` and check the Feature and revision. If the project is new or the
+   thread has no selection, run `evospec direct read list`.
+3. Continue from that revision. If status shows `RECOVERY_REQUIRED`, inspect the pending change and
+   follow the recovery instructions before making another edit.
+
 🖐️ **What stays pending?** Approving a proposal, accepting or rejecting a review, entering a test
 result and closing a Feature require a trusted channel. Direct can show the proposal and record
 ordinary progress. A chat reply or shell permission cannot confirm a decision. `CONFIRMATION_REQUIRED`

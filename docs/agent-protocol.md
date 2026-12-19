@@ -66,6 +66,10 @@ evospec direct write plan --revision N --data -
 - A successful call returns JSON with `continuity` and exit 0. Adapter errors return `error.code` and
   `error.detail` with exit 2. Invalid CLI syntax prints usage on stderr. On `STALE_REVISION`, read again
   and reconcile. On `INVALID_PROJECT`, check the CLI location, mode and root with `evospec doctor`.
+- `WRITE_PERMISSION_DENIED` means the OS denied writing the initial journal before replacement.
+  Stop and [check access to the same project](codex.md#direct). Once writable, read the current revision.
+  A failure publishing documents after journaling retains `RECOVERY_INCOMPLETE`. A directory sync failure
+  after replacement can return `PUBLICATION_UNCERTAIN`. Inspect status before replaying any change.
 
 ## Composed continuity wire contract
 

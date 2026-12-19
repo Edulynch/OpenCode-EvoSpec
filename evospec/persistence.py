@@ -63,7 +63,11 @@ class IntegrationRegistryError(Exception):
 
 
 class AtomicFailure(Exception):
-    """Raised when publication did not cross the replacement boundary."""
+    """Atomic publication failed, possibly during the final directory sync."""
+
+
+class _BeforeReplacement(AtomicFailure):
+    """The target has not been replaced by this write."""
 
 
 class BinaryFile(Protocol):
@@ -233,6 +237,22 @@ def _continuity_existing_lock(key: str, lock_path: Path) -> Iterator[None]:
     with _continuity_lock(key, lock_path, create=False):
         yield
 
+
+def _open_staging_file(path: Path, mode: int) -> tuple[int, Path]:
+    # Windows can report W_OK on a directory where creation is denied. In that
+    # case mkstemp can retry PermissionError up to TMP_MAX times. Only an actual
+    # name collision warrants another exclusive create in the same directory.
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
+             | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    for _ in range(8):
+        temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            return os.open(temporary, flags, mode), temporary
+        except FileExistsError:
+            continue
+    raise FileExistsError("atomic staging name collision limit reached")
+
+
 def _atomic_replace(
     path: Path, data: bytes, operations: FileOperations, *, strict_directory: bool = False,
     publish: Callable[[Path], None] | None = None, mode: int | None = None,
@@ -241,16 +261,11 @@ def _atomic_replace(
     try:
         if publish is None:
             path.parent.mkdir(parents=True, exist_ok=True)
-        if publish is not None and mode is None:
-            # New integration files use ordinary creation permissions (including umask).
-            temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-            descriptor = os.open(temporary, flags, 0o666)
-        else:
-            descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-            temporary = Path(name)
+        # Only new integration files use ordinary creation permissions (including umask).
+        creation_mode = 0o666 if publish is not None and mode is None else 0o600
+        descriptor, temporary = _open_staging_file(path, creation_mode)
     except OSError as error:
-        raise AtomicFailure("atomic temporary setup failed") from error
+        raise _BeforeReplacement("atomic temporary setup failed") from error
     try:
         handle = os.fdopen(descriptor, "wb")
     except OSError as error:
@@ -262,7 +277,7 @@ def _atomic_replace(
             operations.unlink(temporary)
         except OSError as cleanup_error:
             del cleanup_error
-        raise AtomicFailure("atomic temporary open failed") from error
+        raise _BeforeReplacement("atomic temporary open failed") from error
     try:
         if operations.write(handle, data) != len(data):
             raise OSError("incomplete atomic write")
@@ -288,7 +303,7 @@ def _atomic_replace(
             del cleanup_error
         if isinstance(error, ContinuityError) or publish is not None:
             raise
-        raise AtomicFailure("atomic publication failed before replacement") from error
+        raise _BeforeReplacement("atomic publication failed before replacement") from error
     try:
         operations.fsync_directory(path.parent)
     except OSError as error:
@@ -720,6 +735,11 @@ class ContinuityPersistence:
                 strict_directory=True,
             )
         except (AtomicFailure, RecoveryError) as error:
+            if isinstance(error, _BeforeReplacement) and isinstance(error.__cause__, PermissionError):
+                raise ContinuityError(
+                    "WRITE_PERMISSION_DENIED",
+                    "Cannot write the continuity journal. Check write access to the project and reread status.",
+                ) from error
             raise ContinuityError(
                 "PUBLICATION_UNCERTAIN",
                 "continuity journal publication is uncertain; reread before retrying",

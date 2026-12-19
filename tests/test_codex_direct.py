@@ -76,6 +76,49 @@ class CodexDirectTests(unittest.TestCase):
         self.assertEqual(self.invoke("read", "status")["revision"], 3)
         self.assertFalse((self.root / CONFIG).exists())
 
+    def test_denied_write_stops_and_the_same_project_can_resume_in_a_writable_thread(self) -> None:
+        feature = self.call("write", "specify", 0, _SPEC)["feature"]
+        plan = {"feature_id": feature["id"], "plan": "Document CSV export."}
+        before = snapshot(self.root)
+        with patch.object(os, "replace", side_effect=PermissionError("private path")) as replace:
+            error = self.call("write", "plan", 1, plan, "WRITE_PERMISSION_DENIED")
+            self.assertIn("writable", error["detail"])
+            self.assertIn("evospec direct read status", error["detail"])
+            self.assertNotIn("private path", error["detail"])
+            self.assertEqual(self.invoke("read", "status")["revision"], 1)
+            self.call("write", "plan", 0, plan, "STALE_REVISION")
+            self.call("decide", "clarify", 1, {}, "CONFIRMATION_REQUIRED")
+            replace.assert_called_once()
+        self.assertEqual(snapshot(self.root), before)
+        with patch.dict(os.environ, CODEX_THREAD_ID=_OTHER):
+            self.assertEqual(self.invoke("read", "list")["revision"], 1)
+            self.assertEqual(self.call("write", "plan", 1, plan)["revision"], 2)
+        observed = self.core.continuity("status", None, "opencode-fixture", {})
+        self.assertEqual(observed["selected_feature_id"], feature["id"])
+        self.assertEqual(observed["revision"], 2)
+
+    def test_denial_after_journaling_preserves_recovery_instead_of_retrying_plan(self) -> None:
+        feature = self.call("write", "specify", 0, _SPEC)["feature"]
+        plan = {"feature_id": feature["id"], "plan": "Document CSV export."}
+        replace = os.replace
+
+        def deny_document(source: Path, target: Path) -> None:
+            if target.is_relative_to(self.root / "specs"):
+                raise PermissionError("fixture refused document publication")
+            replace(source, target)
+
+        with patch.object(os, "replace", side_effect=deny_document):
+            self.call("write", "plan", 1, plan, "RECOVERY_INCOMPLETE")
+        pending = self.invoke("read", "status")
+        self.assertEqual(pending["status"], "RECOVERY_REQUIRED")
+        self.assertEqual(pending["revision"], 1)
+        before = snapshot(self.root)
+        self.call("write", "plan", 1, plan, "RECOVERY_REQUIRED")
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual(self.call("write", "resume", 1, {})["revision"], 2)
+        self.assertEqual(self.invoke("read", "status")["revision"], 2)
+        self.assertFalse(list(self.root.rglob("*.tmp")))
+
     def test_wrong_session_metadata_and_project_overrides_are_refused(self) -> None:
         before = snapshot(self.root)
         for thread in (None, "", "bad", _OTHER + " ", " " + _THREAD):
