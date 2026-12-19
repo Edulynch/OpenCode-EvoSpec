@@ -9,6 +9,28 @@ Core returned `CONTINUITY_NOT_INITIALIZED` as expected for an empty project.
 This checks tool discovery and a read-only request. Provider behavior, permission
 dialogs and full workflow execution remain unverified by this check.
 
+## Codex preview
+
+[Issue #221](https://github.com/Edulynch/OpenCode-EvoSpec/issues/221) adds a source adapter.
+The published v0.18.1 wheel predates this work. Use the [setup guide](codex.md) for the preview.
+
+On Windows with Codex App Server 0.179.0, the isolated check discovered the project skill,
+connected the three tools, rejected a stale write and denied a form with approvals disabled.
+A disposable session exercised a declined form, an approved clarification, Task execution records,
+review and completion. The OpenCode protocol read the same closed Feature at revision 8.
+The four interactive form responses were scripted. No model turn was started.
+
+A separate private [OpenCode 2.6.4](https://github.com/anomalyco/opencode/commit/a448ad5c1c124f63b3395a2099a9f19269282247)
+skill listing on Windows returned `autoinvoke: false` for the Codex-only fixture and selected
+`.opencode/skills/evospec` when both hosts were installed. This checks skill selection only.
+See [skill precedence](https://opencode.ai/docs/skills/#precedence) for the host rules.
+
+From a trusted source checkout with Codex on PATH, run the optional check with
+`python -I -B tests/codex_native_smoke.py`. The test uses a temporary profile and trusted fixture.
+It never inherits the user's Codex home or starts a model turn. It requires no signed-in account.
+Host discovery and RPC behavior are separate from model quality, client UI confirmation and release
+qualification. Those checks remain open.
+
 ## Current distribution and decision
 
 **v0.18.0 release preparation.** The [delegated turn contract](opencode.md#continuity-in-delegated-turns)
@@ -127,7 +149,8 @@ tagged release, not every subsequent master commit.
 ### Workflow coverage
 
 - **Ordinary validation:** Pull requests and pushes to `master`, including docs/specs-only changes,
-  run only the deterministic Python 3.11 unittest subset on both platforms. The aggregate
+  run only the deterministic Python 3.11 unittest subset on both platforms, including Codex integration
+  and MCP tests with simulated clients. The aggregate
   checks the matrix result. Ordinary validation does not build or upload artifacts.
 - **Targeted qualification:** Distribution qualification runs on manual dispatch with no inputs or during automatic release.
   A build job audits the wheel and sdist and checksums both in the `distribution-input` artifact.

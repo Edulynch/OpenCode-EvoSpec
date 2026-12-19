@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
 from .domain import (
+    TOOL_DECISION_SOURCES,
     CONSTITUTION_LIST_FIELDS,
     CONSTITUTION_STACK,
     CONSTITUTION_TEXT_FIELDS,
@@ -726,7 +727,7 @@ def admitted_constitutions(
         if entry["source"] == "MARKDOWN":
             if rationale is not None or unchanged:
                 raise ContinuityError("DOCUMENT_DIVERGED", "a Markdown version must record changed content without attribution")
-        elif entry["source"] == "OPENCODE_TOOL_PERMISSION" and "adoption_digest" not in entry:
+        elif entry["source"] in TOOL_DECISION_SOURCES and "adoption_digest" not in entry:
             if unchanged or rationale != (None if previous is None else previous.get("rationale")):
                 raise ContinuityError("DOCUMENT_DIVERGED", "a Constitution tool admission must change content without changing rationale")
         elif (rationale is None) != (entry["source"] == "OPENCODE_NATIVE_COMMAND") or (

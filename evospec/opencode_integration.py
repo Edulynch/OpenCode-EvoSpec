@@ -1,4 +1,4 @@
-"""Install OpenCode V2 resources with guarded, manifest-owned effects."""
+"""OpenCode V2 resources and the shared, manifest-owned integration transaction."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from .persistence import (
 
 PLUGIN = ".opencode/plugins/evospec/index.ts"
 MANIFEST = ".evospec/opencode-resources.json"
+CODEX_MANIFEST = ".evospec/codex-resources.json"
 _REGISTRY = ".evospec/integrations.json"
 SKILL = ".opencode/skills/evospec/SKILL.md"
 IMPLEMENTATION_GUIDE = ".opencode/skills/evospec/IMPLEMENTATION.md"
@@ -47,15 +48,15 @@ def require_origin(name, expected):
 
 try:
     package = Path(sys.argv[1])
-    for path in (package / "__init__.py", package / "agent_protocol.py"):
+    for path in (package / "__init__.py", package / "__EVOSPEC_TRANSPORT__.py"):
         if not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file():
             raise ValueError(f"unverified Core file: {path.name}")
     sys.path.append(str(package.parent))
     require_origin("evospec", package / "__init__.py")
-    require_origin("evospec.agent_protocol", package / "agent_protocol.py")
+    require_origin("evospec.__EVOSPEC_TRANSPORT__", package / "__EVOSPEC_TRANSPORT__.py")
 except (ImportError, OSError, ValueError) as error:
     sys.exit(f"EvoSpec Core binding unavailable; reinstall or refresh integration: {error}")
-from evospec.agent_protocol import main
+from evospec.__EVOSPEC_TRANSPORT__ import main
 raise SystemExit(main(sys.argv[2:]))
 """
 _RETIRED_RESOURCES = frozenset({
@@ -84,8 +85,8 @@ class IntegrationResult:
 
 
 @dataclass(frozen=True, slots=True)
-class OpenCodeIntegrationInspection:
-    """Read-only local projection of OpenCode V2 integration ownership."""
+class IntegrationInspection:
+    """Read-only local projection of project integration ownership."""
 
     registration: str
     manifest: str
@@ -122,6 +123,11 @@ class OpenCodeIntegrationInspection:
             "CONFLICT": "CONFLICT DETECTED",
             "UNREADABLE": "UNABLE TO VERIFY",
         }[state]
+
+
+@dataclass(frozen=True, slots=True)
+class OpenCodeIntegrationInspection(IntegrationInspection):
+    """OpenCode V2 resource inspection."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,9 +250,10 @@ class OpenCodeIntegrationProvider:
     def _plan(
         self, root: Path, *, remove: bool,
         registry_before: _Snapshot | None, registry_content: str | None,
+        indexed: ProjectIdentity | None = None,
     ) -> _Plan | IntegrationResult:
         return _plan(
-            root, remove=remove,
+            root, remove=remove, indexed=indexed,
             registry_content=registry_content, registry_before={root / _REGISTRY: registry_before},
         )
 
@@ -262,6 +269,7 @@ class IntegrationProvider(Protocol):
     def _plan(
         self, root: Path, *, remove: bool,
         registry_before: _Snapshot | None, registry_content: str | None,
+        indexed: ProjectIdentity | None = None,
     ) -> _Plan | IntegrationResult: ...
 
 
@@ -297,16 +305,23 @@ class IntegrationRegistry:
             )
             return plan if isinstance(plan, IntegrationResult) else plan.finish(dry_run)
 
-    def refresh(self, root: Path, *, dry_run: bool) -> IntegrationResult:
-        with _integration_root(root, dry_run) as root:
-            return self._refresh(root, dry_run=dry_run)
+    def refresh(
+        self, root: Path, *, dry_run: bool, indexed: ProjectIdentity | None = None,
+    ) -> IntegrationResult:
+        if indexed is not None:
+            project_directory_id(root)
+        with _integration_root(root, dry_run) as safe_root:
+            if indexed is not None:
+                check_indexed_project(root, indexed)
+            return self._refresh(safe_root, dry_run=dry_run, indexed=indexed)
 
-    def _refresh(self, root: Path, *, dry_run: bool) -> IntegrationResult:
+    def _refresh(self, root: Path, *, dry_run: bool, indexed: ProjectIdentity | None) -> IntegrationResult:
         try:
             before, registered = _registry_membership(root)
         except OSError:
             return IntegrationResult((), (_REGISTRY,))
-        discovered = {provider.name for provider in self.providers if provider.discover_legacy(root)}
+        discovered = {provider.name for provider in self.providers
+                      if indexed is None and provider.discover_legacy(root)}
         selected = registered | discovered
         selected_providers = tuple(
             provider for provider in self.providers if provider.name in selected
@@ -318,19 +333,36 @@ class IntegrationRegistry:
                 remove=False,
                 registry_before=before,
                 registry_content=registry_content if index == len(selected_providers) - 1 else None,
+                indexed=indexed,
             )
             for index, provider in enumerate(selected_providers)
         )
         conflicts = {path for plan in planned if isinstance(plan, IntegrationResult) for path in plan.conflicts}
         if conflicts:
             return IntegrationResult((), tuple(sorted(conflicts)))
-        changed: list[str] = []
+        # Publish all providers as one transaction, including on rollback.
+        combined = _Plan(root, project_directory_id(root), [], {})
         for plan in planned:
-            result = plan if isinstance(plan, IntegrationResult) else plan.finish(dry_run)
-            changed.extend(result.changed)
-            if result.conflicts:
-                return IntegrationResult(tuple(changed), tuple(sorted(set(result.conflicts))))
-        return IntegrationResult(tuple(changed), ())
+            if isinstance(plan, IntegrationResult):
+                return plan
+            if plan.directory_id != combined.directory_id:
+                return IntegrationResult((), (_REGISTRY,))
+            for path, image in plan.observed.items():
+                if path in combined.observed and combined.observed[path] != image:
+                    return IntegrationResult((), (path.relative_to(root).as_posix(),))
+                combined.observed[path] = image
+            combined.operations.extend(plan.operations)
+        if indexed is not None:
+            check_indexed_project(root, indexed)
+        return combined.finish(dry_run) if planned else IntegrationResult((), ())
+
+    def active(self, root: Path, *, indexed: bool = False) -> set[str]:
+        """Inspect safely registered providers, optionally discovering local manifests."""
+        _, registered = _registry_membership(root)
+        return {
+            p.name for p in self.providers
+            if p.name in registered or (not indexed and p.discover_legacy(root))
+        }
 
     def _provider(self, name: str) -> IntegrationProvider:
         for provider in self.providers:
@@ -358,6 +390,13 @@ def _resource_bytes() -> dict[str, bytes]:
 
 
 def _agent_command() -> tuple[str, ...]:
+    return core_command("agent_protocol")
+
+
+def core_command(module: str) -> tuple[str, ...]:
+    """Bind a packaged transport to this exact interpreter and package."""
+    if module not in {"agent_protocol", "codex_mcp"}:
+        raise ValueError("unknown EvoSpec transport")
     executable = Path(sys.executable)
     try:
         if not executable.is_absolute() or not executable.is_file():
@@ -366,7 +405,7 @@ def _agent_command() -> tuple[str, ...]:
     except (OSError, RuntimeError) as error:
         raise OSError("EvoSpec Core requires a resolvable Python executable; use a trusted non-alias Python") from error
     return (
-        str(executable), "-I", "-S", "-B", "-c", _CORE_BOOTSTRAP,
+        str(executable), "-I", "-S", "-B", "-c", _CORE_BOOTSTRAP.replace("__EVOSPEC_TRANSPORT__", module),
         str(Path(__file__).resolve(strict=True).parent),
     )
 
@@ -395,12 +434,12 @@ def project_directory_id(root: Path) -> tuple[int, int]:
 def _registration_id(root: Path) -> tuple[int, int, int] | None:
     path = root / _REGISTRY
     if not _safe_file(path, root):
-        raise IntegrationRegistryError("unsafe OpenCode provider registry")
-    if "opencode" not in load_integration_providers(root):
+        raise IntegrationRegistryError("unsafe project provider registry")
+    if not {"opencode", "codex"}.intersection(load_integration_providers(root)):
         return None
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_ino or _redirected(info):
-        raise IntegrationRegistryError("OpenCode provider registry is not identifiable")
+        raise IntegrationRegistryError("project provider registry is not identifiable")
     # The unchanged registry also distinguishes a copied tree after directory ID reuse.
     return info.st_dev, info.st_ino, info.st_ctime_ns
 
@@ -409,13 +448,16 @@ def record_integration_project(root: Path, directory_id: tuple[int, int], *, rem
     """Record successful explicit CLI operations, not dry runs or batch refreshes."""
     if project_directory_id(root) != directory_id:
         raise IntegrationRegistryError("project root was replaced")
-    if remove:
-        update_integration_index(root, directory_id, None)
-    elif (registration := _registration_id(root)) is not None:
+    registration = _registration_id(root)
+    if registration is None:
+        if remove:
+            update_integration_index(root, directory_id, None)
+        return
+    if "opencode" in load_integration_providers(root):
         _, ownership = _read_manifest(root, root, _resource_bytes())
         if not ownership:
             raise IntegrationRegistryError("OpenCode ownership manifest is missing or invalid")
-        update_integration_index(root, directory_id, (*directory_id, *registration))
+    update_integration_index(root, directory_id, (*directory_id, *registration))
 
 
 def check_indexed_project(root: Path, identity: ProjectIdentity) -> None:
@@ -423,9 +465,11 @@ def check_indexed_project(root: Path, identity: ProjectIdentity) -> None:
         raise IntegrationRegistryError("project root was replaced")
     registration = _registration_id(root)
     if registration is None:
-        raise IntegrationRegistryError("OpenCode is no longer registered")
+        raise IntegrationRegistryError("no supported integration is registered")
     if registration != identity[2:]:
-        raise IntegrationRegistryError("OpenCode provider registry was replaced or changed")
+        providers = set(load_integration_providers(root))
+        host = "OpenCode" if providers == {"opencode"} else "Codex" if providers == {"codex"} else "project"
+        raise IntegrationRegistryError(f"{host} provider registry was replaced or changed")
 
 
 def _safe_file(path: Path, root: Path) -> bool:
@@ -699,7 +743,8 @@ def _apply(
 
     def check_forward(path: Path) -> None:
         # The manifest grants resource ownership; the registry grants dispatch membership.
-        dependencies = observed if path == root / MANIFEST else (root / MANIFEST, root / _REGISTRY)
+        manifests = (root / MANIFEST, root / CODEX_MANIFEST)
+        dependencies = observed if path in manifests else (*manifests, root / _REGISTRY)
         for dependency in dependencies:
             if dependency != path and dependency in observed:
                 check(dependency, observed[dependency])
@@ -714,10 +759,12 @@ def _apply(
         for path, expected in observed.items():
             check(path, expected)
         # Recheck blocker-only paths without replanning any validated managed target.
-        conflicts = _legacy_v1_conflicts(root, root) + tuple(
-            target for target in _RETIRED_RESOURCES
-            if root / target not in observed and _inspect_unowned_retired_resource(root / target, root) != "MISSING"
-        )
+        conflicts: tuple[str, ...] = ()
+        if root / MANIFEST in observed:
+            conflicts = _legacy_v1_conflicts(root, root) + tuple(
+                target for target in _RETIRED_RESOURCES
+                if root / target not in observed and _inspect_unowned_retired_resource(root / target, root) != "MISSING"
+            )
         if conflicts:
             return IntegrationResult((), tuple(sorted(conflicts)))
         for operation in operations:

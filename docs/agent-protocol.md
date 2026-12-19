@@ -6,6 +6,34 @@
 > remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
 > workflow.
 
+## Codex MCP
+
+The [project skill](codex.md) uses a local stdio server. `codex_mcp.py` handles JSON-RPC initialization,
+tool discovery and form replies. `codex_tools.py` binds requests to `WorkflowService`, the same
+Composed authority as the OpenCode route below. There is no additional CLI lifecycle command.
+
+- Each call takes `operation`, optional object `data` and a nonnegative `expected_revision` for writes.
+  Results contain a JSON text item with `continuity` or `error`. Reads can require a revision for
+  pagination, check preparation or a decision preview. Start with `read` and `status` or `list`.
+- The trusted Codex client supplies `_meta.threadId` outside tool arguments. Core receives
+  `codex:<thread UUID>`. The server checks the exact launch directory, physical identity and current
+  registration. This separates threads and prevents accidental retargeting of copied projects.
+  A local process with write access to the project is outside this trust boundary.
+- **read** follows Core's effect classifier. **write** allows ordinary revision-bound changes.
+  Both return compact work projections. Codex owns its tool permissions. The project configuration
+  requests approvals for writes. No credentials, inference provider, hooks or global config are installed.
+- **decide** runs a fresh preview for Clarify, Constitution, Stack and Adopt. It binds the response
+  to the exact Core proposal. Review selects one pending `evidence_ref` and a proposed verdict.
+  Complete targets the selected Feature and derives the acceptance ID and document basis on the server.
+  Each operation requires a distinct [MCP form](https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation).
+  Missing support, cancellation, mismatched responses and stale revisions fail closed.
+  The request ID identifies a host response. It cannot prove a person saw a particular UI.
+- For `verify`, send only the preflight identifiers and any review report. Core observes artifacts.
+  Python and Node test receipts require an exit code and digest supplied in the **decide** form.
+  Core records `CALLER_FORWARDED_UNATTESTED`. Do not submit an OpenCode shell observation through Codex.
+- The server accepts newline-delimited requests up to 1 MiB and refuses a form larger than 32 KiB.
+  Inspect [the packaged skill](../evospec/resources/codex/SKILL.md) for operation examples.
+
 ## Composed continuity wire contract
 
 The installed OpenCode integration exposes one typed tool,

@@ -8,13 +8,13 @@ import sys
 from collections.abc import Sequence
 from typing import TextIO
 
+from .codex_integration import CodexIntegrationProvider
 from .domain import ContinuityError
 from .opencode_integration import (
     IntegrationRegistry,
-    OpenCodeIntegrationInspection,
+    IntegrationInspection,
     OpenCodeIntegrationProvider,
     check_indexed_project,
-    integrate,
     project_directory_id,
     record_integration_project,
 )
@@ -44,7 +44,7 @@ def _parser() -> _ArgumentParser:
     commands.add_parser("doctor")
     _ = commands.add_parser("update", help="Check for a newer stable release; show manual install and indexed integration refresh commands")
     integration = commands.add_parser("integrate")
-    integration.add_argument("target", choices=("opencode", "list", "update"), nargs="?")
+    integration.add_argument("target", choices=("opencode", "codex", "list", "update"), nargs="?")
     integration.add_argument("--dry-run", action="store_true")
     integration.add_argument("--remove", action="store_true")
     integration.add_argument("--refresh", action="store_true")
@@ -122,6 +122,28 @@ def _nearest_project() -> Path | None:
     return None
 
 
+_HOSTS = {"OpenCode": OpenCodeIntegrationProvider(), "Codex": CodexIntegrationProvider()}
+_REGISTRY = IntegrationRegistry(_HOSTS.values())
+
+
+def _inspect_hosts(root: Path, output: TextIO, *, indexed: bool = False) -> dict[str, IntegrationInspection]:
+    try:
+        active = _REGISTRY.active(root, indexed=indexed)
+    except (OSError, IntegrationRegistryError):
+        if indexed:
+            raise
+        active = {"opencode", "codex"}
+    inspections: dict[str, IntegrationInspection] = {}
+    for name, provider in _HOSTS.items():
+        if provider.name in (active or {"opencode"}):
+            try:
+                inspections[name] = provider.inspect(root)
+            except OSError as error:
+                print(f"{name} binding: UNAVAILABLE ({error})", file=output)
+                inspections[name] = IntegrationInspection("UNREADABLE", "UNREADABLE", ())
+    return inspections
+
+
 def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, output: TextIO) -> int:
     listing = arguments.target == "list"
     batch = arguments.target == "update"
@@ -135,18 +157,18 @@ def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, out
         parser.error("integrate update does not accept --remove")
     if listing and (arguments.remove or arguments.dry_run):
         parser.error("integrate list is read-only and does not accept --remove or --dry-run")
-    if not arguments.refresh and arguments.target is None:
-        parser.error("an integration target is required unless --refresh is used")
     try:
         if listing or batch:
             return _indexed_integrations(output, listing=listing, dry_run=arguments.dry_run)
         root = Path(arguments.root or ".").expanduser().resolve()
         directory_id = project_directory_id(root)
-        registry = IntegrationRegistry((OpenCodeIntegrationProvider(),))
+        registry = _REGISTRY
         if arguments.refresh:
             result = registry.refresh(root, dry_run=arguments.dry_run)
         else:
-            result = registry.integrate(root, "opencode", dry_run=arguments.dry_run, remove=arguments.remove)
+            if arguments.target is None:
+                parser.error("an integration target is required unless --refresh is used")
+            result = registry.integrate(root, arguments.target, dry_run=arguments.dry_run, remove=arguments.remove)
         if result.conflicts:
             print(f"ERROR conflicts: {', '.join(result.conflicts)}", file=output)
             return 2
@@ -171,9 +193,11 @@ def _indexed_integrations(output: TextIO, *, listing: bool, dry_run: bool) -> in
         try:
             if listing:
                 check_indexed_project(root, identity)
-                label = OpenCodeIntegrationProvider().inspect(root).label
+                hosts = _inspect_hosts(root, output, indexed=True)
+                label = (hosts["OpenCode"].label if set(hosts) == {"OpenCode"} else
+                         " | ".join(f"{name}: {inspection.label}" for name, inspection in hosts.items()))
             else:
-                result = integrate(root, dry_run=dry_run, indexed=identity)
+                result = _REGISTRY.refresh(root, dry_run=dry_run, indexed=identity)
                 if result.conflicts:
                     raise IntegrationRegistryError(f"unsafe or missing resources: {', '.join(result.conflicts)}")
                 label = ("WOULD REFRESH" if dry_run else "REFRESHED") if result.changed else "UP TO DATE"
@@ -247,11 +271,17 @@ def _render_doctor(root: Path, workflow: WorkflowService, version: str, output: 
         print("Project: UNUSABLE", file=output)
         return 2
     print(f"Project: USABLE {target}", file=output)
-    try:
-        integration = OpenCodeIntegrationProvider().inspect(target)
-    except OSError as error:
-        print(f"OpenCode binding: UNAVAILABLE ({error})", file=output)
-        integration = OpenCodeIntegrationInspection("UNREADABLE", "UNREADABLE", ())
+    hosts = _inspect_hosts(target, output)
+
+    def render_hosts() -> None:
+        for name, inspection in hosts.items():
+            _render_integration(name, inspection, output)
+            _render_host_readiness(name, inspection, output)
+
+    def remediation(*, authority_ready: bool = False) -> None:
+        for name, inspection in hosts.items():
+            _render_remediation(name, inspection, output, authority_ready=authority_ready)
+
     try:
         status = _composed_status(workflow)
     except (ContinuityError, RecoveryError) as error:
@@ -263,25 +293,24 @@ def _render_doctor(root: Path, workflow: WorkflowService, version: str, output: 
             print(f"ERROR {error}", file=output)
             error_code = "RECOVERY_REQUIRED"
         print("CLI: BLOCKED", file=output)
-        _render_integration(integration, output)
-        _render_opencode_readiness(integration, output)
+        render_hosts()
         print(f"Workflow: UNAVAILABLE - Composed authority rejected ({error_code})", file=output)
         print("Readiness: BLOCKED", file=output)
-        _render_remediation(integration, output)
+        remediation()
         return 2
     if status is None:
         print("Authority: UNINITIALIZED", file=output)
         cli_readiness = "READY"
-        print("Workflow: not started - use /evospec.specify when ready", file=output)
+        start = " or ".join("/evospec.specify" if name == "OpenCode" else "$evospec" for name in hosts)
+        print(f"Workflow: not started - use {start} when ready", file=output)
     else:
         if status.get("mode") != "COMPOSED":
             print("Authority: REJECTED (unexpected projection mode)", file=output)
             print("CLI: BLOCKED", file=output)
-            _render_integration(integration, output)
-            _render_opencode_readiness(integration, output)
+            render_hosts()
             print("Workflow: UNAVAILABLE - Composed projection mode is unrecognized", file=output)
             print("Readiness: BLOCKED", file=output)
-            _render_remediation(integration, output)
+            remediation()
             return 2
         revision = status.get("revision")
         authority = status.get("status", "COMPOSED")
@@ -289,21 +318,17 @@ def _render_doctor(root: Path, workflow: WorkflowService, version: str, output: 
         cli_readiness = "BLOCKED" if "status" in status else "READY"
         _render_doctor_workflow(status, output)
     print(f"CLI: {cli_readiness}", file=output)
-    _render_integration(integration, output)
-    _render_opencode_readiness(integration, output)
-    exit_code = _doctor_exit_code(status, integration)
+    render_hosts()
+    exit_code = max(_doctor_exit_code(status, inspection) for inspection in hosts.values())
     readiness = "READY" if exit_code == 0 else "ACTION_REQUIRED" if exit_code == 1 else "BLOCKED"
     print(f"Readiness: {readiness}", file=output)
-    _render_remediation(
-        integration, output,
-        authority_ready=status is None or "status" not in status,
-    )
+    remediation(authority_ready=status is None or "status" not in status)
     return exit_code
 
 
 def _doctor_exit_code(
     status: dict[str, object] | None,
-    integration: OpenCodeIntegrationInspection,
+    integration: IntegrationInspection,
 ) -> int:
     if integration.state in ("UNREADABLE", "CONFLICT"):
         return 2
@@ -322,13 +347,14 @@ def _render_doctor_workflow(status: dict[str, object], output: TextIO) -> None:
     print(f"Workflow: {feature.get('title', feature.get('id', 'Feature'))} / {feature.get('status', 'unavailable')}", file=output)
 
 
-def _render_opencode_readiness(inspection: OpenCodeIntegrationInspection, output: TextIO) -> None:
+def _render_host_readiness(name: str, inspection: IntegrationInspection, output: TextIO) -> None:
     readiness = "READY" if inspection.state == "CURRENT" else "REFRESH_REQUIRED" if inspection.state in ("STALE", "MISSING") else "BLOCKED"
-    print(f"OpenCode readiness: {readiness}", file=output)
+    print(f"{name} readiness: {readiness}", file=output)
 
 
 def _render_remediation(
-    integration: OpenCodeIntegrationInspection,
+    name: str,
+    integration: IntegrationInspection,
     output: TextIO,
     *,
     authority_ready: bool = False,
@@ -337,14 +363,14 @@ def _render_remediation(
         print("Your project's EvoSpec integration is outdated. Update it to use the installed EvoSpec version.", file=output)
         print("Remediation: evospec integrate --refresh", file=output)
     elif integration.label == "NOT INTEGRATED":
-        print("Remediation: evospec integrate opencode", file=output)
+        print(f"Remediation: evospec integrate {name.lower()}", file=output)
     elif integration.state in ("CONFLICT", "UNREADABLE"):
         print("Remediation: manual review required", file=output)
     elif not authority_ready:
         print("Remediation: create or manually reconcile Composed authority", file=output)
 
 
-def _render_integration(inspection: OpenCodeIntegrationInspection, output: TextIO) -> None:
+def _render_integration(name: str, inspection: IntegrationInspection, output: TextIO) -> None:
     resource_states = ", ".join(
         f"{state}:{sum(1 for _, observed in inspection.resources if observed == state)}"
         for state in (
@@ -353,7 +379,7 @@ def _render_integration(inspection: OpenCodeIntegrationInspection, output: TextI
         )
         if any(observed == state for _, observed in inspection.resources)
     )
-    summary = f"OpenCode: {inspection.label} registration:{inspection.registration} manifest:{inspection.manifest} resources:{resource_states}"
+    summary = f"{name}: {inspection.label} registration:{inspection.registration} manifest:{inspection.manifest} resources:{resource_states}"
     print(summary, file=output)
     retired = sorted(
         (path, state) for path, state in inspection.resources

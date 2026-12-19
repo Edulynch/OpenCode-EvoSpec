@@ -11,7 +11,7 @@
 [![Latest release](https://img.shields.io/github/v/release/Edulynch/OpenCode-EvoSpec?style=flat-square)](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) [![Windows qualified](https://img.shields.io/badge/Windows-qualified-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![Linux (WSL 2)](https://img.shields.io/badge/Linux-WSL%202-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![OpenCode v2.6.0](https://img.shields.io/badge/OpenCode-v2.6.0-2563eb?style=flat-square)](https://github.com/anomalyco/opencode/releases/tag/v2.6.0) [![MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)](LICENSE)
 
 **[⚡ Install](#fast-install) · [🎯 First Feature](#your-first-task) · [🔄 Resume](#resume) ·
-[🧭 OpenCode](#opencode-commands) · [🛠️ CLI](#evospec-cli) · [🩺 Help](#help) · [📚 Docs](#guides)**
+[🧭 OpenCode](#opencode-commands) · [🧩 Codex](#codex) · [🛠️ CLI](#evospec-cli) · [🩺 Help](#help) · [📚 Docs](#guides)**
 
 </div>
 
@@ -22,7 +22,9 @@ what changed, which checks passed and what still needs your approval.
 
 ## ⚡ Install or update
 
-📦 **You’ll need** [uv](https://docs.astral.sh/uv/getting-started/installation/), Git and OpenCode V2.
+🧩 **Using Codex?** [Set up the source preview](#codex). The published `v0.18.1` predates this adapter.
+
+📦 **For OpenCode** you’ll need [uv](https://docs.astral.sh/uv/getting-started/installation/), Git and OpenCode V2.
 The CLI requires Python 3.11 or later. These commands work on Windows and Linux.
 
 **1. Install the CLI** in your terminal. For a specific release, replace `v0.18.1` with its
@@ -136,6 +138,20 @@ Start with `specify`, `implement` and `complete`. The other commands help when y
 
 [📖 All 15 commands →](docs/opencode.md#current-composed-integration)
 
+<a id="codex"></a>
+
+## 🧩 Codex preview
+
+Open the same project in Codex and pick up the Feature you started in OpenCode.
+Both use one set of requirements, decisions and checkpoints.
+
+1. [Set up the source preview](docs/codex.md) and run `evospec integrate codex` at the project root.
+2. Run `evospec doctor`, then open the trusted project in a new Codex thread.
+3. Ask `$evospec What is left on the current Feature?`
+
+🖐️ Codex asks you to confirm decisions in a form. If forms are unavailable, the decision stays pending.
+[What works and what still needs validation →](docs/codex.md#coverage)
+
 <a id="evospec-cli"></a>
 
 ## 🛠️ CLI commands
@@ -149,7 +165,8 @@ Run these in your terminal. Use the slash commands above inside OpenCode.
 | `evospec doctor` | Check project readiness without making changes. |
 | `evospec status` | Read current project status. |
 | `evospec integrate opencode` | Connect this project to OpenCode. |
-| `evospec integrate --refresh` | Refresh this project’s integration. |
+| `evospec integrate codex` | Connect this project to Codex with the source preview. |
+| `evospec integrate --refresh` | Refresh this project’s connected hosts. |
 | `evospec integrate list` | List indexed projects. |
 | `evospec integrate update` | Refresh integrations across indexed projects. |
 | `evospec update` | Check for a newer version and print installation steps. |
@@ -159,6 +176,7 @@ Run these in your terminal. Use the slash commands above inside OpenCode.
 | Project | How it works with EvoSpec |
 | --- | --- |
 | [🖥️ OpenCode V2][oc] | Runs the commands and controls permissions, models and providers. |
+| [🧩 Codex][cx] | Discovers the project skill and uses local MCP tools to reach the same Core. |
 | [🏛️ Olympus Agents][oa] | A compatible client can skip EvoSpec lookups for independent research. |
 
 💡 **Using Kael and Veyra?** A client must send metadata when a delegated task needs no workflow access.
@@ -179,7 +197,8 @@ OpenCode 2.5.1’s built-in delegation sends only text. [Integration details →
 
 ## 🗑️ Uninstall
 
-First run `evospec integrate opencode --remove` in each connected project. Your specs stay in place.
+Run `evospec integrate opencode --remove` or `evospec integrate codex --remove` for each connected host.
+Your specs stay in place.
 Once all projects are disconnected or use another working installation, run `uv tool uninstall evospec`.
 
 <a id="guides"></a>
@@ -195,12 +214,13 @@ Once all projects are disconnected or use another working installation, run `uv 
 
 ## ⚖️ Use and responsibility
 
-Review the permissions you grant in OpenCode and check the evidence before accepting work.
+Review the permissions you grant in your host and check the evidence before accepting work.
 For a published wheel, verify the Windows and Linux results for that exact release.
 Native workflows and Git installs have [separate checks][checks].
 
 EvoSpec is provided under the [MIT License](LICENSE), without warranty.
 
+[cx]: https://developers.openai.com/codex/
 [oc]: https://github.com/anomalyco/opencode
 [oa]: https://github.com/Edulynch/OpenCode-OlympusAgents
 [delegation]: docs/opencode.md#continuity-in-delegated-turns

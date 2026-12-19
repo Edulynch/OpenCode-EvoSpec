@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TypedDict
 
 from .continuity import execute as execute_continuity
 from .persistence import FileOperations
+
+
+class _HostOptions(TypedDict, total=False):
+    codex_elicitation: str
+    compact: bool
 
 
 class WorkflowService:
@@ -30,11 +36,16 @@ class WorkflowService:
     def continuity(
         self, operation: str, expected_revision: int | None,
         session_id: str, data: dict[str, object] | None = None,
-        *, opencode_observed: bool = False, compact: bool = False,
+        *, opencode_observed: bool = False, codex_elicitation: str | None = None, compact: bool = False,
     ) -> dict[str, object]:
         """Run one Composed operation through continuity and its persistence layer."""
+        options: _HostOptions = {}
+        if codex_elicitation is not None:
+            options["codex_elicitation"] = codex_elicitation
+        if compact:
+            options["compact"] = True
         return execute_continuity(
             self.__root, operation, expected_revision, session_id,
             {} if data is None else data, self.__operations,
-            opencode_observed=opencode_observed, **({"compact": True} if compact else {}),
+            opencode_observed=opencode_observed, **options,
         )

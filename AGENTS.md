@@ -4,7 +4,7 @@ These rules govern agents developing, reviewing, and testing **this repository**
 
 ## Model and provider ownership
 
-- EvoSpec is an SDD methodology, not a model runner, model benchmark, or provider router. The OpenCode host owns its active session, model, provider, credentials, quotas, and inference.
+- EvoSpec is an SDD methodology, not a model runner, model benchmark, or provider router. The active host owns its session, model, provider, credentials, quotas, and inference.
 - When testing EvoSpec through OpenCode, use the model already selected in the user's current host session. Do not select, override, rotate, benchmark, or probe alternative models/providers; do not use `--model`, consult a model catalog to pick a trial route, or open separate model sessions merely to check availability.
 - Do not change OpenCode's model configuration, credentials, accounts, or provider settings to make a validation pass. Do not silently fall back to a free or different model when the selected route is unavailable.
 - Run deterministic Core, protocol, persistence, adapter, and permission-negative tests without inference whenever possible. A model-free PASS does not establish native host/agent execution.
@@ -54,7 +54,7 @@ none overrides Core authority or grants permission to write.
 | Information | Canonical owner | Do not store it in |
 | --- | --- | --- |
 | Python domain, workflow, protocol and persistence implementation | `evospec/` | `docs/`, `specs/`, generated `.evospec/` files |
-| Packaged OpenCode plugin, commands and skill | `evospec/resources/` | Manually edited local `.opencode/` copies |
+| Packaged host skills and OpenCode plugin | `evospec/resources/` | Edited local `.opencode/` or `.agents/` copies |
 | Composed workflow authority (Feature identity, lifecycle, revisions, evidence and checkpoints) | Core-managed project-local `.evospec/continuity.json` through supported operations, paired with managed Feature documents under `specs/` | `AGENTS.md`, chat history, arbitrary Markdown, direct JSON edits |
 | Composed Feature definitions (outcomes, criteria, Increments, Tasks, plans and decisions) | Core-validated managed Markdown in `specs/<feature-directory>/spec.md` and sibling documents; edits are adopted through the revision-bound Core operation | Legacy `.evospec/living-specs/` publication, tests, source-code comments |
 | Composed Feature navigation index | Core-maintained delimited index in `specs/README.md`; it points to Feature documents but is not workflow authority | Manual or independent claims about current Feature authority |
