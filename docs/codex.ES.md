@@ -70,6 +70,9 @@ en el `PATH`. Su terminal debe encontrar el mismo `evospec`. Pídele que ejecute
 para comprobar la conexión. En un proyecto vacío verás la revisión 0. Si el hilo no tiene una funcionalidad
 seleccionada, usa la lista para identificarla antes de continuar.
 
+🔎 **¿OpenCode muestra una lista de skills vacía?** El proyecto puede tardar en cargar.
+[Consulta el mismo servidor](opencode.md#skill-discovery) y busca la skill en `.opencode/skills/`.
+
 🔒 **¿Puedes leer pero no guardar?** Cambiar de carpeta en la terminal conserva los
 [permisos del hilo](https://developers.openai.com/codex/permissions/). Si aparece `WRITE_PERMISSION_DENIED`
 

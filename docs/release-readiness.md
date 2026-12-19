@@ -40,17 +40,33 @@ Run `python -I -B tests/codex_windows_sandbox.py` with MXC and a compatible `cod
 The [test](../tests/codex_windows_sandbox.py) uses temporary profiles, a synthetic thread ID and
 zero model turns. It does not test the graphical permission prompt.
 
-A separate private [OpenCode 2.6.4](https://github.com/anomalyco/opencode/commit/a448ad5c1c124f63b3395a2099a9f19269282247)
-skill listing on Windows returned `autoinvoke: false` for each Codex-only skill, including Direct.
-OpenCode selected `.opencode/skills/evospec` when both hosts were installed. Wait for discovery to
-finish in the same instance before inspecting the result. This checks skill selection only.
-See [skill precedence](https://opencode.ai/docs/skills/#precedence) for the host rules.
-
 From a trusted source checkout with Codex on PATH, run the optional check with
 `python -I -B tests/codex_native_smoke.py`. The test uses a temporary profile and trusted fixture.
 It never inherits the user's Codex home or starts a model turn. It requires no signed-in account.
 Host discovery and RPC behavior are separate from model quality, client UI confirmation and release
 qualification. Those checks remain open.
+
+### 🔎 OpenCode skill discovery
+
+From a trusted checkout with OpenCode V2 on PATH, run the optional
+[native check](../tests/opencode_native_smoke.py) with Python 3.11 or newer.
+
+```sh
+python -I -B tests/opencode_native_smoke.py
+```
+
+Use `--opencode <executable>` to select a native binary and `--temp-parent <directory>` to pick
+an existing temporary location outside any inherited OpenCode configuration or skill folders.
+The check uses a disposable home and one private loopback server per scenario. It waits for
+the exact project, skill path, body and invocation setting, then checks for project changes.
+
+On Windows, [OpenCode 2.6.4][oc264] and [2.6.5][oc265] selected the OpenCode copy in shared
+projects. The Codex-only skill stayed registered with `autoinvoke: false` in Direct and MCP modes.
+Each version passed the five scenarios, including refresh and removal, without a model turn.
+See [how to check a running server](opencode.md#skill-discovery) for the cold-start behavior.
+
+[oc264]: https://github.com/anomalyco/opencode/commit/a448ad5c1c124f63b3395a2099a9f19269282247
+[oc265]: https://github.com/anomalyco/opencode/commit/224ee6e2b793f63aec5e52a31f3a96ae7349a738
 
 ## Current distribution and decision
 
