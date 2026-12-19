@@ -131,7 +131,7 @@ class CIWorkflowTests(unittest.TestCase):
             (
                 "uv run --no-project --python ${{ matrix.python }} python -B -m unittest -v "
                 "tests.test_domain tests.test_acceptance tests.test_authority_surface "
-                "tests.test_agent_protocol tests.test_codex_integration tests.test_codex_mcp "
+                "tests.test_agent_protocol tests.test_codex_direct tests.test_codex_integration tests.test_codex_mcp "
                 "tests.test_release_assets tests.test_ci_workflow tests.test_release_promotion"
             ).split(),
         )

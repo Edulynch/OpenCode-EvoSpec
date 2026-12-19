@@ -30,7 +30,11 @@ uv venv --python 3.11 ../evospec-codex-venv
 uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@master
 ```
 
-**🔌 In the same terminal**
+## 🔌 Choose one mode
+
+Use [Direct](#direct) for a project without MCP. For confirmation forms, follow the default setup below.
+
+### 🧩 MCP · default
 
 ```sh
 evospec integrate codex --dry-run
@@ -46,6 +50,35 @@ Look for `Codex readiness: READY`. Start a new Codex thread at the project root.
 Codex loads the project's MCP settings only after you trust the project.
 [Skills](https://developers.openai.com/codex/skills/) · [MCP settings](https://developers.openai.com/codex/mcp/)
 
+<a id="direct"></a>
+
+### 🧪 Direct · experimental
+
+Choose this mode for reads, plans, Task updates and review reports through the Codex shell.
+Run these commands in the same environment you prepared above.
+
+```sh
+evospec integrate codex --direct --dry-run
+evospec integrate codex --direct
+evospec doctor
+```
+
+Look for `Codex readiness: READY (Direct, experimental)`. Start Codex at the project root with that
+environment on `PATH`. The Codex shell must find the same `evospec`. Ask it to run
+`evospec direct read list` to check the connection. An empty project returns revision 0.
+If the thread has no selection, use the list to identify the Feature before continuing.
+
+🖐️ **What stays pending?** Approving a proposal, accepting or rejecting a review, entering a test
+result and closing a Feature require a trusted channel. Direct can show the proposal and record
+ordinary progress. A chat reply or shell permission cannot confirm a decision. `CONFIRMATION_REQUIRED`
+means the decision was neither saved nor queued. Reopen it in OpenCode or switch to MCP and review it there.
+
+### 🔁 Switch modes
+
+Finish reporting any active Task. Run `evospec integrate codex --remove`, then follow the setup
+for the mode you want and start a new thread. This preserves your work and the OpenCode integration.
+Refresh keeps the chosen mode. Direct leaves `.codex/config.toml` and hooks untouched.
+
 ## 🎯 Try it
 
 ```text
@@ -54,6 +87,8 @@ $evospec Show the current Feature, open Tasks and pending decisions.
 
 In a new project, try `$evospec Define a report export and a review criterion for its README.`
 Ask for implementation separately. When you return, ask what changed and which checks are missing.
+
+### 🧩 MCP tools
 
 | Tool | What happens |
 | --- | --- |
@@ -70,18 +105,20 @@ The adapter never runs your shell or records OpenCode shell observations.
 
 - 🔄 After moving the project or updating the environment, inspect `evospec integrate --refresh --dry-run`
   and apply with `evospec integrate --refresh`. The binding includes machine-specific paths.
-- 🛡️ EvoSpec owns `.agents/skills/evospec/SKILL.md` and one marked section of `.codex/config.toml`.
+- 🛡️ Both modes own `.agents/skills/evospec/SKILL.md`. Only MCP adds a marked block to `.codex/config.toml`.
   Keep the generated binding local. Review conflicts manually. Existing settings outside the block stay intact.
 - 🗑️ Run `evospec integrate codex --remove` in the project before deleting the environment.
   If OpenCode uses it too, keep the environment until you refresh or disconnect that host.
 - 🩺 If the tools are missing, check trust, restart at the exact root and run `evospec doctor`.
-  If your client declines forms or cannot provide a thread ID, stop and review the host settings.
+  If Direct reports `INVALID_SESSION`, use a Codex shell that supplies the thread ID. Never set it by hand.
+  If it reports `INVALID_PROJECT`, check the mode, CLI path and root before refreshing.
 
 <a id="coverage"></a>
 
 ## 🧪 Coverage
 
-On Windows, Codex App Server 0.179.0 discovered the skill and used all three tools in a disposable profile.
-The [repeatable test](../tests/codex_native_smoke.py) uses synthetic form replies and zero model turns.
-Live agent behavior, interactive prompts and other Codex clients remain unverified.
+On Windows, the CLI and Desktop engines discovered both skills in separate test sessions.
+The [repeatable test](../tests/codex_native_smoke.py) checks shared work with simulated form responses
+and a simulated handoff of the thread ID to Direct. It starts zero model turns.
+The graphical client, actual user approvals and live agent behavior fall outside this check.
 See [release readiness](release-readiness.md#codex-preview) and [the tool contract](agent-protocol.md#codex-mcp).

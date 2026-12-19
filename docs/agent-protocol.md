@@ -10,7 +10,7 @@
 
 The [project skill](codex.md) uses a local stdio server. `codex_mcp.py` handles JSON-RPC initialization,
 tool discovery and form replies. `codex_tools.py` binds requests to `WorkflowService`, the same
-Composed authority as the OpenCode route below. There is no additional CLI lifecycle command.
+Composed authority as the OpenCode and [Direct](#codex-direct) routes below.
 
 - Each call takes `operation`, optional object `data` and a nonnegative `expected_revision` for writes.
   Results contain a JSON text item with `continuity` or `error`. Reads can require a revision for
@@ -33,6 +33,39 @@ Composed authority as the OpenCode route below. There is no additional CLI lifec
   Core records `CALLER_FORWARDED_UNATTESTED`. Do not submit an OpenCode shell observation through Codex.
 - The server accepts newline-delimited requests up to 1 MiB and refuses a form larger than 32 KiB.
   Inspect [the packaged skill](../evospec/resources/codex/SKILL.md) for operation examples.
+
+## Codex Direct
+
+The experimental [Direct skill](../evospec/resources/codex/DIRECT.md) uses one CLI process per request.
+`codex_direct.py` sends the same operation, revision and data to `codex_tools.Project` as MCP.
+Both routes use Core's effect classifier, validation, project lock and compact projections.
+
+```text
+evospec direct read list
+evospec direct read status
+evospec direct read review --revision N --data -
+evospec direct write plan --revision N --data -
+```
+
+- `--data` takes one UTF-8 JSON object of up to 1 MiB. Omit it for `{}` or use `-` to read stdin.
+  For example, plan data contains `feature_id` and `plan`. Duplicate JSON keys and non-finite numbers
+  fail validation. Writes require the exact last observed nonnegative `--revision`.
+- Run at the physical project root. The CLI checks Direct registration, skill ownership, runtime and
+  project binding. It rejects `--project`, missing or malformed thread context, and host attribution fields.
+  Codex passes [`CODEX_THREAD_ID`](https://github.com/openai/codex/blob/main/codex-rs/exec-server/README.md#command-metadata)
+  to its shell. EvoSpec uses `codex:<thread UUID>` for continuity. Local environment variables are mutable
+  and cannot establish who answered a question. The adapter cannot sandbox a process with project access.
+- `read` covers inspection and previews. `write` covers ordinary changes such as `specify`, `plan`,
+  Task execution reports and `verify` for Core-observed artifacts or review reports. Direct never executes
+  a proposed test. A review report remains subject to independent review.
+- `decide` is a stop signal for protected operations. Direct returns `CONFIRMATION_REQUIRED` before
+  calling the decision handler. This also applies to requests for a mandate with `close_feature: true`.
+  There is no durable queue, automatic fallback or new decision source. Reopen the current proposal
+  through a trusted host. Chat answers, hook output, shell approvals and hand-written receipts cannot
+  authorize an admission, review verdict, acceptance or closure through Direct.
+- A successful call returns JSON with `continuity` and exit 0. Adapter errors return `error.code` and
+  `error.detail` with exit 2. Invalid CLI syntax prints usage on stderr. On `STALE_REVISION`, read again
+  and reconcile. On `INVALID_PROJECT`, check the CLI location, mode and root with `evospec doctor`.
 
 ## Composed continuity wire contract
 

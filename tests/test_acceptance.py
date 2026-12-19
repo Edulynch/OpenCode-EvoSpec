@@ -26,6 +26,7 @@ class AcceptanceTests(unittest.TestCase):
                 "agent_protocol.py",
                 "agent_protocol_schema.py",
                 "cli.py",
+                "codex_direct.py",
                 "codex_integration.py",
                 "codex_mcp.py",
                 "codex_tools.py",

@@ -66,7 +66,7 @@ class CliTests(unittest.TestCase):
     def test_cli_exposes_only_retained_standalone_commands(self) -> None:
         parser = _parser()
         action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
-        self.assertEqual(set(action.choices), {"status", "doctor", "integrate", "version", "update"})
+        self.assertEqual(set(action.choices), {"status", "doctor", "integrate", "version", "update", "direct"})
 
         with TemporaryDirectory(prefix="evospec-retired-cli-") as temporary:
             root = Path(temporary)

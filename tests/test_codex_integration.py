@@ -237,3 +237,142 @@ class CodexIntegrationTests(unittest.TestCase):
         self.assertFalse((self.root / "AGENTS.md").exists())
         self.assertFalse((self.root / "specs").exists())
         self.assertFalse((self.home / ".codex").exists())
+
+    def test_direct_install_refresh_and_removal_never_write_codex_config_or_hooks(self) -> None:
+        dry = self.cli("integrate", "codex", "--direct", "--dry-run")
+        self.assertIn(SKILL, dry)
+        self.assertIn(MANIFEST, dry)
+        self.assertNotIn(CONFIG, dry)
+        self.assertEqual(snapshot(self.root), {})
+        self.assertEqual(snapshot(self.home), {})
+        self.cli("integrate", "codex", "--direct")
+        self.assertFalse((self.root / ".codex").exists())
+        skill = self.skill.read_text(encoding="utf8")
+        self.assertTrue(skill.startswith("---\nname: evospec\n"))
+        self.assertIn("evospec direct read status", skill)
+        self.assertIn("CONFIRMATION_REQUIRED", skill)
+        self.assertNotIn(str(self.root), skill)
+        self.assertIn('opencode/autoinvoke: "false"', skill.split("---")[1])
+        doc = json.loads(self.manifest.read_bytes())
+        self.assertEqual((doc["schema"], doc["transport"]), (2, "direct"))
+        self.assertNotIn("block_sha256", doc)
+        self.assertIn("Direct, experimental", self.cli("integrate", "list"))
+        self.assertIn("Protected decisions remain pending", self.cli("doctor"))
+        before = snapshot(self.root)
+        for args in (("codex", "--direct"), ("--refresh",), ("update",)):
+            self.cli("integrate", *args)
+            self.assertEqual(snapshot(self.root), before)
+        self.cli("integrate", "codex", "--remove", "--dry-run")
+        self.assertEqual(snapshot(self.root), before)
+        self.cli("integrate", "codex", "--remove")
+        self.assertFalse(self.skill.exists() or self.manifest.exists() or (self.root / ".codex").exists())
+        self.assertFalse(load_integration_index())
+        self.assertFalse((self.home / ".codex").exists())
+        self.assertFalse((self.home / "codex").exists())
+
+    def test_switch_requires_explicit_removal_and_preserves_other_host(self) -> None:
+        self.config.parent.mkdir()
+        self.config.write_bytes(b'[mcp_servers.local]\r\ncommand = "user"')
+        hooks = self.config.with_name("hooks.json")
+        hooks.write_bytes(b'{"hooks":{}}')
+        self.cli("integrate", "opencode")
+        initial = snapshot(self.root)
+        for install, conflict in ((("--direct",), ()), ((), ("--direct",))):
+            self.cli("integrate", "codex", *install)
+            if install:
+                self.assertEqual(self.config.read_bytes(), initial[CONFIG])
+            self.assertIn("OpenCode: UP TO DATE | Codex: UP TO DATE", self.cli("integrate", "list"))
+            before = snapshot(self.root)
+            self.assertIn("switch modes", self.cli("integrate", "codex", *conflict, code=2))
+            self.cli("integrate", "update")
+            self.cli("integrate", "--refresh")
+            self.assertEqual(snapshot(self.root), before)
+            self.cli("integrate", "codex", "--remove")
+            self.assertEqual(snapshot(self.root), initial)
+            self.assertEqual(load_integration_providers(self.root), ("opencode",))
+
+    def test_direct_never_claims_or_removes_a_foreign_server(self) -> None:
+        self.config.parent.mkdir()
+        foreign = b'mcp_servers.evospec.command = "user"\n'
+        self.config.write_bytes(foreign)
+        self.cli("integrate", "codex", "--direct", code=2)
+        self.assertEqual(snapshot(self.root), {CONFIG: foreign})
+        self.config.unlink()
+        self.cli("integrate", "codex", "--direct")
+        self.config.write_bytes(foreign)
+        before = snapshot(self.root)
+        self.assertIn("BLOCKED", self.cli("doctor", code=2))
+        self.cli("integrate", "--refresh", code=2)
+        self.cli("integrate", "update", code=2)
+        self.assertEqual(snapshot(self.root), before)
+        self.cli("integrate", "codex", "--remove")
+        self.assertEqual(self.config.read_bytes(), foreign)
+        self.assertFalse(self.skill.exists() or self.manifest.exists())
+
+    def test_direct_missing_manifest_cannot_silently_install_mcp(self) -> None:
+        self.cli("integrate", "codex", "--direct")
+        self.skill.unlink()
+        before = snapshot(self.root)
+        self.assertIn("SKIPPED", self.cli("integrate", "update", code=2))
+        self.assertEqual(snapshot(self.root), before)
+        self.cli("integrate", "--refresh")
+        self.assertIn("Direct", self.skill.read_text(encoding="utf8"))
+        self.skill.unlink()
+        self.manifest.unlink()
+        before = snapshot(self.root)
+        for args in (("--refresh",), ("update",), ("codex",)):
+            self.cli("integrate", *args, code=2)
+            self.assertEqual(snapshot(self.root), before)
+        self.cli("integrate", "codex", "--remove")
+        self.assertFalse(self.config.exists())
+
+    def test_direct_manifest_tampering_and_changed_skill_fail_closed(self) -> None:
+        self.cli("integrate", "codex", "--direct")
+        doc = json.loads(self.manifest.read_bytes())
+        for changes in ({"transport": "mcp"}, {"schema": True}, {"binding_sha256": "broken"},
+                        {"created_config": True}, {"skill_sha256": "f" * 64}):
+            self.manifest.write_bytes(json.dumps({**doc, **changes}).encode())
+            before = snapshot(self.root)
+            for args in (("codex", "--direct"), ("--refresh",), ("update",), ("codex", "--remove")):
+                self.cli("integrate", *args, code=2)
+                self.assertEqual(snapshot(self.root), before)
+        self.manifest.write_bytes(json.dumps(doc).encode())
+        self.skill.write_bytes(b"edited")
+        self.cli("integrate", "codex", "--remove", code=2)
+        self.assertEqual(self.skill.read_bytes(), b"edited")
+
+    def test_direct_refresh_rebinds_only_its_owned_resources_and_rolls_back(self) -> None:
+        self.cli("integrate", "opencode")
+        self.cli("integrate", "codex", "--direct")
+        original = snapshot(self.root)
+        self.skill.unlink()
+        before = snapshot(self.root)
+        publish = oc._publish
+
+        def fault(path, *args, **kwargs):
+            if path == self.manifest:
+                raise OSError("fixture fault")
+            return publish(path, *args, **kwargs)
+
+        with patch.object(sys, "executable", str(Path(__file__).resolve())):
+            with patch.object(oc, "_publish", side_effect=fault):
+                self.assertIn("rollback complete", self.cli("integrate", "--refresh", code=2))
+            self.assertEqual(snapshot(self.root), before)
+        self.cli("integrate", "--refresh")
+        self.assertEqual(snapshot(self.root), original)
+        with patch("evospec.codex_integration._direct_manifest", return_value=original[MANIFEST] + b"\n"):
+            self.assertIn("OUTDATED", self.cli("doctor", code=1))
+            self.assertIn("WOULD REFRESH", self.cli("integrate", "update", "--dry-run"))
+            self.assertEqual(snapshot(self.root), original)
+            self.assertIn("REFRESHED", self.cli("integrate", "update"))
+            self.assertFalse(self.config.exists())
+        self.cli("integrate", "--refresh")
+        self.assertEqual(snapshot(self.root), original)
+
+    def test_doctor_recommends_direct_when_registration_is_lost(self) -> None:
+        self.cli("integrate", "codex", "--direct")
+        before = snapshot(self.root)
+        (self.root / ".evospec/integrations.json").unlink()
+        self.assertIn("Remediation: evospec integrate codex --direct", self.cli("doctor", code=1))
+        self.cli("integrate", "codex", "--direct")
+        self.assertEqual(snapshot(self.root), before)

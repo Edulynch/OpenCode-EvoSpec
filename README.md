@@ -145,11 +145,16 @@ Start with `specify`, `implement` and `complete`. The other commands help when y
 Open the same project in Codex and pick up the Feature you started in OpenCode.
 Both use one set of requirements, decisions and checkpoints.
 
-1. [Set up the source preview](docs/codex.md) and run `evospec integrate codex` at the project root.
+1. [Set up the source preview](docs/codex.md) and choose one mode at the project root.
 2. Run `evospec doctor`, then open the trusted project in a new Codex thread.
 3. Ask `$evospec What is left on the current Feature?`
 
-🖐️ Codex asks you to confirm decisions in a form. If forms are unavailable, the decision stays pending.
+| Mode | Setup | What you can do |
+| --- | --- | --- |
+| 🧩 MCP (default) | `evospec integrate codex` | Read, edit and confirm decisions through supported forms. |
+| 🧪 [Direct](docs/codex.md#direct) | `evospec integrate codex --direct` | Read and edit via the CLI without MCP. |
+
+🖐️ Direct leaves protected decisions pending. Use OpenCode or a trusted MCP form to confirm them.
 [What works and what still needs validation →](docs/codex.md#coverage)
 
 <a id="evospec-cli"></a>
@@ -165,7 +170,7 @@ Run these in your terminal. Use the slash commands above inside OpenCode.
 | `evospec doctor` | Check project readiness without making changes. |
 | `evospec status` | Read current project status. |
 | `evospec integrate opencode` | Connect this project to OpenCode. |
-| `evospec integrate codex` | Connect this project to Codex with the source preview. |
+| `evospec integrate codex` | Connect Codex over MCP. Add `--direct` for the experimental CLI mode. |
 | `evospec integrate --refresh` | Refresh this project’s connected hosts. |
 | `evospec integrate list` | List indexed projects. |
 | `evospec integrate update` | Refresh integrations across indexed projects. |
@@ -176,7 +181,7 @@ Run these in your terminal. Use the slash commands above inside OpenCode.
 | Project | How it works with EvoSpec |
 | --- | --- |
 | [🖥️ OpenCode V2][oc] | Runs the commands and controls permissions, models and providers. |
-| [🧩 Codex][cx] | Discovers the project skill and uses local MCP tools to reach the same Core. |
+| [🧩 Codex][cx] | Uses the project skill and reaches the same Core through MCP or Direct. |
 | [🏛️ Olympus Agents][oa] | A compatible client can skip EvoSpec lookups for independent research. |
 
 💡 **Using Kael and Veyra?** A client must send metadata when a delegated task needs no workflow access.

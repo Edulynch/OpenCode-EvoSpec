@@ -11,7 +11,7 @@
 ```text
 OpenCode skill and commands          Codex project skill
             |                                 |
-    evospec_continuity                  local stdio MCP
+    evospec_continuity             stdio MCP or Direct CLI
             |                                 |
       agent_protocol                    codex_tools
             |                                 |
@@ -58,6 +58,12 @@ downgrade a ledger after adding scoped decisions.
 
 OpenCode also searches `.agents/skills`. The Codex skill opts out of automatic invocation there.
 When both hosts are integrated, the project OpenCode skill takes precedence over the compatibility path.
+
+The Codex project manifest selects one transport. MCP keeps its schema 1 skill and configuration
+ownership. [Direct](agent-protocol.md#codex-direct) uses schema 2 to bind the project and runtime
+and owns only its skill. Both transports check the installed mode before dispatch. Removing one
+mode before installing the other keeps a stale server from acting on a Direct project.
+Direct can preview protected actions. A thread ID or shell approval cannot turn a preview into a decision.
 
 The [Codex MCP contract](agent-protocol.md#codex-mcp) uses a fresh native form reply for protected
 decisions. The additional `CODEX_MCP_ELICITATION` admission source records the thread and request ID.

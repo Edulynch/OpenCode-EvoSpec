@@ -1,4 +1,4 @@
-"""Standalone read, diagnostic, and integration commands."""
+"""Standalone diagnostics, project integrations and the Codex Direct shell adapter."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ import sys
 from collections.abc import Sequence
 from typing import TextIO
 
-from .codex_integration import CodexIntegrationProvider
+from . import codex_direct
+from .codex_integration import CodexInspection, CodexIntegrationProvider
 from .domain import ContinuityError
 from .opencode_integration import (
     IntegrationRegistry,
@@ -43,7 +44,14 @@ def _parser() -> _ArgumentParser:
     commands.add_parser("status")
     commands.add_parser("doctor")
     _ = commands.add_parser("update", help="Check for a newer stable release; show manual install and indexed integration refresh commands")
-    integration = commands.add_parser("integrate")
+    direct = commands.add_parser("direct", allow_abbrev=False, help="Experimental Codex shell adapter")
+    direct.add_argument("tool", choices=("read", "write", "decide"),
+                        help="Read or make ordinary changes. Protected decisions remain pending.")
+    direct.add_argument("operation", help="EvoSpec operation, e.g. status or specify")
+    direct.add_argument("--revision", type=int, action="append", help="Exact expected revision (required for changes)")
+    direct.add_argument("--data", action="append", help="JSON data object or - for UTF-8 stdin (up to 1 MiB)")
+    integration = commands.add_parser("integrate", allow_abbrev=False)
+    integration.add_argument("--direct", action="store_true", help="Install experimental Codex Direct without MCP")
     integration.add_argument("target", choices=("opencode", "codex", "list", "update"), nargs="?")
     integration.add_argument("--dry-run", action="store_true")
     integration.add_argument("--remove", action="store_true")
@@ -68,6 +76,14 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
     if arguments.command == "version":
         print(parser.version, file=target)
         return 0
+    if arguments.command == "direct":
+        if arguments.root is not None:
+            parser.error("direct must run at the integrated root without --project")
+        revisions = arguments.revision or [None]
+        payloads = arguments.data or ["{}"]
+        if len(revisions) != 1 or len(payloads) != 1:
+            parser.error("direct accepts at most one --revision and one --data")
+        return codex_direct.run(arguments.tool, arguments.operation, revisions[0], payloads[0], target)
     if arguments.command == "integrate":
         return _run_integration(parser, arguments, target)
     if arguments.command == "update":
@@ -147,6 +163,8 @@ def _inspect_hosts(root: Path, output: TextIO, *, indexed: bool = False) -> dict
 def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, output: TextIO) -> int:
     listing = arguments.target == "list"
     batch = arguments.target == "update"
+    if arguments.direct and (arguments.target != "codex" or arguments.remove):
+        parser.error("--direct is only for installing Codex. Use integrate codex --remove for either mode.")
     if arguments.refresh and arguments.target is not None:
         parser.error("--refresh cannot be combined with an integration target")
     if arguments.refresh and arguments.remove:
@@ -168,9 +186,14 @@ def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, out
         else:
             if arguments.target is None:
                 parser.error("an integration target is required unless --refresh is used")
+            if arguments.target == "codex" and not arguments.remove:
+                provider = CodexIntegrationProvider("direct" if arguments.direct else "mcp")
+                registry = IntegrationRegistry((provider,))
             result = registry.integrate(root, arguments.target, dry_run=arguments.dry_run, remove=arguments.remove)
         if result.conflicts:
             print(f"ERROR conflicts: {', '.join(result.conflicts)}", file=output)
+            if arguments.target == "codex" and not arguments.remove:
+                print("Check evospec doctor. To switch modes, first run evospec integrate codex --remove.", file=output)
             return 2
         if not arguments.dry_run:
             try:
@@ -195,7 +218,8 @@ def _indexed_integrations(output: TextIO, *, listing: bool, dry_run: bool) -> in
                 check_indexed_project(root, identity)
                 hosts = _inspect_hosts(root, output, indexed=True)
                 label = (hosts["OpenCode"].label if set(hosts) == {"OpenCode"} else
-                         " | ".join(f"{name}: {inspection.label}" for name, inspection in hosts.items()))
+                         " | ".join(f"{name}: {inspection.label}{_mode(inspection)}"
+                                    for name, inspection in hosts.items()))
             else:
                 result = _REGISTRY.refresh(root, dry_run=dry_run, indexed=identity)
                 if result.conflicts:
@@ -347,9 +371,19 @@ def _render_doctor_workflow(status: dict[str, object], output: TextIO) -> None:
     print(f"Workflow: {feature.get('title', feature.get('id', 'Feature'))} / {feature.get('status', 'unavailable')}", file=output)
 
 
+def _is_direct(inspection: IntegrationInspection) -> bool:
+    return isinstance(inspection, CodexInspection) and inspection.transport == "direct"
+
+
+def _mode(inspection: IntegrationInspection) -> str:
+    return " (Direct, experimental)" if _is_direct(inspection) else ""
+
+
 def _render_host_readiness(name: str, inspection: IntegrationInspection, output: TextIO) -> None:
     readiness = "READY" if inspection.state == "CURRENT" else "REFRESH_REQUIRED" if inspection.state in ("STALE", "MISSING") else "BLOCKED"
-    print(f"{name} readiness: {readiness}", file=output)
+    print(f"{name} readiness: {readiness}{_mode(inspection)}", file=output)
+    if _is_direct(inspection):
+        print("Direct supports reads and ordinary changes. Protected decisions remain pending.", file=output)
 
 
 def _render_remediation(
@@ -363,7 +397,8 @@ def _render_remediation(
         print("Your project's EvoSpec integration is outdated. Update it to use the installed EvoSpec version.", file=output)
         print("Remediation: evospec integrate --refresh", file=output)
     elif integration.label == "NOT INTEGRATED":
-        print(f"Remediation: evospec integrate {name.lower()}", file=output)
+        option = " --direct" if _is_direct(integration) else ""
+        print(f"Remediation: evospec integrate {name.lower()}{option}", file=output)
     elif integration.state in ("CONFLICT", "UNREADABLE"):
         print("Remediation: manual review required", file=output)
     elif not authority_ready:

@@ -10,7 +10,7 @@ from typing import cast
 from uuid import UUID, uuid4
 
 from .agent_protocol_schema import ProtocolError, parse_continuity_request
-from .codex_integration import CodexIntegrationProvider
+from .codex_integration import CodexIntegrationProvider, Transport
 from .continuity import is_read_operation
 from .continuity_status import completion_continuity_result
 from .domain import ContinuityError
@@ -51,20 +51,26 @@ def tool_definitions() -> list[dict[str, object]]:
     } for name, operations in _OPERATIONS.items()]
 
 
-def codex_projection(result: dict[str, object]) -> dict[str, object]:
+def codex_projection(result: dict[str, object], *, direct: bool = False) -> dict[str, object]:
     """Translate only generated host hints. Preserve all user-authored fields verbatim."""
     action = result.get("next_action")
+    review = "evospec direct read review" if direct else "read (review)"
     if isinstance(action, str) and action.startswith("Use /evospec."):
-        result["next_action"] = action.replace("/evospec.review", "read (review)").replace(
-            "/evospec.complete", "decide (complete)",
-        )
+        if direct and "/evospec.complete" in action:
+            result["next_action"] = "Completion pending. Use a trusted confirmation channel to finish this Feature."
+        elif direct and "/evospec.review" in action:
+            result["next_action"] = "Inspect reports with evospec direct read review. Confirm through a trusted host."
+        else:
+            result["next_action"] = action.replace("/evospec.review", review).replace(
+                "/evospec.complete", "decide (complete)",
+            )
     for key in ("feature", "review_feature"):
         feature = result.get(key)
         if isinstance(feature, dict) and isinstance(readiness := feature.get("close_readiness"), dict):
             blockers = readiness.get("blockers")
             if isinstance(blockers, list):
                 readiness["blockers"] = [
-                    b.replace("/evospec.review", "read (review)") if isinstance(b, str) else b for b in blockers
+                    b.replace("/evospec.review", review) if isinstance(b, str) else b for b in blockers
                 ]
     return result
 
@@ -94,6 +100,7 @@ def _only(data: dict[str, object], *keys: str) -> None:
 class Project:
     root: Path
     directory_id: tuple[int, int]
+    transport: Transport = "mcp"
 
     def _at_root(self) -> bool:
         cwd = Path.cwd()
@@ -105,10 +112,10 @@ class Project:
 
     def check(self) -> None:
         if (not self._at_root() or project_directory_id(self.root) != self.directory_id
-                or CodexIntegrationProvider().inspect(self.root).state != "CURRENT"):
+                or CodexIntegrationProvider(self.transport).inspect(self.root).state != "CURRENT"):
             raise ContinuityError("INVALID_PROJECT", "start Codex at the integrated root and check evospec doctor")
 
-    def call(self, params: dict[str, JsonValue], form: _Form) -> dict[str, object]:
+    def call(self, params: dict[str, JsonValue], form: _Form | None = None) -> dict[str, object]:
         name = params.get("name")
         args = params.get("arguments")
         if not isinstance(name, str) or name not in _OPERATIONS or not isinstance(args, dict):
@@ -125,16 +132,30 @@ class Project:
         if name != "read" and revision is None:
             raise ProtocolError("a write requires an exact expected_revision")
         self.check()
+        if self.transport == "direct":
+            # A shell environment identifies work for continuity, never a human decision.
+            if data.keys() & {
+                "session_id", "threadId", "_meta", "root", "codex_elicitation", "opencode_observed",
+                "decision_observation", "observed_message_id", "verdict_message_id", "shell_observation",
+            }:
+                raise ProtocolError("Direct does not accept host metadata")
+            if name == "decide" or (operation == "implement" and data.get("close_feature") is True):
+                raise ContinuityError(
+                    "CONFIRMATION_REQUIRED",
+                    "Pending. Direct recorded nothing. Use a trusted confirmation channel in Codex MCP or OpenCode.",
+                )
         core = WorkflowService.open(self.root)
         if operation == "verify":
             return self._verify(core, session, revision, data, name, form)
         if name == "decide":
+            if form is None:
+                raise ProtocolError("missing confirmation channel")
             return self._decide(core, session, revision, operation, data, form)
         return core.continuity(operation, revision, session, data, compact=True)
 
     def _verify(
         self, core: WorkflowService, session: str, revision: int | None,
-        data: dict[str, object], name: str, form: _Form,
+        data: dict[str, object], name: str, form: _Form | None,
     ) -> dict[str, object]:
         # Never import a model-supplied exit code, digest or shell observation.
         _only(data, "feature_id", "criterion_id", "task_id", "mandate_id", "report")
@@ -150,7 +171,8 @@ class Project:
         }
         if kind == "review" and name == "write":
             receipt["report"] = data.get("report")
-        elif kind in ("python-unittest", "node-test") and name == "decide" and "report" not in data:
+        elif (kind in ("python-unittest", "node-test") and name == "decide"
+              and form is not None and "report" not in data):
             # Only the host form can supply the two result fields. Core labels these unattested.
             answer = form("Record a manually supplied test result (unattested)", pre, True)
             receipt.update(exit_code=answer["exit_code"], output_sha256=answer["output_sha256"])

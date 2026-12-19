@@ -8,7 +8,7 @@
 
 ## Supported CLI surface
 
-The CLI is not a second Composed lifecycle writer. The retained commands are:
+The CLI delegates workflow requests to the shared Core.
 
 - `evospec status` — read the Composed status projection.
 - `evospec doctor` - read-only diagnostics. It checks the nearest directory
@@ -19,8 +19,11 @@ The CLI is not a second Composed lifecycle writer. The retained commands are:
 - `evospec integrate opencode`, `evospec integrate --refresh`, and
   `evospec integrate opencode --remove` — manage manifest-owned OpenCode
   resources while preserving unowned or modified files.
-- `evospec integrate codex` and `evospec integrate codex --remove` manage the
-  [Codex project skill and MCP server](codex.md). Use `--dry-run` to inspect either change.
+- `evospec integrate codex` installs the [Codex project skill and MCP server](codex.md).
+  Add `--direct` to choose the experimental CLI instead. Use `evospec integrate codex --remove`
+  for either mode. Preview each command with `--dry-run`.
+- `evospec direct` accepts [project-bound requests](agent-protocol.md#codex-direct) from a Codex shell.
+  It requires an integrated Direct project and runs at the root without `--project`.
 - `evospec version`, `evospec --version`, and `evospec -v` - print the same
   normalized version offline.
 - `evospec update` — check the official GitHub repository for its latest
@@ -30,8 +33,8 @@ The CLI is not a second Composed lifecycle writer. The retained commands are:
 Version, status, and doctor do not check for updates. Runtime installation and
 project integration refresh are separate actions.
 
-There is no standalone CLI mutation parity for Composed workflow operations.
-Use a connected OpenCode or Codex session for authority changes.
+Use a connected OpenCode or Codex session for workflow changes. Direct supports ordinary changes
+and leaves actions requiring human confirmation pending.
 Status and doctor do not initialize or recover state. The `ui` command and
 embedded dashboard, already absent in v0.7.0, are retired in the current CLI.
 A ready integration on a fresh project may report
@@ -77,10 +80,12 @@ No PyPI release is used. See the distribution options below.
 
 ## Codex and shared projects
 
-The [Codex preview](codex.md) manages one project skill and a delimited MCP entry.
-The manifest is `.evospec/codex-resources.json`. An existing unowned skill, a conflicting server,
-invalid TOML, an edited block or a redirected path stops installation. The rest of the configuration
-stays in place. Removal deletes a newly created config file only when it would be empty.
+The [Codex preview](codex.md) installs one project skill. The default MCP mode manages a delimited
+server entry. Direct leaves Codex configuration untouched. The manifest is `.evospec/codex-resources.json`.
+An existing unowned skill, a conflicting server, invalid TOML, an edited block or a redirected path
+stops installation. MCP removal deletes a newly created config file only when it would be empty.
+Refresh preserves the selected mode. To switch, remove the integration, install the other mode
+and reopen Codex. Neither removal nor a mode change deletes the project history.
 
 `doctor` inspects the connected hosts and reports the most severe result. It checks files and bindings
 offline. Client trust, skill discovery and actual approval behavior need a running host.
