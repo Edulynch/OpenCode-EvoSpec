@@ -271,6 +271,47 @@ When no project is selected, its result is runtime-only.
 Refresh an **OUTDATED** integration explicitly; a **CONFLICT
 DETECTED** or **UNABLE TO VERIFY** result calls for manual review.
 
+<a id="skill-discovery"></a>
+
+### 🔎 Why is the OpenCode skill list empty?
+
+OpenCode can answer `skill.list` while it is still loading project skills. You may see an empty
+list or just the built-in skills. Each `--standalone` command starts a fresh private server, so
+repeating it can give you the same early result.
+
+**Check the project on one running server.** If you only installed Codex, see the note below.
+Otherwise, open PowerShell 7 at the root of your trusted project. This check uses the default
+[background service](https://opencode.ai/docs/cli/#background-service). If you have disabled it,
+use `opencode api --server <url> skill.list` with the same trusted server URL in every iteration.
+Keep the directory parameter so a server started elsewhere checks the right project.
+
+```powershell
+$root = (Get-Location).ProviderPath
+$expected = (Resolve-Path -LiteralPath '.opencode/skills/evospec/SKILL.md' -ErrorAction Stop).ProviderPath
+for ($i = 0; $i -lt 12; $i++) {
+    $json = opencode api skill.list --param "location[directory]=$root"
+    if ($LASTEXITCODE -ne 0) { throw "OpenCode API failed" }
+    $result = $json | ConvertFrom-Json -ErrorAction Stop
+    if ($result.location.directory -ne $root) { throw "Unexpected project" }
+    $skill = @($result.data | Where-Object id -eq 'evospec')
+    if ($skill.Count -eq 1 -and $skill[0].path -eq $expected -and $skill[0].autoinvoke -ne $false) {
+        $skill[0] | Select-Object id, path
+        break
+    }
+    Start-Sleep -Milliseconds 200
+}
+if ($i -eq 12) { throw "Check evospec doctor and the OpenCode server" }
+```
+
+- ✅ **With OpenCode installed in the project**, look for one `evospec` entry from
+  `.opencode/skills/evospec/SKILL.md`. This copy takes [precedence](https://opencode.ai/docs/skills/#precedence)
+  even when Codex Direct or MCP is present.
+- 🧩 **With only Codex installed in the project**, the file lives in
+  `.agents/skills/evospec/SKILL.md`. OpenCode registers it with `autoinvoke: false` so it stays
+  out of the model's automatic list. To connect OpenCode too, run `evospec integrate opencode`.
+- 🩺 **Still missing?** Run `evospec doctor` to check the local files offline. If they are current,
+  check the server address, project directory and skill permissions before changing any files.
+
 ### Python criterion checks
 
 For a standard-library `python-unittest` criterion, no activation is needed:

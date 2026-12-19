@@ -68,6 +68,9 @@ environment on `PATH`. The Codex shell must find the same `evospec`. Ask it to r
 `evospec direct read list` to check the connection. An empty project returns revision 0.
 If the thread has no selection, use the list to identify the Feature before continuing.
 
+🔎 **Is OpenCode's skill list empty?** It can take a moment to load the project.
+[Check the same server](opencode.md#skill-discovery) for the skill under `.opencode/skills/`.
+
 🔒 **Can read but can't save?** Changing directories in the shell does not expand the thread's
 [write permissions](https://developers.openai.com/codex/permissions/). On `WRITE_PERMISSION_DENIED`
 

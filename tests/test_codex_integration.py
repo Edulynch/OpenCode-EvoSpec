@@ -9,13 +9,14 @@ from pathlib import Path
 import sys
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from evospec import opencode_integration as oc
 from evospec.cli import main
 from evospec.codex_integration import CONFIG, MANIFEST, SKILL, CodexIntegrationProvider
 from evospec.persistence import load_integration_index, load_integration_providers
 from tests._tempdir import TemporaryDirectory, private_fixture_home
+from tests.opencode_native_smoke import wait_for_skill
 
 
 def snapshot(root: Path) -> dict[str, bytes]:
@@ -170,6 +171,53 @@ class CodexIntegrationTests(unittest.TestCase):
                 self.assertIn("UP TO DATE", self.cli("integrate", "update"))
                 self.cli("integrate", second, "--remove")
                 self.assertFalse(load_integration_index())
+
+    def test_native_inventory_waits_for_the_opencode_skill_in_a_shared_project(self) -> None:
+        self.cli("integrate", "codex", "--direct")
+        self.cli("integrate", "opencode")
+        self.cli("integrate", "--refresh")
+        before = snapshot(self.root)
+        native = self.root / oc.SKILL
+        self.assertIn("evospec_continuity", native.read_text(encoding="utf8"))
+        self.assertNotIn("opencode/autoinvoke", native.read_text(encoding="utf8").split("---")[1])
+        self.assertIn('opencode/autoinvoke: "false"', self.skill.read_text(encoding="utf8").split("---")[1])
+
+        def skill(path: Path) -> dict[str, str]:
+            content = path.read_text(encoding="utf8").split("\n---\n", 1)[1]
+            return {"id": "evospec", "path": str(path), "content": content}
+
+        correct = skill(native)
+        compatibility = {**skill(self.skill), "autoinvoke": False}
+        location = {"directory": str(self.root)}
+        replies = [
+            [], [{"id": "opencode"}, {"id": "report"}], [compatibility],
+            [{**correct, "path": str(self.skill)}], [{**correct, "autoinvoke": False}],
+            [{**correct, "content": "stale"}], [compatibility, correct], [correct],
+        ]
+        inventory = Mock(side_effect=[{"location": location, "data": rows} for rows in replies])
+        with patch("tests.opencode_native_smoke.time.sleep"):
+            counts = wait_for_skill(self.root, True, inventory)
+        self.assertEqual(counts, [0, 2, 1, 1, 1, 1, 2, 1])
+        self.assertEqual(snapshot(self.root), before)
+        self.cli("integrate", "opencode", "--remove")
+        self.assertFalse(native.exists())
+        self.assertEqual(self.skill.read_bytes(), before[SKILL])
+        only_codex = Mock(return_value={"location": location, "data": [compatibility]})
+        self.assertEqual(wait_for_skill(self.root, False, only_codex), [1])
+        self.assertFalse(self.config.exists())
+
+    def test_native_inventory_rejects_the_wrong_project_and_bounds_empty_results(self) -> None:
+        self.cli("integrate", "opencode")
+        wrong = Mock(return_value={"location": {"directory": str(self.home)}, "data": []})
+        with self.assertRaisesRegex(AssertionError, "different project"):
+            wait_for_skill(self.root, True, wrong)
+        wrong.assert_called_once()
+        empty = Mock(return_value={"location": {"directory": str(self.root)}, "data": []})
+        with patch("tests.opencode_native_smoke.time.monotonic", side_effect=[0, 0, 1, 1]), \
+                patch("tests.opencode_native_smoke.time.sleep"):
+            with self.assertRaisesRegex(AssertionError, "did not load"):
+                wait_for_skill(self.root, True, empty, timeout=1)
+        empty.assert_called_once_with(1)
 
     def test_refresh_both_is_a_single_guarded_transaction(self) -> None:
         self.cli("integrate", "opencode")
