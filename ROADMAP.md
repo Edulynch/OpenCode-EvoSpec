@@ -9,7 +9,7 @@ change. See [repository instructions](AGENTS.md) for maintenance rules.
 
 | Work | State |
 | --- | --- |
-| Codex preview | [#221](https://github.com/Edulynch/OpenCode-EvoSpec/issues/221) adds a project skill and local MCP tools sharing the OpenCode Core. [Model-free coverage](docs/release-readiness.md#codex-preview) excludes live inference and interactive approval UI. |
+| Codex preview | [MCP](docs/codex.md) remains the default. [Experimental Direct](docs/codex.md#direct) supports ordinary changes without MCP and leaves protected decisions pending. [Qualification](docs/release-readiness.md#codex-preview) covers both engines with isolated fixtures. |
 | Agile command workflow | [#124](https://github.com/Edulynch/OpenCode-EvoSpec/pull/124) integrated the optional-stage workflow and intent-based decisions for v0.8.0. [#123](https://github.com/Edulynch/OpenCode-EvoSpec/issues/123) records representative product acceptance, not release qualification. |
 | Composed-only workflow | [AC0](docs/ac0-consolidated-mvp.md) describes the MVP; [AC4.R1](docs/ac4-r1-legacy-retirement.md) records State retirement without a migrator. Existing supported Composed history remains. |
 | Project governance and adoption | [AC7 #94](https://github.com/Edulynch/OpenCode-EvoSpec/issues/94) and [AC8 #95](https://github.com/Edulynch/OpenCode-EvoSpec/issues/95) integrated within accepted scopes. [AC9 #96](https://github.com/Edulynch/OpenCode-EvoSpec/issues/96#issuecomment-7454518714) operational cutover and self-dogfooding are `ACCEPTED_SCOPED`, not full native qualification. |

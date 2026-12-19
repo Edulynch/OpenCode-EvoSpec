@@ -342,7 +342,7 @@ def _verify_installed_codex(
     cli: Path, python: Path, installed_module: Path, root: Path,
     status: dict[str, object], context: RuntimeContext,
 ) -> None:
-    """Exercise the exact wheel-bound MCP process with a synthetic thread, without a host or model."""
+    """Exercise both wheel-bound transports with a synthetic thread, without a host or model."""
     before = _snapshot_files(root)
     command = (str(cli), "--project", str(root), "integrate", "codex")
     _ = subprocess.run(command, cwd=context.workspace, env=context.environment, check=True)
@@ -375,6 +375,27 @@ def _verify_installed_codex(
     _ = subprocess.run((*command, "--remove"), cwd=context.workspace, env=context.environment, check=True)
     if _snapshot_files(root) != before:
         raise AssertionError("Codex removal changed OpenCode resources or workflow state")
+
+    _ = subprocess.run((*command, "--direct"), cwd=context.workspace, env=context.environment, check=True)
+    if ((root / ".codex/config.toml").exists() or (root / ".agents/skills/evospec/SKILL.md").read_bytes()
+            != (installed_module.parent / "resources/codex/DIRECT.md").read_bytes()):
+        raise AssertionError("Direct must install only its packaged skill and ownership data")
+    direct_env = dict(context.environment, CODEX_THREAD_ID="00000000-0000-4000-8000-000000000002")
+    direct = (str(cli), "direct")
+    result = subprocess.check_output((*direct, "read", "status"), cwd=root, env=direct_env, timeout=20)
+    view = json.loads(result)["continuity"]
+    if view["revision"] != observed["revision"] or view["feature"]["id"] != observed["feature"]["id"]:
+        raise AssertionError("wheel Direct did not read the same MCP and OpenCode Feature")
+    pending = subprocess.run(
+        (*direct, "decide", "complete", "--revision", str(view["revision"]), "--data", "-"),
+        input=json.dumps({"feature_id": view["feature"]["id"]}).encode(), capture_output=True,
+        cwd=root, env=direct_env, timeout=20,
+    )
+    if pending.returncode != 2 or json.loads(pending.stdout)["error"]["code"] != "CONFIRMATION_REQUIRED":
+        raise AssertionError("Direct did not leave completion pending")
+    _ = subprocess.run((*command, "--remove"), cwd=context.workspace, env=context.environment, check=True)
+    if _snapshot_files(root) != before:
+        raise AssertionError("Direct changed OpenCode resources or workflow state")
 
 
 def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = None) -> None:

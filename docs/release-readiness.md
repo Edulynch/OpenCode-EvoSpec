@@ -20,9 +20,21 @@ A disposable session exercised a declined form, an approved clarification, Task 
 review and completion. The OpenCode protocol read the same closed Feature at revision 8.
 The four interactive form responses were scripted. No model turn was started.
 
+[Issue #223](https://github.com/Edulynch/OpenCode-EvoSpec/issues/223) adds experimental Direct.
+On Windows, CLI 0.179.0 and the Desktop engine 0.179.0-alpha.5.1 discovered both skills in
+separate sessions. The optional smoke below delivers a new thread ID to Direct in a test harness
+and checks the closed Feature by ID at revision 8 with no EvoSpec MCP server connected.
+
+A separate offline check drove each engine with fixed responses on loopback and a temporary wheel.
+The real Codex shell read an empty list, created a Feature bound to the host thread and returned
+`CONFIRMATION_REQUIRED` for a clarification. Seven project files remained byte-identical across that
+refusal in each fixture. Shell permissions were scripted for those commands only. This checks the
+engine and shell boundary. It establishes neither GUI behavior nor human confirmation.
+
 A separate private [OpenCode 2.6.4](https://github.com/anomalyco/opencode/commit/a448ad5c1c124f63b3395a2099a9f19269282247)
-skill listing on Windows returned `autoinvoke: false` for the Codex-only fixture and selected
-`.opencode/skills/evospec` when both hosts were installed. This checks skill selection only.
+skill listing on Windows returned `autoinvoke: false` for each Codex-only skill, including Direct.
+OpenCode selected `.opencode/skills/evospec` when both hosts were installed. Wait for discovery to
+finish in the same instance before inspecting the result. This checks skill selection only.
 See [skill precedence](https://opencode.ai/docs/skills/#precedence) for the host rules.
 
 From a trusted source checkout with Codex on PATH, run the optional check with

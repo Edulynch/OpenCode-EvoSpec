@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager
 import io
 import json
 import os
@@ -126,13 +126,18 @@ def _server(executable: str, root: Path, env: dict[str, str]) -> Iterator[_Host]
             host.reader.join(timeout=5)
 
 
-def _exercise(host: _Host, root: Path) -> None:
+def _discover(host: _Host, root: Path, *, direct: bool) -> None:
     info = host.rpc("initialize", clientInfo={"name": "evospec_smoke", "version": "1"},
                     capabilities={"experimentalApi": True})
     host.send(method="initialized", params={})
     print(info["userAgent"].split(" ")[0])
     skills = host.rpc("skills/list", cwds=[str(root)], forceReload=True)["data"][0]["skills"]
-    assert any(s["name"] == "evospec" and s["enabled"] and s["scope"] == "repo" for s in skills)
+    matched = [s for s in skills if s["name"] == "evospec" and s["enabled"] and s["scope"] == "repo"]
+    assert len(matched) == 1 and ("Direct" in matched[0]["description"]) is direct
+
+
+def _exercise(host: _Host, root: Path) -> str:
+    _discover(host, root, direct=False)
     never = host.rpc("thread/start", ephemeral=True, cwd=str(root), approvalPolicy="never", sandbox="read-only")
     host.thread_id = never["thread"]["id"]
     host.tool("decide", "constitution", 0, decision_phase="apply", constitution_markdown="# Fixture\n",
@@ -171,6 +176,30 @@ def _exercise(host: _Host, root: Path) -> None:
     check = subprocess.check_output(_agent_command(), input=json.dumps(envelope).encode(), cwd=root, timeout=20)
     same = json.loads(check)["continuity"]
     assert same["revision"] == 8 and same["review_feature"]["status"] == "CLOSED"
+    return fid
+
+
+def _direct(host: _Host, root: Path, fid: str) -> None:
+    """Discover the real skill. Simulate the shell's thread handoff without a model turn."""
+    _discover(host, root, direct=True)
+    thread = host.rpc("thread/start", ephemeral=True, cwd=str(root), approvalPolicy="on-request", sandbox="read-only")
+    thread_id = thread["thread"]["id"]
+    servers = host.rpc("mcpServerStatus/list", threadId=thread_id)["data"]
+    assert not any(s["name"] == "evospec" for s in servers)
+    before = (root / ".evospec/continuity.json").read_bytes()
+    with chdir(root), patch.dict(os.environ, CODEX_THREAD_ID=thread_id):
+        out = io.StringIO()
+        # The new thread need not have the closed Feature selected.
+        target = json.dumps({"feature_id": fid})
+        assert cli(("direct", "read", "review", "--revision", "8", "--data", target), out) == 0
+        view = json.loads(out.getvalue())["continuity"]
+        assert view["revision"] == 8 and view["review_feature"]["status"] == "CLOSED"
+        assert view["review_feature"]["id"] == fid
+        pending = io.StringIO()
+        args = ("direct", "decide", "complete", "--revision", "8", "--data", target)
+        assert cli(args, pending) == 2
+        assert json.loads(pending.getvalue())["error"]["code"] == "CONFIRMATION_REQUIRED"
+    assert host.forms == 0 and (root / ".evospec/continuity.json").read_bytes() == before
 
 
 def main() -> None:
@@ -195,13 +224,19 @@ def main() -> None:
             for provider in ("opencode", "codex"):
                 assert cli(("--project", str(root), "integrate", provider), io.StringIO()) == 0
             with _server(executable, root, env) as host:
-                _exercise(host, root)
+                fid = _exercise(host, root)
+            assert not (home / "auth.json").exists()
+            assert cli(("--project", str(root), "integrate", "codex", "--remove"), io.StringIO()) == 0
+            assert not (root / ".codex/config.toml").exists()
+            assert cli(("--project", str(root), "integrate", "codex", "--direct"), io.StringIO()) == 0
+            with _server(executable, root, env) as host:
+                _direct(host, root, fid)
             assert not (home / "auth.json").exists()
             assert cli(("--project", str(root), "integrate", "codex", "--remove"), io.StringIO()) == 0
             assert not (root / ".codex/config.toml").exists()
             assert (root / ".opencode/plugins/evospec/index.ts").is_file()
     assert not base.exists()
-    print("PASS: project skill, stdio, revision 8, 4 synthetic forms, OpenCode protocol, cleanup. Zero turns.")
+    print("PASS: both skills, MCP, 4 synthetic forms, OpenCode and Direct revision 8, cleanup. Zero turns.")
 
 
 if __name__ == "__main__":

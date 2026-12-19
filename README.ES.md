@@ -147,11 +147,16 @@ Empieza con `specify`, `implement` y `complete`. Usa los demás cuando necesites
 Abre el mismo proyecto en Codex y retoma la funcionalidad que empezaste en OpenCode.
 Ambos comparten los requisitos, las decisiones y el progreso de las tareas.
 
-1. [Prepara la versión de prueba](docs/codex.ES.md) y ejecuta `evospec integrate codex` en la raíz del proyecto.
+1. [Prepara la versión de prueba](docs/codex.ES.md) y elige un modo en la raíz del proyecto.
 2. Ejecuta `evospec doctor` y abre el proyecto de confianza en un hilo nuevo de Codex.
 3. Escribe `$evospec ¿Qué falta para terminar la funcionalidad actual?`
 
-🖐️ Codex te pide confirmar las decisiones en un formulario. Si no está disponible, la decisión queda pendiente.
+| Modo | Comando | Qué permite |
+| --- | --- | --- |
+| 🧩 MCP (predeterminado) | `evospec integrate codex` | Consultar, editar y confirmar mediante formularios. |
+| 🧪 [Direct](docs/codex.ES.md#direct) | `evospec integrate codex --direct` | Consultar y editar por CLI sin MCP. |
+
+🖐️ Direct deja las decisiones protegidas pendientes. Confírmalas en OpenCode o en un formulario MCP de confianza.
 [Qué funciona y qué falta por validar →](docs/codex.ES.md#coverage)
 
 <a id="evospec-cli"></a>
@@ -167,7 +172,7 @@ Usa estos comandos en la terminal. Los comandos con barra se ejecutan dentro de 
 | `evospec doctor` | Comprueba la instalación y el proyecto sin hacer cambios. |
 | `evospec status` | Consulta el estado del proyecto. |
 | `evospec integrate opencode` | Conecta el proyecto con OpenCode. |
-| `evospec integrate codex` | Conecta el proyecto con Codex en la versión de prueba. |
+| `evospec integrate codex` | Conecta Codex por MCP. Añade `--direct` para probar el modo CLI. |
 | `evospec integrate --refresh` | Actualiza las integraciones del proyecto actual. |
 | `evospec integrate list` | Lista los proyectos del índice. |
 | `evospec integrate update` | Actualiza las integraciones de los proyectos del índice. |
@@ -178,7 +183,7 @@ Usa estos comandos en la terminal. Los comandos con barra se ejecutan dentro de 
 | Proyecto | Cómo funciona con EvoSpec |
 | --- | --- |
 | [🖥️ OpenCode V2][oc] | Ejecuta los comandos y gestiona permisos, modelos y proveedores. |
-| [🧩 Codex][cx] | Descubre la skill del proyecto y accede al mismo Core mediante herramientas MCP locales. |
+| [🧩 Codex][cx] | Usa la skill del proyecto y accede al mismo Core por MCP o Direct. |
 | [🏛️ Olympus Agents][oa] | Un cliente compatible puede omitir consultas a EvoSpec al explorar código. |
 
 💡 **¿Usas Kael y Veyra?** El cliente debe enviar metadatos si la tarea delegada puede hacerse sin

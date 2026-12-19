@@ -32,7 +32,11 @@ uv venv --python 3.11 ../evospec-codex-venv
 uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@master
 ```
 
-**🔌 En la misma terminal**
+## 🔌 Elige un modo
+
+Si prefieres trabajar sin MCP, ve a [Direct](#direct). Para confirmar mediante formularios, sigue estos pasos.
+
+### 🧩 MCP · predeterminado
 
 ```sh
 evospec integrate codex --dry-run
@@ -48,6 +52,36 @@ Busca `Codex readiness: READY` y abre un hilo nuevo de Codex en la raíz del pro
 Codex carga la configuración MCP del proyecto cuando lo marcas como de confianza.
 [Skills de Codex](https://developers.openai.com/codex/skills/) · [MCP](https://developers.openai.com/codex/mcp/)
 
+<a id="direct"></a>
+
+### 🧪 Direct · experimental
+
+Elige este modo para consultar el proyecto, planificar, actualizar tareas y enviar informes de revisión
+desde la terminal de Codex. Ejecuta estos comandos en el entorno que preparaste arriba.
+
+```sh
+evospec integrate codex --direct --dry-run
+evospec integrate codex --direct
+evospec doctor
+```
+
+Busca `Codex readiness: READY (Direct, experimental)`. Abre Codex en la raíz del proyecto con ese entorno
+en el `PATH`. Su terminal debe encontrar el mismo `evospec`. Pídele que ejecute `evospec direct read list`
+para comprobar la conexión. En un proyecto vacío verás la revisión 0. Si el hilo no tiene una funcionalidad
+seleccionada, usa la lista para identificarla antes de continuar.
+
+🖐️ **¿Qué queda pendiente?** Aprobar una propuesta, aceptar o rechazar un informe, introducir el resultado
+de una prueba y cerrar una funcionalidad requieren un canal de confianza. Direct permite ver la propuesta
+y guardar el progreso. Una respuesta del chat o un permiso de terminal no acreditan la confirmación.
+Si aparece `CONFIRMATION_REQUIRED`, la decisión queda sin guardar y sin encolar. Revísala en OpenCode
+o cambia a MCP para confirmarla allí.
+
+### 🔁 Cambia de modo
+
+Informa el resultado de cualquier tarea en curso. Ejecuta `evospec integrate codex --remove`, sigue los pasos
+del modo que prefieras y abre un hilo nuevo. Se conservan tu trabajo y la integración con OpenCode.
+Al actualizar, se mantiene el modo elegido. Direct deja intactos `.codex/config.toml` y los hooks.
+
 ## 🎯 Haz la primera consulta
 
 ```text
@@ -56,6 +90,8 @@ $evospec Muéstrame la funcionalidad actual, las tareas pendientes y las decisio
 
 En un proyecto nuevo, prueba `$evospec Define la exportación de informes y un criterio de revisión del README.`
 Pide la implementación por separado. Cuando vuelvas, pregunta qué cambió y qué falta por verificar.
+
+### 🧩 Herramientas MCP
 
 | Herramienta | Qué hace |
 | --- | --- |
@@ -73,18 +109,20 @@ de terminal ni registra observaciones de la terminal de OpenCode.
 
 - 🔄 Si mueves el proyecto o actualizas el entorno, revisa `evospec integrate --refresh --dry-run`
   y aplica con `evospec integrate --refresh`. La configuración incluye rutas propias de cada equipo.
-- 🛡️ EvoSpec gestiona `.agents/skills/evospec/SKILL.md` y un bloque marcado en `.codex/config.toml`.
+- 🛡️ Ambos modos gestionan `.agents/skills/evospec/SKILL.md`. Solo MCP añade un bloque en `.codex/config.toml`.
   Mantén esas rutas en tu equipo. Revisa los conflictos a mano. Los demás ajustes se conservan.
 - 🗑️ Antes de borrar el entorno, ejecuta `evospec integrate codex --remove` en el proyecto.
   Si OpenCode también usa ese entorno, consérvalo hasta actualizar o desconectar esa integración.
 - 🩺 Si faltan herramientas, revisa la confianza del proyecto, abre Codex desde la raíz exacta y ejecuta
-  `evospec doctor`. Si faltan los formularios o el identificador del hilo, revisa la configuración de Codex.
+  `evospec doctor`. Si aparece `INVALID_SESSION`, usa una terminal de Codex que proporcione el identificador
+  del hilo. Evita configurarlo a mano. Si aparece `INVALID_PROJECT`, revisa el modo, la ruta de la CLI y la raíz.
 
 <a id="coverage"></a>
 
 ## 🧪 Qué se ha validado
 
-En Windows, Codex App Server 0.179.0 descubrió la skill y usó las tres herramientas con un perfil temporal.
-La [prueba reproducible](../tests/codex_native_smoke.py) simula las respuestas del formulario sin llamar al modelo.
-Quedan por validar la interacción con un modelo real, la interfaz de confirmación y otros clientes de Codex.
+En Windows, los motores de la CLI y de Desktop detectaron ambas variantes de la skill en sesiones separadas.
+La [prueba reproducible](../tests/codex_native_smoke.py) comprueba la continuidad, simula las respuestas del
+formulario y entrega a Direct el identificador del hilo sin llamar al modelo. La interfaz gráfica, las
+confirmaciones de personas y el comportamiento de un modelo real quedan fuera de esa prueba.
 Consulta la [validación](release-readiness.md#codex-preview) y el [contrato MCP](agent-protocol.md#codex-mcp).
