@@ -60,10 +60,16 @@ or `PUBLICATION_UNCERTAIN`, inspect status and reconcile pending work before mak
 ## Stop at protected decisions
 
 For `clarify`, `adopt`, `constitution` or `stack`, use `read` with `decision_phase: "preview"` and the
-proposal fields at the current revision. Show the exact effect and blockers. Leave approval to the user
-in a trusted Codex MCP or OpenCode session. Ask for guidance in chat only to clarify intent.
+proposal fields at the current revision. Show the exact effect and blockers. Leave decisions pending by default.
 
-Direct cannot record these decisions, test receipts, review verdicts, acceptance or completion.
-`CONFIRMATION_REQUIRED` means nothing was recorded or queued. A chat answer, shell approval or hook
-response cannot authorize a decision here. Never invent evidence, bypass the limit or retry via another tool.
+Only if the user explicitly requests local confirmation of one new Feature clarification on Windows, explain
+that the screen changes for up to 35 seconds. Check that the user is present and ready before switching.
+Run `evospec direct confirm clarify --revision N --data -` once with just the previewed `feature_id`,
+`question` and `decision`. Only a click on the private desktop can confirm. Esc cancels. Read fresh status
+after returning. Never infer success from the click alone. Never change the sandbox or request elevation.
+
+`CONFIRMATION_REQUIRED` means nothing was recorded or queued. Never retry automatically, simulate input,
+invent evidence or switch tools to get a decision. A chat answer, shell permission or hook response cannot
+authorize an action. Supersession, project decisions, test receipts, verdicts, acceptance and completion
+still require a trusted host.
 End with fresh status, observed results, pending items and the next step.

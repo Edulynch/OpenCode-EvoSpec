@@ -327,6 +327,161 @@ class CodexDirectTests(unittest.TestCase):
         old.check()
         self.call("write", "specify", 0, _SPEC, "INVALID_PROJECT")
 
+    def _proposal(self) -> dict[str, Any]:
+        feature = self.call("write", "specify", 0, _SPEC)["feature"]
+        return {"feature_id": feature["id"], "question": "¿Formato de exportación?", "decision": "Solo CSV"}
+
+    def test_private_review_synthetic_click_records_only_one_feature_clarification(self) -> None:
+        data = self._proposal()
+        before = snapshot(self.root)
+        # Unit simulation at the UI boundary, never a claimed native gesture.
+        with patch("evospec.direct_confirmation._review", return_value=True) as panel:
+            response = self.call("confirm", "clarify", 1, data)
+        panel.assert_called_once()
+        shown = panel.call_args.args[0]
+        self.assertEqual(shown.project.root, self.root)
+        self.assertEqual(shown.title, _SPEC["title"])
+        self.assertEqual(shown.session, "codex:" + _THREAD)
+        self.assertEqual(shown.fields(), {"decision_scope": "FEATURE", **data})
+        self.assertEqual(response["revision"], 2)
+        after = snapshot(self.root)
+        self.assertEqual({p for p in before.keys() | after.keys() if before.get(p) != after.get(p)},
+                         {".evospec/continuity.json", shown.document})
+        item, = json.loads(after[".evospec/continuity.json"])["decision_admissions"]
+        self.assertEqual(item["source"], "CODEX_DIRECT_LOCAL_CONFIRMATION")
+        self.assertRegex(item["message_id"], "^codex-direct-local:[a-f0-9]{32}$")
+        self.assertEqual(item["feature_id"], data["feature_id"])
+        self.assertEqual(item["session_id"], "codex:" + _THREAD)
+        self.assertIn("Solo CSV", after[shown.document].decode())
+        self.assertNotIn("binding", item)
+        self.assertIn("Solo CSV", str(self.core.continuity("status", 2, "opencode", {"decision_view": "history"})))
+        self.call("confirm", "clarify", 1, data, "STALE_REVISION")
+        self.call("decide", "clarify", 2, data, "CONFIRMATION_REQUIRED")
+        self.assertEqual(snapshot(self.root), after)
+
+    def test_private_review_denies_invalid_data_and_every_other_operation_before_ui(self) -> None:
+        data = self._proposal()
+        before = snapshot(self.root)
+        with patch("evospec.direct_confirmation._review") as panel:
+            for op in ("adopt", "stack", "constitution", "complete", "verify", "review_decision", "plan", "accept"):
+                self.call("confirm", op, 1, data, "INVALID_REQUEST")
+            for extra in (
+                {"threadId": _OTHER}, {"decision_observation": {}}, {"root": "elsewhere"}, {"confirm": True},
+                {"supersedes": "D-1"}, {"binding": "x"}, {"opencode_observed": True}, {"direct_confirmation": True},
+                {"decision_scope": "PROJECT"}, {"decision_phase": "preview"}, {"decision": "a\nb"},
+                {"question": "trim me "}, {"decision": "a\u202eb"}, {"feature_id": None}, {"decision": []},
+            ):
+                self.call("confirm", "clarify", 1, {**data, **extra}, "INVALID_REQUEST")
+            self.invoke("confirm", "clarify", "--data", json.dumps(data), error="INVALID_REQUEST")
+            self.call("confirm", "clarify", 0, data, "INVALID_REQUEST")
+            with patch.dict(os.environ, CODEX_THREAD_ID=""):
+                self.call("confirm", "clarify", 1, data, "INVALID_SESSION")
+            self.call("confirm", "clarify", 22, data, "STALE_REVISION")
+            panel.assert_not_called()
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_private_review_rejects_cancel_and_serializable_receipts(self) -> None:
+        data = self._proposal()
+        before = snapshot(self.root)
+        for signal in (False, None, 1, "yes", {"click": True}):
+            with patch("evospec.direct_confirmation._review", return_value=signal):
+                self.call("confirm", "clarify", 1, data, "CONFIRMATION_REQUIRED")
+        for fake in (True, "accepted", {"click": True}, object()):
+            with self.assertRaises(ContinuityError) as rejected:
+                self.core.continuity("clarify", 1, "codex:" + _THREAD, data, direct_confirmation=fake)
+            self.assertEqual(rejected.exception.code, "DECISION_AGREEMENT_REQUIRED")
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_private_review_rechecks_thread_integration_deadline_and_revision(self) -> None:
+        data = self._proposal()
+        before = snapshot(self.root)
+
+        def move_thread(_: object) -> bool:
+            os.environ["CODEX_THREAD_ID"] = _OTHER
+            return True
+
+        with patch.dict(os.environ), patch("evospec.direct_confirmation._review", side_effect=move_thread):
+            self.call("confirm", "clarify", 1, data, "DECISION_AGREEMENT_REQUIRED")
+        with patch("evospec.direct_confirmation._review", return_value=True), \
+                patch("evospec.direct_confirmation.monotonic", side_effect=[0, 100]):
+            self.call("confirm", "clarify", 1, data, "DECISION_AGREEMENT_REQUIRED")
+        skill = self.root / SKILL
+
+        def remove_skill(_: object) -> bool:
+            skill.unlink()
+            return True
+
+        with patch("evospec.direct_confirmation._review", side_effect=remove_skill):
+            self.call("confirm", "clarify", 1, data, "INVALID_PROJECT")
+        skill.write_bytes(before[SKILL])
+        self.assertEqual(snapshot(self.root), before)
+
+        def update_plan(_: object) -> bool:
+            self.call("write", "plan", 1, {"feature_id": data["feature_id"], "plan": "Revised plan"})
+            return True
+
+        with patch("evospec.direct_confirmation._review", side_effect=update_plan):
+            self.call("confirm", "clarify", 1, data, "STALE_REVISION")
+        ledger = json.loads(snapshot(self.root)[".evospec/continuity.json"])
+        self.assertEqual(ledger["revision"], 2)
+        self.assertFalse(ledger.get("decision_admissions"))
+
+    def test_private_review_rejects_changed_binding_and_consumes_permission_before_failure(self) -> None:
+        data = self._proposal()
+        before = snapshot(self.root)
+        from evospec import direct_confirmation as local
+
+        preview = local._preview
+        with patch.object(local, "_review", return_value=True), patch.object(local, "_preview") as read:
+            original = preview(self.core, "codex:" + _THREAD, 1, {**data, "decision_scope": "FEATURE"})
+            read.side_effect = [original, {**original, "binding": "changed"}]
+            self.call("confirm", "clarify", 1, data, "DECISION_AGREEMENT_REQUIRED")
+
+        def substitute(token: object, root: Path, session: str, op: str, revision: int, fields: dict[str, object]) -> None:
+            with self.assertRaises(ContinuityError):
+                real(token, root, session, op, revision, {**fields, "decision": "Changed"})
+            real(token, root, session, op, revision, fields)
+
+        real = local.consume
+        with patch.object(local, "_review", return_value=True), patch.object(local, "consume", side_effect=substitute):
+            self.call("confirm", "clarify", 1, data, "DECISION_AGREEMENT_REQUIRED")
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_private_review_rechecks_identity_at_publication_and_does_not_widen_extra_writes(self) -> None:
+        from evospec import direct_confirmation as local
+
+        data = self._proposal()
+        before = snapshot(self.root)
+        with patch.object(local, "_review", return_value=True), \
+                patch.object(local, "monotonic", side_effect=[0, 1, 2, 80]):
+            self.call("confirm", "clarify", 1, data, "DECISION_AGREEMENT_REQUIRED")
+        other = self.root.parent / "moved"
+        shutil.copytree(self.root, other)
+        with chdir(other), patch.object(local, "_review") as panel:
+            self.call("confirm", "clarify", 1, data, "INVALID_PROJECT")
+            panel.assert_not_called()
+        preview = self.call("read", "clarify", 1, {**data, "decision_phase": "preview"})["decision_proposal"]
+        preview["target_paths"].append("specs/README.md")
+        with patch.object(local, "_preview", return_value=preview), patch.object(local, "_review") as panel:
+            self.call("confirm", "clarify", 1, data, "CONFIRMATION_REQUIRED")
+            panel.assert_not_called()
+        self.assertEqual(before, snapshot(self.root))
+
+    def test_private_review_cannot_be_submitted_through_a_generic_tool_or_another_project(self) -> None:
+        from evospec.direct_confirmation import confirm
+        from evospec.agent_protocol_schema import ProtocolError
+
+        data = self._proposal()
+        before = snapshot(self.root)
+        with patch("evospec.direct_confirmation._review") as panel:
+            project = Project(self.root, project_directory_id(self.root), "direct")
+            with self.assertRaises(ProtocolError):
+                project.call({"name": "confirm", "arguments": {"operation": "clarify"}})
+            with self.assertRaises(ContinuityError):
+                confirm(Project(self.root, project.directory_id, "mcp"), "clarify", 1, data)
+            panel.assert_not_called()
+        self.assertEqual(before, snapshot(self.root))
+
     def test_no_protected_effect_via_read_or_write_or_synthetic_form(self) -> None:
         feature = self.call("write", "specify", 0, _SPEC)["feature"]
         target = {"feature_id": feature["id"]}

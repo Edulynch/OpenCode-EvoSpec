@@ -81,14 +81,40 @@ If the thread has no selection, use the list to identify the Feature before cont
 3. Continue from that revision. If status shows `RECOVERY_REQUIRED`, inspect the pending change and
    follow the recovery instructions before making another edit.
 
-🖐️ **What stays pending?** Approving a proposal, accepting or rejecting a review, entering a test
-result and closing a Feature require a trusted channel. Direct can show the proposal and record
-ordinary progress. A chat reply or shell permission cannot confirm a decision. `CONFIRMATION_REQUIRED`
-means the decision was neither saved nor queued. Reopen it in OpenCode or switch to MCP and review it there.
+🖐️ **What stays pending?** Direct previews protected changes. A chat reply, shell permission or
+`direct decide` cannot approve them. Use a trusted host for project decisions, replacements, test
+results, review verdicts, acceptance and closure.
 
-📖 **Previous decisions** · You can reopen a Feature clarification recorded by a local Direct experiment.
-[Decision history](agent-protocol.md#direct-clarification-history) keeps the original confirmation method.
-The experimental button is separate from the CLI. Older readers may reject the record.
+<a id="private-review"></a>
+
+### 🖱️ One-click clarification · Windows experiment
+
+You can confirm **one new Feature clarification** without MCP or Windows Hello. Use a trusted Python
+installation of EvoSpec outside the project, a local mouse and the current Codex shell at the integrated
+root. The shell needs access to the interactive desktop. Keep your usual security settings.
+
+1. Check the selected Feature and the exact proposal. Only start when you are ready for a screen change.
+2. In PowerShell 7, adapt the question and decision below. The private desktop appears for up to 35 seconds.
+
+```powershell
+$state = (evospec direct read status | ConvertFrom-Json).continuity
+$data = @{
+    feature_id = $state.feature.id
+    question = "Which export format will we use?"
+    decision = "CSV only in this project."
+} | ConvertTo-Json -Compress
+$data | evospec direct confirm clarify --revision $state.revision --data -
+evospec direct read status
+```
+
+3. Check the project, Feature, revision, question, decision and files. Click **Confirm decision** once
+   or press **Esc** to cancel. EvoSpec returns to your desktop and checks the proposal again before saving.
+4. Verify the new revision and [decision history](agent-protocol.md#direct-clarification-history).
+   `CONFIRMATION_REQUIRED` means nothing was saved or queued. If the shell blocks the switch, leave
+   the decision pending. Never disable the sandbox or retry automatically.
+
+🔎 A local click records the interaction. It cannot verify who clicked or protect against a compromised
+host. Use compatible Core versions in both hosts. Older readers can reject the record.
 
 ### 🔁 Switch modes
 

@@ -64,6 +64,9 @@ ownership. [Direct](agent-protocol.md#codex-direct) uses schema 2 to bind the pr
 and owns only its skill. Both transports check the installed mode before dispatch. Removing one
 mode before installing the other keeps a stale server from acting on a Direct project.
 Direct can preview protected actions. A thread ID or shell approval cannot turn a preview into a decision.
+The opt-in [private review](agent-protocol.md#private-review) binds one new Feature clarification to a
+specific preview. Only its local process can submit the in-memory grant to the same Core writer. Normal
+tool dispatch cannot request a desktop switch or supply an approval.
 
 The [Codex MCP contract](agent-protocol.md#codex-mcp) uses a fresh native form reply for protected
 decisions. The additional `CODEX_MCP_ELICITATION` admission source records the thread and request ID.

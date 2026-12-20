@@ -305,7 +305,9 @@ class CodexIntegrationTests(unittest.TestCase):
         self.assertEqual((doc["schema"], doc["transport"]), (2, "direct"))
         self.assertNotIn("block_sha256", doc)
         self.assertIn("Direct, experimental", self.cli("integrate", "list"))
-        self.assertIn("Protected decisions remain pending", self.cli("doctor"))
+        report = self.cli("doctor")
+        self.assertIn("Protected decisions remain pending by default", report)
+        self.assertIn("direct confirm clarify", report)
         before = snapshot(self.root)
         for args in (("codex", "--direct"), ("--refresh",), ("update",)):
             self.cli("integrate", *args)

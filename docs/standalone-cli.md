@@ -34,7 +34,8 @@ Version, status, and doctor do not check for updates. Runtime installation and
 project integration refresh are separate actions.
 
 Use a connected OpenCode or Codex session for workflow changes. Direct supports ordinary changes
-and leaves actions requiring human confirmation pending.
+and leaves protected actions pending by default. On Windows, `evospec direct confirm clarify`
+opens an [experimental private review](codex.md#private-review) for a single new Feature decision.
 Status and doctor do not initialize or recover state. The `ui` command and
 embedded dashboard, already absent in v0.7.0, are retired in the current CLI.
 A ready integration on a fresh project may report

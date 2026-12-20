@@ -45,8 +45,8 @@ def _parser() -> _ArgumentParser:
     commands.add_parser("doctor")
     _ = commands.add_parser("update", help="Check for a newer stable release; show manual install and indexed integration refresh commands")
     direct = commands.add_parser("direct", allow_abbrev=False, help="Experimental Codex shell adapter")
-    direct.add_argument("tool", choices=("read", "write", "decide"),
-                        help="Read or make ordinary changes. Protected decisions remain pending.")
+    direct.add_argument("tool", choices=("read", "write", "decide", "confirm"),
+                        help="Read, write or request an experimental Windows review with confirm clarify.")
     direct.add_argument("operation", help="EvoSpec operation, e.g. status or specify")
     direct.add_argument("--revision", type=int, action="append", help="Exact expected revision (required for changes)")
     direct.add_argument("--data", action="append", help="JSON data object or - for UTF-8 stdin (up to 1 MiB)")
@@ -383,7 +383,8 @@ def _render_host_readiness(name: str, inspection: IntegrationInspection, output:
     readiness = "READY" if inspection.state == "CURRENT" else "REFRESH_REQUIRED" if inspection.state in ("STALE", "MISSING") else "BLOCKED"
     print(f"{name} readiness: {readiness}{_mode(inspection)}", file=output)
     if _is_direct(inspection):
-        print("Direct supports reads and ordinary changes. Protected decisions remain pending.", file=output)
+        print("Direct supports reads and ordinary changes. Protected decisions remain pending by default.", file=output)
+        print("Windows experiment for a new Feature clarification only: direct confirm clarify.", file=output)
 
 
 def _render_remediation(

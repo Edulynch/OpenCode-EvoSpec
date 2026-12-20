@@ -22,6 +22,8 @@ class AcceptanceTests(unittest.TestCase):
             actual,
             {
                 "__init__.py",
+                "_direct_window.py",
+                "_private_desktop.py",
                 "adoption.py",
                 "agent_protocol.py",
                 "agent_protocol_schema.py",
@@ -33,6 +35,7 @@ class AcceptanceTests(unittest.TestCase):
                 "continuity.py",
                 "continuity_documents.py",
                 "continuity_status.py",
+                "direct_confirmation.py",
                 "opencode_integration.py",
                 "discovery.py",
                 "domain.py",
