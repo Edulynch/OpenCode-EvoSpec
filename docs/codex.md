@@ -5,21 +5,22 @@
 Use the same Feature in Codex and OpenCode. Both read one project ledger and the same Markdown.
 Each host keeps its own session. Finish reporting any in-flight Task before switching hosts.
 
-> 🧪 **Source preview.** The published `v0.18.1` lacks this adapter. Start in a disposable project.
-> A Codex confirmation can add provenance older Core builds cannot read. Use the same new build
-> for both hosts before recording decisions. Removing the adapter preserves those records.
+> 🧪 **Experimental adapter since v0.19.0.** Older Core builds can reject confirmations from Codex.
+> Update both integrations before recording decisions. Removing the adapter preserves those records.
 
 ## ⚡ Connect a project
 
 Start in the root of a trusted Git project. Install [uv](https://docs.astral.sh/uv/) and Codex first.
 Use a fresh sibling folder for the Python environment. Keep it while the project uses the integration.
 
+If you installed the CLI from the README, skip the environment setup and choose a mode below.
+
 **🪟 PowerShell**
 
 ```powershell
 uv venv --python 3.11 ..\evospec-codex-venv
 ..\evospec-codex-venv\Scripts\Activate.ps1
-uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@master
+uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
 ```
 
 **🐧 Bash**
@@ -27,7 +28,7 @@ uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@master
 ```sh
 uv venv --python 3.11 ../evospec-codex-venv
 . ../evospec-codex-venv/bin/activate
-uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@master
+uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
 ```
 
 ## 🔌 Choose one mode

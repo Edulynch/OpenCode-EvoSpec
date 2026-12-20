@@ -6,9 +6,8 @@ Puedes retomar en Codex una funcionalidad que empezaste en OpenCode. Ambos leen 
 los mismos documentos Markdown. Cada sesión tiene su propia identidad. Si hay una tarea en curso,
 informa su resultado antes de cambiar de herramienta.
 
-> 🧪 **Versión de prueba.** La versión publicada `v0.18.1` aún no incluye el adaptador. Empieza en un
-> proyecto temporal. Las versiones anteriores del Core pueden rechazar las decisiones confirmadas
-> en Codex. Actualiza ambas integraciones desde el mismo entorno antes de registrar decisiones.
+> 🧪 **Adaptador experimental desde v0.19.0.** Las versiones anteriores del Core pueden rechazar
+> decisiones confirmadas en Codex. Actualiza ambas integraciones antes de registrar decisiones.
 > Si quitas el adaptador, esas decisiones se conservan.
 
 ## ⚡ Conecta un proyecto
@@ -16,12 +15,14 @@ informa su resultado antes de cambiar de herramienta.
 Abre una terminal en la raíz de un proyecto Git de confianza. Necesitas [uv](https://docs.astral.sh/uv/) y Codex.
 Crea el entorno Python en una carpeta nueva, al lado del proyecto. Consérvalo mientras uses la integración.
 
+Si ya instalaste la CLI del README, pasa directamente a elegir un modo.
+
 **🪟 PowerShell**
 
 ```powershell
 uv venv --python 3.11 ..\evospec-codex-venv
 ..\evospec-codex-venv\Scripts\Activate.ps1
-uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@master
+uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
 ```
 
 **🐧 Bash**
@@ -29,7 +30,7 @@ uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@master
 ```sh
 uv venv --python 3.11 ../evospec-codex-venv
 . ../evospec-codex-venv/bin/activate
-uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@master
+uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
 ```
 
 ## 🔌 Elige un modo
