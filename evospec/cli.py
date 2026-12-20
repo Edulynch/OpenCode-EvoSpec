@@ -47,6 +47,7 @@ def _parser() -> _ArgumentParser:
     direct = commands.add_parser("direct", allow_abbrev=False, help="Experimental Codex shell adapter")
     direct.add_argument("tool", choices=("read", "write", "decide", "confirm"),
                         help="Read, write or request an experimental Windows review with confirm clarify.")
+    direct.add_argument("--ordinary", action="store_true", help="Restrict operations to non-interactive executor work")
     direct.add_argument("operation", help="EvoSpec operation, e.g. status or specify")
     direct.add_argument("--revision", type=int, action="append", help="Exact expected revision (required for changes)")
     direct.add_argument("--data", action="append", help="JSON data object or - for UTF-8 stdin (up to 1 MiB)")
@@ -83,7 +84,8 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
         payloads = arguments.data or ["{}"]
         if len(revisions) != 1 or len(payloads) != 1:
             parser.error("direct accepts at most one --revision and one --data")
-        return codex_direct.run(arguments.tool, arguments.operation, revisions[0], payloads[0], target)
+        return codex_direct.run(arguments.tool, arguments.operation, revisions[0], payloads[0], target,
+                                ordinary=arguments.ordinary)
     if arguments.command == "integrate":
         return _run_integration(parser, arguments, target)
     if arguments.command == "update":

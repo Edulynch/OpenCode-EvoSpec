@@ -73,6 +73,42 @@ evospec direct write plan --revision N --data -
 
 <a id="private-review"></a>
 
+### Ordinary executor requests
+
+An optional host adapter can restrict a single Direct call with `--ordinary`. This is the
+[Olympus executor contract](https://github.com/Edulynch/OpenCode-EvoSpec/issues/233).
+It uses the current integrated root, native Codex thread and existing Core lock. It grants
+no permissions. The host must authorize the exact operation, arguments and project first.
+An offline assessment, a role name or a chat response cannot authorize execution.
+
+```sh
+evospec direct read status --ordinary
+evospec direct read list --ordinary
+evospec direct write use --ordinary --revision N --data -
+```
+
+Use UTF-8 JSON on stdin. Start with an existing Feature. Read the returned revision after
+every request, even when selecting the currently active Feature leaves it unchanged.
+
+| Operation | Required scope |
+| --- | --- |
+| Read status, list, use, tasks, review, constitution or stack | Existing read schemas and phases |
+| Write use or plan | Current revision and exact `feature_id` |
+| Write implement, phase start | Same Feature, requested scope and explicit `close_feature: false` |
+| Write implement, phase begin or report | Same Feature, exact `mandate_id` and `task_id` |
+| Read verify_preflight or write verify | Same IDs, current revision and exact `criterion_id` |
+
+Each session retains its own selection. Another session can advance the project revision.
+On `STALE_REVISION`, stop, read status again and reconcile before issuing a new request.
+Never increment a revision locally or replay a failed write. Use the same thread for begin
+and report. Leave pending work for reconciliation if that thread is unavailable.
+
+Protected decisions remain pending. This route never opens a window, changes transport or
+submits a terminal approval as human evidence. Missing or stale Direct blocks only this
+integration. Inspect the project with `evospec doctor` before a reviewed refresh.
+An OpenCode session may select the same Feature with `use`, then read `status` with
+`decision_view: "history"` at the returned revision. Selection can itself advance the revision.
+
 ### Experimental private review
 
 `evospec direct confirm clarify --revision N --data -` is a separate, explicit Windows CLI command.

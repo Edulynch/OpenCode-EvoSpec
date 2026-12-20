@@ -14,6 +14,7 @@ from typing import Any
 import unittest
 from unittest.mock import Mock, patch
 
+from evospec.agent_protocol import execute as protocol
 from evospec.cli import main
 from evospec.codex_integration import CONFIG, MANIFEST, SKILL, CodexIntegrationProvider
 from evospec.codex_tools import Project
@@ -552,6 +553,113 @@ class CodexDirectTests(unittest.TestCase):
         self.call("write", "verify", 4, ids, "UNSUPPORTED_EVIDENCE_METHOD")
         self.call("decide", "verify", 4, ids, "CONFIRMATION_REQUIRED")
         self.assertEqual(snapshot(self.root), before)
+
+    def ordinary(self, name: str, op: str, revision: int, data: dict[str, Any], error: str = "") -> dict[str, Any]:
+        return self.invoke(name, op, "--ordinary", "--revision", str(revision), "--data", json.dumps(data),
+                           error=error)
+
+    def test_ordinary_two_threads_reconcile_and_opencode_reads_same_history(self) -> None:
+        spec = {**_SPEC, "criteria": [{"description": "Guide", "check_kind": "artifact-present",
+                                       "check_target": "guide.md"}]}
+        feature = self.call("write", "specify", 0, spec)["feature"]
+        fid = feature["id"]
+        selected = {"feature_id": fid}
+        self.core.continuity("clarify", 1, "codex:" + _THREAD, {
+            **selected, "decision_scope": "FEATURE", "decision_phase": "apply",
+            "question": "Format?", "decision": "CSV",
+        })
+        with patch.dict(os.environ, CODEX_THREAD_ID=_OTHER):
+            second = self.call("write", "specify", 2, {**spec, "title": "Other"})["feature"]["id"]
+            self.ordinary("write", "use", 3, selected)
+        self.ordinary("write", "use", 4, {"feature_id": second})
+        with patch.dict(os.environ, CODEX_THREAD_ID=_OTHER):
+            plan = {**selected, "plan": "Write guide.md"}
+            before = snapshot(self.root)
+            self.ordinary("write", "plan", 4, plan, "STALE_REVISION")
+            self.assertEqual(snapshot(self.root), before)
+            view = self.invoke("read", "status", "--ordinary")
+            self.assertEqual((view["revision"], view["feature"]["id"]), (5, fid))
+            self.ordinary("write", "plan", 5, plan)
+            started = self.ordinary("write", "implement", 6, {
+                **selected, "phase": "start", "mode": "ALL", "close_feature": False,
+            })
+            ids = {**selected, "mandate_id": started["feature"]["mandate"]["id"],
+                   "task_id": feature["tasks"][0]["id"]}
+            self.ordinary("write", "implement", 7, {**ids, "phase": "begin"})
+            (self.root / "guide.md").write_bytes(b"CSV guide")
+            self.ordinary("write", "implement", 8, {**ids, "phase": "report", "result": "SUCCEEDED",
+                                                   "report": "Created guide.md"})
+            check = {**ids, "criterion_id": feature["criteria"][0]["id"]}
+            self.assertEqual(self.ordinary("read", "verify_preflight", 9, check)["check_kind"], "artifact-present")
+            self.assertEqual(self.ordinary("write", "verify", 9, check)["revision"], 10)
+        self.assertEqual(self.invoke("read", "status", "--ordinary")["feature"]["id"], second)
+
+        def opencode(op: str, revision: int, data: dict[str, str]) -> dict[str, Any]:
+            request = dict(action="continuity", session_id="opencode-fixture", operation=op,
+                           expected_revision=revision, data=data)
+            return json.loads(protocol(self.root, json.dumps(request)))["continuity"]
+
+        self.assertEqual(opencode("use", 10, selected)["revision"], 11)
+        history = {"decision_view": "history"}
+        with patch.dict(os.environ, CODEX_THREAD_ID=_OTHER):
+            direct = self.ordinary("read", "status", 11, history)
+        other = opencode("status", 11, history)
+        self.assertEqual((other["revision"], other["selected_feature_id"]), (11, fid))
+        self.assertEqual(other["decision_history"], direct["decision_history"])
+        self.assertEqual([item["decision"] for item in direct["decision_history"]], ["CSV"])
+        ledger = (self.root / ".evospec/continuity.json").read_bytes()
+        with patch.object(sys, "executable", str(Path(__file__).resolve())):
+            self.invoke("read", "status", "--ordinary", error="INVALID_PROJECT")
+            self.assertEqual(main(("integrate", "--refresh"), StringIO()), 0)
+        self.invoke("read", "status", "--ordinary", error="INVALID_PROJECT")
+        self.assertEqual(main(("integrate", "--refresh"), StringIO()), 0)
+        self.assertEqual(self.invoke("read", "status", "--ordinary")["revision"], 11)
+        self.assertEqual(main(("integrate", "codex", "--remove"), StringIO()), 0)
+        self.invoke("read", "status", "--ordinary", error="INVALID_PROJECT")
+        self.assertEqual(opencode("status", 11, history), other)
+        self.assertEqual((self.root / ".evospec/continuity.json").read_bytes(), ledger)
+
+    def test_ordinary_same_revision_has_only_one_writer(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        fid = self.call("write", "specify", 0, _SPEC)["feature"]["id"]
+        ready = Barrier(2, timeout=20)
+
+        def submit(plan: str) -> str:
+            args = ("direct", "write", "plan", "--ordinary", "--revision", "1", "--data",
+                    json.dumps({"feature_id": fid, "plan": plan}))
+            out = StringIO()
+            ready.wait()
+            code = main(args, out)
+            result = json.loads(out.getvalue())
+            if code == 0:
+                self.assertEqual(result["continuity"]["revision"], 2)
+                return "OK"
+            return str(result["error"]["code"])
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(submit, ("First plan", "Second plan")))
+        self.assertCountEqual(results, ["OK", "STALE_REVISION"])
+        self.assertEqual(self.invoke("read", "status", "--ordinary")["revision"], 2)
+
+    def test_ordinary_never_confirms_or_accepts_executor_metadata(self) -> None:
+        fid = self.call("write", "specify", 0, _SPEC)["feature"]["id"]
+        selected = {"feature_id": fid}
+        before = snapshot(self.root)
+        with patch("evospec.direct_confirmation.confirm", side_effect=AssertionError("unexpected UI")):
+            for name in ("confirm", "decide"):
+                self.ordinary(name, "clarify", 1, {**selected, "decision": "approved"}, "CONFIRMATION_REQUIRED")
+        self.ordinary("write", "implement", 1, {**selected, "phase": "start", "close_feature": True},
+                      "CONFIRMATION_REQUIRED")
+        self.ordinary("write", "implement", 1, {**selected, "phase": "begin"}, "INVALID_REQUEST")
+        self.ordinary("write", "verify", 1, selected, "INVALID_REQUEST")
+        plan = {**selected, "plan": "Draft"}
+        for field in ("actor", "permission", "approved", "threadId", "CODEX_THREAD_ID", "write_granted"):
+            self.ordinary("write", "plan", 1, {**plan, field: _THREAD}, "INVALID_REQUEST")
+        with patch.object(os, "replace", side_effect=PermissionError("denied")):
+            self.ordinary("write", "plan", 1, plan, "WRITE_PERMISSION_DENIED")
+        self.assertEqual(before, snapshot(self.root))
 
     def test_core_can_observe_an_artifact_without_granting_closure(self) -> None:
         ids = self._report("artifact-present", "guide.md")
