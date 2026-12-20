@@ -11,7 +11,7 @@
 [![Última versión](https://img.shields.io/github/v/release/Edulynch/OpenCode-EvoSpec?style=flat-square)](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) [![Windows validado](https://img.shields.io/badge/Windows-validado-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![Linux (WSL 2)](https://img.shields.io/badge/Linux-WSL%202-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![OpenCode v2.6.0](https://img.shields.io/badge/OpenCode-v2.6.0-2563eb?style=flat-square)](https://github.com/anomalyco/opencode/releases/tag/v2.6.0) [![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-f59e0b?style=flat-square)](LICENSE)
 
 **[⚡ Instala](#fast-install) · [🎯 Primera funcionalidad](#your-first-task) · [🔄 Retoma](#resume) ·
-[🧭 OpenCode](#opencode-commands) · [🧩 Codex](#codex) · [🛠️ CLI](#evospec-cli) · [🩺 Ayuda](#help) · [📚 Guías](#guides)**
+[🧭 OpenCode](#opencode-commands) · [🧩 Codex CLI](#codex) · [🛠️ CLI](#evospec-cli) · [🩺 Ayuda](#help) · [📚 Guías](#guides)**
 
 </div>
 
@@ -22,19 +22,18 @@ qué cambió, qué pruebas pasaron y qué falta por aprobar.
 
 ## ⚡ Instala o actualiza
 
-🧩 **¿Usas Codex?** [Prueba el adaptador desde el código fuente](#codex). La versión `v0.18.1` aún no lo incluye.
+📦 **Necesitas** [uv](https://docs.astral.sh/uv/getting-started/installation/), Git, Python 3.11+
+y el cliente que uses, OpenCode V2 o Codex CLI.
 
-📦 **Para OpenCode** necesitas [uv](https://docs.astral.sh/uv/getting-started/installation/), Git y OpenCode V2.
-La CLI requiere Python 3.11 o posterior. Los comandos funcionan en Windows y Linux.
-
-**1. Instala la CLI** en tu terminal. Para instalar otra versión, cambia `v0.18.1` por la
+**1. Instala la CLI** en tu terminal. Para instalar otra versión, cambia `v0.19.0` por la
 [etiqueta publicada][releases] que prefieras (`vX.Y.Z`).
 
 ```sh
-uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.18.1
+uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
 ```
 
-**2. Conecta tu proyecto.** Abre una terminal nueva en la raíz del proyecto y ejecuta estos comandos.
+**2. Conecta tu proyecto.** Para [Codex CLI](#codex), elige Direct o MCP. Para OpenCode,
+ejecuta estos comandos en la raíz del proyecto.
 
 ```sh
 evospec version
@@ -142,19 +141,23 @@ Empieza con `specify`, `implement` y `complete`. Usa los demás cuando necesites
 
 <a id="codex"></a>
 
-## 🧩 Codex en prueba
+## 🧩 Codex CLI · experimental
 
-Abre el mismo proyecto en Codex y retoma la funcionalidad que empezaste en OpenCode.
-Ambos comparten los requisitos, las decisiones y el progreso de las tareas.
+🔄 Retoma en Codex la funcionalidad que empezaste en OpenCode. Ambos leen las mismas decisiones
+y tareas. Informa el resultado de la tarea en curso antes de cambiar de cliente.
 
-1. [Prepara la versión de prueba](docs/codex.ES.md) y elige un modo en la raíz del proyecto.
-2. Ejecuta `evospec doctor` y abre el proyecto de confianza en un hilo nuevo de Codex.
-3. Escribe `$evospec ¿Qué falta para terminar la funcionalidad actual?`
+🧭 **Elige un modo** y ejecuta solo su comando en la raíz del proyecto.
 
-| Modo | Comando | Qué permite |
+| Modo | Comando | Uso |
 | --- | --- | --- |
-| 🧩 MCP (predeterminado) | `evospec integrate codex` | Consultar, editar y confirmar mediante formularios. |
-| 🧪 [Direct](docs/codex.ES.md#direct) | `evospec integrate codex --direct` | Consultar y editar por CLI sin MCP. |
+| 🧪 [Direct](docs/codex.ES.md#direct) | `evospec integrate codex --direct` | Lee y edita sin MCP. |
+| 🧩 MCP (predeterminado) | `evospec integrate codex` | Permite confirmar decisiones con formularios compatibles. |
+
+✅ Ejecuta `evospec doctor` y abre una sesión nueva con `codex`. Prueba con
+`$evospec ¿Qué falta para terminar la funcionalidad actual?`
+
+📌 Actualiza ambos clientes con la misma versión de EvoSpec antes de registrar decisiones en Codex.
+[Guía de instalación y actualización →](docs/codex.ES.md)
 
 🖐️ Direct deja las decisiones protegidas pendientes por defecto. En Windows, puedes probar la
 [confirmación con un clic](docs/codex.ES.md#private-review) para una aclaración nueva de una funcionalidad.

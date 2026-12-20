@@ -11,7 +11,7 @@
 [![Latest release](https://img.shields.io/github/v/release/Edulynch/OpenCode-EvoSpec?style=flat-square)](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) [![Windows qualified](https://img.shields.io/badge/Windows-qualified-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![Linux (WSL 2)](https://img.shields.io/badge/Linux-WSL%202-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![OpenCode v2.6.0](https://img.shields.io/badge/OpenCode-v2.6.0-2563eb?style=flat-square)](https://github.com/anomalyco/opencode/releases/tag/v2.6.0) [![MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)](LICENSE)
 
 **[⚡ Install](#fast-install) · [🎯 First Feature](#your-first-task) · [🔄 Resume](#resume) ·
-[🧭 OpenCode](#opencode-commands) · [🧩 Codex](#codex) · [🛠️ CLI](#evospec-cli) · [🩺 Help](#help) · [📚 Docs](#guides)**
+[🧭 OpenCode](#opencode-commands) · [🧩 Codex CLI](#codex) · [🛠️ CLI](#evospec-cli) · [🩺 Help](#help) · [📚 Docs](#guides)**
 
 </div>
 
@@ -22,19 +22,18 @@ what changed, which checks passed and what still needs your approval.
 
 ## ⚡ Install or update
 
-🧩 **Using Codex?** [Set up the source preview](#codex). The published `v0.18.1` predates this adapter.
+📦 **You’ll need** [uv](https://docs.astral.sh/uv/getting-started/installation/), Git, Python 3.11+
+and your preferred client, OpenCode V2 or Codex CLI.
 
-📦 **For OpenCode** you’ll need [uv](https://docs.astral.sh/uv/getting-started/installation/), Git and OpenCode V2.
-The CLI requires Python 3.11 or later. These commands work on Windows and Linux.
-
-**1. Install the CLI** in your terminal. For a specific release, replace `v0.18.1` with its
+**1. Install the CLI** in your terminal. For a specific release, replace `v0.19.0` with its
 [published tag][releases] (`vX.Y.Z`).
 
 ```sh
-uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.18.1
+uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
 ```
 
-**2. Connect your project.** Open a new terminal in the project root and run these commands.
+**2. Connect your project.** For [Codex CLI](#codex), choose Direct or MCP. For OpenCode,
+run these commands at the project root.
 
 ```sh
 evospec version
@@ -140,19 +139,23 @@ Start with `specify`, `implement` and `complete`. The other commands help when y
 
 <a id="codex"></a>
 
-## 🧩 Codex preview
+## 🧩 Codex CLI · experimental
 
-Open the same project in Codex and pick up the Feature you started in OpenCode.
-Both use one set of requirements, decisions and checkpoints.
+🔄 Pick up a Feature you started in OpenCode. Both clients read the same decisions and tasks.
+Report the result of any active task before switching clients.
 
-1. [Set up the source preview](docs/codex.md) and choose one mode at the project root.
-2. Run `evospec doctor`, then open the trusted project in a new Codex thread.
-3. Ask `$evospec What is left on the current Feature?`
+🧭 **Choose one mode** and run its command at the project root.
 
-| Mode | Setup | What you can do |
+| Mode | Command | Use |
 | --- | --- | --- |
-| 🧩 MCP (default) | `evospec integrate codex` | Read, edit and confirm decisions through supported forms. |
-| 🧪 [Direct](docs/codex.md#direct) | `evospec integrate codex --direct` | Read and edit via the CLI without MCP. |
+| 🧪 [Direct](docs/codex.md#direct) | `evospec integrate codex --direct` | Read and edit without MCP. |
+| 🧩 MCP (default) | `evospec integrate codex` | Confirm decisions through supported forms. |
+
+✅ Run `evospec doctor` and start a new session with `codex`. Try
+`$evospec What is left on the current Feature?`
+
+📌 Update both clients to the same EvoSpec version before recording decisions in Codex.
+[Setup and update guide →](docs/codex.md)
 
 🖐️ Direct leaves protected decisions pending by default. On Windows, you can try a
 [one-click review](docs/codex.md#private-review) for a new Feature clarification.

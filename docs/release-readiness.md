@@ -11,8 +11,8 @@ dialogs and full workflow execution remain unverified by this check.
 
 ## Codex preview
 
-[Issue #221](https://github.com/Edulynch/OpenCode-EvoSpec/issues/221) adds a source adapter.
-The published v0.18.1 wheel predates this work. Use the [setup guide](codex.md) for the preview.
+[Issue #221](https://github.com/Edulynch/OpenCode-EvoSpec/issues/221) introduced the Codex adapter.
+Starting with v0.19.0, follow the [setup guide](codex.md) for the experimental adapter.
 
 On Windows with Codex App Server 0.179.0, the isolated check discovered the project skill,
 connected the three tools, rejected a stale write and denied a form with approvals disabled.

@@ -2,6 +2,20 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.19.0 - Codex CLI and shared project continuity
+
+- Resume a Feature in Codex CLI or OpenCode using the same Core, project
+  decisions and task progress. Each session keeps its own selection.
+- Use `evospec integrate codex` for MCP or add `--direct` for experimental
+  terminal access without MCP. Direct leaves protected decisions pending
+  by default. Review the optional Windows confirmation limits in the guide.
+- Check readiness with `evospec doctor`. Refresh both integrations from the
+  same version before recording Codex decisions. Older readers may reject
+  their provenance.
+- Restore OpenCode skill discovery and verify published assets with
+  authenticated release metadata and independent public downloads.
+- [English guide](https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.19.0/docs/codex.md) · [Guía en español](https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.19.0/docs/codex.ES.md)
+
 ## 0.18.1 - Release automation and contributor checks
 
 - Follow the installation and quick-start guides in English or Spanish.
