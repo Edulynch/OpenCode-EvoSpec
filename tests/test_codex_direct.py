@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import chdir, redirect_stderr
+from hashlib import sha256
 from io import BytesIO, StringIO, TextIOWrapper
 import json
 import os
@@ -16,6 +17,7 @@ from unittest.mock import Mock, patch
 from evospec.cli import main
 from evospec.codex_integration import CONFIG, MANIFEST, SKILL, CodexIntegrationProvider
 from evospec.codex_tools import Project
+from evospec.continuity_documents import parse_document_content, semantic_digest
 from evospec.domain import ContinuityError
 from evospec.opencode_integration import IntegrationRegistry, OpenCodeIntegrationProvider, project_directory_id
 from evospec.workflow import WorkflowService
@@ -118,6 +120,135 @@ class CodexDirectTests(unittest.TestCase):
         self.assertEqual(self.call("write", "resume", 1, {})["revision"], 2)
         self.assertEqual(self.invoke("read", "status")["revision"], 2)
         self.assertFalse(list(self.root.rglob("*.tmp")))
+
+    def _clarification_history(self, *, two: bool = False) -> dict[str, Any]:
+        """Build a disposable historical ledger, without adding an issuer to Direct."""
+        feature = self.call("write", "specify", 0, _SPEC)["feature"]
+        records = [
+            ("CODEX_DIRECT_WINDOWS_HELLO", "codex-direct-hello:", "Format?", "CSV"),
+            ("CODEX_DIRECT_LOCAL_CONFIRMATION", "codex-direct-local:", "Encoding?", "UTF-8"),
+        ][:2 if two else 1]
+        for revision, (_, _, question, answer) in enumerate(records, 1):
+            self.core.continuity("clarify", revision, "codex:" + _THREAD, {
+                "decision_scope": "FEATURE", "feature_id": feature["id"], "decision_phase": "apply",
+                "question": question, "decision": answer,
+            })
+        state = json.loads((self.root / ".evospec/continuity.json").read_bytes())
+        for index, (source, prefix, _, _) in enumerate(records):
+            entry = state["decision_admissions"][index]
+            self.assertEqual(entry["source"], "CALLER_SUPPLIED")
+            entry.update(source=source, message_id=prefix + (_THREAD, _OTHER)[index].replace("-", ""))
+        return state
+
+    def test_direct_history_remains_readable_across_hosts_without_granting_consent(self) -> None:
+        state = self._clarification_history(two=True)
+        ledger = self.root / ".evospec/continuity.json"
+        ledger.write_bytes(json.dumps(state).encode())
+        before = snapshot(self.root)
+        data = {"decision_view": "history"}
+        history = self.call("read", "status", 3, data)["decision_history"]
+        self.assertEqual([item["decision"] for item in history], ["CSV", "UTF-8"])
+        for entry, item in zip(state["decision_admissions"], history, strict=True):
+            self.assertEqual({k: item[k] for k in entry if k != "content_digest"},
+                             {k: v for k, v in entry.items() if k != "content_digest"})
+        other = self.core.continuity("status", 3, "opencode-fixture", dict(data))
+        self.assertEqual(other["decision_history"], history)
+        pending = {"feature_id": history[0]["feature_id"], "decision_phase": "apply",
+                   "question": "Delimiter?", "decision": "Comma"}
+        self.call("decide", "clarify", 3, pending, "CONFIRMATION_REQUIRED")
+        for item in history:
+            self.call("decide", "clarify", 3, {**pending, "decision_observation": {
+                "message_id": item["message_id"], "binding": "a" * 64,
+            }}, "INVALID_REQUEST")
+            with self.assertRaises(ContinuityError) as denied:
+                self.core.continuity("clarify", 3, item["session_id"], dict(pending),
+                                     codex_elicitation=item["message_id"])
+            self.assertEqual(denied.exception.code, "DECISION_AGREEMENT_REQUIRED")
+        self.assertEqual(snapshot(self.root), before)
+        plan = {"feature_id": history[0]["feature_id"], "plan": "Document the export."}
+        self.assertEqual(self.call("write", "plan", 3, plan)["revision"], 4)
+        self.assertEqual(self.call("read", "status", 4, data)["decision_history"], history)
+        self.assertEqual(json.loads(ledger.read_bytes())["decision_admissions"], state["decision_admissions"])
+
+    def test_direct_history_rejects_mismatched_or_reused_requests_and_wrong_scope(self) -> None:
+        state = self._clarification_history(two=True)
+        ledger = self.root / ".evospec/continuity.json"
+        first, second = state["decision_admissions"]
+        for changes in (
+            {"revision": first["revision"]}, {"source": "CODEX_DIRECT"}, {"source": first["source"]}, {"session_id": "codex:invalid"},
+            {"session_id": "opencode"}, {"message_id": None}, {"message_id": "codex-direct-local:" + "0" * 32},
+            {"message_id": first["message_id"]}, {"message_id": second["message_id"] + "x"},
+            {"message_id": second["message_id"].upper()}, {"supersedes": first["id"]},
+            {"feature_id": None}, {"kind": "CONSTITUTION"}, {"adoption_digest": "a" * 64},
+            {"adoption_issuance": None}, {"content_digest": "b" * 64},
+            {"session_id": "codex:" + _OTHER, "message_id": "codex-direct-local:" + _THREAD.replace("-", "")},
+        ):
+            with self.subTest(changes=changes):
+                invalid = {**state, "decision_admissions": [first, {**second, **changes}]}
+                ledger.write_bytes(json.dumps(invalid).encode())
+                before = snapshot(self.root)
+                self.invoke("read", "status", error="CORRUPT_CONTINUITY")
+                self.assertEqual(snapshot(self.root), before)
+
+    def test_direct_clarification_recovery_preserves_history_and_publishes_only_its_document(self) -> None:
+        state = self._clarification_history()
+        ledger = self.root / ".evospec/continuity.json"
+        ledger.write_bytes(json.dumps(state).encode())
+        owner = state["decision_admissions"][0]["feature_id"]
+        replace = os.replace
+
+        def interrupt(source: Path, target: Path) -> None:
+            if target.name == "decisions.md":
+                raise PermissionError("fixture interrupted publication")
+            replace(source, target)
+
+        with patch.object(os, "replace", side_effect=interrupt), self.assertRaises(ContinuityError) as interrupted:
+            self.core.continuity("clarify", 2, "codex:" + _THREAD, {
+                "decision_scope": "FEATURE", "feature_id": owner, "decision_phase": "apply",
+                "question": "Encoding?", "decision": "UTF-8",
+            })
+        self.assertEqual(interrupted.exception.code, "RECOVERY_INCOMPLETE")
+        pending = json.loads(ledger.read_bytes())
+        journal = pending["pending"]
+        prior, entry = journal["next_state"]["decision_admissions"]
+        entry.update(source="CODEX_DIRECT_LOCAL_CONFIRMATION",
+                     message_id="codex-direct-local:" + _OTHER.replace("-", ""))
+        for forged in (
+            {**journal, "writes": []},
+            {**journal, "read_set": {}},
+            {**journal, "next_state": {**journal["next_state"], "session_features": {"extra": owner}}},
+            {**journal, "next_state": {**journal["next_state"], "decision_admissions": [
+                {**prior, "session_id": "codex:" + _OTHER}, entry,
+            ]}},
+        ):
+            with self.subTest(fields=list(forged)):
+                ledger.write_bytes(json.dumps({**pending, "pending": forged}).encode())
+                before = snapshot(self.root)
+                self.call("write", "resume", 2, {}, "CORRUPT_CONTINUITY")
+                self.assertEqual(snapshot(self.root), before)
+        write, = journal["writes"]
+        for original, changed in (("CSV", "XML"), ("UTF-8", "UTF-16")):
+            with self.subTest(replaced=original):
+                text = write["content"].replace(original, changed)
+                self.assertNotEqual(text, write["content"])
+                digest = sha256(text.encode()).hexdigest()
+                target = write["path"]
+                final = journal["next_state"]
+                parsed = parse_document_content(text.encode(), target, "decisions", owner)
+                forged = {**journal, "writes": [{**write, "content": text, "sha256": digest}], "next_state": {
+                    **final, "documents": {**final["documents"], target: digest},
+                    "semantic_digests": {**final["semantic_digests"], target: semantic_digest("decisions", parsed)},
+                }}
+                ledger.write_bytes(json.dumps({**pending, "pending": forged}).encode())
+                before = snapshot(self.root)
+                self.call("write", "resume", 2, {}, "CORRUPT_CONTINUITY")
+                self.assertEqual(snapshot(self.root), before)
+        ledger.write_bytes(json.dumps(pending).encode())
+        self.assertEqual(self.invoke("read", "status")["status"], "RECOVERY_REQUIRED")
+        self.assertEqual(self.call("write", "resume", 2, {})["revision"], 3)
+        self.assertEqual(json.loads(ledger.read_bytes())["decision_admissions"], [prior, entry])
+        history = self.call("read", "status", 3, {"decision_view": "history"})["decision_history"]
+        self.assertEqual([item["decision"] for item in history], ["CSV", "UTF-8"])
 
     def test_wrong_session_metadata_and_project_overrides_are_refused(self) -> None:
         before = snapshot(self.root)

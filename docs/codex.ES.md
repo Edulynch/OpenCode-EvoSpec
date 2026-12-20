@@ -89,6 +89,10 @@ y guardar el progreso. Una respuesta del chat o un permiso de terminal no acredi
 Si aparece `CONFIRMATION_REQUIRED`, la decisión queda sin guardar y sin encolar. Revísala en OpenCode
 o cambia a MCP para confirmarla allí.
 
+📖 **Decisiones anteriores** · Puedes consultar una aclaración de una funcionalidad guardada en una
+prueba local de Direct. El [historial](agent-protocol.md#direct-clarification-history) conserva cómo se
+confirmó. El botón experimental es independiente de la CLI. Los lectores antiguos pueden rechazar el registro.
+
 ### 🔁 Cambia de modo
 
 Informa el resultado de cualquier tarea en curso. Ejecuta `evospec integrate codex --remove`, sigue los pasos
