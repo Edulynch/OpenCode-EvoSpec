@@ -28,6 +28,7 @@ from .domain import (
     CONSTITUTION_STACK,
     UNBOUND_CHECK,
     _CONTINUITY_DOC,
+    _DIRECT_REQUEST_PREFIXES,
     ContinuityError,
     ContinuityPending,
     ContinuityPendingWrite,
@@ -721,6 +722,7 @@ class ContinuityPersistence:
             "pending": pending_record,
         }
         validate_continuity_state(journal, repository_id=self.repository_id)
+        self.__check_direct_clarification(current, next_state, pending_writes)
         self.__check_governed_preparation(current, next_state, pending_writes)
         journal_bytes = _encode_recoverable_continuity(journal, "recovery journal")
         marker = _artifact_path(self.__root, "continuity.json")
@@ -798,6 +800,7 @@ class ContinuityPersistence:
         self.__check_read_set(
             read_set, pending_writes, "before document publication; manual reconciliation is required",
         )
+        self.__check_direct_clarification(state, final_state, pending_writes)
         self.__check_governed_preparation(state, final_state, pending_writes)
         prepared_writes: list[tuple[str, Path, bytes, str | None]] = []
         for item in pending_writes:
@@ -871,6 +874,37 @@ class ContinuityPersistence:
                 "PUBLICATION_UNCERTAIN",
                 "documents are published but the journal may still be pending; reread before retrying",
             ) from error
+
+    @staticmethod
+    def __check_direct_clarification(
+        state: ContinuityStateData, final: ContinuityStateData, writes: list[ContinuityPendingWrite],
+    ) -> None:
+        history = final.get("decision_admissions", [])
+        if not history:
+            return
+        entry = history[-1]
+        if entry["revision"] != final["revision"] or entry["source"] not in _DIRECT_REQUEST_PREFIXES:
+            return
+        # Domain validation has already pinned one Feature, one new admission and one write.
+        owner = cast(str, entry["feature_id"])
+        document, = writes
+        path = document["path"]
+        parsed = parse_document_content(document["content"].encode("utf-8"), path, "decisions", owner)
+        records = parsed.get("decisions")
+        if not isinstance(records, list) or not records:
+            raise ContinuityError("CORRUPT_CONTINUITY", "Direct clarification has no decision record")
+        last = records[-1]
+        prior = {**parsed, "decisions": records[:-1]}
+        if (
+            not isinstance(last, dict) or last.get("id") != entry["id"]
+            or _continuity_digest(last) != entry["content_digest"]
+            or semantic_digest("decisions", parsed) != final.get("semantic_digests", {}).get(path)
+            or (semantic_digest("decisions", prior) != state.get("semantic_digests", {}).get(path)
+                if path in state["documents"] else len(records) != 1)
+        ):
+            raise ContinuityError(
+                "CORRUPT_CONTINUITY", "Direct publication must preserve prior decisions and append the admitted text",
+            )
 
     def __check_governed_preparation(
         self, state: ContinuityStateData, final: ContinuityStateData, writes: list[ContinuityPendingWrite],

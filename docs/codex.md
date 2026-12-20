@@ -86,6 +86,10 @@ result and closing a Feature require a trusted channel. Direct can show the prop
 ordinary progress. A chat reply or shell permission cannot confirm a decision. `CONFIRMATION_REQUIRED`
 means the decision was neither saved nor queued. Reopen it in OpenCode or switch to MCP and review it there.
 
+📖 **Previous decisions** · You can reopen a Feature clarification recorded by a local Direct experiment.
+[Decision history](agent-protocol.md#direct-clarification-history) keeps the original confirmation method.
+The experimental button is separate from the CLI. Older readers may reject the record.
+
 ### 🔁 Switch modes
 
 Finish reporting any active Task. Run `evospec integrate codex --remove`, then follow the setup

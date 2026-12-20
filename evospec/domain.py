@@ -175,11 +175,20 @@ ToolDecisionSource = Literal["OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION"
 TOOL_DECISION_SOURCES = ("OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION")
 
 
+# Read compatibility only. Direct history must never become a tool authorization source.
+DirectHistorySource = Literal["CODEX_DIRECT_WINDOWS_HELLO", "CODEX_DIRECT_LOCAL_CONFIRMATION"]
+_DIRECT_REQUEST_PREFIXES = {
+    "CODEX_DIRECT_WINDOWS_HELLO": "codex-direct-hello:",
+    "CODEX_DIRECT_LOCAL_CONFIRMATION": "codex-direct-local:",
+}
+_CODEX_SESSION = re.compile(r"codex:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
 def codex_elicitation_identity(session: object, message: object) -> bool:
     """Bind a native form response to a Codex thread, never to a chat message."""
     return (
         isinstance(session, str) and isinstance(message, str)
-        and re.fullmatch(r"codex:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", session) is not None
+        and _CODEX_SESSION.fullmatch(session) is not None
         and re.fullmatch(r"codex-elicitation:[0-9a-f]{32}", message) is not None
     )
 
@@ -189,7 +198,10 @@ class ContinuityDecisionAdmission(TypedDict):
     feature_id: str | None
     supersedes: str | None
     content_digest: str
-    source: Literal["OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "CALLER_SUPPLIED", "MARKDOWN"] | ToolDecisionSource
+    source: (
+        Literal["OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", "CALLER_SUPPLIED", "MARKDOWN"]
+        | ToolDecisionSource | DirectHistorySource
+    )
     message_id: str | None
     session_id: str | None
     revision: int
@@ -615,6 +627,7 @@ def _validate_decision_admissions(
     adoption_digest: str | None = None
     replaced_decisions: set[str] = set()
     agreement_ids: set[tuple[str, str, str]] = set()
+    direct_requests: set[str] = set()
     last_decision_revision = 0
     last_decision_source = ""
     for entry in cast(list[object], state.get("decision_admissions", [])):
@@ -631,7 +644,8 @@ def _validate_decision_admissions(
             or not isinstance(entry["content_digest"], str)
             or re.fullmatch(r"[0-9a-f]{64}", entry["content_digest"]) is None
             or entry["source"] not in (
-                "OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", *TOOL_DECISION_SOURCES, "CALLER_SUPPLIED", "MARKDOWN",
+                "OPENCODE_SESSION_CONTEXT", "OPENCODE_NATIVE_COMMAND", *TOOL_DECISION_SOURCES,
+                *_DIRECT_REQUEST_PREFIXES, "CALLER_SUPPLIED", "MARKDOWN",
             )
             or (
                 entry["source"] == "MARKDOWN"
@@ -649,10 +663,26 @@ def _validate_decision_admissions(
             or not 1 <= entry["revision"] <= revision
             or entry["revision"] < last_decision_revision
             or entry["revision"] == last_decision_revision
-            and ((entry["source"] == "MARKDOWN") == (last_decision_source == "MARKDOWN"))
+            and (
+                (entry["source"] == "MARKDOWN") == (last_decision_source == "MARKDOWN")
+                or entry["source"] in _DIRECT_REQUEST_PREFIXES or last_decision_source in _DIRECT_REQUEST_PREFIXES
+            )
         ):
             invalid("decision admission identity or provenance is invalid")
         message, session = entry["message_id"], entry["session_id"]
+        if prefix := _DIRECT_REQUEST_PREFIXES.get(entry["source"]):
+            if (
+                owner is None or target is not None or entry["revision"] < 2
+                or {"kind", "adoption_digest", "adoption_issuance"} & entry.keys()
+                or not isinstance(session, str) or _CODEX_SESSION.fullmatch(session) is None
+                or not isinstance(message, str) or not message.startswith(prefix)
+                or re.fullmatch(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", message[len(prefix):]) is None
+            ):
+                invalid("Direct history requires a fresh Feature clarification, Codex thread and matching request")
+            request = message[len(prefix):]
+            if request in direct_requests:
+                invalid("Direct clarification request was consumed more than once")
+            direct_requests.add(request)
         if entry["source"] == "CODEX_MCP_ELICITATION" and not codex_elicitation_identity(session, message):
             invalid("Codex decision requires its native thread and form request")
         if entry["source"] != "MARKDOWN" and message is not None:
@@ -2483,6 +2513,10 @@ def _validate_continuity_journal(
     )
     prior_admissions = cast(list[dict[str, object]], state.get("decision_admissions", []))
     next_admissions = cast(list[dict[str, object]], next_state.get("decision_admissions", []))
+    _validate_direct_history_journal(
+        cast(ContinuityStateData, cast(object, state)), cast(ContinuityStateData, cast(object, next_state)),
+        write_digests, write_bases, cast(dict[str, str | None], read_set_value), invalid,
+    )
     prior_constitutions = [item for item in prior_admissions if item.get("kind") == "CONSTITUTION"]
     next_constitutions = [item for item in next_admissions if item.get("kind") == "CONSTITUTION"]
     if PROJECT_STACK_PATH in write_digests and prior_constitutions == next_constitutions:
@@ -2574,6 +2608,47 @@ def _validate_continuity_journal(
         or next_documents.get(PROJECT_ADOPTION_PATH) != document_map.get(PROJECT_ADOPTION_PATH)
     ):
         invalid("only the initial adoption approval may publish adoption history")
+
+
+def _validate_direct_history_journal(
+    state: ContinuityStateData, next_state: ContinuityStateData, writes: dict[str, str],
+    bases: dict[str, str | None], reads: dict[str, str | None], invalid: Callable[[str], NoReturn],
+) -> None:
+    prior = state.get("decision_admissions", [])
+    after = next_state.get("decision_admissions", [])
+    if not any(item["source"] in _DIRECT_REQUEST_PREFIXES for item in (*prior, *after)):
+        return
+    if after[:len(prior)] != prior:
+        invalid("a recovery journal cannot rewrite Direct history")
+    additions = after[len(prior):]
+    if not any(item["source"] in _DIRECT_REQUEST_PREFIXES for item in additions):
+        return
+
+    entry = additions[0]
+    owner, identity = entry["feature_id"], entry["id"]
+    if (
+        len(additions) != 1 or owner is None or owner not in state["features"]
+        or entry["revision"] != state["revision"] + 1 or identity in state["ids"]
+    ):
+        invalid("a Direct clarification must append one new decision to an existing Feature")
+    path = f"specs/{state['features'][owner]['directory']}/decisions.md"
+    semantic = next_state.get("semantic_digests", {})
+    if (
+        writes.keys() != {path} or path not in reads or reads[path] != bases[path]
+        or bases[path] != state["documents"].get(path)
+        or path not in semantic
+    ):
+        invalid("a Direct clarification must journal the exact Feature decision document")
+    expected = {
+        **state, "pending": None, "revision": entry["revision"], "decision_admissions": after,
+        "ids": [*state["ids"], identity], "documents": {**state["documents"], **writes},
+        "semantic_digests": {**state.get("semantic_digests", {}), path: semantic[path]},
+        "identity_metadata": {**state.get("identity_metadata", {}), identity: {
+            "kind": "D", "active": True, "digest": entry["content_digest"], "feature_id": owner,
+        }},
+    }
+    if next_state != expected:
+        invalid("a Direct clarification cannot change unrelated workflow state")
 
 
 def _validate_governed_mandate_journal(

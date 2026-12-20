@@ -60,9 +60,9 @@ evospec direct write plan --revision N --data -
   a proposed test. A review report remains subject to independent review.
 - `decide` is a stop signal for protected operations. Direct returns `CONFIRMATION_REQUIRED` before
   calling the decision handler. This also applies to requests for a mandate with `close_feature: true`.
-  There is no durable queue, automatic fallback or new decision source. Reopen the current proposal
-  through a trusted host. Chat answers, hook output, shell approvals and hand-written receipts cannot
-  authorize an admission, review verdict, acceptance or closure through Direct.
+  Direct has no queue or automatic fallback. Reopen the current proposal through a trusted host.
+  Chat answers, hook output, shell approvals and hand-written receipts cannot authorize an admission,
+  review verdict, acceptance or closure through Direct.
 - A successful call returns JSON with `continuity` and exit 0. Adapter errors return `error.code` and
   `error.detail` with exit 2. Invalid CLI syntax prints usage on stderr. On `STALE_REVISION`, read again
   and reconcile. On `INVALID_PROJECT`, check the CLI location, mode and root with `evospec doctor`.
@@ -70,6 +70,26 @@ evospec direct write plan --revision N --data -
   Stop and [check access to the same project](codex.md#direct). Once writable, read the current revision.
   A failure publishing documents after journaling retains `RECOVERY_INCOMPLETE`. A directory sync failure
   after replacement can return `PUBLICATION_UNCERTAIN`. Inspect status before replaying any change.
+
+### Direct clarification history
+
+Core can read two local experiment sources in schema 1 decision history. A Feature clarification keeps
+its original Codex thread, request ID, revision and document digest. No migration rewrites the record.
+
+| Source | Request prefix | Recorded interaction |
+| --- | --- | --- |
+| `CODEX_DIRECT_WINDOWS_HELLO` | `codex-direct-hello:` | Local confirmation with Windows verification |
+| `CODEX_DIRECT_LOCAL_CONFIRMATION` | `codex-direct-local:` | Local click without identity verification |
+
+Each prefix must match the source and carry a unique, lowercase UUIDv4 in 32 hexadecimal digits.
+These records can only introduce a Feature decision. They cannot supersede another decision or approve
+project governance, verification, acceptance or closure. A pending publication must preserve prior history
+and write only that Feature's decision document.
+
+These labels describe stored history. They provide no proof of identity and grant no permission to
+`direct decide`. The local dialog is a separate experiment. Keep both hosts on compatible Core builds.
+An older reader can report `CORRUPT_CONTINUITY` for an unknown source. Preserve the files and use
+a compatible reader to inspect them.
 
 ## Composed continuity wire contract
 
