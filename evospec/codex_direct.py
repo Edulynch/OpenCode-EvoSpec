@@ -1,4 +1,4 @@
-"""One bounded CLI request from a Codex shell. No MCP or approval channel."""
+"""One bounded Codex shell request. Only confirm can open a local review."""
 
 from __future__ import annotations
 
@@ -37,15 +37,21 @@ def _data(payload: str) -> dict[str, JsonValue]:
 
 
 def run(name: str, operation: str, revision: int | None, payload: str, output: TextIO) -> int:
-    """Use the same effect and evidence checks as Codex MCP, with decisions disabled."""
+    """Keep the interactive command separate from the shared tool dispatch."""
     try:
         root = Path.cwd().resolve(strict=True)
         project = Project(root, project_directory_id(root), "direct")
-        result = project.call({
-            "name": name,
-            "_meta": {"threadId": os.environ.get("CODEX_THREAD_ID")},
-            "arguments": {"operation": operation, "expected_revision": revision, "data": _data(payload)},
-        })
+        data = _data(payload)
+        if name == "confirm":
+            from .direct_confirmation import confirm
+
+            result = confirm(project, operation, revision, data)
+        else:
+            result = project.call({
+                "name": name,
+                "_meta": {"threadId": os.environ.get("CODEX_THREAD_ID")},
+                "arguments": {"operation": operation, "expected_revision": revision, "data": data},
+            })
         print(json.dumps({"continuity": codex_projection(result, direct=True)}, ensure_ascii=False), file=output)
         return 0
     except ContinuityError as error:

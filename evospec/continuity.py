@@ -296,6 +296,7 @@ def execute(
     *,
     opencode_observed: bool = False,
     codex_elicitation: str | None = None,
+    direct_confirmation: object | None = None,
     compact: bool = False,
 ) -> dict[str, object]:
     """Run a read or revision-bound write; compact only the outward reply if requested."""
@@ -308,6 +309,13 @@ def execute(
     if type(data) is not dict:
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
     source: ToolDecisionSource | None = "OPENCODE_TOOL_PERMISSION" if opencode_observed else None
+    direct_guard = None
+    if direct_confirmation is not None:
+        from .direct_confirmation import consume
+
+        direct_guard = consume(direct_confirmation, root, session_id, operation, expected_revision, data)
+        if opencode_observed or codex_elicitation is not None:
+            raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "cannot mix confirmation channels")
     if codex_elicitation is not None:
         observation = data.get("decision_observation")
         direct = (operation in ("complete", "review_decision")
@@ -367,7 +375,7 @@ def execute(
         with store.transaction():
             result = _execute_operation(
                 store, operation, expected_revision, session_id, data, source,
-                observed_message_id=observed_message_id,
+                observed_message_id=observed_message_id, direct_guard=direct_guard,
             )
     if compact and operation == "use" and not data and "status" not in result:
         feature = cast(dict[str, object] | None, result.get("selected_feature"))
@@ -395,7 +403,7 @@ def execute(
 def _execute_operation(
     store: ContinuityPersistence, operation: str, expected_revision: int | None,
     session_id: str, data: dict[str, object], observation_source: ToolDecisionSource | None = None,
-    *, observed_message_id: str | None = None,
+    *, observed_message_id: str | None = None, direct_guard: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     """Preserve existing semantics after the caller selects synchronization."""
     root = store.root
@@ -571,6 +579,7 @@ def _execute_operation(
     if operation == "clarify":
         return _scoped_clarify(
             store, state, session_id, data, observation_source, constitution_assessed=constitution_assessed,
+            direct_guard=direct_guard,
         )
     return _mutate(store, state, operation, session_id, data, observed_message_id=observed_message_id,
                    constitution_assessed=constitution_assessed)
@@ -1028,6 +1037,7 @@ def _scoped_clarify(
     store: ContinuityPersistence, state: ContinuityStateData, session_id: str,
     data: dict[str, object], observation_source: ToolDecisionSource | None,
     *, constitution: tuple[str, str | None] | None = None,
+    direct_guard: Callable[[], None] | None = None,
     adoption_publication: tuple[dict[str, object], bytes] | None = None,
     adoption_stack: tuple[bytes, str] | None = None,
     constitution_tool: bool = False,
@@ -1041,7 +1051,8 @@ def _scoped_clarify(
     fields = {"decision_phase", "decision_scope", "feature_id", "question", "decision", "supersedes"}
     if _is_gap_decision(data):
         fields.add("adoption_paths")
-    _keys(data, fields | {"decision_observation"} if phase == "apply" and observation_source else fields)
+    observed = observation_source is not None or direct_guard is not None
+    _keys(data, fields | {"decision_observation"} if phase == "apply" and observed else fields)
     scope = data.get("decision_scope", "FEATURE")
     feature: ContinuityFeatureDocument | None = None
     feature_id: str | None = None
@@ -1207,8 +1218,8 @@ def _scoped_clarify(
             "mode": "COMPOSED", "revision": state["revision"],
             "decision_proposal": {**proposal, "binding": binding},
         }
-    message_id = _decision_observation_message(data.get("decision_observation"), binding) if observation_source else None
-    source = observation_source or "CALLER_SUPPLIED"
+    message_id = _decision_observation_message(data.get("decision_observation"), binding) if observed else None
+    source = "CODEX_DIRECT_LOCAL_CONFIRMATION" if direct_guard is not None else observation_source or "CALLER_SUPPLIED"
     if message_id is not None and any(
         (item["source"], item["session_id"], item["message_id"]) == (source, session_id, message_id)
         for item in history
@@ -1266,7 +1277,7 @@ def _scoped_clarify(
         )
     return _publish_mutation(
         store, state, candidate, writes, session_id, decision_id=record["id"], read_set=read_set,
-        stage_governance=False,
+        stage_governance=False, commit_guard=direct_guard,
         approved_paths=set(cast(list[str], proposal["target_paths"])) - {".evospec/continuity.json"},
     )
 

@@ -40,6 +40,18 @@ Run `python -I -B tests/codex_windows_sandbox.py` with MXC and a compatible `cod
 The [test](../tests/codex_windows_sandbox.py) uses temporary profiles, a synthetic thread ID and
 zero model turns. It does not test the graphical permission prompt.
 
+[Issue #231](https://github.com/Edulynch/OpenCode-EvoSpec/issues/231) adds the opt-in Windows
+[private review](codex.md#private-review) for one new Feature clarification. CI checks synthetic
+input, cancellation, recovery, binding, replay and the installed CLI's rejection of supplied receipts.
+It never activates a desktop.
+
+In a separate manual check, a temporary wheel returned from a disabled-button rehearsal without writing.
+A physical click on the local Windows console then moved one temporary Feature from revision 1 to 2.
+Only the ledger and that Feature's decision document changed. Direct, the OpenCode protocol and both
+MXC engines above read one active decision. Neither restricted engine had the original desktop switch
+rights. Leave the decision pending there. A click does not qualify identity verification, automated
+agent behavior, other protected decisions or a release.
+
 From a trusted source checkout with Codex on PATH, run the optional check with
 `python -I -B tests/codex_native_smoke.py`. The test uses a temporary profile and trusted fixture.
 It never inherits the user's Codex home or starts a model turn. It requires no signed-in account.

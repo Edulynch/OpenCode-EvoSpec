@@ -156,7 +156,8 @@ Ambos comparten los requisitos, las decisiones y el progreso de las tareas.
 | 🧩 MCP (predeterminado) | `evospec integrate codex` | Consultar, editar y confirmar mediante formularios. |
 | 🧪 [Direct](docs/codex.ES.md#direct) | `evospec integrate codex --direct` | Consultar y editar por CLI sin MCP. |
 
-🖐️ Direct deja las decisiones protegidas pendientes. Confírmalas en OpenCode o en un formulario MCP de confianza.
+🖐️ Direct deja las decisiones protegidas pendientes por defecto. En Windows, puedes probar la
+[confirmación con un clic](docs/codex.ES.md#private-review) para una aclaración nueva de una funcionalidad.
 [Qué funciona y qué falta por validar →](docs/codex.ES.md#coverage)
 
 <a id="evospec-cli"></a>

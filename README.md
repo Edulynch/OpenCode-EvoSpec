@@ -154,7 +154,8 @@ Both use one set of requirements, decisions and checkpoints.
 | 🧩 MCP (default) | `evospec integrate codex` | Read, edit and confirm decisions through supported forms. |
 | 🧪 [Direct](docs/codex.md#direct) | `evospec integrate codex --direct` | Read and edit via the CLI without MCP. |
 
-🖐️ Direct leaves protected decisions pending. Use OpenCode or a trusted MCP form to confirm them.
+🖐️ Direct leaves protected decisions pending by default. On Windows, you can try a
+[one-click review](docs/codex.md#private-review) for a new Feature clarification.
 [What works and what still needs validation →](docs/codex.md#coverage)
 
 <a id="evospec-cli"></a>

@@ -386,6 +386,17 @@ def _verify_installed_codex(
     view = json.loads(result)["continuity"]
     if view["revision"] != observed["revision"] or view["feature"]["id"] != observed["feature"]["id"]:
         raise AssertionError("wheel Direct did not read the same MCP and OpenCode Feature")
+    for module in ("direct_confirmation.py", "_direct_window.py", "_private_desktop.py"):
+        if not (installed_module.parent / module).is_file():
+            raise AssertionError(f"missing Direct private review module {module}")
+    # Invalid data must be rejected before any UI, even on interactive Windows workers.
+    refused = subprocess.run(
+        (*direct, "confirm", "clarify", "--revision", str(view["revision"]), "--data", "-"),
+        input=json.dumps({"feature_id": view["feature"]["id"], "decision_observation": {}}).encode(),
+        capture_output=True, cwd=root, env=direct_env, timeout=20,
+    )
+    if refused.returncode != 2 or json.loads(refused.stdout)["error"]["code"] != "INVALID_REQUEST":
+        raise AssertionError("Direct accepted a caller-supplied local confirmation")
     pending = subprocess.run(
         (*direct, "decide", "complete", "--revision", str(view["revision"]), "--data", "-"),
         input=json.dumps({"feature_id": view["feature"]["id"]}).encode(), capture_output=True,

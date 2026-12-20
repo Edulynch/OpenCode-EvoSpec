@@ -71,6 +71,28 @@ evospec direct write plan --revision N --data -
   A failure publishing documents after journaling retains `RECOVERY_INCOMPLETE`. A directory sync failure
   after replacement can return `PUBLICATION_UNCERTAIN`. Inspect status before replaying any change.
 
+<a id="private-review"></a>
+
+### Experimental private review
+
+`evospec direct confirm clarify --revision N --data -` is a separate, explicit Windows CLI command.
+Send one new Feature clarification with `feature_id`, `question` and `decision`. The optional scope
+and phase can only be `FEATURE` and `apply`. Use visible single-line text. The shared tool dispatcher
+rejects `confirm`. The [walkthrough](codex.md#private-review) covers user interaction and cancellation.
+
+- Core previews the change at the supplied revision. Only the ledger and this Feature's decision document
+  may change. The panel shows their paths, project, Feature, revision and exact text. Insufficient display
+  space, unsupported sessions or unavailable desktop rights leave the proposal pending.
+- A local guard process holds a return handle and checks that the private desktop denies ordinary access.
+  It can restore the original desktop but cannot approve. The panel accepts a foreground mouse press and
+  release on the enabled button. Timeout, lost focus, interrupted review or failed return cannot authorize a write.
+- After a verified return, the adapter rechecks the project, thread, revision and preview. A process-local
+  grant expires within 60 seconds of preparation. Core consumes it once, checks the preview binding under
+  the writer lock and rechecks the context before publication. The CLI accepts no caller-supplied receipt.
+- This is a local interaction signal. It does not authenticate a person or isolate hostile code in the same
+  process. Windows can also classify UIAccess input as [hardware-origin input](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ne-winuser-input_message_origin_id).
+  Do not use this experiment for security-sensitive approvals.
+
 ### Direct clarification history
 
 Core can read two local experiment sources in schema 1 decision history. A Feature clarification keeps
@@ -87,7 +109,7 @@ project governance, verification, acceptance or closure. A pending publication m
 and write only that Feature's decision document.
 
 These labels describe stored history. They provide no proof of identity and grant no permission to
-`direct decide`. The local dialog is a separate experiment. Keep both hosts on compatible Core builds.
+`direct decide`. Keep both hosts on compatible Core builds.
 An older reader can report `CORRUPT_CONTINUITY` for an unknown source. Preserve the files and use
 a compatible reader to inspect them.
 

@@ -83,15 +83,42 @@ seleccionada, usa la lista para identificarla antes de continuar.
 3. Continúa desde esa revisión. Si aparece `RECOVERY_REQUIRED`, revisa el cambio pendiente y sigue
    las indicaciones de recuperación antes de hacer otro cambio.
 
-🖐️ **¿Qué queda pendiente?** Aprobar una propuesta, aceptar o rechazar un informe, introducir el resultado
-de una prueba y cerrar una funcionalidad requieren un canal de confianza. Direct permite ver la propuesta
-y guardar el progreso. Una respuesta del chat o un permiso de terminal no acreditan la confirmación.
-Si aparece `CONFIRMATION_REQUIRED`, la decisión queda sin guardar y sin encolar. Revísala en OpenCode
-o cambia a MCP para confirmarla allí.
+🖐️ **¿Qué queda pendiente?** Direct permite ver la propuesta. Una respuesta del chat, un permiso de
+terminal o `direct decide` no la aprueban. Usa un canal de confianza para decisiones del proyecto,
+sustituciones, resultados de pruebas, veredictos, aceptación y cierre.
 
-📖 **Decisiones anteriores** · Puedes consultar una aclaración de una funcionalidad guardada en una
-prueba local de Direct. El [historial](agent-protocol.md#direct-clarification-history) conserva cómo se
-confirmó. El botón experimental es independiente de la CLI. Los lectores antiguos pueden rechazar el registro.
+<a id="private-review"></a>
+
+### 🖱️ Aclaración con un clic · Experimento en Windows
+
+Puedes confirmar **una aclaración nueva de una funcionalidad** sin MCP ni Windows Hello. Usa EvoSpec
+desde una instalación de Python de confianza fuera del proyecto, un ratón local y la terminal del hilo
+de Codex en la raíz integrada. La terminal necesita acceso al escritorio interactivo. Mantén tus ajustes
+de seguridad habituales.
+
+1. Revisa la funcionalidad seleccionada y la propuesta. Inicia la prueba cuando puedas cambiar de pantalla.
+2. En PowerShell 7, adapta la pregunta y la decisión. El escritorio privado aparece hasta 35 segundos.
+
+```powershell
+$state = (evospec direct read status | ConvertFrom-Json).continuity
+$data = @{
+    feature_id = $state.feature.id
+    question = "¿Qué formato de exportación usaremos?"
+    decision = "Solo CSV en este proyecto."
+} | ConvertTo-Json -Compress
+$data | evospec direct confirm clarify --revision $state.revision --data -
+evospec direct read status
+```
+
+3. Comprueba el proyecto, la funcionalidad, la revisión, la pregunta, la decisión y los archivos.
+   Haz clic en **Confirmar decisión** o pulsa **Esc** para cancelar. EvoSpec vuelve a tu escritorio
+   y comprueba de nuevo la propuesta antes de guardarla.
+4. Verifica la nueva revisión y el [historial](agent-protocol.md#direct-clarification-history).
+   `CONFIRMATION_REQUIRED` indica que nada quedó guardado ni en cola. Si la terminal impide el cambio,
+   deja la decisión pendiente. Evita desactivar el aislamiento o reintentar automáticamente.
+
+🔎 El clic local registra la interacción. No verifica la identidad de quien hizo clic ni protege ante
+un equipo comprometido. Usa versiones compatibles del Core. Los lectores antiguos pueden rechazar el registro.
 
 ### 🔁 Cambia de modo
 
