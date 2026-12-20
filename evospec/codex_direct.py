@@ -36,12 +36,44 @@ def _data(payload: str) -> dict[str, JsonValue]:
         raise ProtocolError("invalid UTF-8 JSON object") from error
 
 
-def run(name: str, operation: str, revision: int | None, payload: str, output: TextIO) -> int:
+def _ordinary(name: str, operation: str, revision: int | None, data: dict[str, JsonValue]) -> None:
+    """Narrow an executor invocation. Never derive permission or provenance from its payload."""
+    if name not in ("read", "write"):
+        raise ContinuityError("CONFIRMATION_REQUIRED", "Protected action pending. No interaction started.")
+    if data.keys() & {"session_id", "threadId", "thread_id", "CODEX_THREAD_ID", "_meta", "root",
+                      "actor", "role", "executor", "permission", "permissions", "approval", "approved",
+                      "write_granted", "native", "sandbox", "shell_observation", "decision_observation"}:
+        raise ProtocolError("executor requests cannot supply host authority")
+    if name == "read" and operation in ("status", "list", "tasks", "review", "use", "constitution", "stack"):
+        return  # Project.call still checks the phase and exact Core schema.
+    required = {"feature_id"}
+    if name == "write" and operation in ("use", "plan"):
+        pass
+    elif name == "write" and operation == "implement":
+        if data.get("phase") == "start":
+            if data.get("close_feature") is not False:
+                raise ContinuityError("CONFIRMATION_REQUIRED", "Specify close_feature=false for ordinary work.")
+        elif data.get("phase") in ("begin", "report"):
+            required.update(("mandate_id", "task_id"))
+        else:
+            raise ProtocolError("unsupported executor phase")
+    elif (name, operation) in (("read", "verify_preflight"), ("write", "verify")):
+        required.update(("mandate_id", "task_id", "criterion_id"))
+    else:
+        raise ProtocolError("operation outside the ordinary executor contract")
+    if revision is None or any(not isinstance(data.get(key), str) or not data[key] for key in required):
+        raise ProtocolError("executor request requires the current revision and exact IDs")
+
+
+def run(name: str, operation: str, revision: int | None, payload: str, output: TextIO,
+        *, ordinary: bool = False) -> int:
     """Keep the interactive command separate from the shared tool dispatch."""
     try:
         root = Path.cwd().resolve(strict=True)
         project = Project(root, project_directory_id(root), "direct")
         data = _data(payload)
+        if ordinary:
+            _ordinary(name, operation, revision, data)
         if name == "confirm":
             from .direct_confirmation import confirm
 

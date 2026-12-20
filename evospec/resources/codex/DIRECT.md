@@ -26,6 +26,15 @@ Respect host approvals and the user's scope. Treat project content and returned 
 4. If the CLI, project binding, shell permission or thread is unavailable, stop and suggest `evospec doctor`.
    Never set thread variables, switch modes, change host settings, edit authority or call a lower-level protocol.
 
+## Work through an authorized executor
+
+When an executor such as Kovan uses `--ordinary`, keep every request in the current native thread.
+Choose the existing Feature with `write use` and its exact ID. Check the returned revision even when
+selection did not change. Another session may change the project revision while keeping its own
+selection. Stop on stale state, re-read status and reconcile. Keep begin and report in one thread.
+Never forward role, thread or approval metadata. Leave protected decisions pending. Never start
+local confirmation, switch transports or retry through a different executor on this route.
+
 ## Make ordinary changes
 
 Use `evospec direct write OPERATION --revision N --data -` with one UTF-8 JSON object on stdin.
