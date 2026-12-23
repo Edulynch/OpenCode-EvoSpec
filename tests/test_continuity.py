@@ -206,6 +206,8 @@ class _FeatureView(TypedDict):
     acceptance_history: list[dict[str, object]]
     pending_review_decisions: list[dict[str, object]]
     close_readiness: dict[str, object]
+    technical_readiness: dict[str, object]
+    human_readiness: dict[str, object]
 
 
 class _DocumentConflictView(TypedDict):
@@ -3343,6 +3345,7 @@ class ContinuityTests(unittest.TestCase):
             if not _record(preview_feature) or not _record_views(preview_feature.get("tasks")):
                 self.fail("expected two read-only preview Tasks")
             first, new = cast(list[dict[str, object]], preview_feature["tasks"])
+            self.assertEqual(cast(dict[str, object], preview_feature["technical_readiness"])["status"], "BLOCKED")
             self.assertEqual(new["id"], "T-follow-up")
             self.assertIs(first["markdown_checked"], True)
             self.assertEqual(first["status"], "READY")
@@ -7153,6 +7156,8 @@ class ContinuityTests(unittest.TestCase):
                 "feature_id": feature["id"], "mandate_id": mandate, "criterion_id": criterion["id"],
                 "evidence_ref": evidence["evidence_ref"], "decision": "REJECTED",
             })
+            self.assertEqual(_selected_feature(rejected)["technical_readiness"]["next_action"], "ADDRESS_REJECTION")
+            self.assertEqual(_selected_feature(rejected)["human_readiness"]["rejected_reviews"], 1)
             rerecorded = self.call(root, "verify", rejected["revision"], data={
                 "task_id": prerequisite["id"], "mandate_id": mandate, "criterion_id": criterion["id"],
                 "check_kind": "review", "check_target": criterion["check_target"], "report": "Same work, rephrased report.",
@@ -7181,6 +7186,7 @@ class ContinuityTests(unittest.TestCase):
             }]
             _ = ledger.write_text(json.dumps(reopened_state), encoding="utf-8")
             reopened = self.call(root, "status", None)
+            self.assertIn("REOPENED", str(_selected_feature(reopened)["technical_readiness"]["blockers"]))
             corrected = self.report_success(root, reopened, prerequisite, mandate_id=mandate)
             self.assertEqual(_selected_feature(corrected)["tasks"][0]["status"], "REPORTED")
             self.assertEqual(_mandate(corrected)["next_task"], dependent["id"])
@@ -9003,6 +9009,8 @@ class ContinuityTests(unittest.TestCase):
                 "report": "Checkpoint before simulated host effects.",
             })
             recovered_status = self.call(root, "status", None, session_b)
+            recovery = _selected_feature(recovered_status)["technical_readiness"]
+            self.assertEqual((recovery["status"], recovery["next_action"]), ("BLOCKED", "RECONCILE"))
             recovered_mandate = _mandate(recovered_status)
             self.assertEqual(recovered_mandate["id"], mandate_id)
             self.assertEqual(recovered_mandate["feature_id"], feature["id"])
@@ -9387,6 +9395,7 @@ class ContinuityTests(unittest.TestCase):
             })
             restarted = self.call(root, "status", None, "ses_ac0_restarted_456")
             self.assertTrue(_selected_feature(restarted)["paused"])
+            self.assertEqual(_selected_feature(restarted)["technical_readiness"]["next_action"], "RESUME")
             self.assertEqual(
                 _selected_feature(restarted)["pause_reason"], "Pause ordinary work.",
             )
@@ -10314,6 +10323,8 @@ if __name__ == "__main__":
             })
             before = self.completion_view(root)
             self.assertEqual(cast(dict[str, object], before["close_readiness"])["status"], "ACCEPTANCE_REQUIRED")
+            self.assertEqual(cast(dict[str, object], before["technical_readiness"])["status"], "COMPLETE")
+            self.assertEqual(cast(dict[str, object], before["human_readiness"])["acceptance"], "PENDING")
             command = {
                 "feature_id": feature["id"], "basis_digest": before["basis_digest"],
                 "mandate_id": mandate_id,
@@ -10326,6 +10337,7 @@ if __name__ == "__main__":
                     _ = path.write_bytes(replacement)
                 snapshot = _tree_snapshot(root)
                 stale = self.completion_view(root)
+                self.assertEqual(cast(dict[str, object], stale["technical_readiness"])["next_action"], "VERIFY")
                 self.assertEqual(cast(dict[str, object], stale["close_readiness"])["status"], "BLOCKED")
                 status = self.call(root, "status", None)
                 projected, = _selected_feature(status)["tasks"]
@@ -10349,6 +10361,8 @@ if __name__ == "__main__":
             snapshot = (root / ".evospec" / "continuity.json").read_bytes()
             path.unlink()
             self.assertEqual(self.completion_view(root)["status"], "CLOSED")
+            self.assertEqual(cast(dict[str, object], self.completion_view(root)["technical_readiness"])["status"],
+                             "HISTORICAL")
             self.assertEqual((root / ".evospec" / "continuity.json").read_bytes(), snapshot)
 
     def test_artifact_descriptor_rejects_traversal_and_core_paths(self) -> None:
