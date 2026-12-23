@@ -874,6 +874,11 @@ def _readiness(
         "pending_reviews": len(waiting), "rejected_reviews": len(rejected),
         **({"next_review": {k: waiting[0][k] for k in ("task_id", "criterion_id")}} if waiting else {}),
     }
+    if "discontinuation" in feature:
+        feature["technical_readiness"] = {"status": "DISCONTINUED", "blockers": [], "next_action": "NONE"}
+        feature["human_readiness"] = {"acceptance": "NOT_APPLICABLE", "pending_reviews": 0, "rejected_reviews": 0}
+        feature["close_readiness"] = {"status": "DISCONTINUED", "blockers": ["Feature discontinued without delivery"]}
+        return
     if feature["status"] == "CLOSED":
         feature["technical_readiness"] = {"status": "HISTORICAL", "blockers": [], "next_action": "NONE"}
         return
@@ -1091,7 +1096,7 @@ def _project_status(
         task_views = tuple(_continuity_task_view(item) for item in tasks)
         stale_artifacts = (
             continuity_stale_artifacts(continuity_state, continuity_feature, task_views, artifact_hash)
-            if feature_state["status"] == "OPEN" else {}
+            if feature_state["status"] != "CLOSED" else {}
         )
         if stale_artifacts:
             continuity_state["stale_artifact_refs"] = frozenset(stale_artifacts)
@@ -1109,7 +1114,7 @@ def _project_status(
         )
         acceptance_current = bool(
             acceptance is not None
-            and feature_state["status"] != "CLOSED"
+            and feature_state["status"] == "OPEN"
             and not stale_artifacts
             and _acceptance_matches_current(
                 state, acceptance, feature_id, feature, tasks,
@@ -1180,7 +1185,7 @@ def _project_status(
                     item for item in state["attempts"]
                     if item["task_id"] == task["id"]
                 ],
-                "eligible": objective_coverage["task_eligibility"][task["id"]],
+                "eligible": "discontinuation" not in feature_state and objective_coverage["task_eligibility"][task["id"]],
                 **({"latest_event": latest_event} if latest_event is not None else {}),
             }
             review_ids = [identity for identity in task["criteria_ids"] if criteria_by_id[identity]["check_kind"] == "review"]
@@ -1340,7 +1345,7 @@ def _project_status(
                 item for item in state.get("acceptances", [])
                 if item["feature_id"] == feature_id
             ],
-            "pending_review_decisions": pending_review_decisions,
+            "pending_review_decisions": [] if "discontinuation" in feature_state else pending_review_decisions,
             "reviews_observed": reviews_observed,
             "completion_basis": _completion_basis_digest(
                 feature_id, feature_state["cycle"],
@@ -1357,6 +1362,15 @@ def _project_status(
                 state, feature_mandate, feature, tasks,
                 objective_coverage, state_view=continuity_state,
             )
+        if "discontinuation" in feature_state:
+            feature_view["discontinuation"] = feature_state["discontinuation"]
+            feature_view["acceptance"] = None
+            if "mandate" in feature_view:
+                stopped = cast(dict[str, object], feature_view["mandate"])
+                stopped.update(status="DISCONTINUED", next_task=None, close_feature=False)
+                stopped.pop("next_verification", None)
+                for row in cast(list[dict[str, object]], stopped["tasks"]):
+                    row["eligible"] = False
         if pending_evolution:
             feature_view["pending_evolution"] = True
         evolved = any(item["cycle"] == feature_state["cycle"] and item.get("evolution") for item in reopen_history)
@@ -1830,7 +1844,10 @@ def compact_continuity_result(
                     compact["next_verification"] = {"task_id": evidence["task_id"], "criterion_id": row["id"]}
                     break
     historical_outcome_unknown = feature.get("historical_outcome_unknown")
-    if feature.get("pending_evolution"):
+    if "discontinuation" in feature:
+        current["discontinuation"] = feature["discontinuation"]
+        next_action = "Discontinued without delivery. Start a new Feature to revisit this work."
+    elif feature.get("pending_evolution"):
         current["pending_evolution"] = True
         next_action = "The prior completion is retained. Admit the changed work before continuing."
     elif feature["status"] == "CLOSED":

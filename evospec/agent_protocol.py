@@ -51,7 +51,7 @@ def execute(
         phase = data.get("decision_phase")
         if opencode_observed and not (
             phase == "apply" and operation in ("constitution", "stack", "clarify", "adopt")
-            or operation in ("review_decision", "complete")
+            or operation in ("review_decision", "complete", "discontinue")
             or operation == "verify" and data.get("check_kind") == "observed-shell"
         ):
             raise ProtocolError("the OpenCode route is restricted to permission-gated decisions")

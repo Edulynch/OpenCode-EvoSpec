@@ -79,9 +79,22 @@ _CONTINUITY_DOC = re.compile(
 )
 
 
+class Discontinuation(TypedDict):
+    feature_id: str
+    cycle: int
+    outcome: str
+    reason: str
+    revision: int
+    basis_digest: str
+    session_id: str
+    source: str
+    message_id: str
+
+
 class ContinuityFeatureIndex(TypedDict):
     directory: str
-    status: Literal["OPEN", "CLOSED"]
+    status: Literal["OPEN", "CLOSED", "CANCELED", "NO_GO"]
+    discontinuation: NotRequired[Discontinuation]
     cycle: int
 
 
@@ -851,6 +864,46 @@ def _validate_continuity_envelope(
     return state
 
 
+def _validate_feature_outcomes(
+    features: dict[str, ContinuityFeatureIndex], closure_cycles: dict[tuple[str, int], str],
+    reopen_cycles: set[tuple[str, int]], paused_features: list[object], revision: int,
+    valid_text: Callable[[object, int], bool], invalid: Callable[[str], NoReturn],
+) -> None:
+    stop_revisions: set[int] = set()
+    for feature_id, entry in features.items():
+        cycle = entry["cycle"]
+        if "discontinuation" in entry:
+            stop = entry["discontinuation"]
+            if (
+                type(stop) is not dict or set(stop) != set(Discontinuation.__annotations__)
+                or stop["feature_id"] != feature_id or stop["outcome"] != entry["status"]
+                or type(stop["cycle"]) is not int or stop["cycle"] != cycle
+                or type(stop["revision"]) is not int or not 1 < stop["revision"] <= revision
+                or stop["revision"] in stop_revisions or (feature_id, cycle) in closure_cycles
+                or feature_id in paused_features
+                or not valid_text(stop["reason"], 1024) or not valid_text(stop["session_id"], 256)
+                or not valid_text(stop["message_id"], 256)
+                or not isinstance(stop["basis_digest"], str) or not re.fullmatch(r"[0-9a-f]{64}", stop["basis_digest"])
+                or not (
+                    stop["source"] == "OPENCODE_NATIVE_COMMAND"
+                    and stop["message_id"] == f"discontinue:{feature_id}:{stop['revision'] - 1}"
+                    or stop["source"] == "CODEX_MCP_ELICITATION"
+                    and codex_elicitation_identity(stop["session_id"], stop["message_id"])
+                )
+            ):
+                invalid("invalid Feature discontinuation")
+            stop_revisions.add(stop["revision"])
+        if (
+            any((feature_id, index) not in closure_cycles for index in range(1, cycle))
+            or (
+                entry["status"] == "CLOSED"
+                and (feature_id, cycle) not in closure_cycles
+            )
+            or any((feature_id, index) not in reopen_cycles for index in range(2, cycle + 1))
+        ):
+            invalid("Feature closure and reopen history does not match its current cycle")
+
+
 def validate_continuity_state(
     value: object, *, repository_id: str | None = None, pending_state: bool = False,
 ) -> None:
@@ -901,11 +954,13 @@ def validate_continuity_state(
         if (
             not isinstance(feature_id, str) or _CONTINUITY_ID.fullmatch(feature_id) is None
             or feature_id[0] != "F" or type(entry) is not dict
-            or set(entry) != {"directory", "status", "cycle"}
+            or set(entry) != {"directory", "status", "cycle"} | (
+                {"discontinuation"} if entry.get("status") in ("CANCELED", "NO_GO") else set()
+            )
             or not isinstance(entry["directory"], str)
             or _CONTINUITY_DIR.fullmatch(entry["directory"]) is None
             or entry["directory"] in directories
-            or entry["status"] not in ("OPEN", "CLOSED")
+            or entry["status"] not in ("OPEN", "CLOSED", "CANCELED", "NO_GO")
             or type(entry["cycle"]) is not int or entry["cycle"] < 1
         ):
             invalid("Feature index is invalid")
@@ -2446,17 +2501,7 @@ def validate_continuity_state(
         if key in reopen_cycles:
             invalid("Feature cycle has duplicate reopen records")
         reopen_cycles.add(key)
-    for feature_id, entry in features.items():
-        cycle = entry["cycle"]
-        if (
-            any((feature_id, index) not in closure_cycles for index in range(1, cycle))
-            or (
-                entry["status"] == "CLOSED"
-                and (feature_id, cycle) not in closure_cycles
-            )
-            or any((feature_id, index) not in reopen_cycles for index in range(2, cycle + 1))
-        ):
-            invalid("Feature closure and reopen history does not match its current cycle")
+    _validate_feature_outcomes(features, closure_cycles, reopen_cycles, paused_features, revision, valid_text, invalid)
 
     if execution is not None:
         if (
@@ -2575,6 +2620,26 @@ def _validate_continuity_journal(
         write_digests[item["path"]] = item["sha256"]
         write_bases[item["path"]] = item["before"]
     transient_paths = {PROJECT_STACK_PATH}
+    before_features = cast(dict[str, ContinuityFeatureIndex], state["features"])
+    after_features = cast(dict[str, ContinuityFeatureIndex], next_state["features"])
+    for fid, old in before_features.items():
+        if "discontinuation" in old and after_features.get(fid) != old:
+            invalid("discontinued Features are immutable")
+    for fid, new_entry in after_features.items():
+        if "discontinuation" not in new_entry or new_entry == before_features.get(fid):
+            continue
+        old_entry = before_features.get(fid)
+        path = "specs/README.md"
+        if (
+            not old_entry or old_entry["status"] != "OPEN" or state["execution"] is not None
+            or new_entry["discontinuation"]["revision"] != revision + 1
+            or new_entry != {**old_entry, "status": new_entry["status"], "discontinuation": new_entry["discontinuation"]}
+            or set(write_digests) != {path}
+            or next_state != {**state, "pending": None, "revision": revision + 1,
+                              "features": {**before_features, fid: new_entry},
+                              "documents": {**document_map, path: write_digests[path]}}
+        ):
+            invalid("discontinuation requires an isolated Feature and index transition")
     if PROJECT_STACK_PATH in write_digests and PROJECT_CONSTITUTION_PATH not in document_map and PROJECT_ADOPTION_PATH not in write_digests:
         transient_paths.add(PROJECT_CONSTITUTION_PATH)
     if any(next_documents.get(path) != digest for path, digest in write_digests.items() if path not in transient_paths):

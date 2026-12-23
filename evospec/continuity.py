@@ -187,7 +187,7 @@ _COMMANDS = frozenset((
     "adopt", "constitution", "stack", "specify", "clarify", "plan", "tasks", "implement", "use", "change",
     "status", "list", "review", "converge", "verify_preflight", "verify", "review_decision", "accept",
     "resume", "close", "complete",
-    "upgrade_markdown", "working_note",
+    "upgrade_markdown", "working_note", "discontinue",
 ))
 
 _DocumentRecord = TypeVar("_DocumentRecord", bound=Mapping[str, object])
@@ -320,7 +320,7 @@ def execute(
             raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "cannot mix confirmation channels")
     if codex_elicitation is not None:
         observation = data.get("decision_observation")
-        direct = (operation in ("complete", "review_decision")
+        direct = (operation in ("complete", "review_decision", "discontinue")
                   and isinstance(data.get("feature_id"), str) and bool(data["feature_id"]))
         bound = (operation in ("constitution", "stack", "clarify", "adopt")
                  and data.get("decision_phase") == "apply" and isinstance(observation, dict)
@@ -334,7 +334,7 @@ def execute(
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "review requires a host-observed human verdict")
     if operation == "verify" and "shell_observation" in data and not opencode_observed:
         raise ContinuityError("OBSERVATION_REQUIRED", "only the host observation route can record a shell result")
-    observed_message_id = codex_elicitation if operation in ("complete", "review_decision") else None
+    observed_message_id = codex_elicitation if operation in ("complete", "review_decision", "discontinue") else None
     if operation in ("review_decision", "accept", "close"):
         provenance_key = "verdict_message_id" if operation == "review_decision" else "observed_message_id"
         if opencode_observed:
@@ -545,6 +545,8 @@ def _execute_operation(
         feature_id = data.get("feature_id")
         if not isinstance(feature_id, str) or feature_id not in state["features"]:
             raise ContinuityError("FEATURE_REQUIRED", "implement start requires an exact existing Feature ID")
+        if "discontinuation" in state["features"][feature_id]:
+            raise ContinuityError("FEATURE_DISCONTINUED", "discontinued work cannot start")
         parsed = _parse_all_documents(root, state, feature_id)
         mandate = _feature_mandate(state, feature_id)
         return {
@@ -572,6 +574,8 @@ def _execute_operation(
             _expect_revision(expected_revision, state["revision"])
         return _project(store, state, session_id, decision_view=view, decision_offset=offset)
     _expect_revision(expected_revision, state["revision"])
+    if operation == "discontinue":
+        return _discontinue(store, state, session_id, data, observation_source, observed_message_id)
     if operation == "working_note":
         return _append_working_note(store, state, session_id, data)
     gap_decision = operation == "clarify" and _is_gap_decision(data)
@@ -1041,6 +1045,53 @@ def _decision_observation_message(observation: object, binding: str) -> str:
     return _text(observation["message_id"], "decision message_id", maximum=256)
 
 
+def _discontinue(
+    store: ContinuityPersistence, state: ContinuityStateData, session: str, data: dict[str, object],
+    source: ToolDecisionSource | None, message: str | None,
+) -> dict[str, object]:
+    """Record a terminal non-delivery outcome without running the acceptance or closure workflow."""
+    if source not in ("OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION"):
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a protected discontinuation decision is required")
+    _keys(data, {"feature_id", "basis_digest", "outcome", "reason"})
+    fid = _selected_feature(state, session, data.get("feature_id"))
+    entry = state["features"][fid]
+    if entry["status"] != "OPEN":
+        raise ContinuityError("FEATURE_NOT_OPEN", "only an open Feature can be discontinued")
+    if fid != data.get("feature_id") or fid != _active_feature_id(state, session):
+        raise ContinuityError("FEATURE_REQUIRED", "select the exact Feature before discontinuing")
+    if state["execution"] is not None:
+        raise ContinuityError("OUTCOME_UNKNOWN", "reconcile the checkpoint before discontinuing")
+    if fid in state["paused_features"]:
+        raise ContinuityError("FEATURE_PAUSED", "resume paused work before discontinuing")
+    outcome = data.get("outcome")
+    reason = _text(data.get("reason"), "reason", maximum=1024).strip()
+    if outcome not in ("CANCELED", "NO_GO") or not reason.isprintable():
+        raise ContinuityError("INVALID_REQUEST", "choose CANCELED or NO_GO and a visible reason")
+    parsed = _parse_all_documents(store.root, state, fid)
+    reads = dict(cast(dict[str, str | None], parsed["bytes_digests"]))
+    basis = _completion_basis_digest(fid, entry["cycle"], reads)
+    if data.get("basis_digest") != basis or any(state["documents"].get(k) != v for k, v in reads.items()):
+        raise ContinuityError("STALE_REVISION", "review the current admitted Feature documents")
+    reads.update(_governance_read_digests(state))
+    revision = state["revision"] + 1
+    message_id = message or f"discontinue:{fid}:{state['revision']}"
+    if any(item.get("discontinuation", {}).get("message_id") == message_id for item in state["features"].values()):
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "discontinuation decision already used")
+    candidate = _copy_state(state)
+    candidate["revision"] = revision
+    target = candidate["features"][fid]
+    target["status"] = "NO_GO" if outcome == "NO_GO" else "CANCELED"
+    target["discontinuation"] = {
+        "feature_id": fid, "cycle": entry["cycle"], "revision": revision, "outcome": target["status"],
+        "reason": reason, "session_id": session, "basis_digest": basis, "message_id": message_id,
+        "source": "OPENCODE_NATIVE_COMMAND" if message is None else "CODEX_MCP_ELICITATION",
+    }
+    title = cast(ContinuityFeatureDocument, parsed["spec"])["title"]
+    writes = _index_write_selected(store.root, candidate, fid, title)
+    store.commit(state, candidate, writes, read_set=reads)
+    return {"mode": "COMPOSED", "revision": revision, "discontinuation": target["discontinuation"]}
+
+
 def _note_context(
     store: ContinuityPersistence, state: ContinuityStateData, feature_id: str,
 ) -> tuple[str, dict[str, str | None], dict[str, set[str]]]:
@@ -1150,6 +1201,8 @@ def _scoped_clarify(
             raise ContinuityError("FEATURE_REQUIRED", "feature_id must be an exact Feature ID")
         feature_id = _selected_feature(state, session_id, requested_feature)
         entry = state["features"][feature_id]
+        if "discontinuation" in entry:
+            raise ContinuityError("FEATURE_DISCONTINUED", "discontinued Feature history is read-only")
         relative = f"specs/{entry['directory']}/decisions.md"
         drafted, writes, read_set, aliases = _admit_feature_documents(
             store, state, candidate, feature_id, legacy_preview=phase == "preview",
@@ -1517,6 +1570,8 @@ def _mutate(
             raise ContinuityError("STALE_REVISION", "the Feature selection no longer matches")
     else:
         feature_id = _selected_feature(state, session_id, data.get("feature_id"))
+    if "discontinuation" in state["features"][feature_id] and operation != "use":
+        raise ContinuityError("FEATURE_DISCONTINUED", "start a new Feature to revisit discontinued work")
     if operation == "complete" and (
         data.get("feature_id") != feature_id or _active_feature_id(state, session_id) != feature_id
     ):

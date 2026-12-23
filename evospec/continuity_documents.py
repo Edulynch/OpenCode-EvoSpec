@@ -1263,7 +1263,9 @@ def _index_lines(block: str) -> list[str]:
     rows: list[str] = []
     for line in block.splitlines(keepends=True):
         if rows and rows[-1].startswith("- [") and (
-            (rows[-1].rstrip().endswith("/spec.md)") and line.startswith(("  — Open · [Tasks](", "  — Closed · [Tasks](")))
+            (rows[-1].rstrip().endswith("/spec.md)") and line.startswith((
+                "  — Open · [Tasks](", "  — Closed · [Tasks](", "  — Canceled · [Tasks](", "  — NO-GO · [Tasks](",
+            )))
             or (rows[-1].rstrip().endswith("/tasks.md)") and line.startswith("  <!-- `"))
         ):
             rows[-1] += line
@@ -1285,7 +1287,7 @@ def _index_title(line: str, folder: str, feature_id: str) -> str | None:
 
 
 def _index_row(title: str, folder: str, feature_id: str, status: str) -> str:
-    progress = "Closed" if status == "CLOSED" else "Open"
+    progress = {"OPEN": "Open", "CLOSED": "Closed", "CANCELED": "Canceled", "NO_GO": "NO-GO"}[status]
     return f"- [{title}]({folder}/spec.md)\n  — {progress} · [Tasks]({folder}/tasks.md)\n  <!-- `{feature_id}` -->"
 
 

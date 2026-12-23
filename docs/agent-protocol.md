@@ -73,6 +73,30 @@ evospec direct write plan --revision N --data -
 
 <a id="private-review"></a>
 
+### Discontinuation
+
+The project decision maker can permanently stop one selected open Feature, including its unfinished
+Tasks. Use `CANCELED` for withdrawal or `NO_GO` for a decision against proceeding. Both keep the
+original criteria, attempts, checks, reviews, notes and prior cycles. Neither creates a passing result,
+acceptance, successful closure or release authority. The permission boundary is the trusted host.
+A session identifies the channel, not a verified legal identity.
+
+- In OpenCode run `/evospec.discontinue NO_GO FEATURE_ID REVISION REASON` directly.
+  The native handler rejects queued commands and rechecks the selection and session after permission.
+- In Codex MCP, `decide` with operation `discontinue` takes the exact revision, `feature_id`,
+  `outcome` and `reason`. The form must confirm the specific decision. Direct can inspect the result
+  and recover publication. Its decision request returns `CONFIRMATION_REQUIRED`.
+- Reconcile any unknown execution first. Resume paused work before making the decision. Use a visible
+  single-line reason of at most 1024 UTF-8 bytes. Omit secrets. The Core checks the current document
+  basis and stores the Feature ID, cycle, reason, outcome, publication revision and host provenance.
+- A journal publishes the Feature status and index row together. After an interruption, inspect status
+  and use `resume` for pending publication only. A stale revision or repeat request cannot append a
+  second outcome. On restart, inspect the entry through `list` or explicit `review`. Session selections
+  can still display history. Automatic selection skips discontinued work.
+- Revisit the outcome with a new Feature referencing the old ID. The original stays read-only.
+  Existing entries keep their old shape. Upgrade both clients before first use. Older readers
+  reject an unknown Feature status and must not rewrite the ledger.
+
 ### Technical readiness and human decisions
 
 Read the same three fields on the Feature in Direct and OpenCode via `status` or `review`.

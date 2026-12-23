@@ -23,6 +23,7 @@ const COMMANDS = [
   ["evospec.test", "Test implemented behavior without changing or accepting it."],
   ["evospec.converge", "Correct evidenced gaps in scope and verify the corrections."],
   [COMPLETE_NAME, "Accept and close the active Feature when current evidence supports it. Run without arguments; inspect status if the result is uncertain."],
+  ["evospec.discontinue", "Permanently stop delivery. Arguments: CANCELED or NO_GO, exact Feature ID, revision and reason."],
   ["evospec.list", "List Features and their states without changing selection."],
   ["evospec.status", "Show current EvoSpec status without making changes."],
   ["evospec.use", "Inspect or select the Feature for this session or worktree."],
@@ -624,6 +625,48 @@ async function executeReviewDecision(runtime, args, context, root) {
   context.signal?.throwIfAborted()
   return rawExecuteRequest(runtime, continuityRequest(operation, revision, requester.sessionID,
     { ...target, verdict_message_id: `chat:${userID}` }), context, root, true, "compact")
+}
+
+async function executeDiscontinuation(runtime, { sessionID, prompt, delivery }) {
+  const match = /^(CANCELED|NO_GO) (F-[0-9a-f]{32}) ([1-9][0-9]*) (.+)$/u.exec(prompt?.text?.trim())
+  if (!match || delivery === "queue" || !decisionIdentity(sessionID) ||
+      [prompt.files, prompt.agents, prompt.skills].some((items) => items?.length) ||
+      typeof runtime.session.prompt !== "function") {
+    throw decisionAgreementRequired("Run /evospec.discontinue CANCELED|NO_GO FEATURE_ID REVISION REASON directly")
+  }
+  const [, outcome, feature_id, version, reason] = match
+  const revision = Number(version)
+  const context = { sessionID }
+  const session = await runtime.session.get(context)
+  const root = session.location.directory
+  const canonical = realpathSync(root)
+  const history = structuredClone(await runtime.session.context(context))
+  const read = async () => continuityValue(await rawExecuteRequest(runtime,
+    continuityRequest("status", null, sessionID), context, root, false, "completion"))
+  const snapshot = await read()
+  if (!Number.isSafeInteger(revision) || snapshot.revision !== revision || snapshot.status ||
+      snapshot.feature?.id !== feature_id || snapshot.feature.status !== "OPEN" ||
+      !/^[0-9a-f]{64}$/.test(snapshot.feature.basis_digest)) {
+    throw decisionAgreementRequired("Read current status and select the exact open Feature first")
+  }
+  const data = { feature_id, outcome, reason, basis_digest: snapshot.feature.basis_digest }
+  await runtime.permission.assert({
+    sessionID, agent: session.agent, action: "evospec_continuity_write",
+    resources: [JSON.stringify({ repository_root: canonical, operation: "discontinue", revision, ...data })],
+  })
+  const current = await runtime.session.get(context)
+  if (current.agent !== session.agent || realpathSync(current.location.directory) !== canonical ||
+      realpathSync(root) !== canonical || !isDeepStrictEqual(history, await runtime.session.context(context)) ||
+      !isDeepStrictEqual(snapshot, await read())) throw new Error("STALE_REVISION: inspect status")
+  const result = continuityValue(await rawExecuteRequest(runtime,
+    continuityRequest("discontinue", revision, sessionID, data), context, root, true, "compact"))
+  if (result.revision !== revision + 1 || result.discontinuation?.feature_id !== feature_id ||
+      result.discontinuation.outcome !== outcome) throw new Error("Inspect history before any further action")
+  await forwardCommand(runtime, "evospec.discontinue", { sessionID, delivery, prompt: {
+    text: "", metadata: { evospec_command_result: {
+      command: "/evospec.discontinue", outcome, feature_id, revision: result.revision,
+    } },
+  } })
 }
 
 async function executeCompletion(runtime, { sessionID, prompt, delivery }) {
@@ -1479,6 +1522,7 @@ export default {
             description,
             execute: name === COMPLETE_NAME
               ? (input) => executeCompletion(runtime, input)
+              : name === "evospec.discontinue" ? (input) => executeDiscontinuation(runtime, input)
               : (input) => forwardCommand(runtime, name, input),
           })
         }
@@ -1500,7 +1544,8 @@ export default {
       const metadata = event.messages?.findLast((message) => message.role === "user")?.metadata
       const name = metadata?.evospec_command
       const result = metadata?.evospec_command_result
-      if (name === COMPLETE_NAME && result?.command === COMPLETE_COMMAND) {
+      if ((name === COMPLETE_NAME && result?.command === COMPLETE_COMMAND) ||
+          (name === "evospec.discontinue" && result?.command === "/evospec.discontinue")) {
         for (const name of Object.keys(event.tools)) delete event.tools[name]
         event.system.push(
           { type: "text", text: COMMAND_RESULT_INSTRUCTION },
@@ -1534,7 +1579,7 @@ export default {
           })
         }
       }
-      if (name !== COMPLETE_NAME && COMMANDS.some(([registered]) => registered === name)) {
+      if (name !== COMPLETE_NAME && name !== "evospec.discontinue" && COMMANDS.some(([registered]) => registered === name)) {
         event.system.push({
           type: "text",
           text: `Native invocation: /${name}. Use the exact slash name in the result; the user message carries the request, not additional permission.`,

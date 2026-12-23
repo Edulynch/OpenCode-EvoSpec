@@ -88,6 +88,12 @@ seleccionada, usa la lista para identificarla antes de continuar.
 terminal o `direct decide` no la aprueban. Usa un canal de confianza para decisiones del proyecto,
 sustituciones, resultados manuales de pruebas, veredictos, aceptación y cierre.
 
+### 🛑 Detener la entrega
+
+Usa el formulario protegido de Codex MCP o ejecuta personalmente el comando de OpenCode para
+registrar `CANCELED` o `NO_GO`. Direct permite consultar el motivo y el historial. Si retomas
+el trabajo, crea una funcionalidad nueva. Consulta las [reglas](agent-protocol.md#discontinuation).
+
 ### ✅ ¿Terminó el trabajo?
 
 Ejecuta `evospec direct read status` y consulta la funcionalidad.

@@ -86,6 +86,12 @@ If the thread has no selection, use the list to identify the Feature before cont
 `direct decide` cannot approve them. Use a trusted host for project decisions, replacements, manual test
 results, review verdicts, acceptance and closure.
 
+### 🛑 Stop delivery
+
+Use the protected Codex MCP decision form or the user's native OpenCode command to record
+`CANCELED` or `NO_GO`. Direct can read the reason and history. Revisit the work as a new Feature.
+See [discontinuation](agent-protocol.md#discontinuation).
+
 ### ✅ Is the work finished?
 
 Run `evospec direct read status` and check the Feature.
