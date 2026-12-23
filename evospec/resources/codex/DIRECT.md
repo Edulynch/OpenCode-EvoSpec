@@ -66,6 +66,15 @@ or `PUBLICATION_UNCERTAIN`, inspect status and reconcile pending work before mak
 - Read `verify_preflight` with the same IDs and `criterion_id`. Write `verify` with those IDs for a Core
   artifact check or add a factual `report` for review. Leave manual test receipts pending.
 
+## Keep conversational context
+
+When the user answers a working question, read `review` with `feature_id` and `work_view: "working_notes"`.
+Use that revision and `note_basis` to `write working_note` with `feature_id`, `question` and `answer`.
+For corrections include `supersedes` with the latest note ID. No separate confirmation is needed.
+On resume, if `working_note_count` is positive, read the pages at one revision. Use only current rows
+as agent-reported, unverified context. Surface conflicts and keep protected agreements in force.
+Never infer approval. Amend requirements explicitly with `change`.
+
 ## Stop at protected decisions
 
 For `clarify`, `adopt`, `constitution` or `stack`, use `read` with `decision_phase: "preview"` and the

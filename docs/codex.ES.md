@@ -88,6 +88,28 @@ seleccionada, usa la lista para identificarla antes de continuar.
 terminal o `direct decide` no la aprueban. Usa un canal de confianza para decisiones del proyecto,
 sustituciones, resultados de pruebas, veredictos, aceptación y cierre.
 
+### 💬 Aclaraciones en el chat
+
+Responde «Solo CSV» y pide que se guarde como nota de trabajo. Direct la registra sin abrir
+otra ventana. Codex y OpenCode la muestran como **informada por el agente y sin verificar**.
+Usa versiones compatibles de ambos antes de guardar la primera nota.
+
+```powershell
+$state = (evospec direct read status | ConvertFrom-Json).continuity
+$query = @{ feature_id = $state.feature.id; work_view = 'working_notes' } | ConvertTo-Json -Compress
+$page = ($query | evospec direct read review --revision $state.revision --data - | ConvertFrom-Json).continuity
+@{
+    feature_id = $page.feature_id
+    note_basis = $page.note_basis
+    question = 'Formato de exportación?'
+    answer = 'Solo CSV'
+} | ConvertTo-Json -Compress | evospec direct write working_note --revision $page.revision --data -
+```
+
+Para corregirla, vuelve a leer la página y añade `supersedes` con el ID de la última nota.
+Los acuerdos protegidos prevalecen. Para modificar un requisito usa `change`.
+Consulta el [historial y los conflictos](agent-protocol.md#conversational-working-notes).
+
 <a id="private-review"></a>
 
 ### 🖱️ Aclaración con un clic · Experimento en Windows

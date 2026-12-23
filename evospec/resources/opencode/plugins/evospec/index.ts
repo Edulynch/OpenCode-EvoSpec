@@ -1392,7 +1392,7 @@ const continuityData = object({
   }),
   decision_view: { type: "string", enum: ["current", "history"] },
   decision_offset: nonnegativeInteger,
-  work_view: { type: "string", enum: ["tasks", "criteria", "increments", "reviews"] },
+  work_view: { type: "string", enum: ["tasks", "criteria", "increments", "reviews", "working_notes"] },
   work_offset: nonnegativeInteger,
   supersedes: string,
   task_title: string,

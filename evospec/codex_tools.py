@@ -127,7 +127,8 @@ class Project:
             "action": "continuity", "session_id": session, **args,
         })
         data: dict[str, object] = dict(fields)
-        if operation not in _OPERATIONS[name] or (name == "read") != is_read_operation(operation, data):
+        direct_note = self.transport == "direct" and name == "write" and operation == "working_note"
+        if not direct_note and (operation not in _OPERATIONS[name] or (name == "read") != is_read_operation(operation, data)):
             raise ProtocolError("operation or phase not allowed through this tool")
         if name != "read" and revision is None:
             raise ProtocolError("a write requires an exact expected_revision")

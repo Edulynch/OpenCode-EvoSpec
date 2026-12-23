@@ -19,7 +19,7 @@ from evospec.cli import main
 from evospec.codex_integration import CONFIG, MANIFEST, SKILL, CodexIntegrationProvider
 from evospec.codex_tools import Project
 from evospec.continuity_documents import parse_document_content, semantic_digest
-from evospec.domain import ContinuityError
+from evospec.domain import ContinuityError, validate_continuity_state
 from evospec.opencode_integration import IntegrationRegistry, OpenCodeIntegrationProvider, project_directory_id
 from evospec.workflow import WorkflowService
 from tests._tempdir import TemporaryDirectory, private_fixture_home
@@ -660,6 +660,128 @@ class CodexDirectTests(unittest.TestCase):
         with patch.object(os, "replace", side_effect=PermissionError("denied")):
             self.ordinary("write", "plan", 1, plan, "WRITE_PERMISSION_DENIED")
         self.assertEqual(before, snapshot(self.root))
+
+    def _note(self, fid: str, revision: int, answer: str = "CSV") -> dict[str, Any]:
+        page = self.call("read", "review", revision, {"feature_id": fid, "work_view": "working_notes"})
+        return dict(feature_id=fid, question="Format?", answer=answer, note_basis=page["note_basis"])
+
+    def test_working_note_round_trip_does_not_grant_a_decision(self) -> None:
+        fid = self.call("write", "specify", 0, _SPEC)["feature"]["id"]
+        data = self._note(fid, 1)
+        first = self.call("write", "working_note", 1, data)["working_note"]
+        self.assertEqual((first["revision"], first["source"], first["verified"]), (2, "AGENT_REPORTED", False))
+        self.assertEqual(self.invoke("read", "status")["feature"]["working_note_count"], 1)
+        query = {"feature_id": fid, "work_view": "working_notes"}
+        request = dict(action="continuity", operation="review", session_id="opencode-fixture",
+                       expected_revision=2, data=query)
+        view = json.loads(protocol(self.root, json.dumps(request)))["continuity"]
+        self.assertEqual(view["work_items"], [{**first, "current": True, "conflict": False}])
+        self.assertEqual(view, self.call("read", "review", 2, query))
+        before = snapshot(self.root)
+        self.call("write", "working_note", 1, data, "STALE_REVISION")
+        self.call("write", "working_note", 2, data, "STALE_REVISION")
+        current = self._note(fid, 2)
+        for extra in ({}, {"supersedes": first["id"]}, {"source": "HUMAN"}, {"verified": True},
+                      {"decision_scope": "PROJECT"}, {"close_feature": True}, {"mandate_id": "fake"}):
+            self.call("write", "working_note", 2, {**current, **extra}, "INVALID_REQUEST")
+        self.assertEqual(before, snapshot(self.root))
+        update = {**current, "answer": "CSV y JSON", "question": " FORMAT? ", "supersedes": first["id"]}
+        second = self.call("write", "working_note", 2, update)["working_note"]
+        page = self.call("read", "review", 3, query)
+        self.assertEqual(page["work_items"], [{**second, "current": True, "conflict": False},
+                                             {**first, "current": False, "conflict": False}])
+        self.assertEqual(self.call("read", "status", 3, {"decision_view": "current"})["current_decisions"], [])
+        self.call("decide", "complete", 3, {"feature_id": fid}, "CONFIRMATION_REQUIRED")
+
+    def test_working_note_preserves_protected_history_and_flags_conflicts(self) -> None:
+        state = self._clarification_history(two=True)
+        (self.root / ".evospec/continuity.json").write_bytes(json.dumps(state).encode())
+        fid = state["default_feature_id"]
+        before = snapshot(self.root)
+        self.call("write", "working_note", 3, {**self._note(fid, 3, "PDF"), "question": "ＦＯＲＭＡＴ?"},
+                  "DECISION_CONFLICT")
+        self.assertEqual(before, snapshot(self.root))
+        self.call("write", "working_note", 3, {**self._note(fid, 3, ","), "question": "Delimiter?"})
+        after = json.loads((self.root / ".evospec/continuity.json").read_bytes())
+        self.assertEqual(after["decision_admissions"], state["decision_admissions"])
+        self.core.continuity("clarify", 4, "opencode-fixture", {
+            "feature_id": fid, "question": "Delimiter?", "decision": "Tab", "decision_phase": "apply",
+        })
+        page = self.call("read", "review", 5, {"feature_id": fid, "work_view": "working_notes"})
+        self.assertTrue(page["work_items"][0]["conflict"])
+        self.assertFalse(page["work_items"][0]["current"])
+
+    def test_working_note_rejects_another_project_and_inactive_feature(self) -> None:
+        fid = self.call("write", "specify", 0, _SPEC)["feature"]["id"]
+        first = self._note(fid, 1)
+        other = self.root.parent / "other"
+        other.mkdir()
+        self.registry.integrate(other, "codex", dry_run=False, remove=False)
+        with chdir(other):
+            second = self.call("write", "specify", 0, _SPEC)["feature"]["id"]
+            self.call("write", "working_note", 1, {**first, "feature_id": second}, "STALE_REVISION")
+            self.assertEqual(self.invoke("read", "status")["revision"], 1)
+        self.call("write", "specify", 1, {**_SPEC, "title": "Second"})
+        self.call("write", "working_note", 2, self._note(fid, 2), "FEATURE_REQUIRED")
+
+    def test_working_note_rejects_corrupt_provenance_or_chain(self) -> None:
+        fid = self.call("write", "specify", 0, _SPEC)["feature"]["id"]
+        self.call("write", "working_note", 1, self._note(fid, 1))
+        raw = (self.root / ".evospec/continuity.json").read_bytes()
+        for field, value in (("verified", True), ("source", "HUMAN"), ("revision", True),
+                             ("supersedes", "N-" + "0" * 32), ("approved", True)):
+            state = json.loads(raw)
+            state["working_notes"][0][field] = value
+            with self.subTest(field=field), self.assertRaises(ContinuityError) as failure:
+                validate_continuity_state(state)
+            self.assertEqual(failure.exception.code, "CORRUPT_CONTINUITY")
+
+    def test_working_note_recovers_once_and_pages_history_at_one_revision(self) -> None:
+        fid = self.call("write", "specify", 0, _SPEC)["feature"]["id"]
+        data = self._note(fid, 1)
+        replace = os.replace
+        calls = 0
+
+        def interrupt(source: Path, target: Path) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise PermissionError("fixture interrupts final publication")
+            replace(source, target)
+
+        with patch.object(os, "replace", side_effect=interrupt):
+            self.call("write", "working_note", 1, data, "PUBLICATION_UNCERTAIN")
+        self.assertEqual(self.call("write", "resume", 1, {})["revision"], 2)
+        self.call("write", "working_note", 1, data, "STALE_REVISION")
+        for revision in range(2, 6):
+            self.call("write", "working_note", revision,
+                      {**self._note(fid, revision), "question": f"Field {revision}?"})
+        query = {"feature_id": fid, "work_view": "working_notes"}
+        page = self.call("read", "review", 6, query)
+        self.assertEqual((page["work_total"], page["work_next_offset"]), (5, 4))
+        last = self.call("read", "review", 6, {**query, "work_offset": 4})
+        self.assertEqual([item["revision"] for item in last["work_items"]], [2])
+        self.call("read", "review", 5, {**query, "work_offset": 4}, "STALE_REVISION")
+
+    def test_working_note_keeps_evidence_until_explicit_requirement_change(self) -> None:
+        ids = self._report("artifact-present", "guide.md")
+        (self.root / "guide.md").write_text("CSV", encoding="utf-8")
+        self.call("write", "verify", 4, ids)
+        fid = ids["feature_id"]
+        self.call("write", "working_note", 5, self._note(fid, 5, "JSON"))
+        before = self.call("read", "review", 6, {"feature_id": fid})["review_feature"]
+        self.assertEqual(before["tasks"][0]["status"], "COMPLETED")
+        self.assertEqual(before["mandate"]["id"], ids["mandate_id"])
+        self.core.continuity("change", 6, "opencode-fixture", {
+            "feature_id": fid, "criteria": [{"id": ids["criterion_id"], "description": "Document JSON export"}],
+        })
+        after = self.call("read", "review", 7, {"feature_id": fid})["review_feature"]
+        self.assertNotEqual(after["tasks"][0]["status"], "COMPLETED")
+        criterion = after["criteria"][0]
+        self.assertEqual(criterion["historical_evidence"]["stale_reason"], "criterion_changed")
+        self.assertTrue(criterion["historical_evidence"]["historical_passed"])
+        self.assertEqual(criterion["evidence"]["source"], "TASK_REPORT")
+        self.assertEqual(after["working_note_count"], 1)
 
     def test_core_can_observe_an_artifact_without_granting_closure(self) -> None:
         ids = self._report("artifact-present", "guide.md")

@@ -949,6 +949,7 @@ def _project_status(
     ):
         result["status"] = "DOCUMENT_CONFLICT"
     code_counts = Counter(feature_directory_code(item["directory"]) for item in state["features"].values())
+    note_counts = Counter(n["feature_id"] for n in state.get("working_notes", []))
     for feature_id, parsed in parsed_documents.items():
         if feature_id in conflicted_features:
             continue
@@ -1177,6 +1178,7 @@ def _project_status(
             "increments": feature["increments"], "tasks": task_projection,
             "plan": cast(dict[str, object], parsed["plan"])["plan"],
             "notes": parsed["notes"],
+            **({"working_note_count": note_counts[feature_id]} if note_counts[feature_id] else {}),
             "next_question_id": _next_question_id(parsed, scoped_ids),
             "decisions": [
                 item for item in cast(list[ContinuityDecisionDocument], parsed["decisions"])
@@ -1601,6 +1603,8 @@ def compact_continuity_result(
     }
     compact["feature"] = current
     current["next_question_id"] = feature["next_question_id"]
+    if feature.get("working_note_count"):
+        current["working_note_count"] = feature["working_note_count"]
     # Summarize advisory questions without copying private author notes into compact status.
     spec_notes = cast(dict[str, str], feature.get("notes", {})).get("spec", "")
     open_questions = sum(
