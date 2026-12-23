@@ -1196,6 +1196,7 @@ async function executeContinuity(runtime, args, context) {
   if (data.phase === undefined && reusable && decisionIdentity(reusable.evidence_ref) &&
       Number.isSafeInteger(reusable.recorded_revision) && reusable.recorded_revision <= revision &&
       (check_kind === "observed-shell" && reusable.source === "OPENCODE_SHELL_OBSERVED" ||
+       check_kind === "python-unittest" && reusable.source === "CODEX_DIRECT_OBSERVED" ||
        check_kind === "artifact-present" && reusable.source === "CORE_OBSERVED")) {
     if (["report", "exit_code", "output_sha256"].some((key) => Object.hasOwn(data, key))) {
       throw new Error("Reusing an objective receipt does not accept caller-supplied outcomes")

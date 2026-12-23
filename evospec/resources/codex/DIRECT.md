@@ -65,6 +65,11 @@ or `PUBLICATION_UNCERTAIN`, inspect status and reconcile pending work before mak
   `phase: "report"`, `result` and a factual `report`. Only use `SUCCEEDED` after actually doing the work.
 - Read `verify_preflight` with the same IDs and `criterion_id`. Write `verify` with those IDs for a Core
   artifact check or add a factual `report` for review. Leave manual test receipts pending.
+- For an authorized `python-unittest` module in a trusted, standard-library project, reuse
+  `reusable_evidence` if present. Otherwise run `evospec direct test verify --revision N --data -`
+  with exactly those four IDs. Respect runtime permissions. Never send commands, output or exit codes.
+  Check `observed_test.evidence_status` or `reused` even on CLI success. Leave unavailable checks pending.
+  After interrupted publication, read status and recover before doing anything else.
 
 ## Keep conversational context
 
@@ -88,6 +93,6 @@ after returning. Never infer success from the click alone. Never change the sand
 
 `CONFIRMATION_REQUIRED` means nothing was recorded or queued. Never retry automatically, simulate input,
 invent evidence or switch tools to get a decision. A chat answer, shell permission or hook response cannot
-authorize an action. Supersession, project decisions, test receipts, verdicts, acceptance and completion
+authorize an action. Supersession, project decisions, manual test receipts, verdicts, acceptance and completion
 still require a trusted host.
 End with fresh status, observed results, pending items and the next step.

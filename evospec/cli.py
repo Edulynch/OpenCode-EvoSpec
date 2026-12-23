@@ -45,8 +45,8 @@ def _parser() -> _ArgumentParser:
     commands.add_parser("doctor")
     _ = commands.add_parser("update", help="Check for a newer stable release; show manual install and indexed integration refresh commands")
     direct = commands.add_parser("direct", allow_abbrev=False, help="Experimental Codex shell adapter")
-    direct.add_argument("tool", choices=("read", "write", "decide", "confirm"),
-                        help="Read, write or request an experimental Windows review with confirm clarify.")
+    direct.add_argument("tool", choices=("read", "write", "decide", "confirm", "test"),
+                        help="Read, write, run a scoped test with test verify, or request confirm clarify.")
     direct.add_argument("--ordinary", action="store_true", help="Restrict operations to non-interactive executor work")
     direct.add_argument("operation", help="EvoSpec operation, e.g. status or specify")
     direct.add_argument("--revision", type=int, action="append", help="Exact expected revision (required for changes)")
