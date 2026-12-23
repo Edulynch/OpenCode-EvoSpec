@@ -86,6 +86,12 @@ On resume, if `working_note_count` is positive, read the pages at one revision. 
 as agent-reported, unverified context. Surface conflicts and keep protected agreements in force.
 Never infer approval. Amend requirements explicitly with `change`.
 
+## Discontinued work
+
+Treat `CANCELED` and `NO_GO` as permanent history without delivery. Report the reason, preserve
+unfinished criteria and never retry or close the Feature. Only a protected user decision can stop
+delivery. Direct can read the outcome and resume an interrupted publication.
+
 ## Stop at protected decisions
 
 For `clarify`, `adopt`, `constitution` or `stack`, use `read` with `decision_phase: "preview"` and the

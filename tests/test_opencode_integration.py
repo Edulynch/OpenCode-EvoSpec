@@ -41,10 +41,10 @@ from tests._tempdir import TemporaryDirectory, private_fixture_home
 
 NATIVE_COMMANDS = (
     "constitution", "stack", "adopt", "specify", "clarify", "plan", "review", "implement",
-    "test", "converge", "complete", "list", "status", "use", "change",
+    "test", "converge", "complete", "discontinue", "list", "status", "use", "change",
 )
 PREVIOUS_TEMPLATES = {
-    f".opencode/commands/evospec.{name}.md" for name in NATIVE_COMMANDS if name not in ("complete", "stack")
+    f".opencode/commands/evospec.{name}.md" for name in NATIVE_COMMANDS if name not in ("complete", "stack", "discontinue")
 }
 
 
@@ -293,7 +293,7 @@ await plugin.setup(runtime)
 strict.deepEqual(commands.map(({ name }) => name), NATIVE_COMMANDS)
 for (const { name, description, execute } of commands) {
   strict.ok(description)
-  if (name === "evospec.complete") continue
+  if (["evospec.complete", "evospec.discontinue"].includes(name)) continue
   const text = name === "evospec.list" ? "" : "  récapitulatif\navec @fichier  "
   const delivery = name === "evospec.implement" ? "queue" : "steer"
   const mention = { start: text.indexOf("@"), end: text.indexOf("@") + 8, text: "@fichier" }
@@ -1551,6 +1551,60 @@ assert.equal((await call("constitution", null, { decision_phase: "consult" }, "l
                 env={key: value for key, value in os.environ.items() if key.upper() != "VIRTUAL_ENV"},
             )
             self.assertEqual(completed.returncode, 0, f"{completed.stderr}\n{completed.stdout}")
+
+    def test_discontinue_native_command_requires_exact_user_scope_and_permission(self) -> None:
+        with TemporaryDirectory(prefix="evospec-discontinue-") as temporary:
+            root = Path(temporary)
+            (root / "plugin.ts").write_text(_resources()[PLUGIN], encoding="utf-8")
+            runner = root / "stop.ts"
+            runner.write_text(r'''import assert from "node:assert/strict"
+import plugin from "./plugin.ts"
+let tool, stop, denied = false, moved = false, serial = 0
+const sessionID = "native-owner", results = [], history = []
+await plugin.setup({
+  command: { transform: async fn => fn({ add: cmd => { if (cmd.name === "evospec.discontinue") stop = cmd } }) },
+  tool: { transform: async fn => fn({ add: item => { tool = item } }), list: async () => [{ id: tool.name }] },
+  session: {
+    get: async () => ({ agent: "build", location: { directory: process.cwd() } }),
+    context: async () => history, hook: async () => {}, prompt: async p => results.push(p)
+  },
+  permission: { assert: async req => {
+    if (denied) throw Error("permission denied")
+    if (moved) history.push({ role: "user", text: "wait" })
+  } }
+})
+const call = async (operation, expected_revision, data) => JSON.parse((await tool.execute(
+  { operation, expected_revision, data },
+  { sessionID, agent: "build", id: "call-" + ++serial, messageID: "msg-" + serial }
+)).content).continuity
+const created = await call("specify", 0, { title: "Stop", outcome: "Draft",
+  criteria: [{ description: "Export", check_kind: "artifact-present", check_target: "export.csv" }],
+  tasks: [{ title: "Export", criteria: [0] }] })
+const fid = created.feature.id
+const issue = (text, delivery = "steer") => stop.execute({ sessionID, prompt: { text }, delivery })
+const request = "NO_GO " + fid + " 1 Cost exceeds budget"
+await assert.rejects(issue(request, "queue"))
+await assert.rejects(issue("NO_GO " + fid + " 2 Wrong revision"))
+await assert.rejects(call("discontinue", 1, { feature_id: fid }))
+denied = true
+await assert.rejects(issue(request), /permission denied/)
+denied = false
+moved = true
+await assert.rejects(issue(request), /STALE_REVISION/)
+moved = false
+assert.equal((await call("status", 1, {})).revision, 1)
+await issue(request)
+assert.equal(results.length, 1)
+assert.equal(results[0].metadata.evospec_command_result.outcome, "NO_GO")
+assert.equal(results[0].text, "/evospec.discontinue")
+await assert.rejects(issue(request))
+const stopped = (await call("review", 2, { feature_id: fid })).review_feature
+assert.equal(stopped.status, "NO_GO")
+assert.equal(stopped.discontinuation.reason, "Cost exceeds budget")
+assert.equal(stopped.closure_history.length, 0)
+''', encoding="utf-8")
+            result = subprocess.run(("bun", "run", str(runner)), cwd=root, capture_output=True, text=True, timeout=45)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_completion_uses_session_selection_without_reconstructing_history(self) -> None:
         with TemporaryDirectory(prefix="evospec-completion-origin-") as temporary:

@@ -24,7 +24,7 @@ _OPERATIONS = {
     "read": ("status", "list", "review", "tasks", "use", "implement", "verify_preflight", *_PREVIEW),
     "write": ("specify", "use", "plan", "tasks", "change", "implement", "resume", "converge",
               "upgrade_markdown", "verify"),
-    "decide": (*_PREVIEW, "review_decision", "complete", "verify"),
+    "decide": (*_PREVIEW, "review_decision", "complete", "verify", "discontinue"),
 }
 _DESCRIPTIONS = {
     "read": "Inspect EvoSpec. Start with status. Use review for detail, decision_phase preview for proposals.",
@@ -236,7 +236,19 @@ class Project:
             change = {"feature_id": feature["id"], "basis_digest": subject["basis_digest"]}
             if subject["mandate_id"] is not None:
                 change["mandate_id"] = subject["mandate_id"]
-            if operation == "review_decision":
+            if operation == "discontinue":
+                _only(data, "feature_id", "outcome", "reason")
+                reason = data.get("reason")
+                if (feature["status"] != "OPEN" or feature["paused"] or status.get("execution")
+                        or data.get("outcome") not in ("CANCELED", "NO_GO")
+                        or not isinstance(reason, str) or not reason.strip() or not reason.isprintable()
+                        or len(reason.encode("utf-8")) > 1024):
+                    raise ProtocolError("select active open work, resolve effects and give an outcome and reason")
+                change.pop("mandate_id", None)
+                change.update(outcome=data["outcome"], reason=reason.strip())
+                answer = form("Permanently discontinue this Feature without acceptance or delivery",
+                              {"feature": subject, "revision": revision, "decision": change}, False)
+            elif operation == "review_decision":
                 _only(data, "feature_id", "evidence_ref", "decision")
                 reports = cast(list[dict[str, object]], feature["pending_review_decisions"])
                 item = next((r for r in reports if r["evidence_ref"] == data.get("evidence_ref")), None)

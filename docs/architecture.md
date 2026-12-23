@@ -144,7 +144,7 @@ to a completed Feature start a new cycle on authorized admission, retaining
 old closure and acceptance and still-applicable evidence; editorial changes
 do not create another cycle. Progress is derived from work and receipts.
 
-The installed OpenCode route is `evospec_continuity` with fifteen Composed
+The installed OpenCode route is `evospec_continuity` with sixteen Composed
 commands; it has no legacy dispatcher or State fallback. The standalone CLI
 keeps `version`, read-only `status` and `doctor`, and integration
 install/refresh/remove. It does not provide Composed lifecycle

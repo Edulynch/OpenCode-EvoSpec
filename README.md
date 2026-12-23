@@ -126,6 +126,7 @@ Start with `specify`, `implement` and `complete`. The other commands help when y
 | `/evospec.test` | Test existing behavior without editing the product or workflow. |
 | `/evospec.converge` | Fix verified gaps within scope and check again. |
 | `/evospec.complete` | Accept and close the selected Feature yourself. |
+| `/evospec.discontinue` | Record a cancellation or NO-GO without delivery. |
 
 ### 🔄 Continuity
 
@@ -136,7 +137,7 @@ Start with `specify`, `implement` and `complete`. The other commands help when y
 | `/evospec.status` | See progress, evidence and blockers. |
 | `/evospec.change` | Revise the agreed scope and preserve its history. |
 
-[📖 All 15 commands →](docs/opencode.md#current-composed-integration)
+[📖 All 16 commands →](docs/opencode.md#current-composed-integration)
 
 <a id="codex"></a>
 

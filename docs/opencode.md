@@ -8,7 +8,7 @@
 ## Current Composed integration
 
 EvoSpec's supported OpenCode workflow uses the `evospec_continuity` tool and
-fifteen Composed slash commands:
+sixteen Composed slash commands:
 
 | Command | Operation | Use |
 | --- | --- | --- |
@@ -22,6 +22,7 @@ fifteen Composed slash commands:
 | `/evospec.implement` | `implement`, `verify` | Start or continue agreed work and verify it. |
 | `/evospec.test` | Project tools | Exercise implemented behavior with isolated data; no workflow or product edits. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct gaps in the agreed scope and recheck without completing. |
+| `/evospec.discontinue` | Native `discontinue` | Record cancellation or NO-GO without acceptance. |
 | `/evospec.complete` | Native `complete` | Explicitly accept and close the active Feature in one transaction when current evidence and host permissions allow it. |
 | `/evospec.list` | `list` | List all Features and their states without selecting any. |
 | `/evospec.status` | `status` | Read the Composed projection. |
@@ -162,10 +163,26 @@ layer was actually exercised by an appropriate check.
 
 The transactional integration registry still supports `evospec integrate opencode`,
 provider refresh, and manifest-owned removal while preserving conflicts.
+
+### Discontinue a Feature
+
+To stop delivery, inspect `/evospec.status` and run the command yourself. Replace the placeholders
+with the active Feature ID and revision. Choose one outcome and give a short reason.
+
+```text
+/evospec.discontinue NO_GO FEATURE_ID REVISION Cost exceeds budget
+/evospec.discontinue CANCELED FEATURE_ID REVISION Request withdrawn
+```
+
+This is permanent. Check [the discontinuation rules](agent-protocol.md#discontinuation)
+before proceeding.
+
+### Integration resources
+
 EvoSpec installs the OpenCode plugin, the EvoSpec skill and its implementation
-companion. The plugin registers all fifteen commands. Fourteen submit the
+companion. The plugin registers all sixteen commands. Fourteen submit the
 slash request and attachments through the normal session and its selected
-agent; `/evospec.complete` alone uses the specialized acceptance handler.
+agent. Complete and Discontinue have separate native handlers.
 Refresh removes the previous command templates only when the manifest owns
 their unchanged bytes. A modified or unowned template with a conflicting
 name blocks refresh; unrelated commands are preserved.

@@ -209,6 +209,25 @@ class CodexMcpTests(unittest.TestCase):
         self.assertEqual(subprocess.run(command, input=raw, capture_output=True, timeout=20).returncode, 2)
         self.assertEqual(json.loads(protocol(self.root, json.dumps(envelope)))["continuity"]["revision"], 2)
 
+    def test_discontinue_requires_current_form_and_leaves_delivery_unaccepted(self) -> None:
+        feature = self.call("write", "specify", 0, data=_SPEC)["feature"]
+        fid = feature["id"]
+        args = {"feature_id": fid, "outcome": "CANCELED", "reason": "No longer needed"}
+        before = snapshot(self.root)
+        self.call("decide", "discontinue", 1, data=args, forms=False, error="CONFIRMATION_REQUIRED")
+        self.call("decide", "discontinue", 1, data=args, answer={"action": "decline"}, error="CONFIRMATION_DECLINED")
+        self.call("decide", "discontinue", 0, data=args, error="STALE_REVISION")
+        self.call("decide", "discontinue", 1, data={**args, "reason": ""}, error="INVALID_REQUEST")
+        self.assertEqual(snapshot(self.root), before)
+        result = self.call("decide", "discontinue", 1, data=args, answer=_ACCEPT)
+        self.assertEqual(result["discontinuation"]["source"], "CODEX_MCP_ELICITATION")
+        self.assertEqual(result["discontinuation"]["reason"], args["reason"])
+        status = self.call("read", "status")["feature"]
+        self.assertEqual(status["status"], "CANCELED")
+        self.assertEqual(status["technical_readiness"]["next_action"], "NONE")
+        self.call("decide", "complete", 2, data={"feature_id": fid}, error="CLOSE_BLOCKED")
+        self.assertIn("Canceled", (self.root / "specs/README.md").read_text(encoding="utf-8"))
+
     def test_clarification_rejects_forgery_refusal_missing_form_and_replay(self) -> None:
         feature = self.call("write", "specify", 0, data=_SPEC)["feature"]
         args = {"feature_id": feature["id"], "decision_phase": "apply", "question": "What format?", "decision": "CSV"}

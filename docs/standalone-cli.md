@@ -101,7 +101,7 @@ Use a local refresh to rebind a moved checkout, then reopen Codex at that root.
 ## OpenCode Installation Utility
 
 `integrate opencode` installs the packaged plugin, skill and companion, tracked
-by `.evospec/opencode-resources.json`. The plugin registers all fifteen
+by `.evospec/opencode-resources.json`. The plugin registers all sixteen
 [EvoSpec commands](opencode.md#current-composed-integration); there are no
 installed EvoSpec command templates. Integration does not edit `opencode.json`,
 add project Node dependencies, or initialize workflow authority.

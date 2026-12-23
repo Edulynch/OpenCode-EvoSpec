@@ -530,6 +530,97 @@ class CodexDirectTests(unittest.TestCase):
         self.call("write", "implement", 3, result)
         return {**ids, "criterion_id": feature["criteria"][0]["id"]}
 
+    def _stop_data(self, fid: str, revision: int) -> dict[str, Any]:
+        view = self.call("read", "review", revision, {"feature_id": fid})["review_feature"]
+        return {"feature_id": fid, "reason": "Unacceptable operating cost", "outcome": "NO_GO",
+                "basis_digest": view["completion_basis"]}
+
+    def test_discontinue_preserves_failure_and_history_across_clients(self) -> None:
+        ids = self._report("artifact-present", "missing.txt")
+        fid = ids["feature_id"]
+        self.call("write", "verify", 4, ids)
+        self.call("write", "working_note", 5, self._note(fid, 5))
+        data = self._stop_data(fid, 6)
+        before = snapshot(self.root)
+        self.call("decide", "discontinue", 6, data, "CONFIRMATION_REQUIRED")
+        self.call("write", "discontinue", 6, data, "INVALID_REQUEST")
+        for rev, payload, observed, code in (
+            (6, data, False, "DECISION_AGREEMENT_REQUIRED"),
+            (5, data, True, "STALE_REVISION"),
+            (6, {**data, "basis_digest": "0" * 64}, True, "STALE_REVISION"),
+            (6, {**data, "outcome": "CLOSED"}, True, "INVALID_REQUEST"),
+            (6, {**data, "reason": " "}, True, "INVALID_REQUEST"),
+        ):
+            with self.assertRaises(ContinuityError) as error:
+                self.core.continuity("discontinue", rev, "native", dict(payload), opencode_observed=observed)
+            self.assertEqual(error.exception.code, code)
+        self.assertEqual(before, snapshot(self.root))
+        self.core.continuity("discontinue", 6, "native", data, opencode_observed=True)
+        saved = snapshot(self.root)
+        old, new = (json.loads(s[".evospec/continuity.json"]) for s in (before, saved))
+        for key in set(old) | set(new):
+            if key not in ("features", "revision", "documents"):
+                self.assertEqual(old.get(key), new.get(key), key)
+        self.assertEqual([x["evidence_status"] for x in new["checks"]], ["FAILED"])
+        self.assertIn(b"NO-GO", saved["specs/README.md"])
+        view = self.call("read", "review", 7, {"feature_id": fid})["review_feature"]
+        self.assertEqual(view["status"], "NO_GO")
+        self.assertEqual(view["discontinuation"]["revision"], 7)
+        self.assertEqual(view["discontinuation"]["source"], "OPENCODE_NATIVE_COMMAND")
+        self.assertEqual(view["mandate"]["status"], "DISCONTINUED")
+        full = json.loads(protocol(self.root, json.dumps({
+            "action": "continuity", "operation": "review", "session_id": "other",
+            "expected_revision": 7, "data": {"feature_id": fid},
+        })))["continuity"]["review_feature"]
+        self.assertFalse(full["tasks"][0]["eligible"])
+        self.assertEqual(view["discontinuation"], full["discontinuation"])
+        self.assertEqual(view["criteria"][0]["evidence_status"], "FAILED")
+        self.assertIsNone(view["acceptance"])
+        self.assertEqual(view["closure_history"], [])
+        self.assertNotIn("next_task", self.invoke("read", "status"))
+        self.assertIsNone(self.core.continuity("status", None, "fresh")["selected_feature_id"])
+        for op in ("resume", "implement", "change", "complete"):
+            with self.assertRaises(ContinuityError):
+                params: dict[str, object] = {"feature_id": fid, **({"phase": "start"} if op == "implement" else {})}
+                self.core.continuity(op, 7, "native", params, opencode_observed=True)
+        with self.assertRaises(ContinuityError):
+            self.core.continuity("discontinue", 7, "native", data, opencode_observed=True)
+        self.assertEqual(saved, snapshot(self.root))
+        fresh = self.call("write", "specify", 7, {**_SPEC, "title": "New evaluation"})["feature"]
+        self.assertNotEqual(fresh["id"], fid)
+        self.assertEqual(self.call("read", "review", 8, {"feature_id": fid})["review_feature"]["status"], "NO_GO")
+
+    def test_discontinue_requires_reconciliation_and_recovers_once(self) -> None:
+        feature = self.call("write", "specify", 0, _SPEC)["feature"]
+        fid = feature["id"]
+        work = self.call("write", "implement", 1, {"feature_id": fid, "phase": "start",
+                                                  "mode": "ALL", "close_feature": False})
+        ids = {"feature_id": fid, "mandate_id": work["feature"]["mandate"]["id"],
+               "task_id": feature["tasks"][0]["id"]}
+        self.call("write", "implement", 2, {**ids, "phase": "begin"})
+        with self.assertRaises(ContinuityError) as unknown:
+            self.core.continuity("discontinue", 3, "native", self._stop_data(fid, 3), opencode_observed=True)
+        self.assertEqual(unknown.exception.code, "OUTCOME_UNKNOWN")
+        self.call("write", "implement", 3, {**ids, "phase": "report", "result": "BLOCKED", "report": "No budget"})
+        data = self._stop_data(fid, 4)
+        replace = os.replace
+
+        def interrupt(source: Path, target: Path) -> None:
+            if Path(target).name == "README.md":
+                raise PermissionError("simulated interruption")
+            replace(source, target)
+
+        with patch.object(os, "replace", side_effect=interrupt), self.assertRaises(ContinuityError):
+            self.core.continuity("discontinue", 4, "native", data, opencode_observed=True)
+        self.assertEqual(self.invoke("read", "status")["status"], "RECOVERY_REQUIRED")
+        pending = json.loads((self.root / ".evospec/continuity.json").read_bytes())
+        pending["pending"]["next_state"]["session_features"] = {}
+        with self.assertRaises(ContinuityError):
+            validate_continuity_state(pending)
+        self.call("write", "resume", 4, {})
+        self.assertEqual(self.invoke("read", "status")["feature"]["status"], "NO_GO")
+        self.assertEqual(self.invoke("read", "status")["revision"], 5)
+
     def test_technical_readiness_is_shared_and_does_not_grant_acceptance(self) -> None:
         ids, _ = self._python_check()
         fid = ids["feature_id"]
