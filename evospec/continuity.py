@@ -120,6 +120,8 @@ from .domain import (
     ContinuityMandateTaskReference,
     ContinuityReviewDecision,
     ContinuityStateData,
+    WorkingNote,
+    working_note_key,
     ContinuityTaskDocument,
     continuity_check_descriptor_valid,
     continuity_shell_observation_valid,
@@ -185,7 +187,7 @@ _COMMANDS = frozenset((
     "adopt", "constitution", "stack", "specify", "clarify", "plan", "tasks", "implement", "use", "change",
     "status", "list", "review", "converge", "verify_preflight", "verify", "review_decision", "accept",
     "resume", "close", "complete",
-    "upgrade_markdown",
+    "upgrade_markdown", "working_note",
 ))
 
 _DocumentRecord = TypeVar("_DocumentRecord", bound=Mapping[str, object])
@@ -512,14 +514,16 @@ def _execute_operation(
         _keys(data, {"feature_id", "work_view", "work_offset"})
         work_view, work_offset = data.get("work_view"), data.get("work_offset", 0)
         if (
-            ("work_view" in data and work_view not in (*WORK_DETAIL_VIEWS, "reviews"))
+            ("work_view" in data and work_view not in (*WORK_DETAIL_VIEWS, "reviews", "working_notes"))
             or ("work_offset" in data and work_view is None)
             or type(work_offset) is not int or work_offset < 0
         ):
-            raise ContinuityError("INVALID_REQUEST", "review work pages require tasks, criteria, increments, or reviews and a nonnegative offset")
+            raise ContinuityError("INVALID_REQUEST", "review needs a supported work view and a nonnegative offset")
         if expected_revision is not None or work_offset:
             _expect_revision(expected_revision, state["revision"])
         feature_id = _selected_feature(state, session_id, data.get("feature_id"))
+        if work_view == "working_notes":
+            return _working_note_page(store, state, feature_id, work_offset)
         projection = _project(store, state, session_id)
         features = cast(list[dict[str, object]], projection.get("features", []))
         feature = next((item for item in features if item["id"] == feature_id), None)
@@ -566,6 +570,8 @@ def _execute_operation(
             _expect_revision(expected_revision, state["revision"])
         return _project(store, state, session_id, decision_view=view, decision_offset=offset)
     _expect_revision(expected_revision, state["revision"])
+    if operation == "working_note":
+        return _append_working_note(store, state, session_id, data)
     gap_decision = operation == "clarify" and _is_gap_decision(data)
     if gap_decision and data.get("decision_phase") != "preview" and not observation_source:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a gap rule requires the permission-gated host tool")
@@ -1031,6 +1037,79 @@ def _decision_observation_message(observation: object, binding: str) -> str:
             "recording requires attribution to the exact current decision",
         )
     return _text(observation["message_id"], "decision message_id", maximum=256)
+
+
+def _note_context(
+    store: ContinuityPersistence, state: ContinuityStateData, feature_id: str,
+) -> tuple[str, dict[str, str | None], dict[str, set[str]]]:
+    parsed = _parse_all_documents(store.root, state, feature_id)
+    reads = dict(cast(dict[str, str | None], parsed["bytes_digests"]))
+    reads.update(_governance_read_digests(state))
+    agreements: dict[str, set[str]] = {}
+    for item in _decision_history(store.root, state, {feature_id: parsed}, feature_id):
+        if item["active"]:
+            key = working_note_key(cast(str, item["question"]))
+            agreements.setdefault(key, set()).add(cast(str, item["decision"]))
+    basis = _digest([state["repository_id"], feature_id, state["revision"], reads])
+    return basis, reads, agreements
+
+
+def _working_note_page(
+    store: ContinuityPersistence, state: ContinuityStateData, feature_id: str, offset: int,
+) -> dict[str, object]:
+    basis, _, agreements = _note_context(store, state, feature_id)
+    notes = [n for n in reversed(state.get("working_notes", [])) if n["feature_id"] == feature_id]
+    if offset > len(notes):
+        raise ContinuityError("INVALID_REQUEST", "working note offset exceeds history")
+    replaced = {n["supersedes"] for n in notes}
+    rows: list[dict[str, object]] = []
+    for note in notes[offset:offset + 4]:
+        protected = agreements.get(working_note_key(note["question"]), set())
+        conflict = bool(protected and protected != {note["answer"]})
+        rows.append({**note, "conflict": conflict, "current": note["id"] not in replaced and not conflict})
+    end = offset + len(rows)
+    return {
+        "mode": "COMPOSED", "revision": state["revision"], "feature_id": feature_id,
+        "note_basis": basis, "work_view": "working_notes", "work_items": rows,
+        "work_total": len(notes), "work_next_offset": end if end < len(notes) else None,
+    }
+
+
+def _append_working_note(
+    store: ContinuityPersistence, state: ContinuityStateData, session_id: str, data: dict[str, object],
+) -> dict[str, object]:
+    """Record reported context only. A requirement amendment still uses the change workflow."""
+    _keys(data, {"feature_id", "note_basis", "question", "answer", "supersedes"})
+    fid = _selected_feature(state, session_id, data.get("feature_id"))
+    if data.get("feature_id") != fid or _active_feature_id(state, session_id) != fid:
+        raise ContinuityError("FEATURE_REQUIRED", "select the exact Feature before recording a working note")
+    if state["features"][fid]["status"] != "OPEN" or fid in state["paused_features"]:
+        raise ContinuityError("FEATURE_REQUIRED", "working notes require an open, unpaused Feature")
+    basis, reads, agreements = _note_context(store, state, fid)
+    if data.get("note_basis") != basis:
+        raise ContinuityError("STALE_REVISION", "reread working_notes for this project and Feature")
+    question = _text(data.get("question"), "question", maximum=512).strip()
+    answer = _text(data.get("answer"), "answer", maximum=2048).strip()
+    key = working_note_key(question)
+    if key in agreements and agreements[key] != {answer}:
+        raise ContinuityError("DECISION_CONFLICT", "a protected agreement differs. No note was saved")
+    history = state.get("working_notes", [])
+    prior = next((n for n in reversed(history)
+                  if n["feature_id"] == fid and working_note_key(n["question"]) == key), None)
+    if data.get("supersedes") != (prior["id"] if prior else None) or (prior and prior["answer"] == answer):
+        raise ContinuityError("INVALID_REQUEST", "use the latest working note ID and a changed answer")
+    if len(history) >= 1000:
+        raise ContinuityError("LIMIT_EXCEEDED", "working note history limit reached")
+    note: WorkingNote = {
+        "id": "N-" + uuid4().hex, "feature_id": fid, "revision": state["revision"] + 1,
+        "question": question, "answer": answer, "source": "AGENT_REPORTED", "verified": False,
+        "supersedes": prior["id"] if prior else None,
+    }
+    candidate = _copy_state(state)
+    candidate["working_notes"] = [*history, note]
+    candidate["revision"] = note["revision"]
+    store.commit(state, candidate, {}, read_set=reads)
+    return {"mode": "COMPOSED", "revision": note["revision"], "working_note": note}
 
 
 def _scoped_clarify(

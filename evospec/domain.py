@@ -65,7 +65,7 @@ _CONTINUITY_SEMANTIC_FIELDS = _CONTINUITY_FIELDS | frozenset(("semantic_digests"
 _CONTINUITY_IDENTITY_FIELDS = _CONTINUITY_SEMANTIC_FIELDS | frozenset(("identity_metadata",))
 _CONTINUITY_OPTIONAL_FIELDS = frozenset((
     "mandate", "mandates", "mandate_history", "task_events",
-    "review_decisions", "acceptances", "decision_admissions",
+    "review_decisions", "acceptances", "decision_admissions", "working_notes",
 ))
 _CONTINUITY_ID = re.compile(r"^[FSTCD]-[0-9a-f]{32}$")
 _CONTINUITY_DIR = re.compile(r"^[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -581,6 +581,21 @@ class ContinuityIdentityMetadata(TypedDict):
     digest: str
 
 
+class WorkingNote(TypedDict):
+    id: str
+    feature_id: str
+    question: str
+    answer: str
+    source: Literal["AGENT_REPORTED"]
+    verified: Literal[False]
+    revision: int
+    supersedes: str | None
+
+
+def working_note_key(value: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
 class ContinuityStateData(TypedDict):
     schema: int
     mode: str
@@ -610,6 +625,41 @@ class ContinuityStateData(TypedDict):
     review_decisions: NotRequired[list[ContinuityReviewDecision]]
     acceptances: NotRequired[list[ContinuityAcceptance]]
     decision_admissions: NotRequired[list[ContinuityDecisionAdmission]]
+    working_notes: NotRequired[list[WorkingNote]]
+
+
+def _validate_working_notes(
+    state: dict[str, object], valid_text: Callable[[object, int], bool], invalid: Callable[[str], NoReturn],
+) -> None:
+    notes = state.get("working_notes", [])
+    if type(notes) is not list or len(notes) > 1000:
+        invalid("invalid working note history")
+    heads: dict[tuple[str, str], WorkingNote] = {}
+    seen: set[str] = set()
+    last = 0
+    for raw in cast(list[object], notes):
+        if type(raw) is not dict or set(raw) != set(WorkingNote.__annotations__):
+            invalid("invalid working note fields")
+        note = cast(WorkingNote, cast(object, raw))
+        if (
+            not isinstance(note["id"], str) or not re.fullmatch(r"N-[0-9a-f]{32}", note["id"])
+            or note["id"] in seen or type(note["revision"]) is not int
+            or not last < note["revision"] <= cast(int, state["revision"])
+            or not isinstance(note["feature_id"], str)
+            or note["feature_id"] not in cast(dict[str, object], state["features"])
+            or note["source"] != "AGENT_REPORTED" or note["verified"] is not False
+            or not valid_text(note["question"], 512) or not valid_text(note["answer"], 2048)
+        ):
+            invalid("invalid working note")
+        key = note["feature_id"], working_note_key(note["question"])
+        prior = heads.get(key)
+        if note["supersedes"] != (prior["id"] if prior else None) or (
+            prior and prior["answer"] == note["answer"]
+        ):
+            invalid("working note must extend the current version")
+        last = note["revision"]
+        seen.add(note["id"])
+        heads[key] = note
 
 
 def _validate_decision_admissions(
@@ -1277,6 +1327,7 @@ def validate_continuity_state(
     ):
         invalid("typed identity metadata is invalid")
     _validate_decision_admissions(state, valid_text, invalid)
+    _validate_working_notes(state, valid_text, invalid)
     mandate_ids: set[str] = set()
     metadata_records = cast(
         dict[str, dict[str, object]],
@@ -2466,6 +2517,14 @@ def _validate_continuity_journal(
     validate_continuity_state(
         next_state, repository_id=repository_id, pending_state=True,
     )
+    before_notes = cast(list[WorkingNote], state.get("working_notes", []))
+    after_notes = cast(list[WorkingNote], next_state.get("working_notes", []))
+    if before_notes != after_notes and (
+        len(after_notes) != len(before_notes) + 1 or after_notes[:-1] != before_notes
+        or after_notes[-1]["revision"] != revision + 1 or writes
+        or next_state != {**state, "pending": None, "revision": revision + 1, "working_notes": after_notes}
+    ):
+        invalid("working notes require an isolated append")
     write_digests: dict[str, str] = {}
     write_bases: dict[str, str | None] = {}
     next_documents = cast(dict[str, object], next_state["documents"])

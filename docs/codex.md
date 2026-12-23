@@ -86,6 +86,28 @@ If the thread has no selection, use the list to identify the Feature before cont
 `direct decide` cannot approve them. Use a trusted host for project decisions, replacements, test
 results, review verdicts, acceptance and closure.
 
+### 💬 Clarify in chat
+
+Reply “CSV only” and ask to save it as a working note. Direct saves it without opening a dialog.
+Codex and OpenCode show it as **agent-reported and unverified**. Use compatible versions of both
+clients before saving your first note.
+
+```powershell
+$state = (evospec direct read status | ConvertFrom-Json).continuity
+$query = @{ feature_id = $state.feature.id; work_view = 'working_notes' } | ConvertTo-Json -Compress
+$page = ($query | evospec direct read review --revision $state.revision --data - | ConvertFrom-Json).continuity
+@{
+    feature_id = $page.feature_id
+    note_basis = $page.note_basis
+    question = 'Export format?'
+    answer = 'CSV only'
+} | ConvertTo-Json -Compress | evospec direct write working_note --revision $page.revision --data -
+```
+
+To correct it, reread the page and add `supersedes` with the latest note ID.
+Protected agreements take precedence. Use `change` to amend a requirement.
+See [history and conflicts](agent-protocol.md#conversational-working-notes).
+
 <a id="private-review"></a>
 
 ### 🖱️ One-click clarification · Windows experiment

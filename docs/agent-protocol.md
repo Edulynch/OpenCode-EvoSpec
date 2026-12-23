@@ -73,6 +73,27 @@ evospec direct write plan --revision N --data -
 
 <a id="private-review"></a>
 
+### Conversational working notes
+
+Use compatible clients before the first write. Existing projects need no migration, but older
+readers may reject the optional `working_notes` field after a note is saved.
+
+1. Select an open, unpaused Feature. Read `review` with `feature_id` and `work_view: "working_notes"`.
+   The response binds `note_basis` to the project, Feature, revision and document digests.
+2. Use Direct `write working_note` at that revision with `feature_id`, `note_basis`, `question` and
+   `answer` (single lines up to 512 and 2048 UTF-8 bytes respectively). A correction must include
+   `supersedes` with the latest ID and a different answer. Reread after a stale or uncertain result.
+3. The receipt includes `working_note` with a stable version ID, revision, `source: "AGENT_REPORTED"`
+   and `verified: false`. The state journal appends one row, up to 1000 per project. Status exposes
+   `working_note_count` including history. Both clients read newest first, four rows per page.
+   Pass `work_next_offset` back as `work_offset` at the same revision until null.
+
+Questions match by NFKC normalization, case folding and collapsed whitespace. Paraphrases may differ.
+A different answer to the same protected question returns `DECISION_CONFLICT`. A later conflicting
+agreement marks the row `conflict: true`. Conflicting and superseded rows have `current: false`.
+Treat current notes as unverified context only. They grant no authority or evidence. Use `change`
+to amend a requirement and invalidate affected evidence. Protected decisions keep their original source.
+
 ### Ordinary executor requests
 
 An optional host adapter can restrict a single Direct call with `--ordinary`. This is the
