@@ -128,6 +128,7 @@ Empieza con `specify`, `implement` y `complete`. Usa los demás cuando necesites
 | `/evospec.test` | Prueba el comportamiento sin modificar el producto ni el flujo. |
 | `/evospec.converge` | Corrige fallos comprobados dentro del alcance y vuelve a probar. |
 | `/evospec.complete` | Acepta y cierra personalmente la Feature seleccionada. |
+| `/evospec.policy` | Elige cómo registrar las respuestas habituales del proyecto. |
 | `/evospec.discontinue` | Registra una cancelación o un NO-GO sin entrega. |
 
 ### 🔄 Continuidad
@@ -139,7 +140,7 @@ Empieza con `specify`, `implement` y `complete`. Usa los demás cuando necesites
 | `/evospec.status` | Consulta avances, pruebas y bloqueos. |
 | `/evospec.change` | Ajusta el alcance acordado y conserva el historial. |
 
-[📖 Los 16 comandos →](docs/opencode.md#current-composed-integration)
+[📖 Los 17 comandos →](docs/opencode.md#current-composed-integration)
 
 <a id="codex"></a>
 

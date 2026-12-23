@@ -65,7 +65,7 @@ _CONTINUITY_SEMANTIC_FIELDS = _CONTINUITY_FIELDS | frozenset(("semantic_digests"
 _CONTINUITY_IDENTITY_FIELDS = _CONTINUITY_SEMANTIC_FIELDS | frozenset(("identity_metadata",))
 _CONTINUITY_OPTIONAL_FIELDS = frozenset((
     "mandate", "mandates", "mandate_history", "task_events",
-    "review_decisions", "acceptances", "decision_admissions", "working_notes",
+    "review_decisions", "acceptances", "decision_admissions", "working_notes", "approval_policies",
 ))
 _CONTINUITY_ID = re.compile(r"^[FSTCD]-[0-9a-f]{32}$")
 _CONTINUITY_DIR = re.compile(r"^[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -599,6 +599,19 @@ class ContinuityIdentityMetadata(TypedDict):
     digest: str
 
 
+POLICY_MODES = ("STANDARD", "GROUPED", "EXPLICIT")
+
+
+class ApprovalPolicy(TypedDict):
+    version: int
+    mode: str
+    revision: int
+    feature_id: str
+    source: str
+    session_id: str
+    message_id: str
+
+
 class WorkingNote(TypedDict):
     id: str
     feature_id: str
@@ -644,17 +657,47 @@ class ContinuityStateData(TypedDict):
     acceptances: NotRequired[list[ContinuityAcceptance]]
     decision_admissions: NotRequired[list[ContinuityDecisionAdmission]]
     working_notes: NotRequired[list[WorkingNote]]
+    approval_policies: NotRequired[list[ApprovalPolicy]]
 
 
 def _validate_working_notes(
     state: dict[str, object], valid_text: Callable[[object, int], bool], invalid: Callable[[str], NoReturn],
 ) -> None:
+    policies = state.get("approval_policies", [])
+    if type(policies) is not list or ("approval_policies" in state and not policies):
+        invalid("invalid project approval policy history")
+    history = cast(list[ApprovalPolicy], policies)
+    mode = "STANDARD"
+    revision = 0
+    messages: set[str] = set()
+    for policy in history:
+        if (
+            type(policy) is not dict or set(policy) != set(ApprovalPolicy.__annotations__)
+            or type(policy["version"]) is not int or policy["version"] != 1
+            or type(policy["revision"]) is not int
+            or not revision < policy["revision"] <= cast(int, state["revision"])
+            or policy["mode"] not in POLICY_MODES or policy["mode"] == mode
+            or not valid_text(policy["feature_id"], 64)
+            or policy["feature_id"] not in cast(dict[str, object], state["features"])
+            or not valid_text(policy["session_id"], 256) or not valid_text(policy["message_id"], 256)
+            or policy["message_id"] in messages or not (
+                policy["source"] == "OPENCODE_NATIVE_COMMAND"
+                and policy["message_id"] == f"policy:{policy['feature_id']}:{policy['revision'] - 1}"
+                or policy["source"] == "CODEX_MCP_ELICITATION"
+                and codex_elicitation_identity(policy["session_id"], policy["message_id"])
+            )
+        ):
+            invalid("invalid project approval policy")
+        revision, mode = policy["revision"], policy["mode"]
+        messages.add(policy["message_id"])
     notes = state.get("working_notes", [])
     if type(notes) is not list or len(notes) > 1000:
         invalid("invalid working note history")
     heads: dict[tuple[str, str], WorkingNote] = {}
     seen: set[str] = set()
     last = 0
+    batch: set[str] = set()
+    batch_feature = ""
     for raw in cast(list[object], notes):
         if type(raw) is not dict or set(raw) != set(WorkingNote.__annotations__):
             invalid("invalid working note fields")
@@ -662,7 +705,7 @@ def _validate_working_notes(
         if (
             not isinstance(note["id"], str) or not re.fullmatch(r"N-[0-9a-f]{32}", note["id"])
             or note["id"] in seen or type(note["revision"]) is not int
-            or not last < note["revision"] <= cast(int, state["revision"])
+            or not 0 < note["revision"] or not last <= note["revision"] <= cast(int, state["revision"])
             or not isinstance(note["feature_id"], str)
             or note["feature_id"] not in cast(dict[str, object], state["features"])
             or note["source"] != "AGENT_REPORTED" or note["verified"] is not False
@@ -670,6 +713,16 @@ def _validate_working_notes(
         ):
             invalid("invalid working note")
         key = note["feature_id"], working_note_key(note["question"])
+        if last != note["revision"]:
+            batch.clear()
+            batch_feature = note["feature_id"]
+            active = next((p for p in reversed(history) if p["revision"] <= note["revision"]), None)
+            mode = active["mode"] if active else "STANDARD"
+            if mode == "EXPLICIT" or (active and active["revision"] == note["revision"]):
+                invalid("working note forbidden at this revision")
+        if batch_feature != key[0] or key[1] in batch or len(batch) >= (8 if mode == "GROUPED" else 1):
+            invalid("invalid working note batch")
+        batch.add(key[1])
         prior = heads.get(key)
         if note["supersedes"] != (prior["id"] if prior else None) or (
             prior and prior["answer"] == note["answer"]
@@ -2585,10 +2638,19 @@ def _validate_continuity_journal(
     validate_continuity_state(
         next_state, repository_id=repository_id, pending_state=True,
     )
+    previous = cast(list[ApprovalPolicy], state.get("approval_policies", []))
+    updated = cast(list[ApprovalPolicy], next_state.get("approval_policies", []))
+    if previous != updated and (
+        len(updated) != len(previous) + 1 or updated[:-1] != previous
+        or updated[-1]["revision"] != revision + 1 or writes
+        or next_state != {**state, "pending": None, "revision": revision + 1, "approval_policies": updated}
+    ):
+        invalid("approval policies require an isolated append")
     before_notes = cast(list[WorkingNote], state.get("working_notes", []))
     after_notes = cast(list[WorkingNote], next_state.get("working_notes", []))
     if before_notes != after_notes and (
-        len(after_notes) != len(before_notes) + 1 or after_notes[:-1] != before_notes
+        len(after_notes) <= len(before_notes) or after_notes[:len(before_notes)] != before_notes
+        or any(n["revision"] != revision + 1 for n in after_notes[len(before_notes):])
         or after_notes[-1]["revision"] != revision + 1 or writes
         or next_state != {**state, "pending": None, "revision": revision + 1, "working_notes": after_notes}
     ):

@@ -1049,6 +1049,7 @@ def _project_status(
     feature_views: list[dict[str, object]] = []
     result: dict[str, object] = {
         "mode": "COMPOSED", "revision": state["revision"],
+        **({"approval_policy": state["approval_policies"][-1]} if "approval_policies" in state else {}),
         "default_feature_id": state["default_feature_id"],
         "selected_feature_id": selected,
         "selection_scope": "session" if session_id in state["session_features"] else (
@@ -1915,7 +1916,7 @@ def compact_continuity_result(
 def completion_continuity_result(result: dict[str, object]) -> dict[str, object]:
     """Return the completion basis without transmitting histories."""
     response = {
-        key: result[key] for key in ("mode", "revision", "status", "selection_scope")
+        key: result[key] for key in ("mode", "revision", "status", "selection_scope", "approval_policy")
         if key in result
     }
     feature = cast(dict[str, object] | None, result.get("selected_feature"))

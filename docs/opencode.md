@@ -8,7 +8,7 @@
 ## Current Composed integration
 
 EvoSpec's supported OpenCode workflow uses the `evospec_continuity` tool and
-sixteen Composed slash commands:
+seventeen Composed slash commands:
 
 | Command | Operation | Use |
 | --- | --- | --- |
@@ -22,6 +22,7 @@ sixteen Composed slash commands:
 | `/evospec.implement` | `implement`, `verify` | Start or continue agreed work and verify it. |
 | `/evospec.test` | Project tools | Exercise implemented behavior with isolated data; no workflow or product edits. |
 | `/evospec.converge` | `converge`, `implement`, `verify` | Correct gaps in the agreed scope and recheck without completing. |
+| `/evospec.policy` | Native `approval_policy` | Set the [project policy](agent-protocol.md#project-approval-policy-v1) with `STANDARD\|GROUPED\|EXPLICIT FEATURE_ID REVISION`. |
 | `/evospec.discontinue` | Native `discontinue` | Record cancellation or NO-GO without acceptance. |
 | `/evospec.complete` | Native `complete` | Explicitly accept and close the active Feature in one transaction when current evidence and host permissions allow it. |
 | `/evospec.list` | `list` | List all Features and their states without selecting any. |
@@ -180,9 +181,9 @@ before proceeding.
 ### Integration resources
 
 EvoSpec installs the OpenCode plugin, the EvoSpec skill and its implementation
-companion. The plugin registers all sixteen commands. Fourteen submit the
+companion. The plugin registers all seventeen commands. Fourteen submit the
 slash request and attachments through the normal session and its selected
-agent. Complete and Discontinue have separate native handlers.
+agent. Complete, Policy and Discontinue use native handlers.
 Refresh removes the previous command templates only when the manifest owns
 their unchanged bytes. A modified or unowned template with a conflicting
 name blocks refresh; unrelated commands are preserved.
