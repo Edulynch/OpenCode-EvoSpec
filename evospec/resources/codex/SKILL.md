@@ -63,6 +63,9 @@ Omit root overrides, thread identities and approval metadata.
 - For pending reviews read `review` with `feature_id`, `work_view: "reviews"` and `work_offset: 0`.
   Propose one `review_decision` through **decide** with `feature_id`, `evidence_ref` and
   `decision` (`ACCEPTED` or `REJECTED`). A report alone is never acceptance.
+- Only on owner request, use **decide** `approval_policy` with the selected Feature ID, version 1 and
+  mode STANDARD (single notes), GROUPED (up to eight), or EXPLICIT (protected clarification only).
+  Explain the project-wide impact. If confirmation is unavailable leave the policy unchanged.
 - Only on an explicit request to stop delivery, propose `discontinue` through **decide** with the
   selected `feature_id`, an `outcome` of `CANCELED` or `NO_GO` and a short `reason`. Reconcile
   unknown work first. Explain the permanent effect before the form. Preserve history and use a

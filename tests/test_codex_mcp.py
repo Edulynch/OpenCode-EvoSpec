@@ -209,6 +209,25 @@ class CodexMcpTests(unittest.TestCase):
         self.assertEqual(subprocess.run(command, input=raw, capture_output=True, timeout=20).returncode, 2)
         self.assertEqual(json.loads(protocol(self.root, json.dumps(envelope)))["continuity"]["revision"], 2)
 
+    def test_project_policy_requires_a_fresh_owner_form(self) -> None:
+        fid = self.call("write", "specify", 0, data=_SPEC)["feature"]["id"]
+        args = {"feature_id": fid, "mode": "EXPLICIT", "version": 1}
+        before = snapshot(self.root)
+        self.call("decide", "approval_policy", 1, data=args, forms=False, error="CONFIRMATION_REQUIRED")
+        self.call("decide", "approval_policy", 1, data=args, answer={"action": "decline"}, error="CONFIRMATION_DECLINED")
+        self.call("decide", "approval_policy", 1, data={**args, "version": True}, error="INVALID_REQUEST")
+        self.assertEqual(snapshot(self.root), before)
+        result = self.call("decide", "approval_policy", 1, data=args, answer=_ACCEPT)
+        self.assertEqual(result["approval_policy"]["source"], "CODEX_MCP_ELICITATION")
+        self.call("decide", "approval_policy", 1, data={**args, "mode": "STANDARD"}, error="STALE_REVISION")
+        self.call("decide", "complete", 2, data={"feature_id": fid}, error="CLOSE_BLOCKED")
+
+        self.call("decide", "clarify", 2, data={
+            "feature_id": fid, "decision_phase": "apply", "question": "Format?", "decision": "CSV",
+        }, answer=_ACCEPT)
+        entry = json.loads(self.ledger.read_bytes())["decision_admissions"][-1]
+        self.assertEqual(entry["source"], "CODEX_MCP_ELICITATION")
+
     def test_discontinue_requires_current_form_and_leaves_delivery_unaccepted(self) -> None:
         feature = self.call("write", "specify", 0, data=_SPEC)["feature"]
         fid = feature["id"]

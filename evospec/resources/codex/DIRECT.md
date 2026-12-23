@@ -79,6 +79,11 @@ target IDs and next authorized step. Inspect `review` for omitted blockers. Neve
 
 ## Keep conversational context
 
+Read the project approval_policy on status or the working notes page. Absence means STANDARD.
+In EXPLICIT leave clarification pending for protected confirmation. In GROUPED ask independent questions
+together and send up to eight question/answer objects as `items` instead of one pair. Reuse matching
+active agreements. On conflict or stale revision reread the whole group. Never infer a policy change.
+
 When the user answers a working question, read `review` with `feature_id` and `work_view: "working_notes"`.
 Use that revision and `note_basis` to `write working_note` with `feature_id`, `question` and `answer`.
 For corrections include `supersedes` with the latest note ID. No separate confirmation is needed.

@@ -41,10 +41,10 @@ from tests._tempdir import TemporaryDirectory, private_fixture_home
 
 NATIVE_COMMANDS = (
     "constitution", "stack", "adopt", "specify", "clarify", "plan", "review", "implement",
-    "test", "converge", "complete", "discontinue", "list", "status", "use", "change",
+    "test", "converge", "complete", "policy", "discontinue", "list", "status", "use", "change",
 )
 PREVIOUS_TEMPLATES = {
-    f".opencode/commands/evospec.{name}.md" for name in NATIVE_COMMANDS if name not in ("complete", "stack", "discontinue")
+    f".opencode/commands/evospec.{name}.md" for name in NATIVE_COMMANDS if name not in ("complete", "stack", "discontinue", "policy")
 }
 
 
@@ -293,7 +293,7 @@ await plugin.setup(runtime)
 strict.deepEqual(commands.map(({ name }) => name), NATIVE_COMMANDS)
 for (const { name, description, execute } of commands) {
   strict.ok(description)
-  if (["evospec.complete", "evospec.discontinue"].includes(name)) continue
+  if (["evospec.complete", "evospec.discontinue", "evospec.policy"].includes(name)) continue
   const text = name === "evospec.list" ? "" : "  récapitulatif\navec @fichier  "
   const delivery = name === "evospec.implement" ? "queue" : "steer"
   const mention = { start: text.indexOf("@"), end: text.indexOf("@") + 8, text: "@fichier" }
@@ -1559,10 +1559,10 @@ assert.equal((await call("constitution", null, { decision_phase: "consult" }, "l
             runner = root / "stop.ts"
             runner.write_text(r'''import assert from "node:assert/strict"
 import plugin from "./plugin.ts"
-let tool, stop, denied = false, moved = false, serial = 0
+let tool, stop, policy, denied = false, moved = false, serial = 0
 const sessionID = "native-owner", results = [], history = []
 await plugin.setup({
-  command: { transform: async fn => fn({ add: cmd => { if (cmd.name === "evospec.discontinue") stop = cmd } }) },
+  command: { transform: async fn => fn({ add: cmd => { if (cmd.name === "evospec.discontinue") stop = cmd; if (cmd.name === "evospec.policy") policy = cmd } }) },
   tool: { transform: async fn => fn({ add: item => { tool = item } }), list: async () => [{ id: tool.name }] },
   session: {
     get: async () => ({ agent: "build", location: { directory: process.cwd() } }),
@@ -1582,9 +1582,18 @@ const created = await call("specify", 0, { title: "Stop", outcome: "Draft",
   tasks: [{ title: "Export", criteria: [0] }] })
 const fid = created.feature.id
 const issue = (text, delivery = "steer") => stop.execute({ sessionID, prompt: { text }, delivery })
-const request = "NO_GO " + fid + " 1 Cost exceeds budget"
+const configure = text => policy.execute({ sessionID, prompt: { text }, delivery: "steer" })
+await assert.rejects(call("approval_policy", 1, { feature_id: fid, mode: "GROUPED", version: 1 }))
+denied = true
+await assert.rejects(configure("GROUPED " + fid + " 1"), /permission denied/)
+denied = false
+await configure("GROUPED " + fid + " 1")
+assert.equal((await call("status", 2, {})).approval_policy.mode, "GROUPED")
+assert.equal(results.pop().text, "/evospec.policy")
+await assert.rejects(configure("STANDARD " + fid + " 1"))
+const request = "NO_GO " + fid + " 2 Cost exceeds budget"
 await assert.rejects(issue(request, "queue"))
-await assert.rejects(issue("NO_GO " + fid + " 2 Wrong revision"))
+await assert.rejects(issue("NO_GO " + fid + " 1 Wrong revision"))
 await assert.rejects(call("discontinue", 1, { feature_id: fid }))
 denied = true
 await assert.rejects(issue(request), /permission denied/)
@@ -1592,13 +1601,13 @@ denied = false
 moved = true
 await assert.rejects(issue(request), /STALE_REVISION/)
 moved = false
-assert.equal((await call("status", 1, {})).revision, 1)
+assert.equal((await call("status", 2, {})).revision, 2)
 await issue(request)
 assert.equal(results.length, 1)
 assert.equal(results[0].metadata.evospec_command_result.outcome, "NO_GO")
 assert.equal(results[0].text, "/evospec.discontinue")
 await assert.rejects(issue(request))
-const stopped = (await call("review", 2, { feature_id: fid })).review_feature
+const stopped = (await call("review", 3, { feature_id: fid })).review_feature
 assert.equal(stopped.status, "NO_GO")
 assert.equal(stopped.discontinuation.reason, "Cost exceeds budget")
 assert.equal(stopped.closure_history.length, 0)

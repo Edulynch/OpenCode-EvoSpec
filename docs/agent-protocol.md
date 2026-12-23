@@ -147,6 +147,34 @@ Drift invalidates reuse. A current success returns `reused: true` and `reusable_
 same revision. OpenCode can reuse it as well. Forwarded receipts and review reports cannot supply
 this observation.
 
+### Project approval policy v1
+
+The policy controls how Codex Direct records routine answers for **all Features in one project**.
+Read `status.approval_policy` or the working notes page. Absence means STANDARD and needs no migration.
+Update both clients before opting in. Older readers can reject the optional `approval_policies` history,
+even after rollback.
+
+| Operation | STANDARD | GROUPED | EXPLICIT |
+| --- | --- | --- | --- |
+| Direct working notes | One answer | One answer or up to eight independent answers | Disabled. Use protected clarification |
+| Material clarification | Existing authority | Existing authority | Explicit confirmation required, including Core callers |
+| Reports and tests | Evidence rules unchanged | Same | Same |
+| Review verdicts, acceptance, closure, discontinuation | Existing protected channel | Same | Same |
+| Constitution, Stack and policy changes | Explicit authority | Same | Same |
+
+Select a current open Feature as the review context. Resolve pending execution first.
+The owner runs `/evospec.policy GROUPED FEATURE_ID REVISION` directly in OpenCode and grants permission,
+or confirms Codex MCP `decide approval_policy` with `feature_id`, `version: 1` and `mode: "GROUPED"`.
+Use the same route with STANDARD to roll back. Direct leaves the request pending without confirmation.
+Each change appends a revision, source, session, message and context Feature. It never edits prior evidence.
+
+In GROUPED, ask unrelated questions together. Send Direct `write working_note` with the exact revision,
+`feature_id`, `note_basis` and `items` instead of a single pair. Each item has `question`, `answer`
+and optionally `supersedes`. Never group a question that depends on another answer.
+Active matching protected agreements are reused by zero-based index in `reused_agreements`.
+If all match, nothing is written. Other answers remain unverified. A conflict, duplicate normalized
+question, stale document basis or changed policy invalidates the whole batch. Reread before retrying.
+
 ### Conversational working notes
 
 Use compatible clients before the first write. Existing projects need no migration, but older

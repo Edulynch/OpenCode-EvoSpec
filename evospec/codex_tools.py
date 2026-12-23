@@ -24,7 +24,7 @@ _OPERATIONS = {
     "read": ("status", "list", "review", "tasks", "use", "implement", "verify_preflight", *_PREVIEW),
     "write": ("specify", "use", "plan", "tasks", "change", "implement", "resume", "converge",
               "upgrade_markdown", "verify"),
-    "decide": (*_PREVIEW, "review_decision", "complete", "verify", "discontinue"),
+    "decide": (*_PREVIEW, "review_decision", "complete", "verify", "discontinue", "approval_policy"),
 }
 _DESCRIPTIONS = {
     "read": "Inspect EvoSpec. Start with status. Use review for detail, decision_phase preview for proposals.",
@@ -236,7 +236,21 @@ class Project:
             change = {"feature_id": feature["id"], "basis_digest": subject["basis_digest"]}
             if subject["mandate_id"] is not None:
                 change["mandate_id"] = subject["mandate_id"]
-            if operation == "discontinue":
+            if operation == "approval_policy":
+                _only(data, "feature_id", "version", "mode")
+                from .domain import POLICY_MODES
+
+                current = _object(status.get("approval_policy") or {"version": 1, "mode": "STANDARD"})
+                if (type(data.get("version")) is not int or data["version"] != 1
+                        or data.get("mode") not in POLICY_MODES or data["mode"] == current["mode"]):
+                    raise ProtocolError("select a different v1 project policy")
+                change.pop("mandate_id", None)
+                change.update(mode=data["mode"], version=1)
+                answer = form("Change working notes policy for ALL Features in this project",
+                              {"current": current, "requested": change, "revision": revision,
+                               "effect": "STANDARD single notes, GROUPED up to eight, EXPLICIT protected clarify only. "
+                                         "Protected decisions always require confirmation."}, False)
+            elif operation == "discontinue":
                 _only(data, "feature_id", "outcome", "reason")
                 reason = data.get("reason")
                 if (feature["status"] != "OPEN" or feature["paused"] or status.get("execution")

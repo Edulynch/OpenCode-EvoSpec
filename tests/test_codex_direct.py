@@ -948,6 +948,69 @@ class CodexDirectTests(unittest.TestCase):
         page = self.call("read", "review", revision, {"feature_id": fid, "work_view": "working_notes"})
         return dict(feature_id=fid, question="Format?", answer=answer, note_basis=page["note_basis"])
 
+    def _policy(self, fid: str, rev: int, mode: str) -> None:
+        data: dict[str, object] = {"feature_id": fid, "basis_digest": self._stop_data(fid, rev)["basis_digest"],
+                "mode": mode, "version": 1}
+        self.core.continuity("approval_policy", rev, "native", data, opencode_observed=True)
+        self.assertEqual(self.invoke("read", "status")["approval_policy"]["mode"], mode)
+
+    def test_project_policy_groups_independent_notes_and_reuses_agreements_atomically(self) -> None:
+        state = self._clarification_history(two=True)
+        ledger = self.root / ".evospec/continuity.json"
+        ledger.write_bytes(json.dumps(state).encode())
+        fid = state["default_feature_id"]
+        args: dict[str, object] = {"feature_id": fid, "mode": "GROUPED", "version": 1}
+        before = snapshot(self.root)
+        self.call("decide", "approval_policy", 3, args, "CONFIRMATION_REQUIRED")
+        self.call("write", "approval_policy", 3, args, "INVALID_REQUEST")
+        with self.assertRaises(ContinuityError):
+            self.core.continuity("approval_policy", 3, "native", args)
+        self.call("write", "working_note", 3, {"feature_id": fid, "items": []}, "INVALID_REQUEST")
+        self.assertEqual(snapshot(self.root), before)
+        self._policy(fid, 3, "GROUPED")
+        rows = [{"question": "Delimiter?", "answer": ","}, {"question": "Order?", "answer": "ASC"}]
+        batch = {"feature_id": fid, "note_basis": self._note(fid, 4)["note_basis"], "items": rows}
+        before = snapshot(self.root)
+        for question, code in (("ＦＯＲＭＡＴ?", "DECISION_CONFLICT"), ("order?", "INVALID_REQUEST")):
+            bad = {**batch, "items": [*rows, {"question": question, "answer": "PDF"}]}
+            self.call("write", "working_note", 4, bad, code)
+        self.assertEqual(snapshot(self.root), before)
+        rows.append({"question": "Format?", "answer": "CSV"})
+        result = self.call("write", "working_note", 4, batch)
+        self.assertEqual(result["reused_agreements"], [2])
+        self.assertEqual([(n["revision"], n["verified"]) for n in result["working_notes"]], [(5, False)] * 2)
+        after = json.loads(ledger.read_bytes())
+        self.assertEqual(after["decision_admissions"], state["decision_admissions"])
+        self._policy(fid, 5, "STANDARD")
+        self.assertEqual(json.loads(ledger.read_bytes())["working_notes"], after["working_notes"])
+        self.call("write", "working_note", 6, batch, "INVALID_REQUEST")
+
+    def test_policy_change_invalidates_whole_batch_and_preserves_failure(self) -> None:
+        ids = self._report("artifact-present", "missing.txt")
+        fid = ids["feature_id"]
+        self.call("write", "verify", 4, ids)
+        ledger = self.root / ".evospec/continuity.json"
+        checks = json.loads(ledger.read_bytes())["checks"]
+        self._policy(fid, 5, "GROUPED")
+        batch = {"feature_id": fid, "note_basis": self._note(fid, 6)["note_basis"],
+                 "items": [{"question": "Format?", "answer": "CSV"}]}
+        self._policy(fid, 6, "EXPLICIT")
+        self.call("write", "working_note", 6, batch, "STALE_REVISION")
+        self.call("write", "working_note", 7, self._note(fid, 7), "CONFIRMATION_REQUIRED")
+        with self.assertRaises(ContinuityError) as denied:
+            self.core.continuity("clarify", 7, "fixture", {
+                "feature_id": fid, "question": "Format?", "decision": "CSV", "decision_phase": "apply",
+            })
+        self.assertEqual(denied.exception.code, "DECISION_AGREEMENT_REQUIRED")
+        self._policy(fid, 7, "GROUPED")
+        self.call("write", "working_note", 8, batch, "STALE_REVISION")
+        state = json.loads(ledger.read_bytes())
+        self.assertEqual(state["checks"], checks)
+        self.assertNotIn("working_notes", state)
+        state["approval_policies"][0]["version"] = 2
+        ledger.write_bytes(json.dumps(state).encode())
+        self.call("read", "status", 8, {}, "CORRUPT_CONTINUITY")
+
     def test_working_note_round_trip_does_not_grant_a_decision(self) -> None:
         fid = self.call("write", "specify", 0, _SPEC)["feature"]["id"]
         data = self._note(fid, 1)
