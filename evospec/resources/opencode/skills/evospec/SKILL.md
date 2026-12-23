@@ -14,6 +14,12 @@ Check relevant current Constitution, Stack and scoped decisions. Hold conflictin
 
 For an unresolved EvoSpec workflow decision, use ordinary chat: briefly state the exact scope, evidence, material uncertainty and alternatives; recommend an option and say why. End the turn and wait for the user's explicit reply. Do not continue dependent work or leave it running in the background. Record only what the reply clearly authorizes; ask a short follow-up only for material ambiguity. Do not use OpenCode's `questions`/`question` tool for EvoSpec decisions or demand a phrase, token or rationale. Native host permission, provider consent and security prompts still apply and are not workflow verdicts.
 
+## Report progress
+
+Separate `technical_readiness`, `human_readiness` and `close_readiness`. Report blockers and the
+next authorized step. Preserve valid evidence. Technical completion grants no acceptance, closure
+or release authority. Use `review` for the full blocker list.
+
 ## Resume conversational notes
 
 If the Feature has a `working_note_count`, read `review` with `work_view: "working_notes"` and its

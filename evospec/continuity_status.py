@@ -39,6 +39,7 @@ from .domain import (
     ContinuityMandate,
     ContinuityReviewDecision,
     ContinuityStateData,
+    continuity_attempt_success_attributed,
     continuity_evidence_cycle_floor,
     ContinuityTaskDocument,
 )
@@ -854,6 +855,129 @@ def feature_selection_summary(feature: dict[str, object]) -> dict[str, object]:
     return {key: feature[key] for key in ("id", "code", "title", "status", "paused")}
 
 
+def _readiness(
+    state: ContinuityStateData, feature: dict[str, object], coverage: ContinuityObjectiveCoverage,
+    checks_by_task: dict[str, dict[str, dict[str, object]]], scope_current: bool,
+) -> None:
+    """Project whole-Feature progress without changing eligibility, verdicts or closure authority."""
+    tasks = cast(list[dict[str, object]], feature["tasks"])
+    criteria = {str(c["id"]): c for c in cast(list[dict[str, object]], feature["criteria"])}
+    mandate = cast(dict[str, object] | None, feature.get("mandate"))
+    acceptance = cast(dict[str, object] | None, feature["acceptance"])
+    pending = cast(list[dict[str, object]], feature["pending_review_decisions"])
+    rejected = {(row["task_id"], row["criterion_id"]) for row in pending if row.get("decision") == "REJECTED"}
+    waiting = [row for row in pending if row.get("decision") != "REJECTED"]
+    feature["human_readiness"] = {
+        "acceptance": acceptance["status"] if acceptance else (
+            "UNKNOWN" if feature["status"] == "CLOSED" else "PENDING"
+        ),
+        "pending_reviews": len(waiting), "rejected_reviews": len(rejected),
+        **({"next_review": {k: waiting[0][k] for k in ("task_id", "criterion_id")}} if waiting else {}),
+    }
+    if feature["status"] == "CLOSED":
+        feature["technical_readiness"] = {"status": "HISTORICAL", "blockers": [], "next_action": "NONE"}
+        return
+
+    blockers: list[dict[str, str]] = []
+
+    def block(reason: str, action: str, **ids: str) -> None:
+        blockers.append({"reason": reason, "action": action, **ids})
+
+    if state["execution"] is not None:
+        block("OUTCOME_UNKNOWN", "RECONCILE", task_id=state["execution"]["task_id"])
+    if feature["paused"]:
+        block("PAUSED", "RESUME")
+    if feature.get("pending_evolution"):
+        block("PENDING_EVOLUTION", "ADMIT_CHANGES")
+    if not scope_current:
+        block("STALE_MANDATE", "REVIEW_SCOPE")
+    for increment in coverage["missing_increment_task_ids"]:
+        block("MISSING_TASK", "PLAN", increment_id=increment)
+    linked: set[str] = set()
+    scoped = None if mandate is None else {
+        str(t["id"]) for t in cast(list[dict[str, object]], mandate.get("tasks", []))
+    }
+    for task in tasks:
+        tid = str(task["id"])
+        status = str(task["status"])
+        ids = cast(list[str], task["criteria_ids"])
+        linked.update(ids)
+        event = cast(dict[str, object], task.get("latest_event", {}))
+        if status == "OUTCOME_UNKNOWN":
+            if not state["execution"] or state["execution"]["task_id"] != tid:
+                block(status, "RECONCILE", task_id=tid)
+            continue
+        if status not in ("COMPLETED", "REPORTED"):
+            reason = status
+            if status == "READY":
+                reason = "REOPENED" if event.get("event") == "REOPENED" else "IMPLEMENTATION_REQUIRED"
+            action = "IMPLEMENT" if task["eligible"] and mandate and scoped and tid in scoped else "REVIEW_SCOPE"
+            if status == "READY" and not task["eligible"]:
+                action = "RESOLVE_DEPENDENCY"
+            block(reason, action, task_id=tid)
+            continue
+        checks = checks_by_task[tid]
+        prior_count = len(blockers)
+        history = cast(list[ContinuityAttempt], task["attempt_history"])
+        start = history[-1].get("started_revision", 0) if history else 0
+        if not history or not continuity_attempt_success_attributed(history[-1]):
+            block("IMPLEMENTATION_UNCONFIRMED", "RECONCILE", task_id=tid)
+        for cid in ids:
+            check = checks.get(cid, {})
+            method = criteria[cid]["check_kind"]
+            scope = {"task_id": tid, "criterion_id": cid}
+            if method == "review":
+                if (tid, cid) in rejected:
+                    block("REVIEW_REJECTED", "ADDRESS_REJECTION", **scope)
+                elif check.get("status") != "REPORTED" or _review_report_superseded(
+                    state, tid, check.get("recorded_revision"),
+                ):
+                    block("MISSING_REVIEW_REPORT", "REPORT_REVIEW", **scope)
+                continue
+            if method == "unbound":
+                block("UNBOUND", "BIND_CHECK", **scope)
+            elif check.get("status") == "FAILED":
+                block("FAILED", "FIX_CHECK", **scope)
+            elif check.get("status") == "STALE" or (
+                check and cast(int, check["recorded_revision"]) <= start
+            ) or (not check and criteria[cid].get("historical_evidence")):
+                block("STALE", "VERIFY", **scope)
+            elif not check.get("passed"):
+                block("MISSING_CHECK", "VERIFY", **scope)
+            elif check.get("source") not in ("CORE_OBSERVED", "OPENCODE_SHELL_OBSERVED", "CODEX_DIRECT_OBSERVED"):
+                block("UNATTESTED", "OBSERVE_CHECK", **scope)
+        if not coverage["task_implemented"][tid] and len(blockers) == prior_count:
+            block("IMPLEMENTATION_REJECTED", "ADDRESS_REJECTION", task_id=tid)
+    for cid in criteria:
+        if cid not in linked:
+            block("UNASSIGNED_CRITERION", "PLAN", criterion_id=cid)
+    if not tasks or not criteria:
+        block("UNDEFINED_SCOPE", "PLAN")
+
+    if blockers:
+        first = blockers[0]
+        if first["action"] == "RESOLVE_DEPENDENCY":
+            first = next((b for b in blockers if b["action"] != "RESOLVE_DEPENDENCY"), first)
+        if "task_id" in first and first["action"] != "RECONCILE" and mandate:
+            target = mandate.get("next_task")
+            verify = cast(dict[str, str], mandate.get("next_verification", {}))
+            if first["action"] in ("IMPLEMENT", "REVIEW_SCOPE", "REPORT_REVIEW") or first["task_id"] not in (scoped or set()):
+                first = next((b for b in blockers if target and b.get("task_id") == target), first)
+            if verify and first["action"] in ("VERIFY", "REPORT_REVIEW", "IMPLEMENT", "REVIEW_SCOPE"):
+                first = next((b for b in blockers if all(b.get(k) == v for k, v in verify.items())), first)
+        action = first["action"]
+        if scoped is not None and first.get("task_id") and first["task_id"] not in scoped and action != "RECONCILE":
+            action = "REVIEW_SCOPE"
+        target_ids = {key: value for key, value in first.items() if key.endswith("_id")}
+    else:
+        action = "REVIEW" if waiting else "CLOSE" if acceptance and acceptance["status"] == "CURRENT" else "ACCEPT"
+        target_ids = {}
+    feature["technical_readiness"] = {
+        "status": "BLOCKED" if blockers else "COMPLETE", "blockers": blockers,
+        "next_action": action, **target_ids,
+    }
+
+
 def _project_status(
     root: Path, state: ContinuityStateData, session_id: str,
     *, decision_view: str | None = None, decision_offset: int = 0, receipt_feature: str | None = None,
@@ -1041,6 +1165,7 @@ def _project_status(
         reconfirm: list[str] = []
         pending_review_decisions: list[dict[str, object]] = []
         markdown_checked = cast(set[str], parsed["markdown_progress"])
+        checks_by_task: dict[str, dict[str, dict[str, object]]] = {}
         for task_number, task in enumerate(tasks, 1):
             status = objective_coverage["task_statuses"][task["id"]]
             latest_event = next((
@@ -1059,9 +1184,12 @@ def _project_status(
                 **({"latest_event": latest_event} if latest_event is not None else {}),
             }
             review_ids = [identity for identity in task["criteria_ids"] if criteria_by_id[identity]["check_kind"] == "review"]
-            task_checks = continuity_current_checks(
-                continuity_state, continuity_feature, tasks=task_views, task_id=task["id"],
-            ) if status == "COMPLETED" or review_ids else {}
+            task_checks = objective_coverage["reported_task_checks"].get(task["id"])
+            if task_checks is None:
+                task_checks = continuity_current_checks(
+                    continuity_state, continuity_feature, tasks=task_views, task_id=task["id"],
+                ) if status == "COMPLETED" or review_ids else {}
+            checks_by_task[task["id"]] = task_checks
             missing_reviews: list[str] = []
             for identity in review_ids:
                 criterion = criteria_by_id[identity]
@@ -1242,6 +1370,8 @@ def _project_status(
                 feature_view["historical_outcome_unknown"] = True
             elif current_status == "CLOSED":
                 feature_view["unaccepted_scope"] = False
+        _readiness(state, feature_view, objective_coverage, checks_by_task,
+                   continuity_feature.get("mandate_scope_current", True))
         feature_views.append(feature_view)
     selected_feature = next(
         (feature for feature in feature_views if feature["id"] == selected), None
@@ -1603,10 +1733,14 @@ def compact_continuity_result(
     current: dict[str, object] = {
         key: feature[key] for key in (
             "id", "code", "title", "kind", "outcome", "status", "cycle", "directory",
-            "increments", "close_readiness",
+            "increments", "close_readiness", "technical_readiness", "human_readiness",
         )
     }
     compact["feature"] = current
+    readiness = cast(dict[str, object], current["technical_readiness"])
+    blockers = cast(list[dict[str, str]], readiness["blockers"])
+    if len(blockers) > 5:
+        current["technical_readiness"] = {**readiness, "blockers": blockers[:5], "blocker_count": len(blockers)}
     current["next_question_id"] = feature["next_question_id"]
     if feature.get("working_note_count"):
         current["working_note_count"] = feature["working_note_count"]
@@ -1715,8 +1849,18 @@ def compact_continuity_result(
         next_action = "Resume the paused work when authorized."
     elif pending_detour is not None:
         next_action = "Record the detour outcome before continuing."
+    elif readiness["next_action"] == "ADDRESS_REJECTION":
+        next_action = "Address the rejected work before requesting another review. Preserve unrelated evidence."
+    elif readiness["next_action"] == "FIX_CHECK":
+        next_action = "Correct the failing behavior and verify the affected criterion again."
+    elif readiness["next_action"] == "OBSERVE_CHECK":
+        next_action = "Obtain a current observed result for the unattested check."
+    elif readiness["next_action"] == "REPORT_REVIEW":
+        next_action = "Record the missing review report without repeating implementation."
     elif cast(dict[str, object], feature["close_readiness"]).get("reconfirm"):
         next_action = "Use /evospec.review to confirm earlier approvals without a linked human reply."
+    elif readiness["next_action"] == "REVIEW":
+        next_action = "Use /evospec.review for the pending human decision. Technical work is complete."
     elif "next_verification" in compact:
         target = cast(dict[str, str], compact["next_verification"])
         criterion = next(item for item in criteria if item["id"] == target["criterion_id"])
@@ -1779,6 +1923,8 @@ def completion_continuity_result(result: dict[str, object]) -> dict[str, object]
         "basis_digest": feature["completion_basis"],
         "mandate_id": None if mandate is None else mandate["id"],
         "close_readiness": feature["close_readiness"],
+        "technical_readiness": feature["technical_readiness"],
+        "human_readiness": feature["human_readiness"],
         "reviews_observed": feature["reviews_observed"],
         "acceptance": (
             None if acceptance is None else {key: acceptance[key] for key in ("id", "status")}

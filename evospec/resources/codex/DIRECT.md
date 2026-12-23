@@ -71,6 +71,12 @@ or `PUBLICATION_UNCERTAIN`, inspect status and reconcile pending work before mak
   Check `observed_test.evidence_status` or `reused` even on CLI success. Leave unavailable checks pending.
   After interrupted publication, read status and recover before doing anything else.
 
+## Report progress
+
+Read `technical_readiness`, `human_readiness` and `close_readiness` separately. If technical work
+is `COMPLETE`, report pending human steps and preserve valid evidence. If blocked, show the reason,
+target IDs and next authorized step. Inspect `review` for omitted blockers. Never infer release authority.
+
 ## Keep conversational context
 
 When the user answers a working question, read `review` with `feature_id` and `work_view: "working_notes"`.

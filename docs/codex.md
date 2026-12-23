@@ -86,6 +86,18 @@ If the thread has no selection, use the list to identify the Feature before cont
 `direct decide` cannot approve them. Use a trusted host for project decisions, replacements, manual test
 results, review verdicts, acceptance and closure.
 
+### ✅ Is the work finished?
+
+Run `evospec direct read status` and check the Feature.
+
+- 🔧 `technical_readiness` shows engineering blockers and the next step.
+- 👤 `human_readiness` shows reviews and human acceptance.
+- 🔒 `close_readiness` shows what still prevents closure.
+
+For example, `COMPLETE` with acceptance `PENDING` means the engineering work is done.
+Leave the Feature open for the decision and keep current evidence.
+See [how readiness is calculated](agent-protocol.md#technical-readiness-and-human-decisions).
+
 ### 🧪 Capture a Python test result
 
 Ask Codex to verify the Task after reporting the work. For example, “Run the bound export test

@@ -530,6 +530,65 @@ class CodexDirectTests(unittest.TestCase):
         self.call("write", "implement", 3, result)
         return {**ids, "criterion_id": feature["criteria"][0]["id"]}
 
+    def test_technical_readiness_is_shared_and_does_not_grant_acceptance(self) -> None:
+        ids, _ = self._python_check()
+        fid = ids["feature_id"]
+        self.call("write", "working_note", 4, self._note(fid, 4))
+        before = self.invoke("read", "status")["feature"]
+        self.assertEqual(before["technical_readiness"]["next_action"], "VERIFY")
+        self.assertEqual(before["technical_readiness"]["blockers"][0]["reason"], "MISSING_CHECK")
+        self.call("test", "verify", 5, ids)
+        saved = snapshot(self.root)
+        direct = self.invoke("read", "status")["feature"]
+        review = self.call("read", "review", 6, {"feature_id": fid})["review_feature"]
+        wire = json.loads(protocol(self.root, json.dumps({
+            "action": "continuity", "operation": "status", "session_id": "opencode-fixture",
+            "expected_revision": 6, "data": {},
+        })))["continuity"]["selected_feature"]
+        for field in ("technical_readiness", "human_readiness", "close_readiness"):
+            self.assertEqual(direct[field], review[field])
+            self.assertEqual(direct[field], wire[field])
+        self.assertEqual(direct["technical_readiness"], {"status": "COMPLETE", "blockers": [],
+                                                         "next_action": "ACCEPT"})
+        self.assertEqual(direct["human_readiness"]["acceptance"], "PENDING")
+        self.assertEqual(direct["close_readiness"]["status"], "ACCEPTANCE_REQUIRED")
+        self.assertEqual(direct["status"], "OPEN")
+        self.assertIsNone(review["acceptance"])
+        self.assertEqual(review["closure_history"], [])
+        self.call("decide", "complete", 6, {"feature_id": fid}, "CONFIRMATION_REQUIRED")
+        self.assertEqual(snapshot(self.root), saved)
+
+    def test_technical_readiness_mixed_review_never_covers_objective_check(self) -> None:
+        feature = self.call("write", "specify", 0, {
+            **_SPEC, "criteria": [
+                {"description": "Review", "check_kind": "review", "check_target": "Inspect format"},
+                {"description": "File", "check_kind": "artifact-present", "check_target": "export.csv"},
+            ], "tasks": [{"title": "Export", "criteria": [0, 1]}],
+        })["feature"]
+        work = self.call("write", "implement", 1, {"feature_id": feature["id"], "phase": "start",
+                                                  "mode": "ALL", "close_feature": False})
+        ids = {"feature_id": feature["id"], "task_id": feature["tasks"][0]["id"],
+               "mandate_id": work["feature"]["mandate"]["id"]}
+        self.call("write", "implement", 2, {**ids, "phase": "begin"})
+        self.call("write", "implement", 3, {**ids, "phase": "report", "result": "SUCCEEDED", "report": "Done"})
+        review, artifact = (c["id"] for c in feature["criteria"])
+        self.call("write", "verify", 4, {**ids, "criterion_id": review, "report": "Looks correct"})
+        pending = self.invoke("read", "status")["feature"]
+        self.assertEqual(pending["technical_readiness"]["criterion_id"], artifact)
+        self.assertEqual(pending["technical_readiness"]["status"], "BLOCKED")
+        self.assertEqual(pending["human_readiness"]["pending_reviews"], 1)
+        self.call("write", "verify", 5, {**ids, "criterion_id": artifact})
+        failed = self.invoke("read", "status")["feature"]["technical_readiness"]
+        self.assertEqual((failed["next_action"], failed["criterion_id"]), ("FIX_CHECK", artifact))
+        (self.root / "export.csv").write_text("title", encoding="utf-8")
+        self.call("write", "verify", 6, {**ids, "criterion_id": artifact})
+        ready = self.invoke("read", "status")
+        self.assertEqual(ready["feature"]["technical_readiness"]["status"], "COMPLETE")
+        self.assertEqual(ready["feature"]["technical_readiness"]["next_action"], "REVIEW")
+        self.assertEqual(ready["feature"]["human_readiness"]["next_review"]["criterion_id"], review)
+        self.assertNotIn("next_task", ready)
+        self.assertNotIn("next_verification", ready)
+
     def test_review_is_pending_and_cannot_be_accepted_or_closed(self) -> None:
         ids = self._report("review", "README.md")
         self.call("write", "verify", 4, {**ids, "report": "Synthetic review."})
@@ -582,6 +641,7 @@ class CodexDirectTests(unittest.TestCase):
         })))["continuity"]
         criterion = view["review_feature"]["criteria"][0]
         self.assertEqual(criterion["evidence_status"], "STALE")
+        self.assertEqual(view["review_feature"]["technical_readiness"]["next_action"], "VERIFY")
         self.assertEqual(criterion["evidence"]["python_inputs_sha256"], observed["python_inputs_sha256"])
         self.assertNotIn("reusable_evidence", self.call("read", "verify_preflight", 5, ids))
         failed = self.call("test", "verify", 5, ids)["observed_test"]

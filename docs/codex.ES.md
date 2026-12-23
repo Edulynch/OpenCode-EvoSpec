@@ -88,6 +88,18 @@ seleccionada, usa la lista para identificarla antes de continuar.
 terminal o `direct decide` no la aprueban. Usa un canal de confianza para decisiones del proyecto,
 sustituciones, resultados manuales de pruebas, veredictos, aceptación y cierre.
 
+### ✅ ¿Terminó el trabajo?
+
+Ejecuta `evospec direct read status` y consulta la funcionalidad.
+
+- 🔧 `technical_readiness` indica los bloqueos técnicos y el siguiente paso.
+- 👤 `human_readiness` muestra las revisiones y la aceptación humana.
+- 🔒 `close_readiness` indica qué impide el cierre.
+
+Por ejemplo, `COMPLETE` con aceptación `PENDING` significa que terminó el trabajo técnico.
+Deja la funcionalidad abierta hasta la decisión y conserva la evidencia vigente.
+Consulta [cómo se calcula el estado](agent-protocol.md#technical-readiness-and-human-decisions).
+
 ### 🧪 Captura el resultado de una prueba de Python
 
 Después de informar del trabajo, pide a Codex «Ejecuta la prueba de exportación del criterio

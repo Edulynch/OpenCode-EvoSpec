@@ -224,6 +224,9 @@ class AgentProtocolTests(unittest.TestCase):
             current = call("status", 22)
             self.assertNotEqual(current["next_task"], reports[5]["next_task"])
             self.assertEqual(current["next_task"], feature["tasks"][10]["id"])
+            readiness = current["feature"]["technical_readiness"]
+            self.assertEqual((readiness["next_action"], readiness["task_id"]), ("IMPLEMENT", current["next_task"]))
+            self.assertEqual((readiness["blocker_count"], len(readiness["blockers"])), (12, 5))
             self.assertEqual(current["next_action"], reports[-1]["next_action"])
             self.assertIn("phase=begin", current["next_action"])
             self.assertIn("Task 11", current["next_action"])

@@ -73,6 +73,32 @@ evospec direct write plan --revision N --data -
 
 <a id="private-review"></a>
 
+### Technical readiness and human decisions
+
+Read the same three fields on the Feature in Direct and OpenCode via `status` or `review`.
+They are derived at read time. Reading them never admits a decision, runs a check or closes work.
+
+| Field | Meaning |
+| --- | --- |
+| `technical_readiness` | Whole-Feature engineering progress, exact blockers and the next action |
+| `human_readiness` | Pending and rejected review counts, next review IDs and acceptance status |
+| `close_readiness` | Existing protected completion checks and blockers |
+
+`technical_readiness.status` is `COMPLETE` when required Tasks have attributable successful work,
+objective checks have current observed passes and subjective reports are available for review.
+Each check must cover its own Task and criterion. A working note, manual checkbox, forwarded result
+or review report cannot pass an objective check. A current rejection requires corrective work.
+An open Feature can be technically complete while human review or acceptance is pending.
+
+For `BLOCKED`, inspect `blockers[].reason` and the IDs alongside `next_action`. Reconcile unknown
+effects before retrying. Resume a pause only when authorized. Reverify stale evidence without
+repeating completed work. Respect the active mandate even when blockers exist outside its scope.
+Compact status shows up to five blockers and includes `blocker_count` when truncated. Read `review`
+for the full list. Closed work is `HISTORICAL` until it evolves or reopens.
+
+`REVIEW`, `ACCEPT` and `CLOSE` indicate outstanding human steps. Only the existing authorized
+workflow can record them. None of these fields grants permission to publish a release.
+
 ### Observed Python tests in Direct
 
 For a trusted standard-library project and authorized test execution, use
