@@ -83,8 +83,19 @@ If the thread has no selection, use the list to identify the Feature before cont
    follow the recovery instructions before making another edit.
 
 🖐️ **What stays pending?** Direct previews protected changes. A chat reply, shell permission or
-`direct decide` cannot approve them. Use a trusted host for project decisions, replacements, test
+`direct decide` cannot approve them. Use a trusted host for project decisions, replacements, manual test
 results, review verdicts, acceptance and closure.
+
+### 🧪 Capture a Python test result
+
+Ask Codex to verify the Task after reporting the work. For example, “Run the bound export test
+and reuse current evidence if available.” Direct supports trusted, self-contained Python
+`unittest` modules that use only the standard library. It runs project code with host permissions.
+
+Use `evospec direct test verify --revision N --data -` with the same four IDs as `verify_preflight`.
+Direct chooses the module from the criterion and records the result automatically. Check
+`observed_test.evidence_status` or `reused`. Unavailable results stay pending.
+See [scope and limits](agent-protocol.md#observed-python-tests-in-direct).
 
 ### 💬 Clarify in chat
 

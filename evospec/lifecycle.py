@@ -223,11 +223,15 @@ def continuity_stale_artifacts(
     state: ContinuityStateView, feature: ContinuityFeatureView, tasks: Sequence[ContinuityTaskView],
     artifact_hash: Callable[[str], str | None],
 ) -> dict[str, str]:
-    """Map stale exact artifact receipt references to their criterion IDs."""
+    """Map stale artifacts and observed Python input snapshots to their criterion IDs."""
+    from .domain import PYTHON_INPUTS
+
     targets = {
         item["id"]: target for item in feature["criteria"]
         if item.get("check_kind") == "artifact-present" and isinstance(target := item.get("check_target"), str)
     }
+    targets.update({item["id"]: PYTHON_INPUTS for item in feature["criteria"]
+                    if item.get("check_kind") == "python-unittest"})
     if not targets:
         return {}
     stale: dict[str, str] = {}
@@ -242,12 +246,15 @@ def continuity_stale_artifacts(
             if receipt is None or receipt.get("status") != "VERIFIED":
                 continue
             path = targets[identity]
+            if path == PYTHON_INPUTS and "python_inputs_sha256" not in receipt:
+                continue
             if path not in digests:
                 try:
                     digests[path] = artifact_hash(path)
                 except ContinuityError:
                     digests[path] = None  # An unreadable or unsafe replacement is not current evidence.
-            if digests[path] is None or digests[path] != receipt.get("artifact_sha256"):
+            key = "python_inputs_sha256" if path == PYTHON_INPUTS else "artifact_sha256"
+            if digests[path] is None or digests[path] != receipt.get(key):
                 reference = receipt["evidence_ref"]
                 assert isinstance(reference, str)
                 stale[reference] = identity
@@ -296,6 +303,7 @@ def continuity_current_checks(
             or task_id is not None and receipt_task_id != task_id
             or "shell_observation" in receipt
             and receipt["shell_observation"]["attempt"] != latest_attempts.get(receipt_task_id)
+            or "direct_attempt" in receipt and receipt["direct_attempt"] != latest_attempts.get(receipt_task_id)
             or (
                 task_digests is not None
                 and receipt.get("task_digest") != task_digests.get(receipt_task_id)
@@ -380,7 +388,9 @@ def continuity_current_checks(
             if receipt.get("evidence_ref") in stale_artifact_refs:
                 projection.update({
                     "status": "STALE", "passed": False, "fresh": False,
-                    "historical_passed": True, "stale_reason": "artifact_missing_or_changed",
+                    "historical_passed": True, "stale_reason": (
+                        "python_inputs_changed" if "direct_attempt" in receipt else "artifact_missing_or_changed"
+                    ),
                 })
                 # A later passing peer receipt cannot cover a stale Task's own required artifact.
                 if task_id is None and recorded_revision > stale_artifacts.get(criterion_id, (0, {}))[0]:
@@ -771,7 +781,8 @@ def _continuity_reusable_check(
         or receipt.get("purpose") != criterion.get("description")
         or not (
             receipt.get("evidence_status") in ("VERIFIED", "FAILED")
-            and receipt.get("source") in ("CALLER_FORWARDED_UNATTESTED", "CORE_OBSERVED", "OPENCODE_SHELL_OBSERVED")
+            and receipt.get("source") in ("CALLER_FORWARDED_UNATTESTED", "CORE_OBSERVED", "OPENCODE_SHELL_OBSERVED",
+                                          "CODEX_DIRECT_OBSERVED")
             or receipt.get("evidence_status") == "REPORTED" and receipt.get("source") == "CALLER_REPORTED"
         )
         or type(recorded_revision) is not int

@@ -858,7 +858,7 @@ def _project_status(
     root: Path, state: ContinuityStateData, session_id: str,
     *, decision_view: str | None = None, decision_offset: int = 0, receipt_feature: str | None = None,
 ) -> dict[str, object]:
-    artifact_hash = cache(ContinuityPersistence(root).artifact_hash)
+    artifact_hash = cache(ContinuityPersistence(root).evidence_hash)
     document_changes = _document_diagnostics(root, state, artifact_hash)
     parsed_documents = cast(
         dict[str, dict[str, object]],
@@ -1003,7 +1003,11 @@ def _project_status(
             _current_checks=current_checks,
         ))
         close_blockers.extend(
-            f"criterion {identity}: verified artifact is missing or changed" for identity in sorted(set(stale_artifacts.values()))
+            f"criterion {identity}: " + (
+                "Python test inputs changed or are unavailable"
+                if current_checks.get(identity, {}).get("source") == "CODEX_DIRECT_OBSERVED"
+                else "verified artifact is missing or changed"
+            ) for identity in sorted(set(stale_artifacts.values()))
         )
         closure_history = [item for item in state["closures"] if item["feature_id"] == feature_id]
         reopen_history = [item for item in state["reopens"] if item["feature_id"] == feature_id]
@@ -1283,7 +1287,8 @@ def _compact_criterion(criterion: dict[str, object]) -> dict[str, object]:
     if check is not None:
         evidence = {
             key: check[key]
-            for key in ("evidence_ref", "task_id", "source", "stale_reason", "exit_code")
+            for key in ("evidence_ref", "task_id", "source", "stale_reason", "exit_code",
+                        "direct_attempt", "python_inputs_sha256")
             if key in check
         }
         if item["evidence_status"] == "REPORTED" and "report" in check:
@@ -2090,7 +2095,7 @@ def _continuity_historical_check(
     for key in (
         "exit_code", "output_sha256", "mandate_id", "feature_id",
         "feature_cycle", "evidence_status", "source", "evidence_ref",
-        "artifact_present", "artifact_sha256", "report",
+        "artifact_present", "artifact_sha256", "report", "direct_attempt", "python_inputs_sha256",
     ):
         if key in receipt:
             result[key] = receipt.get(key)

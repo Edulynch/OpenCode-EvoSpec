@@ -475,6 +475,7 @@ def _execute_operation(
         tasks = _read_tasks(root, state, feature_id)
         criterion, task, mandate = _verification_target(state, feature, tasks, data)
         reusable = _reusable_objective_evidence(store, state, feature, task, criterion)
+        attempt = _direct_attempt(state, feature, task) if criterion["check_kind"] == "python-unittest" else None
         return {
             "mode": "COMPOSED", "revision": state["revision"],
             "feature_id": feature_id,
@@ -484,6 +485,7 @@ def _execute_operation(
             "criterion_id": criterion["id"],
             "check_kind": criterion["check_kind"], "check_target": criterion["check_target"],
             **({"reusable_evidence": reusable} if reusable is not None else {}),
+            **({"direct_attempt": attempt} if attempt is not None else {}),
             **({"observation_attempt": _observation_attempt(state, feature, task, criterion)}
                if criterion["check_kind"] == "observed-shell" else {}),
         }
@@ -2000,12 +2002,14 @@ def _mutate(
         artifact_sha256: str | None = None
         report: str | None = None
         shell_observation = None
+        direct = data.get("direct_observation")
         if method in ("python-unittest", "node-test", "observed-shell"):
             _keys(data, {
                 "feature_id", "criterion_id", "exit_code", "output_sha256",
                 "check_kind", "check_target", "task_id",
                 "mandate_id", "verification_basis",
-            } | ({"shell_observation"} if method == "observed-shell" else set()))
+            } | ({"shell_observation"} if method == "observed-shell" else set())
+              | ({"direct_observation"} if method == "python-unittest" else set()))
             exit_code = data.get("exit_code")
             if type(exit_code) is not int or not 0 <= exit_code <= 255:
                 raise ContinuityError("INVALID_REQUEST", "check exit code must be between 0 and 255")
@@ -2014,6 +2018,26 @@ def _mutate(
                 raise ContinuityError("INVALID_REQUEST", "check output digest must be a SHA-256 value")
             evidence_status = "VERIFIED" if exit_code == 0 else "FAILED"
             source = "CALLER_FORWARDED_UNATTESTED"
+            if "direct_observation" in data:
+                from .bounded_check import TestObservation, TestScope, snapshot
+
+                if (
+                    not isinstance(direct, TestObservation) or mandate is None
+                    or direct.scope.attempt != _direct_attempt(state, feature, task)
+                    or direct.scope != TestScope(store.root, state["revision"], feature_id, mandate["id"],
+                                                task_id, criterion["id"], criterion["check_target"], direct.scope.attempt)
+                    or direct.exit_code != exit_code or direct.output_sha256 != output_digest
+                    or data.get("verification_basis") != basis
+                ):
+                    raise ContinuityError("OBSERVATION_REQUIRED", "expected a current Direct observation")
+                source = "CODEX_DIRECT_OBSERVED"
+
+                def assert_python_inputs() -> None:
+                    if snapshot(store.root) != direct.inputs:
+                        raise ContinuityError("OBSERVATION_STALE", "Python inputs changed during verification")
+
+                assert_python_inputs()
+                commit_guard = assert_python_inputs
             if method == "observed-shell":
                 attempt_number, origin, window = _observation_attempt(state, feature, task, criterion)
                 observed = data.get("shell_observation")
@@ -2106,6 +2130,12 @@ def _mutate(
             check["output_sha256"] = cast(str, data["output_sha256"])
             if shell_observation is not None:
                 check["shell_observation"] = shell_observation
+            if direct is not None:
+                from .bounded_check import TestObservation
+
+                assert isinstance(direct, TestObservation)
+                check["direct_attempt"] = direct.scope.attempt
+                check["python_inputs_sha256"] = direct.inputs
         elif method == "artifact-present":
             assert artifact_present is not None
             check["artifact_present"] = artifact_present
@@ -2240,7 +2270,7 @@ def _mutate(
         task_views = tuple(_continuity_task_view(item) for item in tasks)
 
         def assert_current_artifacts() -> None:
-            if stale := continuity_stale_artifacts(state_view, feature_view, task_views, store.artifact_hash):
+            if stale := continuity_stale_artifacts(state_view, feature_view, task_views, store.evidence_hash):
                 raise ContinuityError(
                     "CLOSE_BLOCKED" if operation == "close" else "ACCEPTANCE_BLOCKED",
                     "verified artifact is missing or changed: " + ", ".join(sorted(set(stale.values()))),
@@ -2482,7 +2512,7 @@ def _publish_mutation(
     changed_directories = {path.split("/")[1] for path in writes if path.count("/") == 2}
     for feature_id, entry in candidate["features"].items():
         if entry["directory"] in changed_directories:
-            parsed = _parse_all_documents(store.root, candidate, feature_id, writes=writes, artifact_hash=store.artifact_hash)
+            parsed = _parse_all_documents(store.root, candidate, feature_id, writes=writes, artifact_hash=store.evidence_hash)
             prior = state["features"].get(feature_id)
             if prior is None:
                 continue
@@ -2567,7 +2597,7 @@ def _stage_task_progress(
     progress = refresh_task_progress(
         content.decode("utf-8"), state, feature_id, _plain_record(feature), tasks,
         anchors=spec_criterion_anchors(spec.decode("utf-8"), spec_path),
-        artifact_hash=store.artifact_hash,
+        artifact_hash=store.evidence_hash,
     ).encode("utf-8")
     if force or progress != content:
         writes[relative] = (progress, before)
@@ -3011,13 +3041,24 @@ def _end_observation_window(attempt: ContinuityAttempt) -> None:
         attempt["observation_end_ms"] = max(attempt["observation_start_ms"], time_ns() // 1_000_000)
 
 
+def _direct_attempt(
+    state: ContinuityStateData, feature: ContinuityFeatureDocument, task: ContinuityTaskDocument,
+) -> int | None:
+    latest = next((a for a in reversed(state["attempts"]) if a["task_id"] == task["id"]), None)
+    if (latest is None or not continuity_attempt_success_attributed(latest)
+            or latest.get("feature_id") != feature["id"] or latest.get("task_digest") != _digest(task)
+            or latest.get("feature_cycle") != state["features"][feature["id"]]["cycle"]):
+        return None
+    return latest["attempt"]
+
+
 def _reusable_objective_evidence(
     store: ContinuityPersistence, state: ContinuityStateData, feature: ContinuityFeatureDocument,
     task: ContinuityTaskDocument, criterion: ContinuityCriterionDocument,
 ) -> dict[str, object] | None:
     kind = criterion["check_kind"]
-    if kind not in ("artifact-present", "observed-shell"):
-        return None  # Existing executable receipts are caller-forwarded, not host attestations.
+    if kind not in ("artifact-present", "observed-shell", "python-unittest"):
+        return None
     task_id = task["id"]
     check = continuity_current_checks(
         _continuity_state_view(state), _continuity_feature_view(feature, state),
@@ -3038,6 +3079,13 @@ def _reusable_objective_evidence(
     if kind == "artifact-present":
         if check["source"] != "CORE_OBSERVED" or store.artifact_hash(criterion["check_target"]) != check.get("artifact_sha256"):
             return None
+    elif kind == "python-unittest":
+        from .bounded_check import snapshot
+
+        if check["source"] != "CODEX_DIRECT_OBSERVED" or snapshot(store.root) != check.get("python_inputs_sha256"):
+            return None
+        return {key: check[key] for key in ("evidence_ref", "source", "recorded_revision", "python_inputs_sha256",
+                                             "direct_attempt", "exit_code", "output_sha256", "evidence_status")}
     elif check["source"] != "OPENCODE_SHELL_OBSERVED":
         return None
     return {key: check[key] for key in ("evidence_ref", "source", "recorded_revision")}
@@ -3360,7 +3408,7 @@ def _upgrade_markdown(
         if state["features"] and not (state.get("identity_metadata") and state.get("semantic_digests")):
             raise ContinuityError("UPGRADE_UNSAFE", "refresh requires admitted Feature identities and definitions")
         for feature_id in state["features"]:
-            writes.update(refresh_feature_documents(store.root, state, feature_id, artifact_hash=store.artifact_hash))
+            writes.update(refresh_feature_documents(store.root, state, feature_id, artifact_hash=store.evidence_hash))
         if PROJECT_DECISIONS_PATH in state["documents"]:
             decisions = store.read_document_bytes(PROJECT_DECISIONS_PATH)
             if decisions is None:
@@ -3422,7 +3470,7 @@ def _upgrade_markdown(
                 "feature_id": feature_id,
                 "decisions": _plain_records(decisions),
             }
-        writes.update(_writes_for_feature(store.root, state, feature_id, docs, artifact_hash=store.artifact_hash))
+        writes.update(_writes_for_feature(store.root, state, feature_id, docs, artifact_hash=store.evidence_hash))
     _refresh_document_metadata(candidate, writes)
     candidate["revision"] = state["revision"] + 1
     store.commit(

@@ -415,7 +415,12 @@ def continuity_shell_observation_valid(value: object) -> TypeGuard[ContinuityShe
     )
 
 
+PYTHON_INPUTS = ":python-unittest:v1"
+
+
 class ContinuityCheck(TypedDict):
+    direct_attempt: NotRequired[int]
+    python_inputs_sha256: NotRequired[str]
     criterion_id: str
     criterion_digest: str
     check_kind: str
@@ -1073,7 +1078,7 @@ def validate_continuity_state(
         "mandate_id", "feature_id", "feature_cycle", "purpose",
         "evidence_status", "source", "evidence_ref", "input_snapshot_before",
         "input_snapshot_after", "artifact_present", "artifact_sha256", "report", "outcome_digest",
-        "increment_digest", "shell_observation",
+        "increment_digest", "shell_observation", "direct_attempt", "python_inputs_sha256",
     }
     check_mandate_ids: set[str] = set()
     # Each verification mutation advances one state revision and admits one receipt.
@@ -1156,6 +1161,24 @@ def validate_continuity_state(
                 or kind in ("artifact-present", "observed-shell") and not new_record
             )
             or ("shell_observation" in check) != (kind == "observed-shell")
+            or ("direct_attempt" in check) != (check.get("source") == "CODEX_DIRECT_OBSERVED")
+            or ("python_inputs_sha256" in check) != ("direct_attempt" in check)
+            or "direct_attempt" in check and (
+                not new_record or kind != "python-unittest" or "mandate_id" not in check
+                or type(check["direct_attempt"]) is not int or check.get("exit_code") not in (0, 1)
+                or not isinstance(check["python_inputs_sha256"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", check["python_inputs_sha256"])
+                or not any(
+                    a["task_id"] == check["task_id"] and a["attempt"] == check["direct_attempt"]
+                    and a.get("feature_id") == check.get("feature_id")
+                    and a.get("feature_cycle") == check.get("feature_cycle")
+                    and a.get("task_digest") == check.get("task_digest")
+                    and type(check["recorded_revision"]) is int
+                    and a.get("reported_revision", revision) < check["recorded_revision"]
+                    and continuity_attempt_success_attributed(a)
+                    for a in cast(list[ContinuityAttempt], cast(object, attempts))
+                )
+            )
             or kind == "observed-shell" and (
                 not continuity_shell_observation_valid(check.get("shell_observation"))
                 or check.get("source") != "OPENCODE_SHELL_OBSERVED"
@@ -1225,7 +1248,7 @@ def validate_continuity_state(
                     or (
                         kind in ("python-unittest", "node-test")
                         and (
-                            check.get("source") != "CALLER_FORWARDED_UNATTESTED"
+                            check.get("source") not in ("CALLER_FORWARDED_UNATTESTED", "CODEX_DIRECT_OBSERVED")
                             or check.get("evidence_status") != (
                                 "VERIFIED" if check.get("exit_code") == 0 else "FAILED"
                             )

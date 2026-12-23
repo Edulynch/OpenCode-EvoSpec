@@ -56,8 +56,8 @@ evospec direct write plan --revision N --data -
   to its shell. EvoSpec uses `codex:<thread UUID>` for continuity. Local environment variables are mutable
   and cannot establish who answered a question. The adapter cannot sandbox a process with project access.
 - `read` covers inspection and previews. `write` covers ordinary changes such as `specify`, `plan`,
-  Task execution reports and `verify` for Core-observed artifacts or review reports. Direct never executes
-  a proposed test. A review report remains subject to independent review.
+  Task execution reports and `verify` for Core-observed artifacts or review reports. Neither runs tests.
+  A review report remains subject to independent review.
 - `decide` is a stop signal for protected operations. Direct returns `CONFIRMATION_REQUIRED` before
   calling the decision handler. This also applies to requests for a mandate with `close_feature: true`.
   Direct has no queue or automatic fallback. Reopen the current proposal through a trusted host.
@@ -72,6 +72,30 @@ evospec direct write plan --revision N --data -
   after replacement can return `PUBLICATION_UNCERTAIN`. Inspect status before replaying any change.
 
 <a id="private-review"></a>
+
+### Observed Python tests in Direct
+
+For a trusted standard-library project and authorized test execution, use
+`evospec direct test verify --revision N --data -`. Pass exactly `feature_id`, `mandate_id`,
+`task_id` and `criterion_id`. Direct reads the bound `python-unittest` module from Core after an
+attributable implementation report. Arbitrary commands, supplied outcomes, MCP and `--ordinary` are
+outside this route. No user decision or acceptance follows from a test.
+
+The runner uses the EvoSpec interpreter with `-I -S -B`, a minimal environment, no stdin and a
+30-second process timeout. It copies only Python sources into a temporary working directory.
+It skips dot entries, `venv`, `node_modules` and `__pycache__`, rejects links and limits traversal
+to 4096 entries, 24 levels and 8 MiB of sources. The fingerprint covers paths, bytes, interpreter
+version, platform and runner policy. Use compatible clients before writing new receipts.
+Only use self-contained, trusted tests. The child inherits host permissions and can still access
+external resources. The snapshot cannot establish the freshness of external data or services.
+
+Core records the attempt, scope, method, source `CODEX_DIRECT_OBSERVED`, input digest, exit code
+and digest of the completion summary. Project output is discarded. Inspect `observed_test` for
+`VERIFIED` or `FAILED` even on CLI success. No completed tests, skips, incomplete output, denial or
+timeout leave no new receipt. Reread status after interruption and recover any pending journal.
+Drift invalidates reuse. A current success returns `reused: true` and `reusable_evidence` at the
+same revision. OpenCode can reuse it as well. Forwarded receipts and review reports cannot supply
+this observation.
 
 ### Conversational working notes
 

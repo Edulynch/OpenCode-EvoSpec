@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from typing import Any
 import unittest
@@ -543,6 +544,137 @@ class CodexDirectTests(unittest.TestCase):
         self.call("decide", "complete", 5, feature, "CONFIRMATION_REQUIRED")
         self.assertEqual(snapshot(self.root), before)
         self.assertEqual(self.invoke("read", "status")["feature"]["status"], "OPEN")
+
+    def _python_check(self) -> tuple[dict[str, Any], Path]:
+        ids = self._report("python-unittest", "tests.test_export")
+        (self.root / "tests").mkdir()
+        path = self.root / "tests/test_export.py"
+        path.write_text(
+            "import os, unittest, export\nclass Export(unittest.TestCase):\n"
+            "    def test_format(self):\n"
+            "        print('sensitive-test-output')\n"
+            "        self.assertNotIn('EVOSPEC_FIXTURE_SECRET', os.environ)\n"
+            "        self.assertEqual(export.format, 'CSV')\n", encoding="utf-8",
+        )
+        (self.root / "export.py").write_text("format = 'CSV'", encoding="utf-8")
+        return ids, path
+
+    def test_direct_test_observed_reuse_and_changed_inputs(self) -> None:
+        ids, path = self._python_check()
+        with patch.dict(os.environ, EVOSPEC_FIXTURE_SECRET="fixture-token"):
+            reply = self.call("test", "verify", 4, ids)
+        observed = reply["observed_test"]
+        self.assertEqual((observed["source"], observed["direct_attempt"], observed["evidence_status"]),
+                         ("CODEX_DIRECT_OBSERVED", 1, "VERIFIED"))
+        ledger = (self.root / ".evospec/continuity.json").read_bytes()
+        self.assertNotIn(b"sensitive-test-output", ledger)
+        self.assertNotIn(b"fixture-token", ledger)
+        with patch("evospec.bounded_check.observe", side_effect=AssertionError("must not run")):
+            self.call("test", "verify", 4, ids, "STALE_REVISION")
+            reused = self.call("test", "verify", 5, ids)
+        self.assertTrue(reused["reused"])
+        self.assertEqual(reused["reusable_evidence"]["evidence_ref"], reply["receipt"]["evidence_ref"])
+        self.assertEqual((self.root / ".evospec/continuity.json").read_bytes(), ledger)
+        (self.root / "export.py").write_text("format = 'PDF'", encoding="utf-8")
+        view = json.loads(protocol(self.root, json.dumps({
+            "action": "continuity", "session_id": "opencode-fixture", "operation": "review",
+            "expected_revision": 5, "data": {"feature_id": ids["feature_id"]},
+        })))["continuity"]
+        criterion = view["review_feature"]["criteria"][0]
+        self.assertEqual(criterion["evidence_status"], "STALE")
+        self.assertEqual(criterion["evidence"]["python_inputs_sha256"], observed["python_inputs_sha256"])
+        self.assertNotIn("reusable_evidence", self.call("read", "verify_preflight", 5, ids))
+        failed = self.call("test", "verify", 5, ids)["observed_test"]
+        self.assertEqual((failed["evidence_status"], failed["exit_code"]), ("FAILED", 1))
+        self.assertNotIn("reusable_evidence", self.call("read", "verify_preflight", 6, ids))
+        path.write_text(path.read_text().replace("'CSV'", "'PDF'"), encoding="utf-8")
+        self.assertEqual(self.call("test", "verify", 6, ids)["observed_test"]["exit_code"], 0)
+
+    def test_direct_test_denied_timeout_and_incomplete_are_pending(self) -> None:
+        ids, path = self._python_check()
+        before = snapshot(self.root)
+        for error in (PermissionError(), subprocess.TimeoutExpired("fixture", 30)):
+            with patch("evospec.bounded_check.subprocess.run", side_effect=error):
+                self.call("test", "verify", 4, ids, "OBSERVATION_UNAVAILABLE")
+        self.assertEqual(snapshot(self.root), before)
+        path.write_text("import time; time.sleep(10)", encoding="utf-8")
+        with patch("evospec.bounded_check._TIMEOUT_SECONDS", 0.5):
+            self.call("test", "verify", 4, ids, "OBSERVATION_UNAVAILABLE")
+        for code in ("import os; os._exit(0)", "import unittest", "raise SystemExit(1)"):
+            path.write_text(code, encoding="utf-8")
+            self.call("test", "verify", 4, ids, "OBSERVATION_UNAVAILABLE")
+        self.assertEqual(self.invoke("read", "status")["revision"], 4)
+        self.assertEqual(json.loads((self.root / ".evospec/continuity.json").read_bytes())["checks"], [])
+
+    def test_direct_test_requires_supported_target_and_completed_attempt(self) -> None:
+        spec = {**_SPEC, "criteria": [{"description": "Export", "check_kind": "python-unittest",
+                                       "check_target": "tests.test_export"}]}
+        feature = self.call("write", "specify", 0, spec)["feature"]
+        work = self.call("write", "implement", 1, {"feature_id": feature["id"], "phase": "start",
+                                                  "mode": "ALL", "close_feature": False})
+        ids = {"feature_id": feature["id"], "mandate_id": work["feature"]["mandate"]["id"],
+               "task_id": feature["tasks"][0]["id"], "criterion_id": feature["criteria"][0]["id"]}
+        with patch("evospec.bounded_check.observe", side_effect=AssertionError("must not run")):
+            self.call("test", "verify", 2, ids, "OBSERVATION_UNAVAILABLE")
+
+    def test_direct_test_rejects_node_without_a_runner(self) -> None:
+        ids = self._report("node-test", "tests/export.test.mjs")
+        with patch("evospec.bounded_check.observe", side_effect=AssertionError("must not run")):
+            self.call("test", "verify", 4, ids, "UNSUPPORTED_EVIDENCE_METHOD")
+
+    def test_direct_test_rejects_forged_receipts_and_unscoped_execution(self) -> None:
+        ids, _ = self._python_check()
+        before = snapshot(self.root)
+        with patch("evospec.bounded_check.observe", side_effect=AssertionError("must not run")):
+            for key in ("command", "check_target", "direct_observation", "exit_code", "output_sha256",
+                        "direct_attempt", "report", "shell_observation", "python_inputs_sha256"):
+                self.call("test", "verify", 4, {**ids, key: "fake"}, "INVALID_REQUEST")
+            self.ordinary("test", "verify", 4, ids, "CONFIRMATION_REQUIRED")
+            self.call("test", "verify", 4, {**ids, "mandate_id": "wrong"}, "MANDATE_MISMATCH")
+            self.call("test", "verify", 4, {**ids, "feature_id": "wrong"}, "FEATURE_REQUIRED")
+            pre = self.call("read", "verify_preflight", 4, ids)
+            with self.assertRaises(ContinuityError) as denied:
+                self.core.continuity("verify", 4, "fixture", {
+                    **ids, "direct_observation": {}, "exit_code": 0, "output_sha256": "0" * 64,
+                    "check_target": pre["check_target"], "check_kind": pre["check_kind"],
+                })
+            self.assertEqual(denied.exception.code, "OBSERVATION_REQUIRED")
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_direct_test_drift_before_commit_and_journal_recovery(self) -> None:
+        from dataclasses import replace as change
+        from evospec.bounded_check import TestScope, observe
+
+        ids, path = self._python_check()
+        original = path.read_bytes()
+        scope = TestScope(self.root, 4, ids["feature_id"], ids["mandate_id"], ids["task_id"],
+                          ids["criterion_id"], "tests.test_export", 1)
+        receipt = observe(scope)
+        for foreign in (change(scope, root=self.root.parent), change(scope, revision=3),
+                        change(scope, attempt=2), change(scope, criterion="other")):
+            with patch("evospec.bounded_check.observe", return_value=change(receipt, scope=foreign)):
+                self.call("test", "verify", 4, ids, "OBSERVATION_REQUIRED")
+        path.write_bytes(original + b"\n")
+        with patch("evospec.bounded_check.observe", return_value=receipt):
+            self.call("test", "verify", 4, ids, "OBSERVATION_STALE")
+        path.write_bytes(original)
+        replace = os.replace
+        calls = 0
+
+        def interrupt(source: Path, target: Path) -> None:
+            nonlocal calls
+            if Path(target).name == "continuity.json":
+                calls += 1
+                if calls == 2:
+                    raise PermissionError("fixture")
+            replace(source, target)
+
+        with patch.object(os, "replace", side_effect=interrupt):
+            self.call("test", "verify", 4, ids, "PUBLICATION_UNCERTAIN")
+        with patch("evospec.bounded_check.observe", side_effect=AssertionError("must not rerun")):
+            self.call("write", "resume", 4, {})
+            self.assertTrue(self.call("test", "verify", 5, ids)["reused"])
+        self.assertEqual(len(json.loads((self.root / ".evospec/continuity.json").read_bytes())["checks"]), 1)
 
     def test_no_manual_or_forged_shell_receipt_and_no_test_execution(self) -> None:
         ids = self._report("python-unittest", "tests.test_export")

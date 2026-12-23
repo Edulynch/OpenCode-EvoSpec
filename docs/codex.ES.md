@@ -86,7 +86,19 @@ seleccionada, usa la lista para identificarla antes de continuar.
 
 🖐️ **¿Qué queda pendiente?** Direct permite ver la propuesta. Una respuesta del chat, un permiso de
 terminal o `direct decide` no la aprueban. Usa un canal de confianza para decisiones del proyecto,
-sustituciones, resultados de pruebas, veredictos, aceptación y cierre.
+sustituciones, resultados manuales de pruebas, veredictos, aceptación y cierre.
+
+### 🧪 Captura el resultado de una prueba de Python
+
+Después de informar del trabajo, pide a Codex «Ejecuta la prueba de exportación del criterio
+y reutiliza la evidencia vigente si existe». Direct admite módulos de Python `unittest`
+autocontenidos que solo usan la biblioteca estándar. Usa proyectos de confianza porque las
+pruebas se ejecutan con los permisos del entorno.
+
+Usa `evospec direct test verify --revision N --data -` con los cuatro ID de `verify_preflight`.
+Direct elige el módulo del criterio y registra el resultado automáticamente. Consulta
+`observed_test.evidence_status` o `reused`. Si falta el resultado, la prueba queda pendiente.
+Consulta el [alcance y los límites](agent-protocol.md#observed-python-tests-in-direct).
 
 ### 💬 Aclaraciones en el chat
 

@@ -118,7 +118,8 @@ class Project:
     def call(self, params: dict[str, JsonValue], form: _Form | None = None) -> dict[str, object]:
         name = params.get("name")
         args = params.get("arguments")
-        if not isinstance(name, str) or name not in _OPERATIONS or not isinstance(args, dict):
+        test = self.transport == "direct" and name == "test"
+        if not isinstance(name, str) or (not test and name not in _OPERATIONS) or not isinstance(args, dict):
             raise ProtocolError("unknown tool or missing arguments")
         if set(args) - {"operation", "expected_revision", "data"}:
             raise ProtocolError("only operation, expected_revision and data are tool arguments")
@@ -128,7 +129,9 @@ class Project:
         })
         data: dict[str, object] = dict(fields)
         direct_note = self.transport == "direct" and name == "write" and operation == "working_note"
-        if not direct_note and (operation not in _OPERATIONS[name] or (name == "read") != is_read_operation(operation, data)):
+        if test and operation != "verify":
+            raise ProtocolError("test only supports verify")
+        if not test and not direct_note and (operation not in _OPERATIONS[name] or (name == "read") != is_read_operation(operation, data)):
             raise ProtocolError("operation or phase not allowed through this tool")
         if name != "read" and revision is None:
             raise ProtocolError("a write requires an exact expected_revision")
@@ -161,6 +164,9 @@ class Project:
         # Never import a model-supplied exit code, digest or shell observation.
         _only(data, "feature_id", "criterion_id", "task_id", "mandate_id", "report")
         target = {k: v for k, v in data.items() if k != "report"}
+        if name == "test" and (set(data) != {"feature_id", "task_id", "criterion_id", "mandate_id"}
+                               or not all(isinstance(v, str) and v for v in data.values())):
+            raise ProtocolError("test requires exactly the four scope IDs")
         pre = core.continuity("verify_preflight", revision, session, target)
         kind = pre["check_kind"]
         receipt = {
@@ -170,7 +176,33 @@ class Project:
                                     "increment_digest") if k in pre
             },
         }
-        if kind == "review" and name == "write":
+        if name == "test":
+            from .bounded_check import TestScope, observe
+
+            if kind != "python-unittest":
+                raise ContinuityError("UNSUPPORTED_EVIDENCE_METHOD", "test supports only python-unittest")
+            attempt = pre.get("direct_attempt")
+            if type(attempt) is not int:
+                raise ContinuityError("OBSERVATION_UNAVAILABLE", "report successful implementation first")
+            if "reusable_evidence" in pre:
+                return {**pre, "reused": True}
+            assert revision is not None
+            observation = observe(TestScope(
+                self.root, revision, str(pre["feature_id"]), str(pre["mandate_id"]), str(pre["task_id"]),
+                str(pre["criterion_id"]), str(pre["check_target"]), attempt,
+            ))
+            self.check()
+            receipt.update(direct_observation=observation, exit_code=observation.exit_code,
+                           output_sha256=observation.output_sha256)
+            result = core.continuity("verify", revision, session, receipt, compact=True)
+            result["observed_test"] = {
+                **target, "check_kind": kind, "check_target": pre["check_target"],
+                "source": "CODEX_DIRECT_OBSERVED", "direct_attempt": attempt,
+                "python_inputs_sha256": observation.inputs, "output_sha256": observation.output_sha256,
+                "exit_code": observation.exit_code, "evidence_status": "FAILED" if observation.exit_code else "VERIFIED",
+            }
+            return result
+        elif kind == "review" and name == "write":
             receipt["report"] = data.get("report")
         elif (kind in ("python-unittest", "node-test") and name == "decide"
               and form is not None and "report" not in data):

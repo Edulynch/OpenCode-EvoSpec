@@ -444,6 +444,16 @@ class ContinuityPersistence:
             raise ContinuityError("LIMIT_EXCEEDED", f"{relative} exceeds the document size limit")
         return content
 
+    def evidence_hash(self, relative: str) -> str | None:
+        """Resolve the reserved input scope separately from repository artifact paths."""
+        from .domain import PYTHON_INPUTS
+
+        if relative == PYTHON_INPUTS:
+            from .bounded_check import snapshot
+
+            return snapshot(self.__root)
+        return self.artifact_hash(relative)
+
     def artifact_hash(self, relative: str) -> str | None:
         """Observe only the explicitly bound artifact, without traversing siblings."""
         if not continuity_check_descriptor_valid("artifact-present", relative):
