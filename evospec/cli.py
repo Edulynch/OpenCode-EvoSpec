@@ -44,6 +44,10 @@ def _parser() -> _ArgumentParser:
     commands.add_parser("status")
     commands.add_parser("doctor")
     _ = commands.add_parser("update", help="Check for a newer stable release; show manual install and indexed integration refresh commands")
+    review = commands.add_parser("review", allow_abbrev=False, help="Review a Feature in the local terminal")
+    review.add_argument("feature", help="Exact Feature code or ID")
+    review.add_argument("--approve-all", action="store_true", help="Confirm all displayed pending reports together")
+    review.add_argument("--close", action="store_true", help="Separately confirm acceptance and closure when ready")
     direct = commands.add_parser("direct", allow_abbrev=False, help="Experimental Codex shell adapter")
     direct.add_argument("tool", choices=("read", "write", "decide", "confirm", "test"),
                         help="Read, write, run a scoped test with test verify, or request confirm clarify.")
@@ -93,6 +97,10 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
             parser.error("update does not accept --project")
         return check_update(parser.version, target)
     root = Path(arguments.root or ".")
+    if arguments.command == "review":
+        from .terminal_review import run
+
+        return run(root, arguments.feature, arguments.approve_all, arguments.close, target)
     if arguments.command == "doctor" and arguments.root is None:
         try:
             project = _nearest_project()

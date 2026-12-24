@@ -12306,6 +12306,98 @@ if __name__ == "__main__":
             self.assertEqual(len(closed["acceptance_history"]), 1)
             self.assertEqual(len(closed["closure_history"]), 1)
 
+    def test_terminal_review_batch_and_completion(self) -> None:
+        from io import StringIO
+        from evospec.cli import main
+
+        with self._temp() as temporary:
+            root = Path(temporary).resolve()
+            current = self.call(root, "specify", 0, data={
+                "title": "Terminal review", "outcome": "Review all views.",
+                "criteria": [{"description": f"View {i}", "check_kind": "review", "check_target": f"view{i}"}
+                             for i in range(24)],
+                "tasks": [{"title": "Review views", "criteria": list(range(24))}],
+            })
+            feature = _selected_feature(current)
+            task, = feature["tasks"]
+            current = self.report_success(root, current, task)
+            for criterion in feature["criteria"]:
+                current = self.call(root, "verify", current["revision"], data={
+                    "feature_id": feature["id"], "task_id": task["id"], "criterion_id": criterion["id"],
+                    "check_kind": "review", "check_target": criterion["check_target"], "report": "Current inspection.",
+                })
+            ledger = root / ".evospec" / "continuity.json"
+            current = self.call(root, "specify", current["revision"], data={
+                "title": "Unrelated", "outcome": "Keep this open.",
+                "criteria": [{"description": "Other", "check_kind": "review", "check_target": "Other"}],
+                "tasks": [{"title": "Other task", "criteria": [0]}],
+            })
+            before = ledger.read_bytes()
+            args = ["--project", str(root), "review", "001"]
+            both = [*args, "--approve-all", "--close"]
+            output = StringIO()
+            self.assertEqual(main(args, output), 0)
+            self.assertIn("Pending reports: 24", output.getvalue())
+            self.assertEqual(main([*args[:-1], "099"], output), 2)
+            self.assertEqual(main([*args, "--close"], output), 2)
+            self.assertEqual(main(both, output), 2)
+            self.assertEqual(ledger.read_bytes(), before)
+
+            class Terminal(StringIO):
+                def isatty(self) -> bool:
+                    return True
+
+            out = Terminal()
+            session = "terminal:" + "a" * 32
+            forged = session + ":complete:" + "b" * 32
+            with self.assertRaises(ContinuityError):
+                execute(root, "review_decision", current["revision"], session,
+                        {"feature_id": feature["id"]}, terminal_receipt=forged)
+            with self.assertRaises(ContinuityError):
+                execute(root, "complete", current["revision"], session,
+                        {"feature_id": feature["id"], "terminal_receipt": forged})
+            self.assertEqual(ledger.read_bytes(), before)
+
+            def concurrent_edit(*_: object) -> bool:
+                nonlocal current
+                current = self.call(root, "plan", current["revision"], data={
+                    "feature_id": _selected_feature(current)["id"], "plan": "Independent work.",
+                })
+                return True
+
+            with patch("evospec.terminal_review._confirm", side_effect=concurrent_edit):
+                self.assertEqual(main(both, out), 2)
+            self.assertEqual(current["revision"], json.loads(before)["revision"] + 1)
+            before = ledger.read_bytes()
+            self.assertFalse(json.loads(before).get("review_decisions"))
+            with patch("evospec.terminal_review.secrets.token_hex", return_value="abc123"):
+                with patch("sys.stdin", StringIO("APPROVE abc123\n")):
+                    self.assertEqual(main(both, out), 2)
+                with patch("sys.stdin", Terminal("APPROVE wrong\n")):
+                    self.assertEqual(main(both, out), 1)
+                with patch("evospec.terminal_review.project_directory_id", side_effect=[(1, 1), (1, 2)]), \
+                        patch("sys.stdin", Terminal("APPROVE abc123\n")):
+                    self.assertEqual(main(both, out), 2)
+                self.assertEqual(ledger.read_bytes(), before)
+                with patch("sys.stdin", Terminal("APPROVE abc123\n\n")):
+                    self.assertEqual(main(both, out), 1, out.getvalue()[-500:])
+                state = json.loads(ledger.read_bytes())
+                self.assertEqual(state["revision"], current["revision"] + 1)
+                decisions = state["review_decisions"]
+                self.assertEqual(len(decisions), 24)
+                self.assertEqual(len({d["verdict_message_id"] for d in decisions}), 1)
+                self.assertIn(":review_decision:", decisions[0]["verdict_message_id"])
+                self.assertFalse(state.get("closures"))
+                with patch("sys.stdin", Terminal("CLOSE abc123\n")):
+                    self.assertEqual(main(both, out), 0, out.getvalue()[-500:])
+            state = json.loads(ledger.read_bytes())
+            self.assertEqual(state["revision"], current["revision"] + 2)
+            self.assertEqual(state["features"][feature["id"]]["status"], "CLOSED")
+            self.assertEqual(state["features"][_selected_feature(current)["id"]]["status"], "OPEN")
+            self.assertIn(":complete:", state["closures"][0]["observed_message_id"])
+            self.assertEqual(state["review_decisions"], decisions)
+            self.assertEqual(main(args, output), 0)
+
     def test_grouped_review_rolls_back_if_any_report_is_stale_and_rejects_replay(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)

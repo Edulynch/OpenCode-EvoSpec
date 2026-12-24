@@ -11,6 +11,7 @@ from .persistence import FileOperations
 
 class _HostOptions(TypedDict, total=False):
     codex_elicitation: str
+    terminal_receipt: str
     direct_confirmation: object
     compact: bool
 
@@ -38,7 +39,7 @@ class WorkflowService:
         self, operation: str, expected_revision: int | None,
         session_id: str, data: dict[str, object] | None = None,
         *, opencode_observed: bool = False, codex_elicitation: str | None = None,
-        direct_confirmation: object | None = None, compact: bool = False,
+        terminal_receipt: str | None = None, direct_confirmation: object | None = None, compact: bool = False,
     ) -> dict[str, object]:
         """Run one Composed operation through continuity and its persistence layer."""
         options: _HostOptions = {}
@@ -46,6 +47,8 @@ class WorkflowService:
             options["codex_elicitation"] = codex_elicitation
         if direct_confirmation is not None:
             options["direct_confirmation"] = direct_confirmation
+        if terminal_receipt is not None:
+            options["terminal_receipt"] = terminal_receipt
         if compact:
             options["compact"] = True
         return execute_continuity(

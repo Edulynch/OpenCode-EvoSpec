@@ -96,6 +96,7 @@ from .domain import (
     TOOL_DECISION_SOURCES,
     ToolDecisionSource,
     codex_elicitation_identity,
+    terminal_identity,
     CONTINUITY_CHECK_METHODS,
     UNBOUND_CHECK,
     PROJECT_ADOPTION_PATH,
@@ -298,6 +299,7 @@ def execute(
     operations: FileOperations | None = None,
     *,
     opencode_observed: bool = False,
+    terminal_receipt: str | None = None,
     codex_elicitation: str | None = None,
     direct_confirmation: object | None = None,
     compact: bool = False,
@@ -329,13 +331,18 @@ def execute(
         if opencode_observed or not codex_elicitation_identity(session_id, codex_elicitation) or not (direct or bound):
             raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "invalid Codex decision observation")
         source = "CODEX_MCP_ELICITATION"
-    if operation == "complete" and not source:
+    if terminal_receipt is not None and (
+        source or direct_confirmation is not None or operation not in ("review_decision", "complete")
+        or not terminal_identity(session_id, terminal_receipt, operation) or not data.get("feature_id")
+    ):
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "invalid terminal confirmation")
+    if operation == "complete" and not source and terminal_receipt is None:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "complete requires the native human command")
-    if operation == "review_decision" and not source:
+    if operation == "review_decision" and not source and terminal_receipt is None:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "review requires a host-observed human verdict")
     if operation == "verify" and "shell_observation" in data and not opencode_observed:
         raise ContinuityError("OBSERVATION_REQUIRED", "only the host observation route can record a shell result")
-    observed_message_id = codex_elicitation if operation in ("complete", "review_decision", "discontinue", "approval_policy") else None
+    observed_message_id = (terminal_receipt or codex_elicitation) if operation in ("complete", "review_decision", "discontinue", "approval_policy") else None
     if operation in ("review_decision", "accept", "close"):
         provenance_key = "verdict_message_id" if operation == "review_decision" else "observed_message_id"
         if opencode_observed:
@@ -1625,7 +1632,10 @@ def _mutate(
     if "discontinuation" in state["features"][feature_id] and operation != "use":
         raise ContinuityError("FEATURE_DISCONTINUED", "start a new Feature to revisit discontinued work")
     if operation == "complete" and (
-        data.get("feature_id") != feature_id or _active_feature_id(state, session_id) != feature_id
+        data.get("feature_id") != feature_id or (
+            not terminal_identity(session_id, observed_message_id, "complete")
+            and _active_feature_id(state, session_id) != feature_id
+        )
     ):
         raise ContinuityError("FEATURE_REQUIRED", "complete requires the current active Feature")
     if operation == "resume" and set(data) <= {"feature_id"} and state["features"][feature_id]["status"] == "CLOSED":
@@ -2416,7 +2426,8 @@ def _mutate(
                 "id": new_acceptance_id, "feature_id": feature_id, "cycle": feature_state["cycle"],
                 "basis_revision": state["revision"], "revision": state["revision"] + 1,
                 "session_id": session_id,
-                "reason": "Confirmed through the Codex MCP form." if codex_elicitation_identity(session_id, observed_message_id)
+                "reason": "Confirmed in the EvoSpec terminal." if terminal_identity(session_id, observed_message_id, "complete")
+                else "Confirmed through the Codex MCP form." if codex_elicitation_identity(session_id, observed_message_id)
                 else "Requested through /evospec.complete." if record_acceptance
                 else _text(data.get("reason"), "reason", maximum=2048),
                 "mandate_id": mandate_id, "outcome_digest": _acceptance_definition_digest(feature, tasks),

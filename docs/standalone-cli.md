@@ -6,6 +6,37 @@
 > remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
 > workflow. See [uv distribution](#uv-distribution) for availability.
 
+## Terminal review
+
+Available from source after v0.20.0. Run in the project root or put
+`--project <root>` before `review`. Use an exact Feature code or ID, even when
+another Feature is active. No integration, model, network or MCP server is required.
+
+```sh
+evospec review 005
+evospec review 005 --approve-all
+evospec review 005 --close
+```
+
+The first command only displays the Feature, criteria, evidence reports and blockers.
+Check the project, revision and all reports. Run `evospec review 005 --approve-all --close`
+to perform both steps in one session. Type each displayed phrase in the terminal.
+Enter or end of input cancels that step. Redirected input and output cannot confirm.
+
+1. **APPROVE** accepts every displayed pending review report in one Core revision
+   (up to 200). It never supplies missing reports or changes failed test results.
+   For a subset or a rejection use the existing host review flow.
+2. **CLOSE** uses a fresh review and a separate prompt for whole-Feature acceptance
+   and closure. The Core still checks scope, documents, evidence and revision.
+   If blocked, cancelled or interrupted, inspect the Feature again. Previously
+   committed votes remain valid. Retry closure alone when ready.
+
+Exit codes are 0 for success, 1 for cancellation or interruption and 2 for errors.
+A trusted local operator controls the terminal. The terminal receipt identifies the
+session and action, without proving who typed the phrase. A program controlling a
+pseudo-terminal can submit input. Never automate a real owner's confirmation.
+Older readers may reject grouped terminal receipts. Update all readers before use.
+
 ## Supported CLI surface
 
 The CLI delegates workflow requests to the shared Core.
