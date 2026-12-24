@@ -5,35 +5,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import sys
 from typing import TextIO
 
-from .agent_protocol_schema import ProtocolError, decode_request
+from .agent_protocol_schema import ProtocolError
+from .cli_workflow import read_data
 from .codex_tools import Project, codex_projection
 from .domain import ContinuityError
 from .opencode_integration import project_directory_id
 from .persistence import IntegrationRegistryError, JsonValue, RecoveryError
-
-_MAX_DATA = 1024 * 1024
-
-
-def _data(payload: str) -> dict[str, JsonValue]:
-    try:
-        if payload == "-":
-            source = getattr(sys.stdin, "buffer", None)
-            if source is None:
-                raise ProtocolError("expected binary stdin for --data -")
-            raw: bytes = source.read(_MAX_DATA + 1)
-        else:
-            raw = payload.encode()
-        if len(raw) > _MAX_DATA:
-            raise ProtocolError("Direct data exceeds 1 MiB")
-        data = decode_request(raw.decode())
-        # JSON escapes can represent lone surrogates and exponents can overflow.
-        json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
-        return data
-    except (ValueError, RecursionError) as error:
-        raise ProtocolError("invalid UTF-8 JSON object") from error
 
 
 def _ordinary(name: str, operation: str, revision: int | None, data: dict[str, JsonValue]) -> None:
@@ -47,6 +26,8 @@ def _ordinary(name: str, operation: str, revision: int | None, data: dict[str, J
     if name == "read" and operation in ("status", "list", "tasks", "review", "use", "constitution", "stack"):
         return  # Project.call still checks the phase and exact Core schema.
     required = {"feature_id"}
+    if operation == "use" and data.get("scope", "session") != "session":
+        raise ProtocolError("executor selection is session-only")
     if name == "write" and operation in ("use", "plan"):
         pass
     elif name == "write" and operation == "implement":
@@ -71,20 +52,17 @@ def run(name: str, operation: str, revision: int | None, payload: str, output: T
     try:
         root = Path.cwd().resolve(strict=True)
         project = Project(root, project_directory_id(root), "direct")
-        data = _data(payload)
+        data = read_data(payload, legacy=True)
         if ordinary:
             _ordinary(name, operation, revision, data)
         if name == "confirm":
             from .direct_confirmation import confirm
 
-            result = confirm(project, operation, revision, data)
+            result = codex_projection(confirm(project, operation, revision, data), direct=True)
         else:
-            result = project.call({
-                "name": name,
-                "_meta": {"threadId": os.environ.get("CODEX_THREAD_ID")},
-                "arguments": {"operation": operation, "expected_revision": revision, "data": data},
-            })
-        print(json.dumps({"continuity": codex_projection(result, direct=True)}, ensure_ascii=False), file=output)
+            result = project.shell(name, operation, revision, data, thread=os.environ.get("CODEX_THREAD_ID"),
+                                   legacy=True)
+        print(json.dumps({"continuity": result}, ensure_ascii=False), file=output)
         return 0
     except ContinuityError as error:
         code, detail = error.code, str(error)

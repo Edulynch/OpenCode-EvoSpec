@@ -55,6 +55,9 @@ Codex loads the project's MCP settings only after you trust the project.
 
 ### 🧪 Direct · experimental
 
+Prefer the universal CLI for new work from source after v0.20.0. Keep the same project registration.
+For published v0.20.0 or existing scripts, use the [Direct equivalents](standalone-cli.md#direct-migration).
+
 Choose this mode for reads, plans, Task updates and review reports through the Codex shell.
 Run these commands in the same environment you prepared above.
 
@@ -66,7 +69,7 @@ evospec doctor
 
 Look for `Codex readiness: READY (Direct, experimental)`. Start Codex at the project root with that
 environment on `PATH`. The Codex shell must find the same `evospec`. Ask it to run
-`evospec direct read list` to check the connection. An empty project returns revision 0.
+`evospec --client codex list --json` to check the connection. An empty project returns revision 0.
 If the thread has no selection, use the list to identify the Feature before continuing.
 
 🔎 **Is OpenCode's skill list empty?** It can take a moment to load the project.
@@ -77,8 +80,8 @@ If the thread has no selection, use the list to identify the Feature before cont
 
 1. Open the same project folder as a writable workspace in Codex, or grant access to just that folder.
    Keep the original project in place. Copying its ledger breaks the project binding.
-2. Run `evospec direct read status` and check the Feature and revision. If the project is new or the
-   thread has no selection, run `evospec direct read list`.
+2. Run `evospec --client codex status --json` and check the Feature and revision. If the project is new or the
+   thread has no selection, run `evospec --client codex list --json`.
 3. Continue from that revision. If status shows `RECOVERY_REQUIRED`, inspect the pending change and
    follow the recovery instructions before making another edit.
 
@@ -94,7 +97,7 @@ See [discontinuation](agent-protocol.md#discontinuation).
 
 ### ✅ Is the work finished?
 
-Run `evospec direct read status` and check the Feature.
+Run `evospec --client codex status --json` and check the Feature.
 
 - 🔧 `technical_readiness` shows engineering blockers and the next step.
 - 👤 `human_readiness` shows reviews and human acceptance.
@@ -110,7 +113,7 @@ Ask Codex to verify the Task after reporting the work. For example, “Run the b
 and reuse current evidence if available.” Direct supports trusted, self-contained Python
 `unittest` modules that use only the standard library. It runs project code with host permissions.
 
-Use `evospec direct test verify --revision N --data -` with the same four IDs as `verify_preflight`.
+Use `evospec --client codex test --revision N --data - --json` with the same four IDs as `verify_preflight`.
 Direct chooses the module from the criterion and records the result automatically. Check
 `observed_test.evidence_status` or `reused`. Unavailable results stay pending.
 See [scope and limits](agent-protocol.md#observed-python-tests-in-direct).
@@ -131,7 +134,7 @@ Older readers may reject that history even if you restore the original policy.
 To change modes, look up the active Feature ID and revision. In OpenCode, run
 `/evospec.policy GROUPED FEATURE_ID REVISION` yourself with those values.
 In Codex MCP, confirm the `approval_policy` form. Direct can read the policy with
-`evospec direct read status`. The change affects the whole project.
+`evospec --client codex status --json`. The change affects the whole project.
 [See the policy rules](agent-protocol.md#project-approval-policy-v1).
 
 ### 💬 Clarify in chat
@@ -141,15 +144,15 @@ Codex and OpenCode show it as **agent-reported and unverified**. Use compatible 
 clients before saving your first note.
 
 ```powershell
-$state = (evospec direct read status | ConvertFrom-Json).continuity
-$query = @{ feature_id = $state.feature.id; work_view = 'working_notes' } | ConvertTo-Json -Compress
-$page = ($query | evospec direct read review --revision $state.revision --data - | ConvertFrom-Json).continuity
+$state = (evospec --client codex status --json | ConvertFrom-Json).continuity
+$page = (evospec --client codex review $state.feature.id --view working_notes `
+    --revision $state.revision --json | ConvertFrom-Json).continuity
 @{
     feature_id = $page.feature_id
     note_basis = $page.note_basis
     question = 'Export format?'
     answer = 'CSV only'
-} | ConvertTo-Json -Compress | evospec direct write working_note --revision $page.revision --data -
+} | ConvertTo-Json -Compress | evospec --client codex note --revision $page.revision --data - --json
 ```
 
 To correct it, reread the page and add `supersedes` with the latest note ID.
@@ -168,14 +171,14 @@ root. The shell needs access to the interactive desktop. Keep your usual securit
 2. In PowerShell 7, adapt the question and decision below. The private desktop appears for up to 35 seconds.
 
 ```powershell
-$state = (evospec direct read status | ConvertFrom-Json).continuity
+$state = (evospec --client codex status --json | ConvertFrom-Json).continuity
 $data = @{
     feature_id = $state.feature.id
     question = "Which export format will we use?"
     decision = "CSV only in this project."
 } | ConvertTo-Json -Compress
 $data | evospec direct confirm clarify --revision $state.revision --data -
-evospec direct read status
+evospec --client codex status --json
 ```
 
 3. Check the project, Feature, revision, question, decision and files. Click **Confirm decision** once
