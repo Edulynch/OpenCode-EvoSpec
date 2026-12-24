@@ -114,7 +114,6 @@ from .domain import (
     ContinuityError,
     ContinuityExecution,
     ContinuityFeatureDocument,
-    ContinuityFeatureIndex,
     ContinuityIncrementDocument,
     ContinuityMandate,
     ContinuityMandateTaskReference,
@@ -417,7 +416,7 @@ def _execute_operation(
     state = store.load()
     if operation == "specify" and state is None:
         _expect_revision(expected_revision, 0)
-        return _specify(root, store, session_id, data)
+        return _mutate(store, _empty_state(root), operation, session_id, data)
     if operation == "constitution":
         return _constitution(
             store, state if state is not None else _empty_state(root),
@@ -1535,33 +1534,6 @@ def _check_project_path_usage(
         raise ContinuityError("DECISION_PATH_IN_USE", f"{relative} is a current or recorded artifact target")
 
 
-def _specify(
-    root: Path, store: ContinuityPersistence,
-    session_id: str, data: dict[str, object],
-) -> dict[str, object]:
-    _keys(data, {"title", "outcome", "criteria", "increments", "tasks", "plan"})
-    state = _empty_state(root)
-    record, task_records = _new_feature(data, "FEATURE", state)
-    folder, _ = _new_directory(root, record["title"])
-    feature_id = record["id"]
-    plan = _text(
-        data.get("plan", ""), "plan", maximum=16_384,
-        multiline=True, allow_empty=True,
-    )
-    docs = _initial_documents(record, task_records, plan)
-    feature_state: ContinuityFeatureIndex = {
-        "directory": folder, "status": "OPEN", "cycle": 1,
-    }
-    state["features"] = {feature_id: feature_state}
-    state["default_feature_id"] = feature_id
-    state["session_features"] = {session_id: feature_id}
-    state["task_states"] = {task["id"]: {"attempts": 0} for task in task_records}
-    state["revision"] = 1
-    writes = _writes_for_feature(root, state, feature_id, docs, initial=True)
-    writes.update(_index_write(root, state, new_feature=(feature_id, folder, record["title"])))
-    return _publish_mutation(store, _empty_state(root), state, writes, session_id)
-
-
 def _mutate(
     store: ContinuityPersistence, state: ContinuityStateData, operation: str,
     session_id: str, data: dict[str, object],
@@ -1971,27 +1943,25 @@ def _mutate(
                     and current_mandate.get("task_ids", []) == bound_task_ids
                     and current_mandate.get("increment_ids", []) == bound_increment_ids
                 )
-                if (
+                same_scope = (
                     current_mandate["feature_id"] == feature_id
                     and _mandate_scope_matches(current_mandate, feature)
                     and _mandate_task_scope_matches(current_mandate, tasks)
                     and current_mandate["close_feature"] == close_feature
                     and same_bounds
-                ):
-                    if replace_id not in (None, current_mandate["id"]):
-                        raise ContinuityError(
-                            "MANDATE_MISMATCH",
-                            "replacement must name the current mandate for this Feature",
-                        )
+                )
+                if replace_id not in (None, current_mandate["id"]):
+                    raise ContinuityError(
+                        "MANDATE_MISMATCH",
+                        "replacement must name the current mandate for this Feature" if same_scope
+                        else "the supplied replacement is not the current implementation scope",
+                    )
+                if same_scope:
                     require_completed_dependencies()
                     if writes:
                         return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set,
                                                  constitution_assessed=constitution_assessed)
                     return _project(store, state, session_id)
-                if replace_id not in (None, current_mandate["id"]):
-                    raise ContinuityError(
-                        "MANDATE_MISMATCH", "the supplied replacement is not the current implementation scope",
-                    )
                 if _pending_detour(candidate, feature_id) is not None:
                     raise ContinuityError(
                         "MANDATE_ACTIVE",

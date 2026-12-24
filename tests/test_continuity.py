@@ -885,6 +885,33 @@ class ContinuityTests(unittest.TestCase):
             dir=os.environ.get("EVOSPEC_AC0_TEST_TMPDIR") or None,
         )
 
+    def test_first_and_later_specify_share_validation_and_mandate_errors(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            for rev in (0, 1):
+                before = _tree_snapshot(root)
+                for bad, detail in (({"extra": True, "plan": 7}, "unknown continuity field extra"),
+                                    ({"plan": 7}, "plan must be text")):
+                    with self.assertRaisesRegex(ContinuityError, detail):
+                        execute(root, "specify", rev, "s", {**spec_request(), **bad})
+                    self.assertEqual(_tree_snapshot(root), before)
+                view = self.call(root, "specify", rev, data=spec_request(f"Feature {rev}"))
+                self.assertEqual(view["revision"], rev + 1)
+                self.assertEqual(len(view.get("features", [])), rev + 1)
+                feature = _selected_feature(view)
+                self.assertEqual(len(feature["tasks"]), 3)
+                self.assertEqual(feature["close_readiness"]["status"], "BLOCKED")
+            start = {"phase": "start", "feature_id": feature["id"], "mode": "ALL", "close_feature": False}
+            self.call(root, "implement", 2, data=start)
+            before = _tree_snapshot(root)
+            for close, detail in ((False, "replacement must name"), (True, "the supplied replacement")):
+                with self.assertRaisesRegex(ContinuityError, detail) as mismatch:
+                    self.call(root, "implement", 3, data={
+                        **start, "close_feature": close, "replace_mandate_id": "D-" + "1" * 32,
+                    })
+                self.assertEqual(mismatch.exception.code, "MANDATE_MISMATCH")
+                self.assertEqual(_tree_snapshot(root), before)
+
     def test_agile_happy_path_prepares_only_missing_work_and_keeps_completion_explicit(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
