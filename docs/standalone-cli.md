@@ -110,6 +110,177 @@ evospec doctor
 
 No PyPI release is used. See the distribution options below.
 
+## Universal CLI contract
+
+**Design for Feature 006, T001 ([#257](https://github.com/Edulynch/OpenCode-EvoSpec/issues/257)).**
+The command names, session handles and JSON v1 below are targets for #258–#261.
+This section does not announce shipped commands. See [supported commands](#supported-cli-surface)
+and [terminal review](#terminal-review) for the current source. The protected review command
+landed after v0.20.0.
+
+### One workflow, separate clients
+
+The CLI parses the command, resolves a project and client, validates the payload and renders the result.
+All workflow clients call `WorkflowService.continuity`. Composed owns intent, session selection,
+revision checks, documents, execution checkpoints, evidence and recovery. The CLI must reuse
+`is_read_operation` and the [protocol schemas](agent-protocol.md) before dispatch. A read route
+rejects a write phase. Output format changes neither effect nor permission.
+
+| Client | Binding and lifetime | On mismatch |
+| --- | --- | --- |
+| Local terminal | Explicit project-bound handle for ordinary stateful work, described below | Fail before dispatch |
+| Codex Direct | Registered physical root and native thread UUID mapped to `codex:<uuid>` | Reject missing registration, wrong root or thread |
+| OpenCode | Native plugin session in its worktree, with existing permission checks | Keep host errors and require the original session |
+| Optional Codex MCP | Registered project, host thread and existing form channel | No fallback to shell approval |
+
+The plain terminal is the default for standalone invocations. The Codex skill must explicitly
+select `--client codex` for universal calls. Existing `direct` calls already select it. Reject
+conflicting client selectors, local handles in a host session and project overrides on Direct.
+If native thread metadata is present, never silently downgrade a host request to a local writer.
+OpenCode keeps its plugin. Never copy session IDs or permissions between clients. Share project
+history through Core. Existing `direct ... --ordinary` keeps its narrower allowlist, JSON shape,
+stdin handling, errors and revision requirements, including `close_feature=false` on start.
+
+### Terminal session lifecycle
+
+1. Resolve the exact current directory or explicit `--project` root. Only doctor searches parents.
+   Proposed `evospec session open` returns a new opaque handle for that root. Opening a session
+   is local and does not initialize a Feature, write a ledger or change any user's settings.
+2. The handle is a versioned, caller-held locator carrying a random 128-bit session nonce and a
+   binding to the canonical root, physical directory identity and Core repository identity.
+   Use the same deterministic root identity before initialization. Do not include mutable revision,
+   selected Feature, credentials or approval data. The handle only correlates work in a trusted
+   local environment. It does not authenticate a person or make a process trustworthy.
+3. Pass it explicitly as `--session HANDLE` on each ordinary terminal write and session-aware read.
+   Validate the version and root binding before use and check the physical directory again before
+   publication. Map only a valid handle to a stable `cli:<nonce>` Core session. Reject raw session
+   IDs, copied or moved roots, replaced directories and foreign handles. No global current session,
+   parent PID heuristic, environment configuration edits or second selection database.
+4. Separate shells open independent handles. Passing a handle intentionally resumes the same
+   session across processes. Discard it to stop using it. Loss of a handle never transfers a
+   running attempt. Read the checkpoint and reconcile through the supported recovery flow.
+   Do not start the same work again to regain ownership.
+
+Proposed invocation sequence (illustrative, not available in v0.20.0):
+
+```text
+evospec session open --json
+evospec --session HANDLE list --json
+evospec --session HANDLE use 005 --revision N --json
+evospec --session HANDLE status --json
+evospec --client codex status --json
+```
+
+The first command returns the local handle. Use the revision from list for the selection.
+The final line illustrates a separate Codex invocation in its own integrated root.
+It never inherits the terminal selection.
+
+An explicit target resolves only inside the selected project. Resolve a Feature code to its exact
+ID at the observed revision. A targeted read never changes selection. Without a target, reads
+use Core's explicit session selection, otherwise its latest open Feature in allocation order,
+otherwise none. Report the selection source. Stateless status keeps the existing read-only
+identity. List on a new root returns revision zero and no Features. Do not invent a selection.
+
+Require exact IDs for writes to existing work. `use` changes only the requesting session by
+default. A worktree-wide action needs the existing explicit scope and authorization. An explicit
+mutation cannot silently retarget a session or weaken an operation's active-Feature requirement.
+Two sessions can read concurrently. All writers share one project revision and one active execution
+checkpoint. After another writer commits, reread before acting. A matching revision alone cannot
+transfer a task. Begin and report require the original session, root, Feature, mandate when present
+and Task. Successful report records work, never an independent test result or owner verdict.
+
+### Operation map
+
+The following payloads describe the public contract. Use the existing Core field names and
+validators for nested objects, allowed combinations and limits. A CLI selector is resolved
+before dispatch. R means read, W means revision-bound mutation, P means a separate protected
+interaction. Every row uses the result and failure rules below.
+
+| Public surface | Core operation and effect | Payload or restriction |
+| --- | --- | --- |
+| `session open` | Local locator only | Exact root, no caller-supplied identity |
+| `status`, `list` | R status, list | Current selection or list, optional exact selector for list |
+| `review FEATURE` | R review | Feature ID, optional work view and offset at a pinned revision |
+| `use` | R use without data, W use with target | Exact Feature, session scope by default |
+| `specify` | W specify | Title, outcome, criteria, optional increments, tasks and plan |
+| `plan` | W plan | Feature, plan text, bindings or work rows. Preserve 16,384 UTF-8 bytes |
+| `tasks` | R tasks with Feature only, W tasks to append | Task title, criteria IDs, optional increment, dependencies and mandate |
+| `implement` | R queue or preflight, W start, begin or report | Scope and mode on start, Task on begin, result and report on finish |
+| `verify` | R verify_preflight, W verify | Feature, Task, criterion, applicable mandate and basis. Check artifact or report review |
+| `test` | Bounded observation then W verify | Authorized runner and preflight IDs only. No supplied commands, exit codes or digests |
+| `note` | W working_note | Feature, current note basis and question/answer or policy-permitted group. Unverified |
+| `change` | W change | Explicit amendment of outcome, criteria or corrective work |
+| `resume` | W resume | Explicit reconciliation or journal resolution, never auto-replay |
+| `converge` | W converge | Exact correction criteria and task fields, no dependencies |
+| `upgrade-docs` | W upgrade_markdown | Explicit clean-document upgrade only. No implicit migration |
+| `constitution`, `stack` | R consult or preview | Consult current terms. Apply remains protected |
+| Clarification and adoption previews | R clarify or adopt | Preview only. Existing protected routes handle decisions |
+| `review FEATURE --approve-all` | P review_decision | Exact displayed pending reports and document basis, at most 200 per batch |
+| `review FEATURE --close` | P complete | Fresh basis, checks and separate interactive whole-Feature confirmation |
+
+Writes include current mandate and Constitution assessment where required. Keep adoption,
+governance, policy changes, discontinuation, replacements, manual receipts and selective verdicts
+on their existing authorized channels. No new ordinary `decide`, `accept` or `close` verb.
+The local review flow uses fresh terminal receipts, independent of ordinary handles.
+Keep both prompts interactive. Refuse redirected confirmation and protected flags with JSON.
+A cancelled close leaves a previously confirmed batch intact.
+
+Existing utilities stay outside the new workflow envelope. Version and help are local reads.
+Doctor inspects readiness (0 ready, 1 attention, 2 error). Update checks release metadata
+without installation. Integrate manages owned resources and the locator, with list and dry-run
+for inspection. Keep their existing text and exit codes, including 2 for skipped indexed updates.
+See [Direct](agent-protocol.md#codex-direct) for its unchanged wire and confirmation boundaries.
+
+### JSON v1 and failure semantics
+
+Text remains the default. For new ordinary commands, `--json` requests version 1. Emit one
+UTF-8 JSON object and a newline on stdout, no prompts or progress. Use stderr for diagnostics.
+On a syntactically valid JSON request, including a rejected payload, return exactly one of
+these envelopes. The list example represents an empty project at revision zero.
+
+```json
+{"schema_version":1,"operation":"list","continuity":{"mode":"COMPOSED","revision":0,"features":[]}}
+```
+
+```json
+{"schema_version":1,"operation":"plan","error":{"code":"STALE_REVISION","detail":"Read current state."}}
+```
+
+Use the canonical operation name. The local session-open exception returns `operation` equal to
+`session_open` and `session: {"handle":"..."}` instead of continuity. Do not repeat the handle in
+subsequent responses. Clients ignore additive fields and reject unknown major versions. No
+mixing success and error. Preserve Core codes and omit raw payloads and secrets from errors.
+CLI syntax errors before command dispatch retain usage on stderr and exit 2.
+
+Use at most one `--data` JSON object inline or via `--data -` on stdin, bounded to 1 MiB UTF-8.
+Reject duplicate keys, unknown fields, caller-provided authority and contradictory targets.
+Supply one nonnegative `--revision N` for mutations, including zero for first specification.
+For protected prompts the CLI captures the revision and basis itself. Use the returned revision
+even after a no-op. Compact output must retain omissions, next action, blockers, recovery signals
+and separate technical, human and closure states. Fetch detail pages at the same revision.
+
+| Exit | Meaning | Caller action |
+| --- | --- | --- |
+| 0 | Operation returned a result | Inspect readiness and evidence. Failed or unavailable checks can be valid results |
+| 1 | Human cancelled or interrupted the interactive command | Reread state before continuing |
+| 2 | Invalid request, binding, conflict, permission or operational failure | Inspect the code and reconcile |
+
+Reject failed admission without changing authority or managed documents. Use `INVALID_REQUEST`
+for invalid shapes, `INVALID_SESSION` for missing or malformed handles, `INVALID_PROJECT` for
+root mismatches and `FEATURE_REQUIRED` for unavailable targets. Preserve `CONTINUITY_NOT_INITIALIZED`
+on uninitialized workflow reads where Core raises it. For `STALE_REVISION` reread and reconsider.
+For `OUTCOME_UNKNOWN` reconcile the original attempt. On `WRITE_PERMISSION_DENIED` stop at the
+host boundary. For recovery or uncertain publication inspect the journal through Core before
+retrying. An interrupted publication cannot be assumed to have left the project unchanged.
+
+### Qualification boundary
+
+The offline regression `test_universal_session_contract_across_projects_and_processes` exercises
+existing Core identities in two disposable roots, concurrent reads, explicit targeting, stale
+and foreign requests, and begin/report across child processes. The protected review regression
+tests the separate interactive path. Neither fixture implements or certifies the planned handle,
+new commands, native host interaction or JSON v1. Qualify those separately before advertising them.
+
 ## Codex and shared projects
 
 The [Codex preview](codex.md) installs one project skill. The default MCP mode manages a delimited

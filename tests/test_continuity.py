@@ -12306,6 +12306,77 @@ if __name__ == "__main__":
             self.assertEqual(len(closed["acceptance_history"]), 1)
             self.assertEqual(len(closed["closure_history"]), 1)
 
+    def test_universal_session_contract_across_projects_and_processes(self) -> None:
+        """Exercise existing Core primitives, independently of any future CLI handle format."""
+        with self._temp() as first, self._temp() as second:
+            roots = [Path(first).resolve(), Path(second).resolve()]
+            sessions = ["cli:fixture-left", "cli:fixture-right"]
+            expected: dict[tuple[Path, str], str] = {}
+            for root in roots:
+                for index, session in enumerate(sessions):
+                    view = self.call(root, "specify", index, session, spec_request(f"Feature {index}"))
+                    expected[root, session] = _selected_feature(view)["id"]
+
+            def inspect(pair: tuple[Path, str]) -> str:
+                root, session = pair
+                view = self.call(root, "status", None, session)
+                return _selected_feature(view)["id"]
+
+            def snapshot() -> dict[Path, bytes]:
+                return {p: p.read_bytes() for root in roots for p in root.rglob("*") if p.is_file()}
+
+            before = snapshot()
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertEqual(list(pool.map(inspect, expected)), list(expected.values()))
+            self.assertEqual(len(set(expected.values())), 4)
+            left, right = sessions
+            project, other = roots
+            target: dict[str, object] = {"feature_id": expected[project, left]}
+            core = WorkflowService.open(project)
+            review: Any = core.continuity("review", 2, right, target)
+            self.assertEqual(review["review_feature"]["id"], target["feature_id"])
+            self.assertEqual(inspect((project, right)), expected[project, right])
+            for operation, rev, actor, data, code in (
+                ("use", 2, left, {"feature_id": expected[other, left]}, "FEATURE_REQUIRED"),
+                ("use", 1, left, {"feature_id": expected[project, right]}, "STALE_REVISION"),
+                ("use", 2, "", target, "INVALID_SESSION"),
+            ):
+                with self.assertRaises(ContinuityError) as failure:
+                    core.continuity(operation, rev, actor, dict(data))
+                self.assertEqual(failure.exception.code, code)
+                self.assertEqual(snapshot(), before)
+
+            # A child process begins and a separate one reports. Only Core carries selection.
+            def child(phase: str) -> int:
+                payload = {**target, "task_id": review["review_feature"]["tasks"][0]["id"], "phase": phase}
+                if phase == "report":
+                    payload.update(result="SUCCEEDED", report="Fixture work finished.")
+                script = (
+                    "import json,sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+                    "from evospec.workflow import WorkflowService; "
+                    "print(WorkflowService.open(Path.cwd()).continuity('implement',int(sys.argv[2]),"
+                    "sys.argv[3],json.loads(sys.argv[4]))['revision'])"
+                )
+                return int(subprocess.check_output(
+                    [sys.executable, "-I", "-B", "-c", script, str(Path(__file__).resolve().parents[1]),
+                     "2" if phase == "begin" else "3", left, json.dumps(payload)],
+                    cwd=project, timeout=30, text=True,
+                ))
+
+            self.assertEqual(child("begin"), 3)
+            checkpoint = snapshot()
+            with self.assertRaises(ContinuityError) as denied:
+                core.continuity("implement", 3, right, {
+                    **target, "task_id": review["review_feature"]["tasks"][0]["id"],
+                    "phase": "report", "result": "SUCCEEDED", "report": "Foreign report.",
+                })
+            self.assertEqual(denied.exception.code, "OUTCOME_UNKNOWN")
+            self.assertEqual(snapshot(), checkpoint)
+            self.assertEqual(child("report"), 4)
+            self.assertEqual([inspect(pair) for pair in expected], list(expected.values()))
+            self.assertEqual({p: b for p, b in snapshot().items() if p.is_relative_to(other)},
+                             {p: b for p, b in before.items() if p.is_relative_to(other)})
+
     def test_terminal_review_batch_and_completion(self) -> None:
         from io import StringIO
         from evospec.cli import main
