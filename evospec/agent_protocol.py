@@ -11,9 +11,7 @@ from typing import cast
 from .agent_protocol_schema import (
     ProtocolError,
     decode_request,
-    parse_action,
     parse_continuity_request,
-    validate_action_request,
 )
 from .continuity_status import completion_continuity_result
 from .domain import ContinuityError
@@ -39,9 +37,7 @@ def execute(
     """Execute one Composed JSON request; retired actions fail before filesystem access."""
     try:
         request = decode_request(payload)
-        action = parse_action(request)
-        validate_action_request(request, action)
-        operation, expected_revision, session_id, data = parse_continuity_request(request)
+        operation, expected_revision, session_id, data = parse_continuity_request(request, wire=True)
         if completion and (compact or operation not in ("status", "complete")):
             raise ProtocolError("the OpenCode completion projection requires status or complete")
         if operation in ("accept", "close"):

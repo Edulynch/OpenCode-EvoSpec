@@ -1150,20 +1150,16 @@ def _project_status(
             close_blockers.append("admit the changed Markdown with plan, change, or implement before completion")
         elif current_status == "CLOSED":
             close_status = "CLOSED"
-        elif close_blockers:
+        else:
+            close_status = "BLOCKED" if close_blockers else "READY"
             if acceptance is None:
                 close_blockers.append("an explicit current Feature acceptance is required")
+                if close_status == "READY":
+                    close_status = "ACCEPTANCE_REQUIRED"
             elif not acceptance_current:
                 close_blockers.append("the latest Feature acceptance is stale")
-            close_status = "BLOCKED"
-        elif acceptance is None:
-            close_blockers.append("an explicit current Feature acceptance is required")
-            close_status = "ACCEPTANCE_REQUIRED"
-        elif not acceptance_current:
-            close_blockers.append("the latest Feature acceptance is stale")
-            close_status = "ACCEPTANCE_STALE"
-        else:
-            close_status = "READY"
+                if close_status == "READY":
+                    close_status = "ACCEPTANCE_STALE"
         task_projection: list[dict[str, object]] = []
         criteria_by_id = {item["id"]: item for item in feature["criteria"]}
         criterion_numbers = {identity: number for number, identity in enumerate(criteria_by_id, 1)}

@@ -37,23 +37,13 @@ def decode_request(payload: str) -> dict[str, JsonValue]:
     return _mapping(value, "request")
 
 
-def parse_action(request: dict[str, JsonValue]) -> str:
-    return _string(request, "action")
-
-
-def validate_action_request(request: dict[str, JsonValue], action: str) -> None:
-    """Reject retired actions and keys outside the Composed envelope."""
-    allowed = ACTION_KEYS.get(action)
-    if allowed is None:
-        raise ProtocolError("unsupported action")
-    _keys(request, "request", allowed)
-
-
 def parse_continuity_request(
-    request: dict[str, JsonValue],
+    request: dict[str, JsonValue], *, wire: bool = False,
 ) -> tuple[str, int | None, str, dict[str, JsonValue]]:
-    """Parse the Composed-work envelope; the host adapter supplies session_id."""
-    _keys(request, "continuity request", ACTION_KEYS["continuity"])
+    """Check keys once per entry point. Codex builds its own envelope."""
+    if wire and _string(request, "action") != "continuity":
+        raise ProtocolError("unsupported action")
+    _keys(request, "request" if wire else "continuity request", ACTION_KEYS["continuity"])
     operation = _string(request, "operation")
     session_id = _string(request, "session_id")
     if not session_id.strip():

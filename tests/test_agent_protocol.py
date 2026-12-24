@@ -19,6 +19,21 @@ def request(action: str, **values: JsonValue) -> str:
 
 
 class AgentProtocolTests(unittest.TestCase):
+    def test_envelope_error_precedence_and_standalone_codex_parser(self) -> None:
+        from evospec.agent_protocol_schema import ProtocolError, decode_request, parse_continuity_request
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            raw = request("continuity", operation="status", session_id="s", unexpected=True)
+            self.assertEqual(json.loads(execute(root, raw))["error"]["detail"], "unknown request key unexpected")
+            with self.assertRaisesRegex(ProtocolError, "unknown continuity request key unexpected"):
+                parse_continuity_request(decode_request(raw))
+            retired = request("retired", unexpected=True)
+            self.assertEqual(json.loads(execute(root, retired))["error"]["detail"], "unsupported action")
+            valid = request("continuity", operation="status", session_id="s")
+            self.assertEqual(parse_continuity_request(decode_request(valid)), ("status", None, "s", {}))
+            self.assertEqual(list(root.iterdir()), [])
+
     def test_host_compact_mode_does_not_change_request_envelope_or_full_reads(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
