@@ -20,7 +20,7 @@ If you installed the CLI from the README, skip the environment setup and choose 
 ```powershell
 uv venv --python 3.11 ..\evospec-codex-venv
 ..\evospec-codex-venv\Scripts\Activate.ps1
-uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
+uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.20.0
 ```
 
 **🐧 Bash**
@@ -28,7 +28,7 @@ uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
 ```sh
 uv venv --python 3.11 ../evospec-codex-venv
 . ../evospec-codex-venv/bin/activate
-uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
+uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.20.0
 ```
 
 ## 🔌 Choose one mode
@@ -114,6 +114,25 @@ Use `evospec direct test verify --revision N --data -` with the same four IDs as
 Direct chooses the module from the criterion and records the result automatically. Check
 `observed_test.evidence_status` or `reused`. Unavailable results stay pending.
 See [scope and limits](agent-protocol.md#observed-python-tests-in-direct).
+
+<a id="routine-answers"></a>
+
+### ⚙️ Project clarification policy
+
+Refresh both integrations before saving new notes, observed evidence or decisions.
+Older readers may reject that history even if you restore the original policy.
+
+| Mode | What Direct does |
+| --- | --- |
+| `STANDARD` | Saves one answer at a time. This is the default. |
+| `GROUPED` | Groups up to eight independent answers and reuses current agreements. |
+| `EXPLICIT` | Leaves the clarification pending until protected confirmation. |
+
+To change modes, look up the active Feature ID and revision. In OpenCode, run
+`/evospec.policy GROUPED FEATURE_ID REVISION` yourself with those values.
+In Codex MCP, confirm the `approval_policy` form. Direct can read the policy with
+`evospec direct read status`. The change affects the whole project.
+[See the policy rules](agent-protocol.md#project-approval-policy-v1).
 
 ### 💬 Clarify in chat
 

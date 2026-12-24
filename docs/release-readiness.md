@@ -1,5 +1,21 @@
 # Release Readiness
 
+## v0.20.0 candidate checks
+
+The eight changes in [#236](https://github.com/Edulynch/OpenCode-EvoSpec/issues/236)
+landed in PRs #245–#252. The Windows checks below used disposable profiles and the candidate
+source based on `9ece846`. No model turn or real approval was used.
+
+- [Codex CLI 0.180.0](https://github.com/openai/codex/commit/cc8ab2ea5654c15673ca3095fee461c88429a0c3)
+  discovered both skills. Four scripted forms exercised MCP. Direct and the OpenCode protocol
+  read the same closed Feature at revision 8. MXC denied an external write, allowed the explicit
+  project root and recovered interrupted publication at revision 3.
+- [OpenCode 2.6.7](https://github.com/anomalyco/opencode/commit/e78283a2217c8c7501c5b45a4687ab1781f8e8c2)
+  passed all five native skill discovery scenarios below, including refresh and removal.
+  The README badge refers to this discovery check.
+- These checks cover host integration. Interactive prompts, live model behavior and human acceptance
+  remain outside the test. Distribution qualification runs separately for each candidate commit.
+
 ## OpenCode badge
 
 On Windows, [OpenCode v2.6.0](https://github.com/anomalyco/opencode/commit/9399e28ed575268f8fedd04d790b7c32c0352b54)

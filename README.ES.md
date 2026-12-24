@@ -8,7 +8,7 @@
 
 🌐 **[English](README.md) · Español**
 
-[![Última versión](https://img.shields.io/github/v/release/Edulynch/OpenCode-EvoSpec?style=flat-square)](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) [![Windows validado](https://img.shields.io/badge/Windows-validado-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![Linux (WSL 2)](https://img.shields.io/badge/Linux-WSL%202-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![OpenCode v2.6.0](https://img.shields.io/badge/OpenCode-v2.6.0-2563eb?style=flat-square)](https://github.com/anomalyco/opencode/releases/tag/v2.6.0) [![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-f59e0b?style=flat-square)](LICENSE)
+[![Última versión](https://img.shields.io/github/v/release/Edulynch/OpenCode-EvoSpec?style=flat-square)](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) [![Windows validado](https://img.shields.io/badge/Windows-validado-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![Linux (WSL 2)](https://img.shields.io/badge/Linux-WSL%202-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![OpenCode v2.6.7](https://img.shields.io/badge/OpenCode-v2.6.7-2563eb?style=flat-square)](https://github.com/anomalyco/opencode/releases/tag/v2.6.7) [![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-f59e0b?style=flat-square)](LICENSE)
 
 **[⚡ Instala](#fast-install) · [🎯 Primera funcionalidad](#your-first-task) · [🔄 Retoma](#resume) ·
 [🧭 OpenCode](#opencode-commands) · [🧩 Codex CLI](#codex) · [🛠️ CLI](#evospec-cli) ·
@@ -26,11 +26,11 @@ qué cambió, qué pruebas pasaron y qué falta por aprobar.
 📦 **Necesitas** [uv](https://docs.astral.sh/uv/getting-started/installation/), Git, Python 3.11+
 y el cliente que uses, OpenCode V2 o Codex CLI.
 
-**1. Instala la CLI** en tu terminal. Para instalar otra versión, cambia `v0.19.0` por la
+**1. Instala la CLI** en tu terminal. Para instalar otra versión, cambia `v0.20.0` por la
 [etiqueta publicada][releases] que prefieras (`vX.Y.Z`).
 
 ```sh
-uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
+uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.20.0
 ```
 
 **2. Conecta tu proyecto.** Para [Codex CLI](#codex), elige Direct o MCP. Para OpenCode,
@@ -158,6 +158,9 @@ y tareas. Informa el resultado de la tarea en curso antes de cambiar de cliente.
 
 ✅ Ejecuta `evospec doctor` y abre una sesión nueva con `codex`. Prueba con
 `$evospec ¿Qué falta para terminar la funcionalidad actual?`
+
+💬 [Aclaraciones en el chat](docs/codex.ES.md#routine-answers) · Guarda notas sin abrir otra ventana.
+Las pruebas registradas y la aceptación humana se muestran por separado.
 
 📌 Actualiza ambos clientes con la misma versión de EvoSpec antes de registrar decisiones en Codex.
 [Guía de instalación y actualización →](docs/codex.ES.md)
