@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from typing import Any
 from hashlib import sha256
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -66,7 +67,8 @@ class CliTests(unittest.TestCase):
     def test_cli_exposes_only_retained_standalone_commands(self) -> None:
         parser = _parser()
         action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
-        self.assertEqual(set(action.choices), {"status", "doctor", "integrate", "version", "update", "direct", "review"})
+        self.assertEqual(set(action.choices), {"status", "doctor", "integrate", "version", "update", "direct", "review",
+                                               "list", "tasks", "constitution", "stack", "verify", "session"})
 
         with TemporaryDirectory(prefix="evospec-retired-cli-") as temporary:
             root = Path(temporary)
@@ -82,6 +84,80 @@ class CliTests(unittest.TestCase):
                     with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
                         main(("--project", temporary, command), io.StringIO())
                     self.assertEqual(exited.exception.code, 2)
+            self.assertEqual(_files(root), before)
+
+    def test_universal_reads_and_terminal_sessions_preserve_state(self) -> None:
+        with TemporaryDirectory() as temporary, TemporaryDirectory() as foreign:
+            root = Path(temporary).resolve()
+
+            def read(*args: str, error: str = "", project: str = temporary) -> dict[str, Any]:
+                out = io.StringIO()
+                code = main(["--project", project, *args, "--json"], out)
+                self.assertEqual(code, 2 if error else 0, out.getvalue()[:300])
+                self.assertEqual(len(out.getvalue().splitlines()), 1)
+                result = json.loads(out.getvalue())
+                self.assertEqual(result["schema_version"], 1)
+                if error:
+                    self.assertEqual(result["error"]["code"], error)
+                    self.assertNotIn("continuity", result)
+                    return result["error"]
+                return result.get("continuity", result.get("session"))
+
+            self.assertEqual(read("list")["features"], [])
+            read("status", error="CONTINUITY_NOT_INITIALIZED")
+            handle = read("session", "open")["handle"]
+            self.assertNotEqual(handle, read("session", "open")["handle"])
+            read("--session", handle, "list", project=foreign, error="INVALID_PROJECT")
+            read("--session", "cli:fake", "list", error="INVALID_SESSION")
+            self.assertEqual(_files(root), {})
+            self.assertEqual(_files(Path(foreign)), {})
+            core = WorkflowService.open(root)
+            first: Any = _specify_composed(core)["selected_feature"]
+            fid = first["id"]
+            core.continuity("specify", 1, "other", {
+                "title": "Segunda acción", "outcome": "Different selection",
+                "criteria": [{"description": "Document it", "check_kind": "review", "check_target": "doc"}],
+                "tasks": [{"title": "Second task", "criteria": [0]}],
+            })
+            core.continuity("use", 2, "cli:" + handle.split(".")[1], {"feature_id": fid})
+            before = _files(root)
+            self.assertEqual(read("status")["feature"]["code"], "002")
+            self.assertEqual(read("--session", handle, "status")["feature"]["id"], fid)
+            self.assertEqual(read("review", "001"), read("review", fid))
+            self.assertEqual(read("tasks", "001")["feature"]["id"], fid)
+            self.assertEqual(read("tasks")["feature"]["code"], "002")
+            self.assertEqual(read("--session", handle, "tasks", "--revision", "3")["feature"]["id"], fid)
+            self.assertEqual(read("list")["revision"], 3)
+            self.assertIsNone(read("constitution")["constitution"])
+            stack = read("stack")
+            self.assertEqual(stack["stack_status"], "ABSENT")
+            for operation, proposal in (
+                ("constitution", {"constitution_markdown": "# Charter\n\nPreserve work.\n"}),
+                ("stack", {"stack_basis": stack["stack_basis"], "stack_markdown": "# Stack\n\nPython.\n"}),
+            ):
+                preview = read(operation, "--revision", "3", "--preview", json.dumps(proposal))
+                self.assertIn("decision_proposal", preview)
+                read(operation, "--revision", "3", "--preview", '{"decision_phase":"apply"}', error="INVALID_REQUEST")
+            for args in (("status",), ("list",), ("review", "001"), ("tasks", "001"), ("constitution",), ("stack",)):
+                text = io.StringIO()
+                self.assertEqual(main(["--project", temporary, *args], text), 0)
+                self.assertIn("revision", text.getvalue().lower())
+            for flag in ("--approve-all", "--close"):
+                with patch("evospec.terminal_review._confirm") as prompt:
+                    read("review", "001", flag, error="INVALID_REQUEST")
+                    prompt.assert_not_called()
+            read("review", "CLI Composed Feature", error="FEATURE_REQUIRED")
+            read("tasks", "F-broken", error="FEATURE_REQUIRED")
+            read("review", "001", "--view", "tasks", error="INVALID_REQUEST")
+            read("review", "001", "--view", "tasks", "--revision", "2", error="STALE_REVISION")
+            read("review", "001", "--offset", "1", error="INVALID_REQUEST")
+            read("review", "001", "--revision", "3", "--view", "tasks", "--view", "reviews", error="INVALID_REQUEST")
+            read("--session", handle, "--session", handle, "status", error="INVALID_REQUEST")
+            read("stack", "--preview", '{"stack_basis":"x","stack_basis":"y"}', "--revision", "3", error="INVALID_REQUEST")
+            with patch("evospec.cli_reads.is_read_operation", return_value=False):
+                read("list", error="INVALID_REQUEST")
+            read("list", "--revision", "3", "--revision", "3", error="INVALID_REQUEST")
+            read("--client", "codex", "status", error="INVALID_PROJECT")
             self.assertEqual(_files(root), before)
 
     def test_global_doctor_reports_runtime_without_project_or_network(self) -> None:

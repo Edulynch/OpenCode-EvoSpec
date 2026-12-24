@@ -55,6 +55,42 @@ class CodexDirectTests(unittest.TestCase):
     def call(self, tool: str, operation: str, rev: int, data: dict[str, Any], error: str = "") -> dict[str, Any]:
         return self.invoke(tool, operation, "--revision", str(rev), "--data", json.dumps(data), error=error)
 
+    def test_universal_reads_match_direct_without_changing_selection(self) -> None:
+        ids = self._report("review", "guide.md")
+        fid = ids["feature_id"]
+        before = snapshot(self.root)
+
+        def read(*args: str, error: str = "") -> dict[str, Any]:
+            out = StringIO()
+            self.assertEqual(main(["--client", "codex", *args, "--json"], out), 2 if error else 0, out.getvalue())
+            result = json.loads(out.getvalue())
+            if error:
+                self.assertEqual(result["error"]["code"], error)
+                return result["error"]
+            return result["continuity"]
+
+        for command, op, payload in (
+            (["status"], "status", {"summary": True}),
+            (["list"], "list", {}),
+            (["review", "001"], "review", {"feature_id": fid}),
+            (["tasks", fid], "tasks", {"feature_id": fid}),
+            (["review", fid, "--view", "tasks", "--offset", "0"], "review",
+             {"feature_id": fid, "work_view": "tasks", "work_offset": 0, "detail": True}),
+            (["constitution"], "constitution", {"decision_phase": "consult"}),
+            (["stack"], "stack", {"decision_phase": "consult"}),
+            (["verify", "--preflight", fid, "--task", ids["task_id"], "--criterion", ids["criterion_id"],
+              "--mandate", ids["mandate_id"]], "verify_preflight", ids),
+        ):
+            with self.subTest(operation=op):
+                self.assertEqual(read(*command, "--revision", "4"), self.call("read", op, 4, dict(payload)))
+        read("verify", "--preflight", fid, "--task", "T-fake", "--criterion", ids["criterion_id"],
+             "--mandate", ids["mandate_id"], error="INVALID_REQUEST")
+        with patch.dict(os.environ, CODEX_THREAD_ID=_OTHER):
+            self.assertEqual(read("status")["selection_scope"], "automatic")
+        with patch.dict(os.environ, CODEX_THREAD_ID=""):
+            read("status", error="INVALID_SESSION")
+        self.assertEqual(snapshot(self.root), before)
+
     def test_summary_large_utf8_and_lossless_pages(self) -> None:
         size = 72
         spec = {

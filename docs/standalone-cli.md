@@ -37,6 +37,65 @@ session and action, without proving who typed the phrase. A program controlling 
 pseudo-terminal can submit input. Never automate a real owner's confirmation.
 Older readers may reject grouped terminal receipts. Update all readers before use.
 
+## Universal reads
+
+Available from source after v0.20.0. Run in the project root or put
+`--project <root>` before a local command. Existing plain `status` and `review FEATURE`
+keep their terminal output. Append `--json` for a single [JSON v1 result](#json-v1-and-failure-semantics).
+
+| Command | Result |
+| --- | --- |
+| `evospec status --json` | Compact state, current revision, blockers, omitted counts and next action |
+| `evospec list` | Feature codes, IDs, status and the selected row marked with an asterisk |
+| `evospec review 005 --json` | Review a specific Feature by code or exact ID |
+| `evospec tasks 005` | Inspect that Feature's tasks. Omit the selector for the current selection |
+| `evospec constitution` | Read the current Constitution |
+| `evospec stack` | Read project technology choices and their basis |
+| `evospec verify --preflight 005 --task T-ID --criterion C-ID` | Check eligibility without running a test |
+
+Use actual IDs from the project. Add `--mandate D-ID` to preflight when a mandate exists.
+For Constitution or Stack proposals use `--revision N --preview -` with a single UTF-8 JSON object
+on stdin, or supply inline JSON. Supply only proposal fields, such as `stack_basis` and
+`stack_markdown`. The CLI sets the preview phase. It accepts no approval or apply phase.
+For an empty project, `list --json` returns revision zero and an empty array.
+`status --json` returns `CONTINUITY_NOT_INITIALIZED` until authority exists.
+
+### Fetch just the details you need
+
+Use the revision from the same summary or list. For example, in PowerShell 7:
+
+```powershell
+$result = evospec status --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$result.continuity.feature) { throw 'Check project status' }
+$state = $result.continuity
+$offset = $state.feature.work_omitted.tasks.next_offset
+while ($null -ne $offset) {
+    $page = evospec review $state.feature.id --view tasks --offset $offset --revision $state.revision --json |
+        ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $page.continuity.work_view -ne 'tasks') { throw 'Discard pages and refresh' }
+    $page.continuity.work_items
+    $offset = $page.continuity.work_next_offset
+}
+```
+
+The other views are `criteria`, `increments`, `reviews` and `working_notes`. Start at zero,
+follow the supplied cursor and discard earlier pages after a revision conflict. The normal
+task view may abbreviate large collections. The detail view returns complete rows.
+
+### Choose the reader
+
+An explicit Feature overrides selection for one read. Without a target the session's selection
+wins, then the newest open Feature by allocation order. No read changes the selection.
+Local reads use a stateless identity by default. `evospec session open` prints a local handle
+without writing a project file. Pass it before the command as `evospec --session HANDLE list`.
+This release of the read interface does not yet add a terminal selection writer.
+
+In an integrated Codex Direct project, use `evospec --client codex status --json`.
+Use that same prefix for every page. This requires the current registered root and native
+Codex thread. Missing metadata never falls back to the local reader. Do not combine it with
+`--project` or `--session`. JSON, client-bound and paged review cannot approve or close work.
+Only the [plain interactive terminal flow](#terminal-review) accepts the protected flags.
+
 ## Supported CLI surface
 
 The CLI delegates workflow requests to the shared Core.
@@ -113,7 +172,7 @@ No PyPI release is used. See the distribution options below.
 ## Universal CLI contract
 
 **Design for Feature 006, T001 ([#257](https://github.com/Edulynch/OpenCode-EvoSpec/issues/257)).**
-The command names, session handles and JSON v1 below are targets for #258–#261.
+The [read surface](#universal-reads) is implemented in source. Ordinary writes and migration remain targets for #260–#261.
 This section does not announce shipped commands. See [supported commands](#supported-cli-surface)
 and [terminal review](#terminal-review) for the current source. The protected review command
 landed after v0.20.0.
@@ -144,7 +203,7 @@ stdin handling, errors and revision requirements, including `close_feature=false
 ### Terminal session lifecycle
 
 1. Resolve the exact current directory or explicit `--project` root. Only doctor searches parents.
-   Proposed `evospec session open` returns a new opaque handle for that root. Opening a session
+   `evospec session open` returns a new opaque handle for that root. Opening a session
    is local and does not initialize a Feature, write a ledger or change any user's settings.
 2. The handle is a versioned, caller-held locator carrying a random 128-bit session nonce and a
    binding to the canonical root, physical directory identity and Core repository identity.
