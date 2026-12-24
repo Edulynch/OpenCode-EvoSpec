@@ -139,6 +139,10 @@ byte-checked publication journal, including any index change or removal of a
 legacy embedded section. Adoption can include agreed independent choices
 without duplicating them in current Constitution terms or rewriting originals.
 
+A correction through `converge` uses its own stricter field list. Only `tasks` accepts
+`depends_on`. Both paths still check scope and execution state. Legacy documents still
+use the same reader for inspection and migration, including identity and corruption checks.
+
 Feature selection never mutates the active checkpoint. Valid normative edits
 to a completed Feature start a new cycle on authorized admission, retaining
 old closure and acceptance and still-applicable evidence; editorial changes

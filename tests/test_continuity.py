@@ -1554,6 +1554,71 @@ class ContinuityTests(unittest.TestCase):
             checked = self.record_check(root, reported["revision"], first, lower, mandate_id=mandate_id)
             self.assertEqual(_mandate(checked)["next_task"], second["id"])
 
+    def test_legacy_reader_preserves_identity_and_corruption_errors(self) -> None:
+        from evospec.continuity_documents import parse_document_content
+
+        fid = "F-" + "1" * 32
+        value = {"feature_id": fid, "plan": "Résumé"}
+        content = ("<!-- evospec-data:start -->\r\n```json\r\n" + json.dumps(value)
+                   + "\r\n```\r\n<!-- evospec-data:end -->").encode()
+        self.assertEqual(parse_document_content(content, "plan.md", "plan", fid), value)
+        for bad, detail in (
+            (content[:-1], "no complete legacy data block"),
+            (content.replace(b"json", b"text"), "malformed legacy data block"),
+            (content.replace(b"{", b"{?"), "legacy data cannot be parsed"),
+            (content.replace(fid.encode(), b"other"), "data belongs to another Feature"),
+        ):
+            with self.assertRaisesRegex(ContinuityError, detail) as error:
+                parse_document_content(bad, "plan.md", "plan", fid)
+            self.assertEqual(error.exception.code, "DOCUMENT_DIVERGED")
+
+    def test_converge_filter_equivalence_and_busy_precedence(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            feature = _selected_feature(self.call(root, "specify", 0, data=spec_request()))
+            task_id = feature["tasks"][0]["id"]
+            self.call(root, "implement", 1, data={"task_id": task_id, "phase": "begin"})
+            correction = {"feature_id": feature["id"], "task_title": "Correction",
+                          "criteria_ids": [feature["criteria"][0]["id"]]}
+            before = _tree_snapshot(root)
+            filters: dict[str, set[str]] = {}
+            original = continuity._keys
+
+            def observe(data: dict[str, object], allowed: set[str]) -> None:
+                if "task_title" in allowed:
+                    filters[operation] = allowed
+                original(data, allowed)
+
+            with patch.object(continuity, "_keys", observe):
+                for operation in ("tasks", "converge"):
+                    with self.assertRaises(ContinuityError) as error:
+                        self.call(root, operation, 2, data={**correction, "depends_on": [task_id]})
+                    expected = "EXECUTION_BUSY" if operation == "tasks" else "INVALID_REQUEST"
+                    self.assertEqual(error.exception.code, expected)
+            with self.assertRaises(ContinuityError) as busy:
+                self.call(root, "converge", 2, data=correction)
+            self.assertEqual(busy.exception.code, "EXECUTION_BUSY")
+            self.assertEqual(_tree_snapshot(root), before)
+
+            fields = ("feature_id", "task_title", "task_description", "increment_id",
+                      "criteria_ids", "mandate_id", "depends_on", "unknown")
+            self.assertEqual(filters["converge"], set(fields[:6]))
+            self.assertEqual(filters["tasks"], set(fields[:7]))
+
+            def check(keys: dict[str, object], *rules: set[str]) -> tuple[str, str] | None:
+                try:
+                    for rule in rules:
+                        original(keys, rule)
+                except ContinuityError as error:
+                    return error.code, str(error)
+                return None
+
+            for mask in range(256):
+                keys: dict[str, object] = {key: True for i, key in enumerate(fields) if mask & (1 << i)}
+                strict = check(keys, filters["converge"])
+                self.assertEqual(strict, check(keys, filters["converge"], filters["tasks"]), keys)
+                self.assertEqual(strict is None, mask < 64)
+
     def test_agile_review_list_and_convergence_preserve_feature_selection_and_scope(self) -> None:
         with self._temp() as temporary:
             root = Path(temporary)
