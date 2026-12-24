@@ -1262,6 +1262,34 @@ class ContinuityTests(unittest.TestCase):
             self.assertEqual(criterion["description"], unbound["description"])
             self.assertNotEqual(criterion["evidence_status"], "VERIFIED")
 
+    def test_plan_utf8_boundary_initial_later_and_update(self) -> None:
+        with self._temp() as temporary:
+            root = Path(temporary)
+            ascii_plan, accents = "a" * 16384, "é" * 8192
+            fid = ""
+            for rev, text in enumerate((ascii_plan, accents, ascii_plan, "Primera línea\n\n" + "ñ" * 8000, "")):
+                op = "specify" if rev < 2 else "plan"
+                data: dict[str, object] = spec_request(f"Report {rev}") if rev < 2 else {"feature_id": fid}
+                before = _tree_snapshot(root)
+                for invalid, message in (
+                    (False, "plan must be text"), ("   ", "plan is empty"),
+                    ("\ud800", "invalid Unicode"), ("secret\x00", "unsupported control"),
+                    (ascii_plan + "x", "16385 UTF-8 bytes"), (accents + "ø", "16386 UTF-8 bytes"),
+                ):
+                    with self.assertRaises(ContinuityError) as error:
+                        execute(root, op, rev, "s", {**data, "plan": invalid})
+                    self.assertEqual(error.exception.code, "INVALID_REQUEST")
+                    self.assertIn(message, str(error.exception))
+                    if "UTF-8" in message:
+                        self.assertIn("16384", str(error.exception))
+                    self.assertLess(len(str(error.exception)), 120)
+                    self.assertNotIn("secret", str(error.exception))
+                    self.assertEqual(_tree_snapshot(root), before)
+                view = self.call(root, op, rev, data={**data, "plan": text})
+                fid = _selected_feature(view)["id"]
+                self.assertEqual(view["revision"], rev + 1)
+                self.assertEqual(_selected_feature(self.call(root, "status", None))["plan"], text)
+
     def test_plan_preserves_prose_and_fenced_headings(self) -> None:
         prose = "First paragraph.\nSoft wrap.\n\nSecond paragraph:\n\n- A list item."
         for target in ("feature", "increment"):
