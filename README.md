@@ -178,6 +178,7 @@ Run these in your terminal. Use the slash commands above inside OpenCode.
 | `evospec --help` | Show available commands. |
 | `evospec version` | Show the installed version. |
 | `evospec doctor` | Check project readiness without making changes. |
+| `evospec review 005` | [Review reports and confirm closure locally](docs/standalone-cli.md#terminal-review) (master). |
 | `evospec status` | Read current project status. |
 | `evospec integrate opencode` | Connect this project to OpenCode. |
 | `evospec integrate codex` | Connect Codex over MCP. Add `--direct` for the experimental CLI mode. |

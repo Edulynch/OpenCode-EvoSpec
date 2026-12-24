@@ -197,6 +197,23 @@ _DIRECT_REQUEST_PREFIXES = {
 _CODEX_SESSION = re.compile(r"codex:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
+def terminal_identity(session: object, message: object, action: str) -> bool:
+    """A local terminal confirmation is neither a chat message nor a Codex form."""
+    return (
+        isinstance(session, str) and isinstance(message, str)
+        and re.fullmatch(r"terminal:[0-9a-f]{32}", session) is not None
+        and re.fullmatch(re.escape(session + ":" + action + ":") + r"[0-9a-f]{32}", message) is not None
+    )
+
+
+def _valid_completion_origin(session: object, message: object) -> bool:
+    if str(message).startswith("terminal:"):
+        return terminal_identity(session, message, "complete")
+    if str(message).startswith("codex-elicitation:"):
+        return codex_elicitation_identity(session, message)
+    return True
+
+
 def codex_elicitation_identity(session: object, message: object) -> bool:
     """Bind a native form response to a Codex thread, never to a chat message."""
     return (
@@ -1927,14 +1944,17 @@ def validate_continuity_state(
         verdict_id = decision.get("verdict_message_id")
         identity = (decision["feature_id"], decision["session_id"], verdict_id)
         form = codex_elicitation_identity(decision["session_id"], verdict_id)
+        terminal = terminal_identity(decision["session_id"], verdict_id, "review_decision")
+        if str(verdict_id).startswith("terminal:") and not terminal:
+            invalid("Invalid terminal review receipt")
         if isinstance(verdict_id, str) and verdict_id.startswith("codex-elicitation:") and not form:
             invalid("Codex review requires its native thread and form request")
-        if isinstance(verdict_id, str) and (verdict_id.startswith("chat:") or form):
+        if isinstance(verdict_id, str) and (verdict_id.startswith("chat:") or form or terminal):
             key = (cast(str, decision["session_id"]), verdict_id)
             if not verdict_id[5:].strip() or chat_revisions.setdefault(key, cast(int, decision["revision"])) != decision["revision"]:
                 invalid("Grouped review reply was reused across revisions")
         if decision["revision"] == previous_review_revision:
-            if identity != review_group or not isinstance(verdict_id, str) or not (verdict_id.startswith("chat:") or form) or ref in review_refs:
+            if identity != review_group or not isinstance(verdict_id, str) or not (verdict_id.startswith("chat:") or form or terminal) or ref in review_refs:
                 invalid("Grouped review decisions do not identify one distinct set from the same reply")
         else:
             review_group = identity
@@ -1978,8 +1998,7 @@ def validate_continuity_state(
                 legacy_acceptance_fields | {"increment_coverage"},
             )
             or ("observed_message_id" in record and not valid_text(record["observed_message_id"], 256))
-            or (str(record.get("observed_message_id")).startswith("codex-elicitation:")
-                and not codex_elicitation_identity(record.get("session_id"), record["observed_message_id"]))
+            or not _valid_completion_origin(record.get("session_id"), record.get("observed_message_id"))
             or not isinstance(record.get("id"), str)
             or _CONTINUITY_ID.fullmatch(cast(str, record.get("id"))) is None
             or cast(str, record.get("id"))[0] != "D"
@@ -2425,8 +2444,7 @@ def validate_continuity_state(
                 },
             )
             or ("observed_message_id" in item and not valid_text(item["observed_message_id"], 256))
-            or (str(item.get("observed_message_id")).startswith("codex-elicitation:")
-                and not codex_elicitation_identity(item.get("session_id"), item["observed_message_id"]))
+            or not _valid_completion_origin(item.get("session_id"), item.get("observed_message_id"))
             or not isinstance(item["id"], str) or _CONTINUITY_ID.fullmatch(item["id"]) is None
             or item["id"][0] != "D" or item["id"] not in ids
             or not isinstance(item["feature_id"], str)

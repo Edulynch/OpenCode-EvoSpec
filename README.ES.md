@@ -180,6 +180,7 @@ Usa estos comandos en la terminal. Los comandos con barra se ejecutan dentro de 
 | `evospec --help` | Muestra los comandos disponibles. |
 | `evospec version` | Muestra la versión instalada. |
 | `evospec doctor` | Comprueba la instalación y el proyecto sin hacer cambios. |
+| `evospec review 005` | [Revisa informes y confirma el cierre local](docs/standalone-cli.md#terminal-review) (master). |
 | `evospec status` | Consulta el estado del proyecto. |
 | `evospec integrate opencode` | Conecta el proyecto con OpenCode. |
 | `evospec integrate codex` | Conecta Codex por MCP. Añade `--direct` para probar el modo CLI. |
