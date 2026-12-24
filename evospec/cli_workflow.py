@@ -8,12 +8,12 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import TextIO, cast
 from uuid import uuid4
 
-from .agent_protocol_schema import ProtocolError
-from .codex_direct import _data
-from .codex_tools import Project, codex_projection, verification_context
+from .agent_protocol_schema import ProtocolError, decode_request
+from .codex_tools import Project, verification_context
 from .continuity import is_read_operation
 from .continuity_status import WORK_DETAIL_VIEWS
 from .domain import ContinuityError
@@ -45,6 +45,28 @@ COMMANDS = {
 DATA_COMMANDS = ("specify", "plan", "tasks", "implement", "verify", "test", "note", "change", "resume", "converge")
 VIEWS = (*WORK_DETAIL_VIEWS, "reviews", "working_notes")
 READ_SESSION = "evospec:read-only-status"
+
+
+_MAX_DATA = 1024 * 1024
+
+
+def read_data(payload: str, *, legacy: bool = False) -> dict[str, JsonValue]:
+    try:
+        if payload == "-":
+            source = getattr(sys.stdin, "buffer", None)
+            if source is None:
+                raise ProtocolError("expected binary stdin for --data -")
+            raw: bytes = source.read(_MAX_DATA + 1)
+        else:
+            raw = payload.encode()
+        if len(raw) > _MAX_DATA:
+            raise ProtocolError("Direct data exceeds 1 MiB" if legacy else "data exceeds 1 MiB")
+        data = decode_request(raw.decode())
+        # JSON escapes can represent lone surrogates and exponents can overflow.
+        json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
+        return data
+    except (ValueError, RecursionError) as error:
+        raise ProtocolError("invalid UTF-8 JSON object") from error
 
 
 def _handle(root: Path, identity: tuple[int, int], nonce: str) -> str:
@@ -96,11 +118,7 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
                 raise ContinuityError("INVALID_SESSION", "use --session locally or --client codex in Codex")
         if project is not None:
             tool = "test" if args.command == "test" else "write" if write else "read"
-            response = project.call({
-                "name": tool, "_meta": {"threadId": thread},
-                "arguments": {"operation": op, "expected_revision": revision, "data": data},
-            })
-            return codex_projection(response, direct=True)
+            return project.shell(tool, op, revision, data, thread=thread)
         if project_directory_id(root) != identity:
             raise ContinuityError("INVALID_PROJECT", "project directory changed")
         if op == "verify":
@@ -119,7 +137,7 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     if args.command in DATA_COMMANDS and args.data:
         if len(args.data) != 1 or getattr(args, "feature", None) is not None:
             raise ProtocolError("supply one --data object without a positional Feature")
-        fields = _data(args.data[0])
+        fields = read_data(args.data[0])
         if operation != "specify" and not (operation == "resume" and not fields):
             if not isinstance(fields.get("feature_id"), str) or not fields["feature_id"]:
                 raise ProtocolError("supply an exact feature_id")
@@ -154,7 +172,7 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
         if args.preview:
             if len(args.preview) != 1 or revision is None:
                 raise ProtocolError("preview requires one proposal and --revision")
-            payload = _data(args.preview[0])
+            payload = read_data(args.preview[0])
             if "decision_phase" in payload or "decision_observation" in payload:
                 raise ProtocolError("preview cannot supply a phase or confirmation")
             payload["decision_phase"] = "preview"

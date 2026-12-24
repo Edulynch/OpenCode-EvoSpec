@@ -57,6 +57,9 @@ Codex carga la configuración MCP del proyecto cuando lo marcas como de confianz
 
 ### 🧪 Direct · experimental
 
+Desde el código posterior a v0.20.0, usa la CLI universal con el mismo registro de proyecto.
+Para v0.20.0 o scripts existentes, consulta las [equivalencias con Direct](standalone-cli.md#direct-migration).
+
 Elige este modo para consultar el proyecto, planificar, actualizar tareas y enviar informes de revisión
 desde la terminal de Codex. Ejecuta estos comandos en el entorno que preparaste arriba.
 
@@ -67,7 +70,7 @@ evospec doctor
 ```
 
 Busca `Codex readiness: READY (Direct, experimental)`. Abre Codex en la raíz del proyecto con ese entorno
-en el `PATH`. Su terminal debe encontrar el mismo `evospec`. Pídele que ejecute `evospec direct read list`
+en el `PATH`. Su terminal debe encontrar el mismo `evospec`. Pídele que ejecute `evospec --client codex list --json`
 para comprobar la conexión. En un proyecto vacío verás la revisión 0. Si el hilo no tiene una funcionalidad
 seleccionada, usa la lista para identificarla antes de continuar.
 
@@ -79,8 +82,8 @@ seleccionada, usa la lista para identificarla antes de continuar.
 
 1. Abre la misma carpeta del proyecto en Codex como espacio de trabajo con escritura o concede acceso
    solo a esa carpeta. Mantén el proyecto en su ubicación original. Copiar el registro rompe el vínculo.
-2. Ejecuta `evospec direct read status` y comprueba la funcionalidad y la revisión. Si el proyecto es
-   nuevo o el hilo no tiene una selección, ejecuta `evospec direct read list`.
+2. Ejecuta `evospec --client codex status --json` y comprueba la funcionalidad y la revisión. Si el proyecto es
+   nuevo o el hilo no tiene una selección, ejecuta `evospec --client codex list --json`.
 3. Continúa desde esa revisión. Si aparece `RECOVERY_REQUIRED`, revisa el cambio pendiente y sigue
    las indicaciones de recuperación antes de hacer otro cambio.
 
@@ -96,7 +99,7 @@ el trabajo, crea una funcionalidad nueva. Consulta las [reglas](agent-protocol.m
 
 ### ✅ ¿Terminó el trabajo?
 
-Ejecuta `evospec direct read status` y consulta la funcionalidad.
+Ejecuta `evospec --client codex status --json` y consulta la funcionalidad.
 
 - 🔧 `technical_readiness` indica los bloqueos técnicos y el siguiente paso.
 - 👤 `human_readiness` muestra las revisiones y la aceptación humana.
@@ -113,7 +116,7 @@ y reutiliza la evidencia vigente si existe». Direct admite módulos de Python `
 autocontenidos que solo usan la biblioteca estándar. Usa proyectos de confianza porque las
 pruebas se ejecutan con los permisos del entorno.
 
-Usa `evospec direct test verify --revision N --data -` con los cuatro ID de `verify_preflight`.
+Usa `evospec --client codex test --revision N --data - --json` con los cuatro ID de `verify_preflight`.
 Direct elige el módulo del criterio y registra el resultado automáticamente. Consulta
 `observed_test.evidence_status` o `reused`. Si falta el resultado, la prueba queda pendiente.
 Consulta el [alcance y los límites](agent-protocol.md#observed-python-tests-in-direct).
@@ -134,7 +137,7 @@ Las versiones anteriores pueden rechazar ese historial aunque restaures la polí
 Para cambiar el modo, consulta el identificador y la revisión de la funcionalidad activa.
 En OpenCode, ejecuta personalmente `/evospec.policy GROUPED FEATURE_ID REVISION` con esos valores.
 En Codex MCP, confirma el formulario de `approval_policy`. Direct puede consultar la política
-con `evospec direct read status`. El cambio afecta a todo el proyecto.
+con `evospec --client codex status --json`. El cambio afecta a todo el proyecto.
 [Ver reglas y ejemplos de uso](agent-protocol.md#project-approval-policy-v1).
 
 ### 💬 Aclaraciones en el chat
@@ -144,15 +147,15 @@ otra ventana. Codex y OpenCode la muestran como **informada por el agente y sin 
 Usa versiones compatibles de ambos antes de guardar la primera nota.
 
 ```powershell
-$state = (evospec direct read status | ConvertFrom-Json).continuity
-$query = @{ feature_id = $state.feature.id; work_view = 'working_notes' } | ConvertTo-Json -Compress
-$page = ($query | evospec direct read review --revision $state.revision --data - | ConvertFrom-Json).continuity
+$state = (evospec --client codex status --json | ConvertFrom-Json).continuity
+$page = (evospec --client codex review $state.feature.id --view working_notes `
+    --revision $state.revision --json | ConvertFrom-Json).continuity
 @{
     feature_id = $page.feature_id
     note_basis = $page.note_basis
     question = 'Formato de exportación?'
     answer = 'Solo CSV'
-} | ConvertTo-Json -Compress | evospec direct write working_note --revision $page.revision --data -
+} | ConvertTo-Json -Compress | evospec --client codex note --revision $page.revision --data - --json
 ```
 
 Para corregirla, vuelve a leer la página y añade `supersedes` con el ID de la última nota.
@@ -172,14 +175,14 @@ de seguridad habituales.
 2. En PowerShell 7, adapta la pregunta y la decisión. El escritorio privado aparece hasta 35 segundos.
 
 ```powershell
-$state = (evospec direct read status | ConvertFrom-Json).continuity
+$state = (evospec --client codex status --json | ConvertFrom-Json).continuity
 $data = @{
     feature_id = $state.feature.id
     question = "¿Qué formato de exportación usaremos?"
     decision = "Solo CSV en este proyecto."
 } | ConvertTo-Json -Compress
 $data | evospec direct confirm clarify --revision $state.revision --data -
-evospec direct read status
+evospec --client codex status --json
 ```
 
 3. Comprueba el proyecto, la funcionalidad, la revisión, la pregunta, la decisión y los archivos.

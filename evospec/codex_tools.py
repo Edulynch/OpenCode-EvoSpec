@@ -51,15 +51,17 @@ def tool_definitions() -> list[dict[str, object]]:
     } for name, operations in _OPERATIONS.items()]
 
 
-def codex_projection(result: dict[str, object], *, direct: bool = False) -> dict[str, object]:
+def codex_projection(result: dict[str, object], *, direct: bool = False, universal: bool = False) -> dict[str, object]:
     """Translate only generated host hints. Preserve all user-authored fields verbatim."""
     action = result.get("next_action")
     review = "evospec direct read review" if direct else "read (review)"
+    if universal:
+        review = "evospec --client codex review FEATURE --json"
     if isinstance(action, str) and action.startswith("Use /evospec."):
         if direct and "/evospec.complete" in action:
             result["next_action"] = "Completion pending. Use a trusted confirmation channel to finish this Feature."
         elif direct and "/evospec.review" in action:
-            result["next_action"] = "Inspect reports with evospec direct read review. Confirm through a trusted host."
+            result["next_action"] = f"Inspect reports with {review}. Confirm through a trusted host."
         else:
             result["next_action"] = action.replace("/evospec.review", review).replace(
                 "/evospec.complete", "decide (complete)",
@@ -140,6 +142,19 @@ class Project:
         if (not self._at_root() or project_directory_id(self.root) != self.directory_id
                 or CodexIntegrationProvider(self.transport).inspect(self.root).state != "CURRENT"):
             raise ContinuityError("INVALID_PROJECT", "start Codex at the integrated root and check evospec doctor")
+
+    def shell(
+        self, name: str, operation: str, revision: int | None, data: dict[str, JsonValue],
+        *, thread: str | None, legacy: bool = False,
+    ) -> dict[str, object]:
+        """Both shell syntaxes share one checked dispatch. Only generated guidance differs."""
+        if self.transport != "direct":
+            raise ProtocolError("a shell request requires the registered shell transport")
+        result = self.call({
+            "name": name, "_meta": {"threadId": thread},
+            "arguments": {"operation": operation, "expected_revision": revision, "data": data},
+        })
+        return codex_projection(result, direct=True, universal=not legacy)
 
     def call(self, params: dict[str, JsonValue], form: _Form | None = None) -> dict[str, object]:
         name = params.get("name")

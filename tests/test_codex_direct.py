@@ -106,6 +106,70 @@ class CodexDirectTests(unittest.TestCase):
         (self.root / "export.py").write_text("format = 'PDF'", encoding="utf-8")
         self.assertEqual(self.universal("test", 5, ids)["observed_test"]["evidence_status"], "FAILED")
 
+    def test_cli_migration_same_thread_and_legacy_executor_wire(self) -> None:
+        def executor(tool: str, op: str, revision: int, data: dict[str, Any], error: str = "") -> dict[str, Any]:
+            # Match OlympusAgents Invocation.argv[1:] and its UTF-8 stdin, including flag order.
+            args = ("direct", tool, op, "--ordinary", "--data", "-", "--revision", str(revision))
+            out = StringIO()
+            raw = json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
+            with patch("sys.stdin", TextIOWrapper(BytesIO(raw))):
+                self.assertEqual(main(args, out), 2 if error else 0, out.getvalue()[:200])
+            body = json.loads(out.getvalue())
+            self.assertEqual(set(body), {"error" if error else "continuity"})
+            if error:
+                self.assertEqual(body["error"]["code"], error)
+                return body["error"]
+            return body["continuity"]
+
+        feature = self.call("write", "specify", 0, _SPEC)["feature"]
+        target = {"feature_id": feature["id"]}
+        before = snapshot(self.root)
+        plan = {**target, "plan": "Documentación Ω"}
+        executor("write", "plan", 0, plan, "STALE_REVISION")
+        executor("write", "use", 1, {**target, "scope": "worktree"}, "INVALID_REQUEST")
+        executor("write", "plan", 1, {**plan, "actor": "kovan"}, "INVALID_REQUEST")
+        executor("write", "specify", 1, _SPEC, "INVALID_REQUEST")
+        executor("confirm", "clarify", 1, target, "CONFIRMATION_REQUIRED")
+        with patch.dict(os.environ, CODEX_THREAD_ID=""):
+            executor("write", "plan", 1, plan, "INVALID_SESSION")
+            self.universal("plan", 1, plan, "INVALID_SESSION")
+        with patch.object(os, "replace", side_effect=PermissionError("denied")) as denied:
+            executor("write", "plan", 1, plan, "WRITE_PERMISSION_DENIED")
+            denied.assert_called_once()
+        self.assertEqual(before, snapshot(self.root))
+        self.assertEqual(executor("write", "plan", 1, plan)["revision"], 2)
+        start = self.universal("implement", 2, {**target, "phase": "start", "mode": "ALL"})
+        scope = {**target, "mandate_id": start["feature"]["mandate"]["id"], "task_id": feature["tasks"][0]["id"]}
+        executor("write", "implement", 3, {**scope, "phase": "begin"})
+        report = {**scope, "phase": "report", "result": "SUCCEEDED", "report": "Fixture work."}
+        with patch.dict(os.environ, CODEX_THREAD_ID=_OTHER):
+            self.universal("implement", 4, report, "OUTCOME_UNKNOWN")
+        self.universal("implement", 4, report)
+        ids = {**scope, "criterion_id": feature["criteria"][0]["id"]}
+        executor("read", "verify_preflight", 5, ids)
+        executor("write", "verify", 5, {**ids, "report": "Reviewed fixture."})
+        before = snapshot(self.root)
+        old = self.call("read", "review", 6, target)["review_feature"]
+        out = StringIO()
+        self.assertEqual(main(["--client", "codex", "review", feature["id"], "--json"], out), 0)
+        self.assertEqual(json.loads(out.getvalue())["continuity"]["review_feature"], old)
+        self.assertEqual(old["criteria"][0]["evidence_status"], "REPORTED")
+        self.assertEqual(before, snapshot(self.root))
+
+    def test_cli_migration_reuses_direct_observation_without_rewriting(self) -> None:
+        ids, _ = self._python_check()
+        raw = json.dumps(ids).encode()
+        with patch("sys.stdin", TextIOWrapper(BytesIO(raw))):
+            result = self.invoke("test", "verify", "--revision", "4", "--data", "-")
+        before = snapshot(self.root)
+        with patch("evospec.bounded_check.observe", side_effect=AssertionError("unexpected repeat")):
+            newer = self.universal("test", 5, ids)
+            legacy = self.call("test", "verify", 5, ids)
+        self.assertEqual(newer, legacy)
+        self.assertTrue(newer["reused"])
+        self.assertEqual(newer["reusable_evidence"]["evidence_ref"], result["receipt"]["evidence_ref"])
+        self.assertEqual(before, snapshot(self.root))
+
     def test_universal_reads_match_direct_without_changing_selection(self) -> None:
         ids = self._report("review", "guide.md")
         fid = ids["feature_id"]

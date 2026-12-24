@@ -8,7 +8,7 @@ import sys
 from collections.abc import Sequence
 from typing import TextIO
 
-from . import cli_workflow, codex_direct
+from . import cli_workflow
 from .codex_integration import CodexInspection, CodexIntegrationProvider
 from .domain import ContinuityError
 from .opencode_integration import (
@@ -73,7 +73,7 @@ def _parser() -> _ArgumentParser:
             query.add_argument("--mandate", action="append")
     commands.add_parser("doctor")
     _ = commands.add_parser("update", help="Check for a newer stable release; show manual install and indexed integration refresh commands")
-    direct = commands.add_parser("direct", allow_abbrev=False, help="Experimental Codex shell adapter")
+    direct = commands.add_parser("direct", allow_abbrev=False, help="Compatibility commands for existing Codex clients. Prefer --client codex")
     direct.add_argument("tool", choices=("read", "write", "decide", "confirm", "test"),
                         help="Read, write, run a scoped test with test verify, or request confirm clarify.")
     direct.add_argument("--ordinary", action="store_true", help="Restrict operations to non-interactive executor work")
@@ -118,6 +118,8 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
         print(parser.version, file=target)
         return 0
     if arguments.command == "direct":
+        from . import codex_direct
+
         if arguments.root is not None:
             parser.error("direct must run at the integrated root without --project")
         revisions = arguments.revision or [None]

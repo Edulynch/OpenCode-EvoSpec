@@ -141,6 +141,57 @@ for task reconciliation. Manual journal conflict resolution and worktree-wide se
 outside these commands. Run `upgrade-docs --revision N` without data only for a clean upgrade.
 Use [terminal review](#terminal-review) for separate interactive approval and closure.
 
+## Direct migration
+
+Use the universal CLI for new shell workflows from source after v0.20.0. Keep
+`evospec integrate codex --direct` as the project registration. Both command forms require
+the same current registration, working directory and native thread. They share the Core ledger.
+Switching syntax performs no conversion. A terminal handle cannot take over a Codex checkpoint.
+
+Replace the prefix `evospec direct` on the left with `evospec --client codex` on the right.
+Append `--json` to the new form. For writes use the current `--revision N` and one `--data -`
+object unless noted. Inline JSON also works.
+
+| Existing invocation | Preferred invocation |
+| --- | --- |
+| `read list`, `read use`, `read tasks` | `list`, `use`, `tasks [FEATURE]` |
+| `read status` | `status` for compact state, then `review FEATURE` for detail |
+| `read review` | `review FEATURE [--view VIEW --offset OFFSET --revision N]` |
+| `read constitution`, `read stack` | `constitution`, `stack`. For previews add `--preview - --revision N` and omit the phase |
+| `write use` | `use FEATURE --revision N` without data, session scope only |
+| `write specify`, `write plan`, `write tasks` | `specify`, `plan`, `tasks` |
+| `read implement`, `write implement` | `implement` with explicit phase and Feature ID |
+| `read verify_preflight` | `verify --preflight FEATURE --task T --criterion C --mandate M --revision N` |
+| `write verify`, `test verify` | `verify` for reports or artifacts, `test` for bounded observation |
+| `write working_note`, `write change`, `write converge` | `note`, `change`, `converge` |
+| `write resume`, `write upgrade_markdown` | `resume` for explicit recovery, `upgrade-docs --revision N` without data |
+
+Existing scripts retain their JSON envelope and exit codes. Opt into JSON v1 explicitly.
+Check the error code before reading `continuity`. Stop after denial or uncertain publication.
+Never try another syntax to bypass a failure. The optional Olympus executor must keep
+`direct TOOL OPERATION --ordinary --data -` and its existing revision, identity and permission
+checks. It cannot change the worktree selection or initiate confirmation. Do not translate
+that invocation into an unrestricted command. No Olympus installation is required.
+
+Keep legacy syntax for clarification and adoption previews, specialized conflict resolution
+and optional Windows confirmation. Protected decisions stay separate from ordinary commands.
+Retirement depends on parity and verified upgrade and rollback paths. No removal date is set.
+
+### Reader and rollback boundary
+
+Before recording a grouped terminal review, upgrade **every** reader to a build containing
+[5237752](https://github.com/Edulynch/OpenCode-EvoSpec/commit/5237752b7698a4ce884c2a4f49ec7baaac42668a)
+or a compatible successor. This is a source minimum. Released v0.20.0 rejects a group of
+24 verdicts sharing a terminal receipt. A development wheel can still carry that version label.
+Check the build provenance. Keep a consistent backup of the whole project before upgrading.
+Preview a refresh with `evospec integrate codex --direct --dry-run`, check local edits, then
+refresh the owned resources explicitly and run `evospec doctor` before resuming.
+
+Switch back to the old syntax on the compatible runtime if needed. Downgrade the runtime only
+when all records are readable by that build. Otherwise retain the compatible runtime or recover
+a consistent pre-upgrade snapshot at its original root after reconciling subsequent work.
+Never strip, split or rewrite receipts to make an old reader accept them.
+
 ## Supported CLI surface
 
 The CLI delegates workflow requests to the shared Core.
@@ -218,7 +269,7 @@ No PyPI release is used. See the distribution options below.
 
 **Design for Feature 006, T001 ([#257](https://github.com/Edulynch/OpenCode-EvoSpec/issues/257)).**
 The [read surface](#universal-reads) is implemented in source.
-[Ordinary writes](#ordinary-writes) are in source. Direct migration remains in #261.
+[Ordinary writes](#ordinary-writes) are in source. See [Direct migration](#direct-migration) for existing scripts.
 This section does not announce shipped commands. See [supported commands](#supported-cli-surface)
 and [terminal review](#terminal-review) for the current source. The protected review command
 landed after v0.20.0.
