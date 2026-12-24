@@ -88,13 +88,58 @@ An explicit Feature overrides selection for one read. Without a target the sessi
 wins, then the newest open Feature by allocation order. No read changes the selection.
 Local reads use a stateless identity by default. `evospec session open` prints a local handle
 without writing a project file. Pass it before the command as `evospec --session HANDLE list`.
-This release of the read interface does not yet add a terminal selection writer.
+See [ordinary writes](#ordinary-writes) to change selection for one session.
 
 In an integrated Codex Direct project, use `evospec --client codex status --json`.
 Use that same prefix for every page. This requires the current registered root and native
 Codex thread. Missing metadata never falls back to the local reader. Do not combine it with
 `--project` or `--session`. JSON, client-bound and paged review cannot approve or close work.
 Only the [plain interactive terminal flow](#terminal-review) accepts the protected flags.
+
+## Ordinary writes
+
+Available from source after v0.20.0. Start in a disposable project with PowerShell 7.
+Keep one handle throughout the work. Stop on any failure and inspect status before continuing.
+
+```powershell
+$session = evospec session open
+$list = evospec --session $session list --json | ConvertFrom-Json
+$spec = @{
+    title = 'Export reports'
+    outcome = 'Download a CSV file.'
+    criteria = @(@{ description = 'Document the format'; check_kind = 'review'; check_target = 'README.md' })
+    tasks = @(@{ title = 'Explain the export'; criteria = @(0) })
+}
+$created = $spec | ConvertTo-Json -Depth 8 |
+    evospec --session $session specify --revision $list.continuity.revision --data - --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw $created.error.detail }
+$feature = $created.continuity.feature
+@{ feature_id = $feature.id; plan = 'Document the CSV fields.' } | ConvertTo-Json |
+    evospec --session $session plan --revision $created.continuity.revision --data - --json
+```
+
+For later steps, use the returned revision each time. Send one object through `--data -`
+or use inline JSON. Supply the full `feature_id` for existing work. Use `use 005 --revision N`
+to change just this session's selection. Bare `use` inspects it. To append a task, pass
+`tasks --data -` with `feature_id`, `task_title` and `criteria_ids`. Omit the positional selector.
+
+1. Inspect `implement` with `phase` set to `queue` or `preflight`. Pin preflight to a revision.
+2. Send `phase: start` with the intended mode and scope. Keep `close_feature` false.
+   Take the mandate ID from `continuity.feature.mandate.id`.
+3. Use `phase: begin` with the Feature, mandate and Task IDs. After the actual work, use
+   the same IDs and session for `phase: report`, with `result` and a factual `report`.
+4. For `verify --data -` add the criterion ID. Include a report for review checks only.
+   EvoSpec derives the check and its basis from preflight. A report still needs human review.
+5. In a registered Codex Direct thread use `--client codex` instead of a local handle.
+   Only that client can run `test --revision N --data -` here. Supply exactly `feature_id`,
+   `mandate_id`, `task_id` and `criterion_id`. The bounded Python unittest runner checks for
+   reusable current evidence first. Inspect `observed_test.evidence_status` or `reused`.
+
+See the [operation map](#operation-map) for `note`, `change`, `resume` and `converge`.
+Use `resume --data '{}'` only after inspecting a pending publication. Supply the exact Feature
+for task reconciliation. Manual journal conflict resolution and worktree-wide selection are
+outside these commands. Run `upgrade-docs --revision N` without data only for a clean upgrade.
+Use [terminal review](#terminal-review) for separate interactive approval and closure.
 
 ## Supported CLI surface
 
@@ -123,7 +168,7 @@ The CLI delegates workflow requests to the shared Core.
 Version, status, and doctor do not check for updates. Runtime installation and
 project integration refresh are separate actions.
 
-Use a connected OpenCode or Codex session for workflow changes. Direct supports ordinary changes
+Use the local CLI, OpenCode or Codex for workflow changes. Direct supports ordinary changes
 and leaves protected actions pending by default. On Windows, `evospec direct confirm clarify`
 opens an [experimental private review](codex.md#private-review) for a single new Feature decision.
 Status and doctor do not initialize or recover state. The `ui` command and
@@ -172,7 +217,8 @@ No PyPI release is used. See the distribution options below.
 ## Universal CLI contract
 
 **Design for Feature 006, T001 ([#257](https://github.com/Edulynch/OpenCode-EvoSpec/issues/257)).**
-The [read surface](#universal-reads) is implemented in source. Ordinary writes and migration remain targets for #260–#261.
+The [read surface](#universal-reads) is implemented in source.
+[Ordinary writes](#ordinary-writes) are in source. Direct migration remains in #261.
 This section does not announce shipped commands. See [supported commands](#supported-cli-surface)
 and [terminal review](#terminal-review) for the current source. The protected review command
 landed after v0.20.0.
@@ -220,7 +266,7 @@ stdin handling, errors and revision requirements, including `close_feature=false
    running attempt. Read the checkpoint and reconcile through the supported recovery flow.
    Do not start the same work again to regain ownership.
 
-Proposed invocation sequence (illustrative, not available in v0.20.0):
+Invocation sequence from source after v0.20.0:
 
 ```text
 evospec session open --json
