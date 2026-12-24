@@ -396,6 +396,17 @@ creates an execution slot. A bounded `change` on a completed Feature retains
 its identity and starts a new cycle only when normative work changes. Exact
 current evidence can carry forward while prior acceptance/closure is preserved.
 
+The `plan` field in both `specify` and `plan` accepts **16,384 UTF-8 bytes** including line breaks.
+That fits 16,384 ASCII letters or 8,192 copies of `é`. Omit the field for no initial plan or to keep
+the current text on update. The empty string still denotes an empty plan. Whitespace alone is invalid.
+On overflow, read the actual and maximum byte counts in `INVALID_REQUEST`, shorten the proposed text
+and retry at the current revision. EvoSpec never trims an oversized request to fit. Use standard input
+for large Direct payloads to avoid command-line limits.
+
+The plan limit applies before Markdown rendering. Direct data and MCP lines have separate 1 MiB
+limits. OpenCode passes a string to Core. Persisted documents are capped at 512 KiB each and the
+recovery journal at 4 MiB. Those limits include other content and do not extend the plan allowance.
+
 `plan` accepts optional `plan`, `criterion_bindings`, `increments`, and `tasks`
 for an exact Feature. Pass the existing `id` to refine a pending definition;
 omit it to append. Task rows use current `criteria_ids` (the numeric `criteria`

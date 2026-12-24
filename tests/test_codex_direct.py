@@ -55,6 +55,17 @@ class CodexDirectTests(unittest.TestCase):
     def call(self, tool: str, operation: str, rev: int, data: dict[str, Any], error: str = "") -> dict[str, Any]:
         return self.invoke(tool, operation, "--revision", str(rev), "--data", json.dumps(data), error=error)
 
+    def test_plan_byte_diagnostic_through_direct_and_wire(self) -> None:
+        before = snapshot(self.root)
+        data = {**_SPEC, "plan": "é" * 8193}
+        direct = self.call("write", "specify", 0, data, "INVALID_REQUEST")
+        request = {"action": "continuity", "operation": "specify", "session_id": "s",
+                   "expected_revision": 0, "data": data}
+        error = json.loads(protocol(self.root, json.dumps(request)))["error"]
+        self.assertEqual(error["detail"], "plan uses 16386 UTF-8 bytes, maximum is 16384")
+        self.assertEqual(direct["detail"], error["detail"])
+        self.assertEqual(snapshot(self.root), before)
+
     def test_read_write_plan_and_resume_from_another_host_at_exact_revision(self) -> None:
         before = snapshot(self.root)
         self.invoke("read", "status", error="CONTINUITY_NOT_INITIALIZED")

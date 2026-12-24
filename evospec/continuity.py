@@ -1562,10 +1562,7 @@ def _mutate(
         candidate["session_features"][session_id] = record["id"]
         for task in task_records:
             candidate["task_states"][task["id"]] = {"attempts": 0}
-        plan = _text(
-            data.get("plan", ""), "plan", maximum=16_384,
-            multiline=True, allow_empty=True,
-        )
+        plan = _plan_text(data.get("plan", ""))
         docs = _initial_documents(record, task_records, plan)
         writes = _writes_for_feature(root, candidate, record["id"], docs, initial=True)
         writes.update(_index_write(
@@ -1718,7 +1715,7 @@ def _mutate(
         if "tasks" in data and tasks:
             writes.update(_render_task_write(root, candidate, feature_id, tasks, feature, writes, aliases))
         if "plan" in data:
-            plan = _text(data["plan"], "plan", maximum=16_384, multiline=True, allow_empty=True)
+            plan = _plan_text(data["plan"])
             writes.update(_render_plan_write(root, candidate, feature_id, feature, plan))
         if not writes:
             raise ContinuityError("INVALID_REQUEST", "supply plan, increments, tasks, criterion_bindings, or edit the managed Markdown")
@@ -3959,6 +3956,11 @@ def _new_id(
     raise ContinuityError("ID_ALLOCATION_FAILED", "could not allocate a collision-free identity")
 
 
+def _plan_text(value: object) -> str:
+    """An explicit empty string is the historical no-plan value."""
+    return _text(value, "plan", maximum=16_384, multiline=True, allow_empty=value == "")
+
+
 def _text(
     value: object, name: str, *, maximum: int, multiline: bool = False,
     allow_empty: bool = False,
@@ -3970,7 +3972,11 @@ def _text(
     except UnicodeEncodeError as error:
         raise ContinuityError("INVALID_REQUEST", f"{name} contains invalid Unicode") from error
     if value_length > maximum or (not allow_empty and not value.strip()):
-        raise ContinuityError("INVALID_REQUEST", f"{name} is empty or exceeds its limit")
+        detail = f"{name} is empty or exceeds its limit"
+        if name == "plan":
+            detail = (f"plan uses {value_length} UTF-8 bytes, maximum is {maximum}"
+                      if value_length > maximum else "plan is empty (whitespace only)")
+        raise ContinuityError("INVALID_REQUEST", detail)
     if "\x00" in value or any(ord(char) < 32 and char not in ("\n", "\r", "\t") for char in value):
         raise ContinuityError("INVALID_REQUEST", f"{name} contains unsupported control characters")
     if not multiline and ("\n" in value or "\r" in value):
