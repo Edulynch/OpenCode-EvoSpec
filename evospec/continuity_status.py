@@ -1679,8 +1679,48 @@ def _focus_write_receipt(
     return False
 
 
+def _status_summary(current: dict[str, object], feature: dict[str, object]) -> None:
+    """Reduce only the outgoing status copy, after computing progress and the next action."""
+    counts = {view: len(cast(list[object], current.pop(view))) for view in WORK_DETAIL_VIEWS}
+    counts["reviews"] = len(cast(list[object], feature["pending_review_decisions"]))
+    counts["working_notes"] = cast(int, feature.get("working_note_count", 0))
+    current["work_omitted"] = {
+        view: {"total": count, "next_offset": 0 if count else None} for view, count in counts.items()
+    }
+    current.pop("outcome")
+    current["paused"] = feature["paused"]
+    mandate = cast(dict[str, object] | None, current.get("mandate"))
+    if mandate is not None:
+        for field in ("task_ids", "increment_ids", "unassigned_criterion_ids", "missing_increment_task_ids"):
+            if field in mandate:
+                mandate[field + "_count"] = len(cast(list[object], mandate.pop(field)))
+    for key in ("technical_readiness", "close_readiness"):
+        state = cast(dict[str, object], feature[key])
+        blockers = cast(list[object], state["blockers"])
+        first = blockers[:1]
+        # A closure blocker can enumerate every unresolved ID in one string.
+        if first and isinstance(first[0], str) and len(first[0]) > 512:
+            first = [first[0][:512] + "…"]
+        current[key] = {**state, "blockers": first, "blocker_count": len(blockers),
+                        "blockers_omitted": len(blockers) > 1 or first != blockers[:1]}
+
+
+def detail_page(feature: dict[str, object], view: str, offset: int) -> dict[str, object]:
+    """Return complete review rows. A single large row travels alone, never as a placeholder."""
+    key = "pending_review_decisions" if view == "reviews" else view
+    rows = cast(list[dict[str, object]], feature[key])
+    if offset > len(rows):
+        raise ContinuityError("INVALID_REQUEST", "work_offset is past the end of the selected review view")
+    page = _work_page(rows, offset, _DETAIL_PAGE_BYTES) or rows[offset:offset + 1]
+    end = offset + len(page)
+    return {
+        "feature_id": feature["id"], "work_view": view, "work_total": len(rows),
+        "work_items": page, "work_next_offset": end if end < len(rows) else None,
+    }
+
+
 def compact_continuity_result(
-    result: dict[str, object], feature_id: object = None, *,
+    result: dict[str, object], feature_id: object = None, *, status_only: bool = False,
     receipt: str | None = None, task_id: object = None, criterion_id: object = None,
 ) -> dict[str, object]:
     """Shape a model reply only; full projections remain available to callers."""
@@ -1736,7 +1776,7 @@ def compact_continuity_result(
         feature = next((item for item in features if item["id"] == feature_id), feature)
     compact = {key: result[key] for key in ("mode", "revision", "constitution_id") if key in result}
     if feature is None:
-        if features and result.get("selection_scope") == "none":
+        if (features or status_only) and result.get("selection_scope") == "none":
             compact["selection_scope"] = "none"
             compact["next_action"] = "specify"
         return compact
@@ -1905,7 +1945,10 @@ def compact_continuity_result(
     compact["next_action"] = next_action
     if receipt is not None and _focus_write_receipt(compact, current, receipt, task_id, criterion_id):
         return compact
-    _bound_compact_work(compact, current)
+    if status_only:
+        _status_summary(current, feature)
+    else:
+        _bound_compact_work(compact, current)
     return compact
 
 

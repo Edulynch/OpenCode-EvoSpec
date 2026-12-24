@@ -55,6 +55,117 @@ class CodexDirectTests(unittest.TestCase):
     def call(self, tool: str, operation: str, rev: int, data: dict[str, Any], error: str = "") -> dict[str, Any]:
         return self.invoke(tool, operation, "--revision", str(rev), "--data", json.dumps(data), error=error)
 
+    def test_summary_large_utf8_and_lossless_pages(self) -> None:
+        size = 72
+        spec = {
+            "title": "Informes y métricas", "outcome": "Publish the selected reports.",
+            "criteria": [{"description": f"Informe {i} " + "área " * 50,
+                          "check_kind": "review", "check_target": f"report-{i}"} for i in range(size)],
+            "increments": [{"title": f"Segment {i}", "outcome": "Entrega " * 60} for i in range(size)],
+            "tasks": [{"title": f"Prepare {i}", "criteria": [i], "increment_index": i,
+                       "description": "📋" * 950 if i == 0 else "Document the result. " * 22}
+                      for i in range(size)],
+        }
+        fid = self.call("write", "specify", 0, spec)["feature"]["id"]
+        before = snapshot(self.root)
+        normal = self.invoke("read", "status")
+        brief = self.call("read", "status", 1, {"summary": True})
+        self.assertEqual(normal, self.invoke("read", "status"))
+        self.assertEqual(brief, self.ordinary("read", "status", 1, {"summary": True}))
+        with patch("evospec.continuity_status._INLINE_WORK_BYTES", 8 * 1024 * 1024):
+            unpaged = self.invoke("read", "status")
+        self.assertNotIn("work_omitted", unpaged["feature"])
+        self.assertEqual(brief["revision"], normal["revision"])
+        self.assertEqual(brief["selection_scope"], normal["selection_scope"])
+        self.assertEqual(brief["next_action"], normal["next_action"])
+        self.assertEqual(brief["next_task"], normal["next_task"])
+        self.assertEqual(brief["approval_policy"]["mode"], "STANDARD")
+        short = brief["feature"]
+        for key in ("id", "cycle", "progress", "human_readiness"):
+            self.assertEqual(short[key], normal["feature"][key])
+        for key in ("technical_readiness", "close_readiness"):
+            self.assertEqual(short[key]["status"], normal["feature"][key]["status"])
+            self.assertTrue(short[key]["blockers"])
+            self.assertGreater(short[key]["blocker_count"], 0)
+        self.assertNotIn("tasks", short)
+        self.assertNotIn("criteria", short)
+        self.assertNotIn("increments", short)
+
+        def encoded(body: dict[str, Any]) -> int:
+            return len(json.dumps({"continuity": body}, ensure_ascii=False).encode("utf-8"))
+
+        self.assertLessEqual(encoded(brief) * 5, encoded(unpaged), (encoded(brief), encoded(unpaged)))
+        self.assertLessEqual(encoded(brief) * 5, encoded(normal), (encoded(brief), encoded(normal)))
+        full: Any = self.core.continuity("review", 1, "codex:" + _THREAD, {"feature_id": fid})
+        with patch("evospec.continuity_status._DETAIL_PAGE_BYTES", 100):
+            oversized = self.call("read", "review", 1, {"feature_id": fid, "work_view": "tasks", "detail": True})
+        self.assertEqual(oversized["work_items"], full["review_feature"]["tasks"][:1])
+        self.assertEqual(oversized["work_next_offset"], 1)
+        for name in ("tasks", "criteria", "increments", "reviews", "working_notes"):
+            query = {"feature_id": fid, "work_view": name, "detail": True}
+            total = size if name in ("tasks", "criteria", "increments") else 0
+            self.assertEqual(short["work_omitted"][name], {"total": total, "next_offset": 0 if total else None})
+            items: list[dict[str, Any]] = []
+            pages = 0
+            while True:
+                page = self.call("read", "review", 1, {**query, "work_offset": len(items)})
+                pages += 1
+                self.assertEqual((page["revision"], page["work_total"], page["feature_id"]), (1, total, fid))
+                items.extend(page["work_items"])
+                if page["work_next_offset"] is None:
+                    break
+                self.assertTrue(page["work_items"])
+                self.assertEqual(page["work_next_offset"], len(items))
+            if total:
+                self.assertGreater(pages, 1)
+                self.assertEqual(items, full["review_feature"][name])
+            else:
+                self.assertFalse(items)
+            self.call("read", "review", 1, {**query, "work_offset": total + 1}, "INVALID_REQUEST")
+            self.call("read", "review", 0, query, "STALE_REVISION")
+            self.invoke("read", "review", "--data", json.dumps(query), error="INVALID_REQUEST")
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_summary_tracks_reports_notes_policy_and_unknown_execution(self) -> None:
+        self.invoke("read", "status", "--data", '{"summary":true}', error="CONTINUITY_NOT_INITIALIZED")
+        feature = self.call("write", "specify", 0, _SPEC)["feature"]
+        fid = feature["id"]
+        for invalid in ({"summary": 1}, {"summary": True, "decision_view": "current"}):
+            self.call("read", "status", 1, invalid, "INVALID_REQUEST")
+        self.call("read", "status", 0, {"summary": True}, "STALE_REVISION")
+        work = self.call("write", "implement", 1, {"feature_id": fid, "phase": "start",
+                                                  "mode": "ALL", "close_feature": False})
+        scope = {"feature_id": fid, "task_id": feature["tasks"][0]["id"],
+                 "mandate_id": work["feature"]["mandate"]["id"]}
+        self.call("write", "implement", 2, {**scope, "phase": "begin"})
+        active = self.call("read", "status", 3, {"summary": True})
+        normal = self.invoke("read", "status")
+        self.assertEqual(active["execution"], normal["execution"])
+        self.assertIn("Reconcile", active["next_action"])
+        self.assertEqual(active["feature"]["mandate"]["id"], scope["mandate_id"])
+        self.call("write", "implement", 3, {**scope, "phase": "report", "result": "SUCCEEDED", "report": "Done."})
+        self.call("write", "verify", 4, {**scope, "criterion_id": feature["criteria"][0]["id"], "report": "Reviewed."})
+        self._policy(fid, 5, "GROUPED")
+        for rev in range(6, 11):
+            self.call("write", "working_note", rev, {**self._note(fid, rev), "question": f"Question {rev}?"})
+        summary = self.call("read", "status", 11, {"summary": True})
+        self.assertEqual(summary["approval_policy"]["mode"], "GROUPED")
+        short = summary["feature"]
+        self.assertEqual(short["technical_readiness"]["status"], "COMPLETE")
+        self.assertEqual(short["human_readiness"]["acceptance"], "PENDING")
+        self.assertEqual(short["work_omitted"]["reviews"]["total"], 1)
+        self.assertEqual(short["work_omitted"]["working_notes"]["total"], 5)
+        query = {"feature_id": fid, "detail": True}
+        reviews = self.call("read", "review", 11, {**query, "work_view": "reviews"})
+        self.assertEqual([item["report"] for item in reviews["work_items"]], ["Reviewed."])
+        notes = {**query, "work_view": "working_notes"}
+        first = self.call("read", "review", 11, notes)
+        tail = {**notes, "work_offset": first["work_next_offset"]}
+        last = self.call("read", "review", 11, tail)
+        self.assertEqual([n["revision"] for n in first["work_items"] + last["work_items"]], [11, 10, 9, 8, 7])
+        self.call("write", "working_note", 11, self._note(fid, 11))
+        self.call("read", "review", 11, tail, "STALE_REVISION")
+
     def test_plan_byte_diagnostic_through_direct_and_wire(self) -> None:
         before = snapshot(self.root)
         data = {**_SPEC, "plan": "é" * 8193}
@@ -127,6 +238,7 @@ class CodexDirectTests(unittest.TestCase):
         pending = self.invoke("read", "status")
         self.assertEqual(pending["status"], "RECOVERY_REQUIRED")
         self.assertEqual(pending["revision"], 1)
+        self.assertEqual(self.call("read", "status", 1, {"summary": True}), pending)
         before = snapshot(self.root)
         self.call("write", "plan", 1, plan, "RECOVERY_REQUIRED")
         self.assertEqual(snapshot(self.root), before)
