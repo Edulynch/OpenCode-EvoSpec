@@ -354,6 +354,50 @@ revision. A single oversized row is marked `detail_omitted`; `work_source`
 names the managed Markdown for bounded definition reads. These pages do not
 replace full review for history or grant authority from partial work.
 
+**Opt-in status summary (#258, source after v0.20.0).** Pass `{"summary":true}` as the only
+status data field. Existing callers, write receipts and the normal Direct status retain their shapes.
+The summary carries revision and selection, Feature identity, cycle, progress, mandate identity
+and scope counts, effective approval policy, next action, execution checkpoint when applicable,
+and separate technical, human and closure readiness. For technical and closure blockers it gives
+the first blocker, the total count and a flag for omitted text or rows. Read the regular Feature
+review for all blockers and the complete mandate before acting on scope. Recovery and conflict
+diagnostics take precedence over the summary. An uninitialized project still needs `list`.
+
+The summary includes no inline work rows. Each `feature.work_omitted` entry gives the exact
+number omitted as `total` and a `next_offset` of zero, or null for an empty collection.
+Request `review` with `detail: true`, the exact Feature ID, a work view and the summary revision
+even on the first page. The views are `tasks`, `criteria`, `increments`, `reviews` (pending reports)
+and `working_notes` (newest first, including superseded notes). For example, in PowerShell 7
+from a registered Direct project in its Codex thread:
+
+```powershell
+$state = (evospec direct read status --data '{"summary":true}' | ConvertFrom-Json).continuity
+if ($LASTEXITCODE -ne 0 -or !$state.feature) { throw 'Inspect status before continuing' }
+$offset = $state.feature.work_omitted.tasks.next_offset
+while ($null -ne $offset) {
+    $query = @{ feature_id = $state.feature.id; work_view = 'tasks'; detail = $true; work_offset = $offset }
+    $json = $query | ConvertTo-Json -Compress
+    $page = ($json | evospec direct read review --revision $state.revision --data - | ConvertFrom-Json).continuity
+    if ($LASTEXITCODE -ne 0 -or $page.work_view -ne 'tasks') { throw 'Discard pages and reread status' }
+    $page.work_items
+    $offset = $page.work_next_offset
+}
+```
+
+Use the supplied cursor until null. On a stale revision discard earlier pages and start again.
+Detail pages return complete rows in Core order. They target 28 KiB of escaped row JSON,
+except that a larger single row travels alone. Notes keep their existing four-row limit and
+note basis. A revision pins the ledger, not external files or a permission grant.
+
+**Offline size reference.** Run
+`python -m unittest tests.test_codex_direct.CodexDirectTests.test_summary_large_utf8_and_lossless_pages`.
+On the same 72-task, 72-criterion, 72-increment fixture, Direct's unpaged projection was
+138,058 bytes with the inline budget raised only for the control. Normal bounded status was
+34,343 bytes and summary was 1,854 bytes (94.6% smaller than normal). All use the same
+UTF-8 JSON envelope, without the trailing newline. The test requires at least 80% reduction
+against both controls. This measures initial response size only. Subsequent detail requests
+have their own cost. No model usage, latency or token savings were measured.
+
 Compact work projections omit scoped decision records. Start active-decision
 recovery with `status` and `data: { "decision_view": "current" }`; follow
 `decision_next_offset` at the same revision and in the same session. Consume

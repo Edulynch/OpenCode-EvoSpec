@@ -168,6 +168,7 @@ from .continuity_status import (
     _review_report_superseded,
     _task_owner,
     compact_continuity_result,
+    detail_page,
     feature_directory_code,
     feature_selection_summary,
     review_reconciliation,
@@ -387,6 +388,10 @@ def execute(
                 store, operation, expected_revision, session_id, data, source,
                 observed_message_id=observed_message_id, direct_guard=direct_guard,
             )
+    if operation == "status" and data.get("summary") is True and "status" not in result:
+        reply = compact_continuity_result(result, status_only=True)
+        reply["approval_policy"] = result.get("approval_policy", {"version": 1, "mode": "STANDARD"})
+        return reply
     if compact and operation == "use" and not data and "status" not in result:
         feature = cast(dict[str, object] | None, result.get("selected_feature"))
         return {
@@ -448,6 +453,17 @@ def _execute_operation(
             "CONTINUITY_NOT_INITIALIZED",
             "use explicit specify, approved Constitution creation, or approved adoption to initialize Composed continuity",
         )
+    summary = operation == "status" and "summary" in data
+    detail = operation == "review" and "detail" in data
+    if summary:
+        if set(data) != {"summary"} or data["summary"] is not True:
+            raise ContinuityError("INVALID_REQUEST", "summary must be true and cannot be combined with decision pages")
+        if expected_revision is not None:
+            _expect_revision(expected_revision, state["revision"])
+    if detail:
+        if data["detail"] is not True or not data.get("feature_id") or "work_view" not in data:
+            raise ContinuityError("INVALID_REQUEST", "detail requires true, an exact Feature ID and a work view")
+        _expect_revision(expected_revision, state["revision"])
     if state["pending"] is not None:
         if (
             operation in ("status", "list", "review")
@@ -500,7 +516,7 @@ def _execute_operation(
             **({"observation_attempt": _observation_attempt(state, feature, task, criterion)}
                if criterion["check_kind"] == "observed-shell" else {}),
         }
-    if operation in ("status", "tasks") and not data:
+    if summary or (operation in ("status", "tasks") and not data):
         return _project(store, state, session_id)
     if operation == "list":
         _keys(data, {"feature_selector"})
@@ -524,7 +540,7 @@ def _execute_operation(
             ],
         }
     if operation == "review":
-        _keys(data, {"feature_id", "work_view", "work_offset"})
+        _keys(data, {"feature_id", "work_view", "work_offset", "detail"})
         work_view, work_offset = data.get("work_view"), data.get("work_offset", 0)
         if (
             ("work_view" in data and work_view not in (*WORK_DETAIL_VIEWS, "reviews", "working_notes"))
@@ -542,6 +558,8 @@ def _execute_operation(
         feature = next((item for item in features if item["id"] == feature_id), None)
         if feature is None:
             return projection
+        if detail and isinstance(work_view, str):
+            return {"mode": "COMPOSED", "revision": state["revision"], **detail_page(feature, work_view, work_offset)}
         return {
             "mode": "COMPOSED", "revision": state["revision"],
             **(review_work_page(feature, work_view, work_offset) if isinstance(work_view, str) else {
