@@ -2,6 +2,20 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.20.0 - Conversational work and technical readiness
+
+- Keep routine answers as unverified working notes in Codex Direct. Project owners
+  can group up to eight independent answers or require explicit confirmation.
+- Capture scoped test results and distinguish technical readiness from human
+  review, acceptance and closure. A passing test never grants acceptance.
+- Record cancellation or NO-GO without losing evidence or claiming delivery.
+  Restart discontinued work as a new Feature.
+- See actual and maximum UTF-8 byte counts for oversized plans. The limit remains
+  16,384 bytes. Whitespace alone is invalid. An empty string still means no plan.
+- Update both clients before using the new records. Older readers can reject
+  this history even after reverting the policy. Existing projects keep their defaults.
+- [English guide](https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/codex.md) · [Guía en español](https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/codex.ES.md)
+
 ## 0.19.0 - Codex CLI and shared project continuity
 
 - Resume a Feature in Codex CLI or OpenCode using the same Core, project

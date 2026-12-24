@@ -22,7 +22,7 @@ Si ya instalaste la CLI del README, pasa directamente a elegir un modo.
 ```powershell
 uv venv --python 3.11 ..\evospec-codex-venv
 ..\evospec-codex-venv\Scripts\Activate.ps1
-uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
+uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.20.0
 ```
 
 **🐧 Bash**
@@ -30,7 +30,7 @@ uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
 ```sh
 uv venv --python 3.11 ../evospec-codex-venv
 . ../evospec-codex-venv/bin/activate
-uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.19.0
+uv pip install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.20.0
 ```
 
 ## 🔌 Elige un modo
@@ -117,6 +117,25 @@ Usa `evospec direct test verify --revision N --data -` con los cuatro ID de `ver
 Direct elige el módulo del criterio y registra el resultado automáticamente. Consulta
 `observed_test.evidence_status` o `reused`. Si falta el resultado, la prueba queda pendiente.
 Consulta el [alcance y los límites](agent-protocol.md#observed-python-tests-in-direct).
+
+<a id="routine-answers"></a>
+
+### ⚙️ Política de aclaraciones del proyecto
+
+Actualiza ambas integraciones antes de guardar notas, pruebas observadas o decisiones nuevas.
+Las versiones anteriores pueden rechazar ese historial aunque restaures la política original.
+
+| Modo | Qué hace Direct |
+| --- | --- |
+| `STANDARD` | Guarda una respuesta por vez. Es el modo predeterminado. |
+| `GROUPED` | Agrupa hasta ocho respuestas independientes y reutiliza acuerdos vigentes. |
+| `EXPLICIT` | Deja la aclaración pendiente hasta recibir confirmación protegida. |
+
+Para cambiar el modo, consulta el identificador y la revisión de la funcionalidad activa.
+En OpenCode, ejecuta personalmente `/evospec.policy GROUPED FEATURE_ID REVISION` con esos valores.
+En Codex MCP, confirma el formulario de `approval_policy`. Direct puede consultar la política
+con `evospec direct read status`. El cambio afecta a todo el proyecto.
+[Ver reglas y ejemplos de uso](agent-protocol.md#project-approval-policy-v1).
 
 ### 💬 Aclaraciones en el chat
 
