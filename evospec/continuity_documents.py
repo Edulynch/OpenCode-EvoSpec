@@ -2017,10 +2017,6 @@ def _validate_tasks(tasks: list[object], feature: ContinuityFeatureDocument) -> 
         raise ValueError("too many Tasks")
 
 
-def _parse_legacy_document(content: str, relative: str, feature_id: str) -> dict[str, object]:
-    return _read_legacy_document(content, relative, feature_id)
-
-
 def _read_legacy_document(content: str, relative: str, feature_id: str) -> dict[str, object]:
     start = content.rfind(_DATA_START)
     end = content.rfind(_DATA_END) if start >= 0 else -1

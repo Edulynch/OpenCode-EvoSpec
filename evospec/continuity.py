@@ -1727,10 +1727,11 @@ def _mutate(
                 raise ContinuityError("INVALID_REQUEST", "convergence must name the exact criteria that need correction")
             if candidate["execution"] is not None or feature_id in candidate["paused_features"]:
                 raise ContinuityError("EXECUTION_BUSY", "resume or reconcile existing work before adding a correction")
-        _keys(data, {
-            "feature_id", "task_title", "task_description", "increment_id",
-            "criteria_ids", "depends_on", "mandate_id",
-        })
+        else:
+            _keys(data, {
+                "feature_id", "task_title", "task_description", "increment_id",
+                "criteria_ids", "depends_on", "mandate_id",
+            })
         if "task_title" not in data:
             if operation == "converge":
                 raise ContinuityError("INVALID_REQUEST", "convergence needs a bounded correction Task")
