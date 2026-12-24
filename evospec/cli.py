@@ -8,7 +8,7 @@ import sys
 from collections.abc import Sequence
 from typing import TextIO
 
-from . import cli_reads, codex_direct
+from . import cli_workflow, codex_direct
 from .codex_integration import CodexInspection, CodexIntegrationProvider
 from .domain import ContinuityError
 from .opencode_integration import (
@@ -40,12 +40,12 @@ def _parser() -> _ArgumentParser:
         help="Project directory (default: current directory)",
     )
     context = parser.add_mutually_exclusive_group()
-    context.add_argument("--client", choices=("codex",), help="Read in the registered Codex Direct thread")
+    context.add_argument("--client", choices=("codex",), help="Work in the registered Codex Direct thread")
     context.add_argument("--session", action="append", help="Local handle returned by session open")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version")
-    for name in cli_reads.COMMANDS:
-        query = commands.add_parser(name, allow_abbrev=False, help=cli_reads.COMMANDS[name])
+    for name in cli_workflow.COMMANDS:
+        query = commands.add_parser(name, allow_abbrev=False, help=cli_workflow.COMMANDS[name])
         query.add_argument("--json", action="store_true", help="Print one JSON v1 result")
         if name == "session":
             query.add_argument("action", choices=("open",))
@@ -53,20 +53,23 @@ def _parser() -> _ArgumentParser:
             query.add_argument("--revision", action="append", type=int, help="Pin an exact project revision")
         if name == "review":
             query.add_argument("feature", help="Exact Feature code or ID")
-            query.add_argument("--view", action="append", choices=cli_reads.VIEWS, help="Complete rows at --revision")
+            query.add_argument("--view", action="append", choices=cli_workflow.VIEWS, help="Complete rows at --revision")
             query.add_argument("--offset", action="append", type=int, help="Page cursor from the same revision")
             query.add_argument("--approve-all", action="store_true", help="Confirm pending reports interactively")
             query.add_argument("--close", action="store_true", help="Confirm acceptance and closure interactively")
-        if name == "tasks":
+        if name in cli_workflow.DATA_COMMANDS:
+            query.add_argument("--data", action="append", required=name not in ("tasks", "verify"),
+                               metavar="JSON", help="One JSON object or - for UTF-8 stdin")
+        if name in ("tasks", "use"):
             query.add_argument("feature", nargs="?", help="Exact code or ID (default: current selection)")
         if name in ("constitution", "stack"):
             query.add_argument("--preview", metavar="JSON", action="append",
                                help="Preview a proposal at --revision (inline JSON or - for stdin)")
         if name == "verify":
-            query.add_argument("--preflight", action="store_true", required=True, help="Inspect only, without execution")
-            query.add_argument("feature", help="Exact Feature code or ID")
-            query.add_argument("--task", required=True, action="append")
-            query.add_argument("--criterion", required=True, action="append")
+            query.add_argument("--preflight", action="store_true", help="Inspect only, without execution")
+            query.add_argument("feature", nargs="?", help="Exact Feature code or ID")
+            query.add_argument("--task", action="append")
+            query.add_argument("--criterion", action="append")
             query.add_argument("--mandate", action="append")
     commands.add_parser("doctor")
     _ = commands.add_parser("update", help="Check for a newer stable release; show manual install and indexed integration refresh commands")
@@ -101,16 +104,16 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
         if callable(reconfigure) and getattr(target, "encoding", None) != "utf-8":
             reconfigure(encoding="utf-8")
     context = arguments.client is not None or arguments.session is not None
-    if context and arguments.command not in cli_reads.COMMANDS:
-        parser.error("--client and --session require a universal read command")
-    if arguments.command in cli_reads.COMMANDS:
+    if context and arguments.command not in cli_workflow.COMMANDS:
+        parser.error("--client and --session require a universal workflow command")
+    if arguments.command in cli_workflow.COMMANDS:
         plain = not (arguments.json or context or getattr(arguments, "revision", None))
         if arguments.command == "review" and plain and not arguments.view and arguments.offset is None:
             from .terminal_review import run
 
             return run(Path(arguments.root or "."), arguments.feature, arguments.approve_all, arguments.close, target)
         if arguments.command != "status" or not plain:
-            return cli_reads.run(arguments, target)
+            return cli_workflow.run(arguments, target)
     if arguments.command == "version":
         print(parser.version, file=target)
         return 0
@@ -271,7 +274,7 @@ def _indexed_integrations(output: TextIO, *, listing: bool, dry_run: bool) -> in
     return 2 if skipped and not listing else 0
 
 
-_READ_ONLY_SESSION_ID = cli_reads.READ_SESSION
+_READ_ONLY_SESSION_ID = cli_workflow.READ_SESSION
 
 
 def _composed_status(workflow: WorkflowService) -> dict[str, object] | None:

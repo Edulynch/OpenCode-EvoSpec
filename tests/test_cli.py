@@ -68,7 +68,9 @@ class CliTests(unittest.TestCase):
         parser = _parser()
         action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
         self.assertEqual(set(action.choices), {"status", "doctor", "integrate", "version", "update", "direct", "review",
-                                               "list", "tasks", "constitution", "stack", "verify", "session"})
+                                               "list", "tasks", "constitution", "stack", "verify", "session",
+                                               "use", "specify", "plan", "implement", "test", "note",
+                                               "change", "resume", "converge", "upgrade-docs"})
 
         with TemporaryDirectory(prefix="evospec-retired-cli-") as temporary:
             root = Path(temporary)
@@ -77,7 +79,7 @@ class CliTests(unittest.TestCase):
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     main(("--project", temporary, *args), io.StringIO())
             for command in (
-                "init", "new", "change", "clarify", "continue",
+                "init", "new", "clarify", "continue",
                 "accept-slice", "upgrade-e1-schema", "upgrade", "uninstall", "ui",
             ):
                 with self.subTest(command=command):
@@ -85,6 +87,89 @@ class CliTests(unittest.TestCase):
                         main(("--project", temporary, command), io.StringIO())
                     self.assertEqual(exited.exception.code, 2)
             self.assertEqual(_files(root), before)
+
+    def test_universal_ordinary_workflow(self) -> None:
+        with TemporaryDirectory() as root, TemporaryDirectory() as other, patch.dict(os.environ):
+            os.environ.pop("CODEX_THREAD_ID", None)
+
+            def call(*args: str, error: str = "", project: str = root) -> dict[str, Any]:
+                out = io.StringIO()
+                rc = main(["--project", project, *args, "--json"], out)
+                self.assertEqual(rc, 2 if error else 0, out.getvalue()[:300])
+                result = json.loads(out.getvalue())
+                self.assertEqual(result["schema_version"], 1)
+                if error:
+                    self.assertEqual(result["error"]["code"], error, result)
+                    return result["error"]
+                return result.get("continuity", result.get("session"))
+
+            self.assertIsNone(call("use")["feature"])
+            handle = call("session", "open")["handle"]
+            second = call("session", "open")["handle"]
+
+            def send(command: str, rev: int, data: dict[str, Any], error: str = "",
+                     session: str = handle) -> dict[str, Any]:
+                raw = json.dumps(data, ensure_ascii=False).encode()
+                with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(raw))):
+                    return call("--session", session, command, "--revision", str(rev), "--data", "-", error=error)
+
+            spec = {"title": "Informes Ω", "outcome": "Export CSV", "criteria": [
+                {"description": "Document export", "check_kind": "review", "check_target": "README.md"}]}
+            args = ("specify", "--revision", "0", "--data", json.dumps(spec))
+            call(*args, error="INVALID_SESSION")
+            call("--session", handle, *args, project=other, error="INVALID_PROJECT")
+            call("--session", handle, "specify", "--data", "{}", error="INVALID_REQUEST")
+            call("--session", handle, *args, "--revision", "0", error="INVALID_REQUEST")
+            with patch.dict(os.environ, CODEX_THREAD_ID="host"):
+                call("--session", handle, *args, error="INVALID_SESSION")
+            for raw in (b'{"a":1,"a":2}', b'[]', b'\xff', b' ' * 1048576 + b'{}'):
+                with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(raw))):
+                    call("--session", handle, "specify", "--revision", "0", "--data", "-", error="INVALID_REQUEST")
+            send("specify", 0, {**spec, "session_id": "bad"}, "INVALID_REQUEST")
+            self.assertEqual(_files(Path(root)), {})
+            feature = send("specify", 0, spec)["feature"]
+            fid = feature["id"]
+            cid = feature["criteria"][0]["id"]
+            target = {"feature_id": fid}
+            use = ("--session", second, "use", feature["code"])
+            call(*use, error="INVALID_REQUEST")
+            self.assertEqual(call(*use, "--revision", "1")["revision"], 2)
+            call("--session", second, "use", "--revision", "1", error="STALE_REVISION")
+            self.assertEqual(call("--session", second, "use")["feature"]["id"], fid)
+            plan = {**target, "plan": "Document the export."}
+            send("plan", 1, plan, "STALE_REVISION")
+            send("plan", 2, plan)
+            task = send("tasks", 3, {**target, "task_title": "Write docs", "criteria_ids": [cid]})
+            tid = task["feature"]["tasks"][0]["id"]
+            before = _files(Path(root))
+            for phase in ("queue", "preflight"):
+                self.assertEqual(send("implement", 4, {**target, "phase": phase})["revision"], 4)
+            start = {**target, "phase": "start", "mode": "ALL"}
+            send("implement", 4, {**start, "close_feature": True}, "INVALID_REQUEST")
+            self.assertEqual(_files(Path(root)), before)
+            mandate = send("implement", 4, start)["feature"]["mandate"]["id"]
+            scope = {**target, "mandate_id": mandate, "task_id": tid}
+            send("implement", 5, {**scope, "phase": "begin"})
+            report = {**scope, "phase": "report", "report": "Documented CSV.", "result": "SUCCEEDED"}
+            send("implement", 6, report, "OUTCOME_UNKNOWN", second)
+            send("implement", 6, report)
+            ids = {**scope, "criterion_id": cid}
+            before = _files(Path(root))
+            send("test", 7, ids, "INVALID_REQUEST")
+            for key in ("exit_code", "approved", "shell_observation", "decision_observation"):
+                send("verify", 7, {**ids, key: 1}, "INVALID_REQUEST")
+            call("--session", handle, "verify", "--preflight", fid, "--task", tid, "--criterion", cid,
+                 "--data", "{}", error="INVALID_REQUEST")
+            self.assertEqual(_files(Path(root)), before)
+            send("verify", 7, {**ids, "report": "Reviewed README."})
+            view = call("review", fid)["review_feature"]
+            self.assertEqual(view["criteria"][0]["evidence_status"], "REPORTED")
+            self.assertEqual(view["status"], "OPEN")
+            send("change", 8, {**target, "outcome": "Download a CSV export."})
+            correction = {**target, "task_title": "Fix docs", "criteria_ids": [cid]}
+            send("converge", 9, {**correction, "depends_on": [tid]}, "INVALID_REQUEST")
+            send("converge", 9, correction)
+            call("--session", handle, "upgrade-docs", "--revision", "10")
 
     def test_universal_reads_and_terminal_sessions_preserve_state(self) -> None:
         with TemporaryDirectory() as temporary, TemporaryDirectory() as foreign:
@@ -154,7 +239,7 @@ class CliTests(unittest.TestCase):
             read("review", "001", "--revision", "3", "--view", "tasks", "--view", "reviews", error="INVALID_REQUEST")
             read("--session", handle, "--session", handle, "status", error="INVALID_REQUEST")
             read("stack", "--preview", '{"stack_basis":"x","stack_basis":"y"}', "--revision", "3", error="INVALID_REQUEST")
-            with patch("evospec.cli_reads.is_read_operation", return_value=False):
+            with patch("evospec.cli_workflow.is_read_operation", return_value=False):
                 read("list", error="INVALID_REQUEST")
             read("list", "--revision", "3", "--revision", "3", error="INVALID_REQUEST")
             read("--client", "codex", "status", error="INVALID_PROJECT")

@@ -1,4 +1,4 @@
-"""Read-only CLI boundary for the Composed Core and registered Codex Direct projects."""
+"""Universal CLI boundary for the Composed Core and registered Codex Direct projects."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from .agent_protocol_schema import ProtocolError
 from .codex_direct import _data
-from .codex_tools import Project, codex_projection
+from .codex_tools import Project, codex_projection, verification_context
 from .continuity import is_read_operation
 from .continuity_status import WORK_DETAIL_VIEWS
 from .domain import ContinuityError
@@ -26,12 +26,23 @@ COMMANDS = {
     "status": "Show status (compact with --json)",
     "list": "List Features and their selection",
     "review": "Inspect a Feature or confirm decisions in the local terminal",
-    "tasks": "Inspect tasks for a Feature",
+    "tasks": "Inspect tasks or append a task with --data",
+    "use": "Inspect or select a Feature for this session",
+    "specify": "Create a Feature",
+    "plan": "Update a Feature plan",
+    "implement": "Inspect a queue or preflight, start work, begin a task or report its outcome",
+    "test": "Run a bounded Codex Direct check or reuse current evidence",
+    "note": "Record an unverified working note",
+    "change": "Amend an existing Feature",
+    "resume": "Reconcile interrupted work explicitly",
+    "converge": "Add corrective work",
+    "upgrade-docs": "Upgrade clean project documents explicitly",
     "constitution": "Consult the Constitution or preview an amendment",
     "stack": "Consult the Stack or preview a proposal",
-    "verify": "Inspect a verification target without running it",
+    "verify": "Preflight a check, inspect an artifact or submit a review report",
     "session": "Open a local project-bound session without modifying the project",
 }
+DATA_COMMANDS = ("specify", "plan", "tasks", "implement", "verify", "test", "note", "change", "resume", "converge")
 VIEWS = (*WORK_DETAIL_VIEWS, "reviews", "working_notes")
 READ_SESSION = "evospec:read-only-status"
 
@@ -56,7 +67,7 @@ def _session(root: Path, identity: tuple[int, int], handle: str | None) -> str:
 
 def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     if args.client and args.root is not None:
-        raise ContinuityError("INVALID_PROJECT", "Codex reads require the registered current root without --project")
+        raise ContinuityError("INVALID_PROJECT", "Codex commands require the registered current root without --project")
     root = Path(args.root or ".").resolve(strict=True)
     identity = project_directory_id(root)
     if operation == "session_open":
@@ -75,18 +86,65 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     if len(revisions) != 1 or (revision is not None and revision < 0):
         raise ProtocolError("supply one nonnegative revision")
 
-    def read(op: str, data: dict[str, JsonValue]) -> dict[str, object]:
-        if not is_read_operation(op, data):
-            raise ProtocolError("this command only allows reads")
+    def dispatch(op: str, data: dict[str, JsonValue], *, write: bool = False) -> dict[str, object]:
+        if is_read_operation(op, data) == write:
+            raise ProtocolError("unexpected command effect")
+        if write:
+            if revision is None:
+                raise ProtocolError("writes require --revision")
+            if project is None and (session == READ_SESSION or thread is not None):
+                raise ContinuityError("INVALID_SESSION", "use --session locally or --client codex in Codex")
         if project is not None:
+            tool = "test" if args.command == "test" else "write" if write else "read"
             response = project.call({
-                "name": "read", "_meta": {"threadId": thread},
+                "name": tool, "_meta": {"threadId": thread},
                 "arguments": {"operation": op, "expected_revision": revision, "data": data},
             })
             return codex_projection(response, direct=True)
         if project_directory_id(root) != identity:
             raise ContinuityError("INVALID_PROJECT", "project directory changed")
+        if op == "verify":
+            if args.command == "test":
+                raise ProtocolError("bounded observation requires --client codex")
+            _, receipt = verification_context(core, session, revision, dict(data), "write")
+            return core.continuity(op, revision, session, receipt, compact=True)
         return core.continuity(op, revision, session, dict(data), compact=True)
+
+    if args.command == "verify":
+        if args.preflight:
+            if args.data or not (args.feature and args.task and args.criterion):
+                raise ProtocolError("preflight requires Feature, --task and --criterion without --data")
+        elif not args.data or args.feature is not None or args.task or args.criterion or args.mandate:
+            raise ProtocolError("use --preflight with IDs or --data alone")
+    if args.command in DATA_COMMANDS and args.data:
+        if len(args.data) != 1 or getattr(args, "feature", None) is not None:
+            raise ProtocolError("supply one --data object without a positional Feature")
+        fields = _data(args.data[0])
+        if operation != "specify" and not (operation == "resume" and not fields):
+            if not isinstance(fields.get("feature_id"), str) or not fields["feature_id"]:
+                raise ProtocolError("supply an exact feature_id")
+        if operation == "tasks" and "task_title" not in fields:
+            raise ProtocolError("append requires task_title")
+        if operation == "resume":
+            # Core journal recovery takes precedence over any task fields. Never silently
+            # substitute publication recovery for a targeted task reconciliation.
+            pending = dispatch("status", {"summary": True}).get("status") == "RECOVERY_REQUIRED"
+            if pending != (not fields):
+                raise ProtocolError("use {} only for pending publication, otherwise supply a Feature")
+        write = True
+        if operation == "implement":
+            phase = fields.get("phase")
+            if phase in ("queue", "preflight"):
+                if fields.keys() - {"feature_id", "phase", "mandate_id"}:
+                    raise ProtocolError("unexpected inspection fields")
+                write = False
+            elif phase not in ("start", "begin", "report") or fields.get("close_feature", False) is not False:
+                raise ProtocolError("use start, begin or report without closure")
+        return {"continuity": dispatch(operation, fields, write=write)}
+    if operation == "upgrade_markdown":
+        return {"continuity": dispatch(operation, {}, write=True)}
+    if operation == "use" and args.feature is not None and revision is None:
+        raise ProtocolError("selection requires --revision")
 
     payload: dict[str, JsonValue] = {}
     if operation == "status":
@@ -100,7 +158,7 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
             if "decision_phase" in payload or "decision_observation" in payload:
                 raise ProtocolError("preview cannot supply a phase or confirmation")
             payload["decision_phase"] = "preview"
-    elif operation in ("review", "tasks", "verify_preflight"):
+    elif operation in ("review", "tasks", "verify_preflight", "use"):
         if operation == "review":
             if args.approve_all or args.close:
                 raise ProtocolError("approval and closure require plain local terminal review")
@@ -118,7 +176,7 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
                         raise ProtocolError(f"duplicate {key} identifier")
                     payload[key + "_id"] = values[0]
         if args.feature is not None:
-            listing = read("list", {"feature_selector": args.feature})
+            listing = dispatch("list", {"feature_selector": args.feature})
             if "status" in listing:
                 return {"continuity": listing}
             selected = cast(dict[str, object], listing.get("selection") or {})
@@ -126,13 +184,16 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
                 raise ContinuityError("FEATURE_REQUIRED", "specify an exact Feature code or ID")
             payload["feature_id"] = cast(str, selected["id"])
             revision = cast(int, listing["revision"])
-        elif revision is not None:
+        elif revision is not None and operation != "use":
             # The legacy tasks projection accepts an unpinned read. Pin its selection explicitly.
-            status = read("status", {"summary": True})
+            status = dispatch("status", {"summary": True})
             if "status" in status or "feature" not in status:
                 return {"continuity": status}
             payload["feature_id"] = cast(str, cast(dict[str, object], status["feature"])["id"])
-    return {"continuity": read(operation, payload)}
+    result = dispatch(operation, payload, write=operation == "use" and bool(payload))
+    if operation == "use" and not payload and revision is not None and result.get("revision") != revision:
+        raise ContinuityError("STALE_REVISION", "inspect the current selection again")
+    return {"continuity": result}
 
 
 def _render(body: dict[str, object], output: TextIO) -> None:
@@ -163,23 +224,35 @@ def _render(body: dict[str, object], output: TextIO) -> None:
                 print(key, _show(row), file=output)
         for key in ("technical_readiness", "human_readiness", "close_readiness"):
             print(key, _show(review[key]), file=output)
-    elif "feature" in view:
+    elif view.get("feature") is not None:
         feature = cast(dict[str, object], view["feature"])
         print("Feature", feature["code"], _show(feature["title"]), feature["status"], file=output)
         for task in cast(list[dict[str, object]], feature.get("tasks", [])):
             print(task["id"], task["status"], _show(task["title"]), file=output)
         if "work_omitted" in feature:
             print("Detail pages:", _show(feature["work_omitted"]), file=output)
+        for field in ("mandate", "criteria"):
+            if feature.get(field):
+                print(field, _show(feature[field]), file=output)
         print("Next:", _show(view.get("next_action")), file=output)
     else:
         for key, value in view.items():
             if key != "revision":
                 print(key, _show(value), file=output)
 
+    for field in ("receipt", "observed_test"):
+        if "feature" in view and field in view:
+            print(field, _show(view[field]), file=output)
+
 
 def run(args: argparse.Namespace, output: TextIO) -> int:
     command = str(args.command)
-    operation = {"session": "session_open", "verify": "verify_preflight"}.get(command, command)
+    operation = {
+        "session": "session_open", "note": "working_note", "upgrade-docs": "upgrade_markdown",
+        "test": "verify",
+    }.get(command, command)
+    if command == "verify" and args.preflight:
+        operation = "verify_preflight"
     body: dict[str, object]
     try:
         body = _query(args, operation)

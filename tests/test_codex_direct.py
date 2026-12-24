@@ -55,6 +55,57 @@ class CodexDirectTests(unittest.TestCase):
     def call(self, tool: str, operation: str, rev: int, data: dict[str, Any], error: str = "") -> dict[str, Any]:
         return self.invoke(tool, operation, "--revision", str(rev), "--data", json.dumps(data), error=error)
 
+    def universal(self, command: str, revision: int, data: dict[str, Any], error: str = "") -> dict[str, Any]:
+        out = StringIO()
+        rc = main(["--client", "codex", command, "--revision", str(revision),
+                   "--data", json.dumps(data), "--json"], out)
+        self.assertEqual(rc, 2 if error else 0, out.getvalue()[:300])
+        result = json.loads(out.getvalue())
+        if error:
+            self.assertEqual(result["error"]["code"], error)
+            return result["error"]
+        return result["continuity"]
+
+    def test_universal_writes_stop_at_denial_and_recover_explicitly(self) -> None:
+        fid = self.universal("specify", 0, _SPEC)["feature"]["id"]
+        plan = {"feature_id": fid, "plan": "Document the export."}
+        before = snapshot(self.root)
+        with patch.object(os, "replace", side_effect=PermissionError("private path")) as replace:
+            error = self.universal("plan", 1, plan, "WRITE_PERMISSION_DENIED")
+            self.assertNotIn("private path", error["detail"])
+            replace.assert_called_once()
+        self.assertEqual(before, snapshot(self.root))
+        publish = os.replace
+
+        def interrupt(source: Path, target: Path) -> None:
+            if target.is_relative_to(self.root / "specs"):
+                raise PermissionError("interrupted publication")
+            publish(source, target)
+
+        with patch.object(os, "replace", side_effect=interrupt):
+            self.universal("plan", 1, plan, "RECOVERY_INCOMPLETE")
+        pending = snapshot(self.root)
+        self.universal("plan", 1, plan, "RECOVERY_REQUIRED")
+        self.universal("resume", 1, {"feature_id": fid}, "INVALID_REQUEST")
+        self.assertEqual(pending, snapshot(self.root))
+        self.assertEqual(self.universal("resume", 1, {})["revision"], 2)
+        self.universal("resume", 2, {}, "INVALID_REQUEST")
+        self.assertEqual(self.universal("note", 2, self._note(fid, 2))["revision"], 3)
+
+    def test_universal_observation_reuses_only_current_direct_results(self) -> None:
+        ids, _ = self._python_check()
+        before = snapshot(self.root)
+        self.universal("verify", 4, {**ids, "report": "Passed"}, "UNSUPPORTED_EVIDENCE_METHOD")
+        self.universal("test", 4, {**ids, "exit_code": 0}, "INVALID_REQUEST")
+        self.assertEqual(before, snapshot(self.root))
+        result = self.universal("test", 4, ids)
+        self.assertEqual(result["observed_test"]["source"], "CODEX_DIRECT_OBSERVED")
+        with patch("evospec.bounded_check.observe", side_effect=AssertionError("unexpected run")):
+            self.universal("test", 4, ids, "STALE_REVISION")
+            self.assertTrue(self.universal("test", 5, ids)["reused"])
+        (self.root / "export.py").write_text("format = 'PDF'", encoding="utf-8")
+        self.assertEqual(self.universal("test", 5, ids)["observed_test"]["evidence_status"], "FAILED")
+
     def test_universal_reads_match_direct_without_changing_selection(self) -> None:
         ids = self._report("review", "guide.md")
         fid = ids["feature_id"]

@@ -96,6 +96,32 @@ def _only(data: dict[str, object], *keys: str) -> None:
         raise ProtocolError("unexpected data fields for this tool")
 
 
+def verification_context(
+    core: WorkflowService, session: str, revision: int | None, data: dict[str, object], name: str,
+) -> tuple[dict[str, object], dict[str, object]]:
+    # Never import a model-supplied exit code, digest or shell observation.
+    _only(data, "feature_id", "criterion_id", "task_id", "mandate_id", "report")
+    target = {k: v for k, v in data.items() if k != "report"}
+    if name == "test" and (set(data) != {"feature_id", "task_id", "criterion_id", "mandate_id"}
+                           or not all(isinstance(v, str) and v for v in data.values())):
+        raise ProtocolError("test requires exactly the four scope IDs")
+    pre = core.continuity("verify_preflight", revision, session, target)
+    kind = pre["check_kind"]
+    receipt = {
+        **target, "check_kind": kind, "check_target": pre["check_target"],
+        "verification_basis": {
+            k: pre[k] for k in ("feature_cycle", "task_digest", "criterion_digest", "outcome_digest",
+                                "increment_digest") if k in pre
+        },
+    }
+    if name == "write":
+        if kind == "review":
+            receipt["report"] = data.get("report")
+        elif kind != "artifact-present" or "report" in data:
+            raise ContinuityError("UNSUPPORTED_EVIDENCE_METHOD", "use the supported route for this check")
+    return pre, receipt
+
+
 @dataclass(frozen=True)
 class Project:
     root: Path
@@ -161,21 +187,8 @@ class Project:
         self, core: WorkflowService, session: str, revision: int | None,
         data: dict[str, object], name: str, form: _Form | None,
     ) -> dict[str, object]:
-        # Never import a model-supplied exit code, digest or shell observation.
-        _only(data, "feature_id", "criterion_id", "task_id", "mandate_id", "report")
-        target = {k: v for k, v in data.items() if k != "report"}
-        if name == "test" and (set(data) != {"feature_id", "task_id", "criterion_id", "mandate_id"}
-                               or not all(isinstance(v, str) and v for v in data.values())):
-            raise ProtocolError("test requires exactly the four scope IDs")
-        pre = core.continuity("verify_preflight", revision, session, target)
+        pre, receipt = verification_context(core, session, revision, data, name)
         kind = pre["check_kind"]
-        receipt = {
-            **target, "check_kind": kind, "check_target": pre["check_target"],
-            "verification_basis": {
-                k: pre[k] for k in ("feature_cycle", "task_digest", "criterion_digest", "outcome_digest",
-                                    "increment_digest") if k in pre
-            },
-        }
         if name == "test":
             from .bounded_check import TestScope, observe
 
@@ -196,21 +209,19 @@ class Project:
                            output_sha256=observation.output_sha256)
             result = core.continuity("verify", revision, session, receipt, compact=True)
             result["observed_test"] = {
-                **target, "check_kind": kind, "check_target": pre["check_target"],
+                **data, "check_kind": kind, "check_target": pre["check_target"],
                 "source": "CODEX_DIRECT_OBSERVED", "direct_attempt": attempt,
                 "python_inputs_sha256": observation.inputs, "output_sha256": observation.output_sha256,
                 "exit_code": observation.exit_code, "evidence_status": "FAILED" if observation.exit_code else "VERIFIED",
             }
             return result
-        elif kind == "review" and name == "write":
-            receipt["report"] = data.get("report")
         elif (kind in ("python-unittest", "node-test") and name == "decide"
               and form is not None and "report" not in data):
             # Only the host form can supply the two result fields. Core labels these unattested.
             answer = form("Record a manually supplied test result (unattested)", pre, True)
             receipt.update(exit_code=answer["exit_code"], output_sha256=answer["output_sha256"])
             self.check()
-        elif kind != "artifact-present" or name != "write" or "report" in data:
+        elif name != "write":
             raise ContinuityError("UNSUPPORTED_EVIDENCE_METHOD", "use the supported route for this check")
         return core.continuity("verify", revision, session, receipt, compact=True)
 
