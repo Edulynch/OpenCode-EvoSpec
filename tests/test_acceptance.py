@@ -43,6 +43,8 @@ class AcceptanceTests(unittest.TestCase):
                 "opencode_integration.py",
                 "discovery.py",
                 "domain.py",
+                "integrations.py",
+                "explicit_integration.py",
                 "lifecycle.py",
                 "persistence.py",
                 "update.py",

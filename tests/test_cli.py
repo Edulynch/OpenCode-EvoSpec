@@ -67,7 +67,7 @@ class CliTests(unittest.TestCase):
     def test_cli_exposes_only_retained_standalone_commands(self) -> None:
         parser = _parser()
         action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
-        self.assertEqual(set(action.choices), {"status", "doctor", "integrate", "version", "update", "direct", "review",
+        self.assertEqual(set(action.choices), {"help", "init", "status", "doctor", "integrate", "version", "update", "direct", "review",
                                                "list", "tasks", "constitution", "stack", "verify", "session",
                                                "use", "specify", "plan", "implement", "test", "note",
                                                "change", "resume", "converge", "upgrade-docs"})
@@ -79,7 +79,7 @@ class CliTests(unittest.TestCase):
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     main(("--project", temporary, *args), io.StringIO())
             for command in (
-                "init", "new", "clarify", "continue",
+                "new", "clarify", "continue",
                 "accept-slice", "upgrade-e1-schema", "upgrade", "uninstall", "ui",
             ):
                 with self.subTest(command=command):

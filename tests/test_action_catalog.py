@@ -5,8 +5,8 @@ import re
 import unittest
 
 from evospec.action_catalog import ACTIONS, instructions, resources
-from tests._tempdir import TemporaryDirectory
-from tests.explicit_native_smoke import PACKAGE, stage
+
+PACKAGE = Path(__file__).resolve().parents[1] / "evospec/resources"
 
 
 class CatalogTests(unittest.TestCase):
@@ -53,19 +53,6 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("Do not invoke CLI test", test)
         self.assertIn("Never change source, production data, selection or workflow records", test)
         self.assertIn("Report observations only", test)
-
-    def test_fixture_refuses_collisions_before_copying(self) -> None:
-        for provider, name in (("opencode", ".opencode/commands/evospec.status.md"),
-                               ("codex", ".agents/skills/evospec-status/SKILL.md")):
-            with TemporaryDirectory() as folder:
-                root = Path(folder)
-                foreign = root / name
-                foreign.parent.mkdir(parents=True)
-                foreign.write_bytes(b"user")
-                with self.assertRaises(FileExistsError):
-                    stage(root, provider)
-                self.assertEqual([p for p in root.rglob("*") if p.is_file()], [foreign])
-                self.assertEqual(foreign.read_bytes(), b"user")
 
 
 if __name__ == "__main__":

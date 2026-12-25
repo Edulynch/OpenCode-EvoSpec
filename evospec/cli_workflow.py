@@ -13,11 +13,10 @@ from typing import TextIO, cast
 from uuid import uuid4
 
 from .agent_protocol_schema import ProtocolError, decode_request
-from .codex_tools import Project, verification_context
 from .continuity import is_read_operation
 from .continuity_status import WORK_DETAIL_VIEWS
 from .domain import ContinuityError
-from .opencode_integration import project_directory_id
+from .integrations import project_directory_id
 from .persistence import IntegrationRegistryError, JsonValue, RecoveryError
 from .terminal_review import _show
 from .workflow import WorkflowService
@@ -87,6 +86,33 @@ def _session(root: Path, identity: tuple[int, int], handle: str | None) -> str:
     return "cli:" + nonce
 
 
+def verification_context(
+    core: WorkflowService, session: str, revision: int | None, data: dict[str, object], name: str,
+) -> tuple[dict[str, object], dict[str, object]]:
+    # Never import a model-supplied exit code, digest or shell observation.
+    if set(data) - {"feature_id", "criterion_id", "task_id", "mandate_id", "report"}:
+        raise ProtocolError("unexpected data fields for this tool")
+    target = {k: v for k, v in data.items() if k != "report"}
+    if name == "test" and (set(data) != {"feature_id", "task_id", "criterion_id", "mandate_id"}
+                           or not all(isinstance(v, str) and v for v in data.values())):
+        raise ProtocolError("test requires exactly the four scope IDs")
+    pre = core.continuity("verify_preflight", revision, session, target)
+    kind = pre["check_kind"]
+    receipt = {
+        **target, "check_kind": kind, "check_target": pre["check_target"],
+        "verification_basis": {
+            k: pre[k] for k in ("feature_cycle", "task_digest", "criterion_digest", "outcome_digest",
+                                "increment_digest") if k in pre
+        },
+    }
+    if name == "write":
+        if kind == "review":
+            receipt["report"] = data.get("report")
+        elif kind != "artifact-present" or "report" in data:
+            raise ContinuityError("UNSUPPORTED_EVIDENCE_METHOD", "use the supported route for this check")
+    return pre, receipt
+
+
 def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     if args.client and args.root is not None:
         raise ContinuityError("INVALID_PROJECT", "Codex commands require the registered current root without --project")
@@ -101,7 +127,11 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
         raise ProtocolError("supply only one terminal session")
     session = _session(root, identity, handles[0])
     core = WorkflowService.open(root)
-    project = Project(root, identity, "direct") if args.client else None
+    project = None
+    if args.client:
+        from .codex_tools import Project
+
+        project = Project(root, identity, "direct")
     thread = os.environ.get("CODEX_THREAD_ID")
     revisions = args.revision or [None]
     revision: int | None = revisions[0]

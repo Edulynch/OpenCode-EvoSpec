@@ -14,7 +14,7 @@ import tomllib
 from typing import Literal
 
 from .agent_protocol_schema import ProtocolError, decode_request
-from .opencode_integration import (
+from .integrations import (
     CODEX_MANIFEST as MANIFEST,
     IntegrationInspection,
     IntegrationResult,

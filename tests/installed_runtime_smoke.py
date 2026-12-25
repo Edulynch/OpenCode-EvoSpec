@@ -556,20 +556,16 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
     _verify_rendered_core_binding(plugin_text, python, installed_module, root, status, context)
     _verify_installed_codex(cli, python, installed_module, root, status, context)
 
-    empty_legacy_root = workspace / "legacy-cli-root"
-    empty_legacy_root.mkdir()
-    before_legacy_cli = _snapshot_files(empty_legacy_root)
-    legacy_cli = subprocess.run(
-        (str(cli), "--project", str(empty_legacy_root), "init"),
-        capture_output=True,
-        cwd=workspace,
-        env=context.environment,
-        text=True,
-    )
-    if legacy_cli.returncode == 0:
-        raise AssertionError("installed CLI accepted the retired legacy init writer")
-    if _snapshot_files(empty_legacy_root) != before_legacy_cli:
-        raise AssertionError("rejected legacy CLI initialization changed fixture bytes")
+    explicit_root = workspace / "explicit-project"
+    explicit_root.mkdir()
+    for args in (("init", "--agent", "opencode", "--agent", "codex"), ("integrate", "--refresh"), ("doctor",)):
+        _ = subprocess.run((str(cli), "--project", str(explicit_root), *args), cwd=workspace,
+                           env=context.environment, capture_output=True, check=True, timeout=60)
+    if (len(list((explicit_root / ".opencode/commands").glob("evospec.*.md"))) != 17
+            or len(list((explicit_root / ".agents/skills").glob("evospec-*/SKILL.md"))) != 17
+            or any((explicit_root / name).exists() for name in (".evospec/continuity.json", ".opencode/plugins",
+                                                                  ".codex/config.toml"))):
+        raise AssertionError("unexpected explicit installation footprint")
 
     legacy_protocol_root = workspace / "legacy-protocol-root"
     legacy_protocol_root.mkdir()

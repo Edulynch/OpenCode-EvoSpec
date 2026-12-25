@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
@@ -9,23 +10,16 @@ import shutil
 import subprocess
 import sys
 import time
+from unittest.mock import patch
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).parents[1]))
 
+from evospec.cli import main as cli
 from evospec.action_catalog import ACTIONS, POLICY
 from tests._tempdir import TemporaryDirectory
 from tests.codex_native_smoke import _environment, _server as codex_server
 from tests.opencode_native_smoke import _server as opencode_server
-
-PACKAGE = Path(__file__).resolve().parents[1] / "evospec/resources"
-
-
-def stage(root: Path, provider: str) -> None:
-    source = "opencode/commands" if provider == "opencode" else "codex/skills"
-    target = ".opencode/commands" if provider == "opencode" else ".agents/skills"
-    # A fixture must never merge into an existing command or skill tree.
-    shutil.copytree(PACKAGE / source, root / target)
 
 
 def controls(root: Path) -> None:
@@ -122,15 +116,18 @@ def main() -> None:
             root = base / "project Ω"
             root.mkdir()
             subprocess.run(["git", "init", "-q"], cwd=root, env=env, check=True)
-            for provider in providers:
-                stage(root, provider)
+            with patch.dict(os.environ, env, clear=True):
+                args = [arg for provider in providers for arg in ("--agent", provider)]
+                assert cli(["--project", str(root), "init", *args], io.StringIO()) == 0
             controls(root)
             print(providers)
             if "opencode" in providers:
                 check_opencode(opencode, root, env, len(providers) == 2)
             if "codex" in providers:
                 check_codex(codex, root, env)
-            assert not (root / ".evospec").exists()
+            assert {p.name for p in (root / ".evospec").iterdir() if p.is_file()} == {
+                "integrations.json", *(f"{p}-actions.json" for p in providers)
+            }
             assert not (Path(env["CODEX_HOME"]) / "auth.json").exists()
 
 
