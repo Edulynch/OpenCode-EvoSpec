@@ -40,6 +40,7 @@ jobs:
           tests.test_domain
           tests.test_action_catalog
           tests.test_explicit_integration
+          tests.test_explicit_workflow
           tests.test_acceptance
           tests.test_authority_surface
           tests.test_agent_protocol

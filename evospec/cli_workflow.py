@@ -16,8 +16,8 @@ from .agent_protocol_schema import ProtocolError, decode_request
 from .continuity import is_read_operation
 from .continuity_status import WORK_DETAIL_VIEWS
 from .domain import ContinuityError
-from .integrations import project_directory_id
-from .persistence import IntegrationRegistryError, JsonValue, RecoveryError
+from .integrations import EXPLICIT, project_directory_id
+from .persistence import IntegrationRegistryError, JsonValue, RecoveryError, load_integration_providers
 from .terminal_review import _show
 from .workflow import WorkflowService
 
@@ -68,22 +68,25 @@ def read_data(payload: str, *, legacy: bool = False) -> dict[str, JsonValue]:
         raise ProtocolError("invalid UTF-8 JSON object") from error
 
 
-def _handle(root: Path, identity: tuple[int, int], nonce: str) -> str:
+def _handle(root: Path, identity: tuple[int, int], nonce: str, *, opencode: bool = False) -> str:
     # Correlate work only. This locator cannot authorize a protected operation.
-    binding = sha256(json.dumps([str(root), *identity, nonce]).encode()).hexdigest()
-    return f"v1.{nonce}.{binding}"
+    parts: list[str | int] = [str(root), *identity, nonce]
+    if opencode:
+        parts.append("opencode")
+    binding = sha256(json.dumps(parts).encode()).hexdigest()
+    return ("oc1." if opencode else "v1.") + f"{nonce}.{binding}"
 
 
-def _session(root: Path, identity: tuple[int, int], handle: str | None) -> str:
+def _session(root: Path, identity: tuple[int, int], handle: str | None, *, opencode: bool = False) -> str:
     if handle is None:
         return READ_SESSION
-    match = re.fullmatch(r"v1\.([0-9a-f]{32})\.[0-9a-f]{64}", handle)
+    match = re.fullmatch(r"(?:oc1|v1)\.([0-9a-f]{32})\.[0-9a-f]{64}", handle)
     if not match:
-        raise ContinuityError("INVALID_SESSION", "invalid terminal session handle")
+        raise ContinuityError("INVALID_SESSION", "invalid session handle")
     nonce = match[1]
-    if _handle(root, identity, nonce) != handle:
+    if _handle(root, identity, nonce, opencode=opencode) != handle:
         raise ContinuityError("INVALID_PROJECT", "session belongs to another project directory")
-    return "cli:" + nonce
+    return ("cli:opencode:" if opencode else "cli:") + nonce
 
 
 def verification_context(
@@ -115,24 +118,47 @@ def verification_context(
 
 def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     if args.client and args.root is not None:
-        raise ContinuityError("INVALID_PROJECT", "Codex commands require the registered current root without --project")
+        raise ContinuityError("INVALID_PROJECT", "host commands require the registered current root without --project")
     root = Path(args.root or ".").resolve(strict=True)
     identity = project_directory_id(root)
+    thread = os.environ.get("CODEX_THREAD_ID")
+    opencode = args.client == "opencode"
+    explicit = opencode or (args.client == "codex" and (
+        "codex-actions" in load_integration_providers(root) or os.path.lexists(root / EXPLICIT["codex"])
+    ))
+
+    def check_binding() -> None:
+        if project_directory_id(root) != identity:
+            raise ContinuityError("INVALID_PROJECT", "project directory changed")
+        if explicit:
+            from .explicit_integration import ExplicitProvider
+
+            if (Path.cwd().resolve(strict=True) != root
+                    or ExplicitProvider(args.client).inspect(root).state != "CURRENT"):
+                raise ContinuityError("INVALID_PROJECT", "check evospec doctor at the registered project root")
+            if thread != os.environ.get("CODEX_THREAD_ID") or (opencode and thread is not None):
+                raise ContinuityError("INVALID_SESSION", "host session changed or conflicts with client")
+
     if operation == "session_open":
-        if args.client or args.session is not None:
-            raise ProtocolError("open a local session without --client or --session")
-        return {"session": {"handle": _handle(root, identity, uuid4().hex)}}
+        if args.client == "codex" or args.session is not None:
+            raise ProtocolError("open a terminal or OpenCode session without an existing handle")
+        check_binding()
+        return {"session": {"handle": _handle(root, identity, uuid4().hex, opencode=opencode)}}
     handles = args.session or [None]
-    if len(handles) != 1:
-        raise ProtocolError("supply only one terminal session")
-    session = _session(root, identity, handles[0])
+    if len(handles) != 1 or (args.client == "codex" and args.session is not None):
+        raise ProtocolError("supply one handle only for terminal or OpenCode")
+    if opencode and not args.session:
+        raise ContinuityError("INVALID_SESSION", "use evospec --client opencode session open first")
+    session = _session(root, identity, handles[0], opencode=opencode)
     core = WorkflowService.open(root)
     project = None
-    if args.client:
-        from .codex_tools import Project
+    if args.client == "codex":
+        from .codex_tools import Project, _session as codex_session
 
-        project = Project(root, identity, "direct")
-    thread = os.environ.get("CODEX_THREAD_ID")
+        if explicit:
+            session = codex_session({"threadId": thread})
+        else:
+            project = Project(root, identity, "direct")
     revisions = args.revision or [None]
     revision: int | None = revisions[0]
     if len(revisions) != 1 or (revision is not None and revision < 0):
@@ -144,13 +170,16 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
         if write:
             if revision is None:
                 raise ProtocolError("writes require --revision")
-            if project is None and (session == READ_SESSION or thread is not None):
+            if args.client is None and (session == READ_SESSION or thread is not None):
                 raise ContinuityError("INVALID_SESSION", "use --session locally or --client codex in Codex")
+        if data.keys() & {"decision_observation", "shell_observation", "observed_message_id",
+                          "terminal_receipt", "opencode_observed", "codex_elicitation", "threadId",
+                          "_meta", "session_id", "direct_observation", "bounded_observation"}:
+            raise ProtocolError("host metadata is not accepted")
         if project is not None:
             tool = "test" if args.command == "test" else "write" if write else "read"
             return project.shell(tool, op, revision, data, thread=thread)
-        if project_directory_id(root) != identity:
-            raise ContinuityError("INVALID_PROJECT", "project directory changed")
+        check_binding()
         if op == "verify":
             if args.command == "test":
                 raise ProtocolError("bounded observation requires --client codex")

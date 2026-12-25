@@ -46,9 +46,8 @@ def _parser() -> _ArgumentParser:
         metavar="PROJECT",
         help="Project directory (default: current directory)",
     )
-    context = parser.add_mutually_exclusive_group()
-    context.add_argument("--client", choices=("codex",), help="Work in the registered Codex Direct thread")
-    context.add_argument("--session", action="append", help="Local handle returned by session open")
+    parser.add_argument("--client", choices=("codex", "opencode"), help="Use the registered host at its project root")
+    parser.add_argument("--session", action="append", help="Terminal or OpenCode handle returned by session open")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version")
     help_command = commands.add_parser("help", help="Show CLI guidance or an explicit host action")
