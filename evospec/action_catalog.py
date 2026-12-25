@@ -47,7 +47,7 @@ ACTIONS = (
     Action("test", "Test implemented behavior without changing or accepting it.",
            "Implemented target and authorized project checks.",
            "Exercise the target with existing tools. Report observations only. "
-           "Do not invoke CLI test. It is a separate bounded Python unittest evidence operation in registered Codex.",
+           "Do not invoke CLI test. It is a separate bounded Python unittest evidence operation.",
            "Never change source, production data, selection or workflow records. Never approve results.",
            "Leave unsupported observations pending. Never submit output as a receipt."),
     Action("converge", "Correct evidenced gaps and verify fixes.", "Feature, evidenced gaps and authorized tasks.",

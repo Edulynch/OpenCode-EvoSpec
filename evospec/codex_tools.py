@@ -10,7 +10,7 @@ from typing import cast
 from uuid import UUID, uuid4
 
 from .agent_protocol_schema import ProtocolError, parse_continuity_request
-from .cli_workflow import verification_context
+from .cli_workflow import record_python_check, verification_context
 from .codex_integration import CodexIntegrationProvider, Transport
 from .continuity import is_read_operation
 from .continuity_status import completion_continuity_result
@@ -180,32 +180,9 @@ class Project:
         pre, receipt = verification_context(core, session, revision, data, name)
         kind = pre["check_kind"]
         if name == "test":
-            from .bounded_check import TestScope, observe
-
-            if kind != "python-unittest":
-                raise ContinuityError("UNSUPPORTED_EVIDENCE_METHOD", "test supports only python-unittest")
-            attempt = pre.get("direct_attempt")
-            if type(attempt) is not int:
-                raise ContinuityError("OBSERVATION_UNAVAILABLE", "report successful implementation first")
-            if "reusable_evidence" in pre:
-                return {**pre, "reused": True}
             assert revision is not None
-            observation = observe(TestScope(
-                self.root, revision, str(pre["feature_id"]), str(pre["mandate_id"]), str(pre["task_id"]),
-                str(pre["criterion_id"]), str(pre["check_target"]), attempt,
-            ))
-            self.check()
-            receipt.update(direct_observation=observation, exit_code=observation.exit_code,
-                           output_sha256=observation.output_sha256)
-            result = core.continuity("verify", revision, session, receipt, compact=True)
-            result["observed_test"] = {
-                **data, "check_kind": kind, "check_target": pre["check_target"],
-                "source": "CODEX_DIRECT_OBSERVED", "direct_attempt": attempt,
-                "python_inputs_sha256": observation.inputs, "output_sha256": observation.output_sha256,
-                "exit_code": observation.exit_code, "evidence_status": "FAILED" if observation.exit_code else "VERIFIED",
-            }
-            return result
-        elif (kind in ("python-unittest", "node-test") and name == "decide"
+            return record_python_check(core, self.root, session, revision, data, pre, receipt, self.check, direct=True)
+        if (kind in ("python-unittest", "node-test") and name == "decide"
               and form is not None and "report" not in data):
             # Only the host form can supply the two result fields. Core labels these unattested.
             answer = form("Record a manually supplied test result (unattested)", pre, True)

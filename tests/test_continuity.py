@@ -12387,16 +12387,17 @@ if __name__ == "__main__":
                 "title": "Terminal review", "outcome": "Review all views.",
                 "criteria": [{"description": f"View {i}", "check_kind": "review", "check_target": f"view{i}"}
                              for i in range(24)],
-                "tasks": [{"title": "Review views", "criteria": list(range(24))}],
+                "tasks": [{"title": f"Review group {i}", "criteria": list(range(i * 3, i * 3 + 3))}
+                          for i in range(8)],
             })
             feature = _selected_feature(current)
-            task, = feature["tasks"]
-            current = self.report_success(root, current, task)
-            for criterion in feature["criteria"]:
-                current = self.call(root, "verify", current["revision"], data={
-                    "feature_id": feature["id"], "task_id": task["id"], "criterion_id": criterion["id"],
-                    "check_kind": "review", "check_target": criterion["check_target"], "report": "Current inspection.",
-                })
+            for index, task in enumerate(feature["tasks"]):
+                current = self.report_success(root, current, task)
+                for criterion in feature["criteria"][index * 3:index * 3 + 3]:
+                    current = self.call(root, "verify", current["revision"], data={
+                        "feature_id": feature["id"], "task_id": task["id"], "criterion_id": criterion["id"],
+                        "check_kind": "review", "check_target": criterion["check_target"], "report": "Current inspection.",
+                    })
             ledger = root / ".evospec" / "continuity.json"
             current = self.call(root, "specify", current["revision"], data={
                 "title": "Unrelated", "outcome": "Keep this open.",

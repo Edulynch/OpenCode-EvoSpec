@@ -10,6 +10,7 @@ from hashlib import sha256
 from typing import NotRequired, TypedDict
 
 from .domain import (
+    PYTHON_OBSERVERS,
     ContinuityCheck,
     ContinuityError,
     ContinuityFeatureDocument,
@@ -787,7 +788,7 @@ def _continuity_reusable_check(
         or not (
             receipt.get("evidence_status") in ("VERIFIED", "FAILED")
             and receipt.get("source") in ("CALLER_FORWARDED_UNATTESTED", "CORE_OBSERVED", "OPENCODE_SHELL_OBSERVED",
-                                          "CODEX_DIRECT_OBSERVED")
+                                          *PYTHON_OBSERVERS)
             or receipt.get("evidence_status") == "REPORTED" and receipt.get("source") == "CALLER_REPORTED"
         )
         or type(recorded_revision) is not int

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from hashlib import sha256
 import json
 import os
@@ -30,7 +31,7 @@ COMMANDS = {
     "specify": "Create a Feature",
     "plan": "Update a Feature plan",
     "implement": "Inspect a queue or preflight, start work, begin a task or report its outcome",
-    "test": "Run a bounded Codex Direct check or reuse current evidence",
+    "test": "Observe a trusted Python unittest module or reuse current evidence (four scope IDs only)",
     "note": "Record an unverified working note",
     "change": "Amend an existing Feature",
     "resume": "Reconcile interrupted work explicitly",
@@ -116,6 +117,36 @@ def verification_context(
     return pre, receipt
 
 
+def record_python_check(
+    core: WorkflowService, root: Path, session: str, revision: int, data: dict[str, object],
+    pre: dict[str, object], receipt: dict[str, object], check_binding: Callable[[], None], *, direct: bool,
+) -> dict[str, object]:
+    from .bounded_check import TestScope, observe
+
+    if pre["check_kind"] != "python-unittest":
+        raise ContinuityError("UNSUPPORTED_EVIDENCE_METHOD", "test supports only python-unittest")
+    attempt = pre.get("direct_attempt")
+    if type(attempt) is not int:
+        raise ContinuityError("OBSERVATION_UNAVAILABLE", "report successful implementation first")
+    if "reusable_evidence" in pre:
+        return {**pre, "reused": True}
+    observation = observe(TestScope(
+        root, revision, str(pre["feature_id"]), str(pre["mandate_id"]), str(pre["task_id"]),
+        str(pre["criterion_id"]), str(pre["check_target"]), attempt,
+    ))
+    check_binding()
+    receipt["direct_observation" if direct else "bounded_observation"] = observation
+    receipt.update(exit_code=observation.exit_code, output_sha256=observation.output_sha256)
+    result = core.continuity("verify", revision, session, receipt, compact=True)
+    result["observed_test"] = {
+        **data, "check_kind": pre["check_kind"], "check_target": pre["check_target"],
+        "source": "CODEX_DIRECT_OBSERVED" if direct else "CLI_PYTHON_OBSERVED", "direct_attempt": attempt,
+        "python_inputs_sha256": observation.inputs, "output_sha256": observation.output_sha256,
+        "exit_code": observation.exit_code, "evidence_status": "FAILED" if observation.exit_code else "VERIFIED",
+    }
+    return result
+
+
 def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     if args.client and args.root is not None:
         raise ContinuityError("INVALID_PROJECT", "host commands require the registered current root without --project")
@@ -181,9 +212,12 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
             return project.shell(tool, op, revision, data, thread=thread)
         check_binding()
         if op == "verify":
-            if args.command == "test":
-                raise ProtocolError("bounded observation requires --client codex")
-            _, receipt = verification_context(core, session, revision, dict(data), "write")
+            testing = args.command == "test"
+            pre, receipt = verification_context(core, session, revision, dict(data), "test" if testing else "write")
+            if testing:
+                assert revision is not None
+                return record_python_check(core, root, session, revision, dict(data), pre, receipt,
+                                           check_binding, direct=False)
             return core.continuity(op, revision, session, receipt, compact=True)
         return core.continuity(op, revision, session, dict(data), compact=True)
 

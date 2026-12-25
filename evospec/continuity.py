@@ -93,6 +93,7 @@ from .continuity_documents import (
     tasks_write as _write_tasks,
 )
 from .domain import (
+    PYTHON_OBSERVERS,
     TOOL_DECISION_SOURCES,
     ToolDecisionSource,
     codex_elicitation_identity,
@@ -2136,14 +2137,15 @@ def _mutate(
         artifact_sha256: str | None = None
         report: str | None = None
         shell_observation = None
-        direct = data.get("direct_observation")
+        observation_key = "bounded_observation" if "bounded_observation" in data else "direct_observation"
+        python_observation = data.get(observation_key)
         if method in ("python-unittest", "node-test", "observed-shell"):
             _keys(data, {
                 "feature_id", "criterion_id", "exit_code", "output_sha256",
                 "check_kind", "check_target", "task_id",
                 "mandate_id", "verification_basis",
             } | ({"shell_observation"} if method == "observed-shell" else set())
-              | ({"direct_observation"} if method == "python-unittest" else set()))
+              | ({observation_key} if method == "python-unittest" else set()))
             exit_code = data.get("exit_code")
             if type(exit_code) is not int or not 0 <= exit_code <= 255:
                 raise ContinuityError("INVALID_REQUEST", "check exit code must be between 0 and 255")
@@ -2152,22 +2154,22 @@ def _mutate(
                 raise ContinuityError("INVALID_REQUEST", "check output digest must be a SHA-256 value")
             evidence_status = "VERIFIED" if exit_code == 0 else "FAILED"
             source = "CALLER_FORWARDED_UNATTESTED"
-            if "direct_observation" in data:
+            if observation_key in data:
                 from .bounded_check import TestObservation, TestScope, snapshot
 
                 if (
-                    not isinstance(direct, TestObservation) or mandate is None
-                    or direct.scope.attempt != _direct_attempt(state, feature, task)
-                    or direct.scope != TestScope(store.root, state["revision"], feature_id, mandate["id"],
-                                                task_id, criterion["id"], criterion["check_target"], direct.scope.attempt)
-                    or direct.exit_code != exit_code or direct.output_sha256 != output_digest
+                    not isinstance(python_observation, TestObservation) or mandate is None
+                    or python_observation.scope.attempt != _direct_attempt(state, feature, task)
+                    or python_observation.scope != TestScope(store.root, state["revision"], feature_id, mandate["id"],
+                                                task_id, criterion["id"], criterion["check_target"], python_observation.scope.attempt)
+                    or python_observation.exit_code != exit_code or python_observation.output_sha256 != output_digest
                     or data.get("verification_basis") != basis
                 ):
-                    raise ContinuityError("OBSERVATION_REQUIRED", "expected a current Direct observation")
-                source = "CODEX_DIRECT_OBSERVED"
+                    raise ContinuityError("OBSERVATION_REQUIRED", "expected a current bounded Python observation")
+                source = "CLI_PYTHON_OBSERVED" if observation_key == "bounded_observation" else "CODEX_DIRECT_OBSERVED"
 
                 def assert_python_inputs() -> None:
-                    if snapshot(store.root) != direct.inputs:
+                    if snapshot(store.root) != python_observation.inputs:
                         raise ContinuityError("OBSERVATION_STALE", "Python inputs changed during verification")
 
                 assert_python_inputs()
@@ -2264,12 +2266,12 @@ def _mutate(
             check["output_sha256"] = cast(str, data["output_sha256"])
             if shell_observation is not None:
                 check["shell_observation"] = shell_observation
-            if direct is not None:
+            if python_observation is not None:
                 from .bounded_check import TestObservation
 
-                assert isinstance(direct, TestObservation)
-                check["direct_attempt"] = direct.scope.attempt
-                check["python_inputs_sha256"] = direct.inputs
+                assert isinstance(python_observation, TestObservation)
+                check["direct_attempt"] = python_observation.scope.attempt
+                check["python_inputs_sha256"] = python_observation.inputs
         elif method == "artifact-present":
             assert artifact_present is not None
             check["artifact_present"] = artifact_present
@@ -3217,7 +3219,7 @@ def _reusable_objective_evidence(
     elif kind == "python-unittest":
         from .bounded_check import snapshot
 
-        if check["source"] != "CODEX_DIRECT_OBSERVED" or snapshot(store.root) != check.get("python_inputs_sha256"):
+        if check["source"] not in PYTHON_OBSERVERS or snapshot(store.root) != check.get("python_inputs_sha256"):
             return None
         return {key: check[key] for key in ("evidence_ref", "source", "recorded_revision", "python_inputs_sha256",
                                              "direct_attempt", "exit_code", "output_sha256", "evidence_status")}

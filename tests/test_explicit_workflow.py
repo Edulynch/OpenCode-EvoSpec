@@ -11,6 +11,7 @@ from typing import Any
 import unittest
 from unittest.mock import patch
 
+from evospec.bounded_check import TestObservation, TestScope, observe
 from evospec.cli import main
 from tests._tempdir import TemporaryDirectory, private_fixture_home
 from tests.test_explicit_integration import BOTH, snapshot
@@ -152,3 +153,67 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.assertCountEqual(results, ["OK", "STALE_REVISION"])
         fid, = json.loads(self.ledger.read_bytes())["features"]
         self.compare(1, fid)
+
+    def prepare_check(self, kind: str, target: str) -> dict[str, str]:
+        feature = self.send(self.oc, "specify", 0, spec("Checks", kind, target))["feature"]
+        task = feature["tasks"][0]["id"]
+        request = {"feature_id": feature["id"], "phase": "start", "mode": "PARTIAL", "task_ids": [task]}
+        mandate = self.send(CODEX, "implement", 1, request)["feature"]["mandate"]
+        scope = {"feature_id": feature["id"], "mandate_id": mandate["id"], "task_id": task}
+        self.send(self.oc, "implement", 2, {**scope, "phase": "begin"})
+        self.send(self.oc, "implement", 3, {**scope, "phase": "report", "result": "SUCCEEDED", "report": "Done."})
+        return {**scope, "criterion_id": feature["criteria"][0]["id"]}
+
+    def test_neutral_observation_reuse_drift_failure_and_rebinding(self) -> None:
+        ids = self.prepare_check("python-unittest", "tests.test_export")
+        tests = self.root / "tests"
+        tests.mkdir()
+        (tests / "test_export.py").write_text(
+            "import unittest, export\nclass Check(unittest.TestCase):\n"
+            "    def test_csv(self):\n        self.assertEqual(export.format, 'CSV')\n", encoding="utf8")
+        source = self.root / "export.py"
+        source.write_text("format = 'CSV'", encoding="utf8")
+        self.send(CODEX, "verify", 4, {**ids, "report": "Pass"}, "UNSUPPORTED_EVIDENCE_METHOD")
+        for key in ("exit_code", "shell_observation", "bounded_observation", "source", "command"):
+            self.send(self.oc, "test", 4, {**ids, key: 0}, "INVALID_REQUEST")
+        def change_thread(scope: TestScope) -> TestObservation:
+            observation = observe(scope)
+            os.environ["CODEX_THREAD_ID"] = "f" + THREAD[1:]
+            return observation
+
+        before = self.ledger.read_bytes()
+        with patch("evospec.bounded_check.observe", side_effect=change_thread):
+            self.send(CODEX, "test", 4, ids, "INVALID_SESSION")
+        self.assertEqual(before, self.ledger.read_bytes())
+        result = self.send(self.local, "test", 4, ids)
+        self.assertEqual(result["observed_test"]["source"], "CLI_PYTHON_OBSERVED")
+        self.assertEqual(result["observed_test"]["evidence_status"], "VERIFIED")
+        self.compare(5, ids["feature_id"])
+        before = self.ledger.read_bytes()
+        with patch("evospec.bounded_check.observe", side_effect=AssertionError("unexpected test run")):
+            for client in (CODEX, self.oc, self.local):
+                reused = self.send(client, "test", 5, ids)
+                self.assertTrue(reused["reused"])
+                self.assertEqual(reused["reusable_evidence"]["source"], "CLI_PYTHON_OBSERVED")
+            self.send(CODEX, "test", 4, ids, "STALE_REVISION")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        source.write_text("format = 'PDF'", encoding="utf8")
+        review = self.call(CODEX, "review", ids["feature_id"])["review_feature"]
+        self.assertIn("Python test inputs changed", str(review["close_readiness"]))
+        failed = self.send(self.oc, "test", 5, ids)
+        self.assertEqual(failed["observed_test"]["evidence_status"], "FAILED")
+        self.assertEqual(failed["observed_test"]["source"], "CLI_PYTHON_OBSERVED")
+        source.write_text("format = 'CSV'", encoding="utf8")
+        result = self.send(CODEX, "test", 6, ids)
+        self.assertEqual(result["observed_test"]["source"], "CLI_PYTHON_OBSERVED")
+        checks = json.loads(self.ledger.read_bytes())["checks"]
+        self.assertEqual([r["evidence_status"] for r in checks], ["VERIFIED", "FAILED", "VERIFIED"])
+        self.compare(7, ids["feature_id"])
+
+    def test_shell_claim_is_never_an_observation(self) -> None:
+        ids = self.prepare_check("observed-shell", "npm test")
+        before = snapshot(self.root)
+        self.send(self.oc, "test", 4, ids, "UNSUPPORTED_EVIDENCE_METHOD")
+        self.send(CODEX, "verify", 4, {**ids, "shell_observation": {}}, "INVALID_REQUEST")
+        self.send(self.local, "verify", 4, ids, "UNSUPPORTED_EVIDENCE_METHOD")
+        self.assertEqual(snapshot(self.root), before)

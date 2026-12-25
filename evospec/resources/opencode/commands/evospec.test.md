@@ -5,7 +5,7 @@ description: "Test implemented behavior without changing or accepting it."
 # EvoSpec test
 
 Inputs: Implemented target and authorized project checks.
-Effect: Exercise the target with existing tools. Report observations only. Do not invoke CLI test. It is a separate bounded Python unittest evidence operation in registered Codex.
+Effect: Exercise the target with existing tools. Report observations only. Do not invoke CLI test. It is a separate bounded Python unittest evidence operation.
 Authority: Never change source, production data, selection or workflow records. Never approve results.
 Unsupported: Leave unsupported observations pending. Never submit output as a receipt.
 
