@@ -538,8 +538,16 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
         raise AssertionError("installed OpenCode manifest omitted or retained unexpected resources")
     if tuple((root / ".opencode/commands").glob("evospec.*.md")):
         raise AssertionError("installed OpenCode integration emitted a retired template")
-    if (installed_module.parent / "resources/opencode/commands").exists():
-        raise AssertionError("installed wheel contains an obsolete command package")
+    # Explicit entry points ship alongside the legacy integration until installer migration.
+    package = installed_module.parent / "resources"
+    commands = {p.stem.removeprefix("evospec.") for p in (package / "opencode/commands").glob("evospec.*.md")}
+    skills = package / "codex/skills"
+    if len(commands) != 17 or commands != {p.name.removeprefix("evospec-") for p in skills.glob("evospec-*")}:
+        raise AssertionError("installed wheel lacks matching explicit actions")
+    for action in commands:
+        folder = skills / f"evospec-{action}"
+        if not (folder / "SKILL.md").is_file() or not (folder / "agents/openai.yaml").is_file():
+            raise AssertionError(f"incomplete explicit skill: {action}")
     if (root / "opencode.json").exists() or (root / ".opencode" / "package.json").exists():
         raise AssertionError("OpenCode integration created an unrelated dependency or config file")
     status = _exercise_composed_protocol(scripts, executable_suffix, workspace, context.environment, root)
