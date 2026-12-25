@@ -23,6 +23,7 @@ from .continuity_documents import (
     admitted_project_decisions,
 )
 from .domain import (
+    PYTHON_OBSERVERS,
     PROJECT_ADOPTION_PATH,
     PROJECT_CONSTITUTION_PATH,
     PROJECT_DECISIONS_PATH,
@@ -949,7 +950,7 @@ def _readiness(
                 block("STALE", "VERIFY", **scope)
             elif not check.get("passed"):
                 block("MISSING_CHECK", "VERIFY", **scope)
-            elif check.get("source") not in ("CORE_OBSERVED", "OPENCODE_SHELL_OBSERVED", "CODEX_DIRECT_OBSERVED"):
+            elif check.get("source") not in ("CORE_OBSERVED", "OPENCODE_SHELL_OBSERVED", *PYTHON_OBSERVERS):
                 block("UNATTESTED", "OBSERVE_CHECK", **scope)
         if not coverage["task_implemented"][tid] and len(blockers) == prior_count:
             block("IMPLEMENTATION_REJECTED", "ADDRESS_REJECTION", task_id=tid)
@@ -1135,7 +1136,7 @@ def _project_status(
         close_blockers.extend(
             f"criterion {identity}: " + (
                 "Python test inputs changed or are unavailable"
-                if current_checks.get(identity, {}).get("source") == "CODEX_DIRECT_OBSERVED"
+                if current_checks.get(identity, {}).get("source") in PYTHON_OBSERVERS
                 else "verified artifact is missing or changed"
             ) for identity in sorted(set(stale_artifacts.values()))
         )

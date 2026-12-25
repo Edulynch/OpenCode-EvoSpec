@@ -445,6 +445,8 @@ def continuity_shell_observation_valid(value: object) -> TypeGuard[ContinuityShe
     )
 
 
+# Keep the existing attempt field on disk so Direct receipts retain their exact shape.
+PYTHON_OBSERVERS = ("CODEX_DIRECT_OBSERVED", "CLI_PYTHON_OBSERVED")
 PYTHON_INPUTS = ":python-unittest:v1"
 
 
@@ -1286,7 +1288,7 @@ def validate_continuity_state(
                 or kind in ("artifact-present", "observed-shell") and not new_record
             )
             or ("shell_observation" in check) != (kind == "observed-shell")
-            or ("direct_attempt" in check) != (check.get("source") == "CODEX_DIRECT_OBSERVED")
+            or ("direct_attempt" in check) != (check.get("source") in PYTHON_OBSERVERS)
             or ("python_inputs_sha256" in check) != ("direct_attempt" in check)
             or "direct_attempt" in check and (
                 not new_record or kind != "python-unittest" or "mandate_id" not in check
@@ -1373,7 +1375,7 @@ def validate_continuity_state(
                     or (
                         kind in ("python-unittest", "node-test")
                         and (
-                            check.get("source") not in ("CALLER_FORWARDED_UNATTESTED", "CODEX_DIRECT_OBSERVED")
+                            check.get("source") not in ("CALLER_FORWARDED_UNATTESTED", *PYTHON_OBSERVERS)
                             or check.get("evidence_status") != (
                                 "VERIFIED" if check.get("exit_code") == 0 else "FAILED"
                             )

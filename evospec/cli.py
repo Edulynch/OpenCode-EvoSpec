@@ -46,9 +46,8 @@ def _parser() -> _ArgumentParser:
         metavar="PROJECT",
         help="Project directory (default: current directory)",
     )
-    context = parser.add_mutually_exclusive_group()
-    context.add_argument("--client", choices=("codex",), help="Work in the registered Codex Direct thread")
-    context.add_argument("--session", action="append", help="Local handle returned by session open")
+    parser.add_argument("--client", action="append", choices=("codex", "opencode"), help="Use the registered host at its project root")
+    parser.add_argument("--session", action="append", help="Terminal or OpenCode handle returned by session open")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version")
     help_command = commands.add_parser("help", help="Show CLI guidance or an explicit host action")
@@ -72,9 +71,13 @@ def _parser() -> _ArgumentParser:
                                metavar="JSON", help="One JSON object or - for UTF-8 stdin")
         if name in ("tasks", "use"):
             query.add_argument("feature", nargs="?", help="Exact code or ID (default: current selection)")
-        if name in ("constitution", "stack"):
-            query.add_argument("--preview", metavar="JSON", action="append",
-                               help="Preview a proposal at --revision (inline JSON or - for stdin)")
+        if name in ("constitution", "stack", "adopt", "clarify"):
+            proposals = query.add_mutually_exclusive_group(required=name in ("adopt", "clarify"))
+            proposals.add_argument("--preview", metavar="JSON", action="append",
+                                   help="Preview a proposal at --revision (inline JSON or - for stdin)")
+            if name == "adopt":
+                proposals.add_argument("--discover", metavar="JSON", action="append",
+                                       help="Inspect selected paths in a sources array (inline JSON or - for stdin)")
         if name == "verify":
             query.add_argument("--preflight", action="store_true", help="Inspect only, without execution")
             query.add_argument("feature", nargs="?", help="Exact Feature code or ID")
@@ -121,6 +124,10 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
         reconfigure = getattr(target, "reconfigure", None)
         if callable(reconfigure) and getattr(target, "encoding", None) != "utf-8":
             reconfigure(encoding="utf-8")
+    if arguments.client:
+        if len(arguments.client) != 1:
+            parser.error("select one client")
+        arguments.client = arguments.client[0]
     context = arguments.client is not None or arguments.session is not None
     if context and arguments.command not in cli_workflow.COMMANDS:
         parser.error("--client and --session require a universal workflow command")

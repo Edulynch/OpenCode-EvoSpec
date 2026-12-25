@@ -1,0 +1,279 @@
+"""Offline CLI journeys. Host identities are synthetic and never grant approval."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import socket
+from typing import Any
+import unittest
+from unittest.mock import patch
+
+from evospec.bounded_check import TestObservation, TestScope, observe
+from evospec.action_catalog import ACTIONS
+from evospec.cli import main
+from evospec.cli_workflow import COMMANDS
+from evospec.domain import ContinuityError
+from evospec.workflow import WorkflowService
+from tests._tempdir import TemporaryDirectory, private_fixture_home
+from tests.test_explicit_integration import BOTH, snapshot
+
+THREAD = "01234567-1234-1234-1234-123456789abc"
+CODEX = ("--client", "codex")
+OPEN = ("--client", "opencode")
+
+
+def spec(title: str, kind: str = "review", target: str = "README.md") -> dict[str, Any]:
+    return {"title": title, "outcome": "Export a report.", "plan": "Implement export and documentation.",
+            "criteria": [{"description": "Export", "check_kind": kind, "check_target": target},
+                         {"description": "Guide", "check_kind": "review", "check_target": "guide"}],
+            "tasks": [{"title": "Export", "criteria": [0]}, {"title": "Guide", "criteria": [1]}]}
+
+
+class ExplicitWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        base = Path(self.enterContext(TemporaryDirectory())).resolve()
+        home = str(private_fixture_home(base))
+        self.enterContext(patch.dict(os.environ, HOME=home, USERPROFILE=home, LOCALAPPDATA=home))
+        os.environ.pop("CODEX_THREAD_ID", None)
+        self.enterContext(patch.object(socket.socket, "connect", side_effect=AssertionError("network access")))
+        self.root = base / "project"
+        self.root.mkdir()
+        self.enterContext(chdir(self.root))
+        self.assertEqual(main(BOTH, StringIO()), 0)
+        self.oc = (*OPEN, "--session", self.call(OPEN, "session", "open")["handle"])
+        self.local = ("--session", self.call((), "session", "open")["handle"])
+        self.ledger = self.root / ".evospec/continuity.json"
+
+    def call(self, client: tuple[str, ...], *args: str, error: str = "", thread: str = THREAD) -> dict[str, Any]:
+        output = StringIO()
+        argv = (*client, *args, "--json")
+        if client == CODEX:
+            with patch.dict(os.environ, CODEX_THREAD_ID=thread):
+                result = main(argv, output)
+        else:
+            result = main(argv, output)
+        body = json.loads(output.getvalue())
+        self.assertEqual(result, 2 if error else 0, (args[0], str(body)[:400]))
+        if error:
+            self.assertEqual(body["error"]["code"], error, body)
+            return body["error"]
+        return body.get("continuity", body.get("session"))
+
+    def send(self, client: tuple[str, ...], command: str, revision: int, data: dict[str, Any],
+             error: str = "", thread: str = THREAD) -> dict[str, Any]:
+        return self.call(client, command, "--revision", str(revision), "--data", json.dumps(data),
+                         error=error, thread=thread)
+
+    def compare(self, revision: int, *ids: str) -> None:
+        state = json.loads(self.ledger.read_bytes())
+        self.assertEqual(state["revision"], revision)
+        self.assertEqual(set(state["features"]), set(ids))
+        for fid in ids:
+            views = [self.call(client, "review", fid, "--revision", str(revision))["review_feature"]
+                     for client in (self.local, self.oc, CODEX)]
+            for view in views:
+                self.assertEqual(view["id"], fid)
+                for key in ("criteria", "tasks", "mandate", "close_readiness", "human_readiness", "technical_readiness"):
+                    self.assertEqual(view.get(key), views[0].get(key))
+        self.assertEqual(json.loads(self.ledger.read_bytes()), state)
+
+    def test_round_trip_and_partial_ownership(self) -> None:
+        first = self.send(self.oc, "specify", 0, spec("First"))["feature"]
+        fid = first["id"]
+        self.compare(1, fid)
+        second = self.send(CODEX, "specify", 1, spec("Second"))["feature"]["id"]
+        self.compare(2, fid, second)
+        self.call(self.local, "use", fid, "--revision", "2")
+        self.compare(3, fid, second)
+        for client, expected in ((self.oc, fid), (CODEX, second), (self.local, fid)):
+            self.assertEqual(self.call(client, "use")["feature"]["id"], expected)
+        task, other = first["tasks"]
+        request = {"feature_id": fid, "phase": "start", "mode": "PARTIAL", "task_ids": [task["id"]]}
+        mandate = self.send(self.local, "implement", 3, request)["feature"]["mandate"]
+        self.compare(4, fid, second)
+        scope = {"feature_id": fid, "mandate_id": mandate["id"], "task_id": task["id"]}
+        begin = {**scope, "phase": "begin"}
+        self.send(CODEX, "implement", 4, {**begin, "task_id": other["id"]}, "MANDATE_SCOPE")
+        self.send(CODEX, "implement", 4, begin)
+        self.compare(5, fid, second)
+        report = {**scope, "phase": "report", "result": "SUCCEEDED", "report": "Exported."}
+        before = snapshot(self.root)
+        self.send(self.oc, "implement", 5, report, "OUTCOME_UNKNOWN")
+        self.send(CODEX, "implement", 5, report, "OUTCOME_UNKNOWN", "f" + THREAD[1:])
+        self.send(CODEX, "implement", 4, report, "STALE_REVISION")
+        self.assertEqual(snapshot(self.root), before)
+        self.send(CODEX, "implement", 5, report)
+        self.compare(6, fid, second)
+        self.send(self.oc, "verify", 6, {**scope, "criterion_id": first["criteria"][0]["id"], "report": "Inspected."})
+        self.compare(7, fid, second)
+        check, = json.loads(self.ledger.read_bytes())["checks"]
+        self.assertEqual((check["source"], check["evidence_status"]), ("CALLER_REPORTED", "REPORTED"))
+
+    def test_denial_interruption_recovery_and_wrong_root(self) -> None:
+        draft = spec("First")
+        del draft["plan"]
+        fid = self.send(CODEX, "specify", 0, draft)["feature"]["id"]
+        plan = {"feature_id": fid, "plan": "Export report."}
+        other = self.root.parent / "other"
+        other.mkdir()
+        with chdir(other):
+            self.call(CODEX, "list", error="INVALID_PROJECT")
+            self.call(self.oc, "list", error="INVALID_PROJECT")
+            self.assertEqual(snapshot(other), {})
+        self.call(CODEX, "status", error="INVALID_SESSION", thread="")
+        self.call(OPEN, "status", error="INVALID_SESSION")
+        self.call(("--session", self.oc[-1]), "list", error="INVALID_PROJECT")
+        before = snapshot(self.root)
+        with patch.object(os, "replace", side_effect=PermissionError("denied")) as replace:
+            self.send(self.oc, "plan", 1, plan, "WRITE_PERMISSION_DENIED")
+            replace.assert_called_once()
+        self.assertEqual(snapshot(self.root), before)
+        publish = os.replace
+
+        def interrupt(source: Path, target: Path) -> None:
+            if target.is_relative_to(self.root / "specs"):
+                raise PermissionError("interrupted")
+            publish(source, target)
+
+        with patch.object(os, "replace", side_effect=interrupt):
+            self.send(CODEX, "plan", 1, plan, "RECOVERY_INCOMPLETE")
+        pending = snapshot(self.root)
+        self.send(self.local, "plan", 1, plan, "RECOVERY_REQUIRED")
+        self.assertEqual(snapshot(self.root), pending)
+        self.send(self.oc, "resume", 1, {})
+        self.compare(2, fid)
+
+    def test_same_revision_admits_one_writer(self) -> None:
+        def create(client: tuple[str, ...]) -> str:
+            output = StringIO()
+            main((*client, "specify", "--revision", "0", "--data", json.dumps(spec("Race")), "--json"), output)
+            return json.loads(output.getvalue()).get("error", {}).get("code", "OK")
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(create, (self.local, self.oc)))
+        self.assertCountEqual(results, ["OK", "STALE_REVISION"])
+        fid, = json.loads(self.ledger.read_bytes())["features"]
+        self.compare(1, fid)
+
+    def prepare_check(self, kind: str, target: str) -> dict[str, str]:
+        feature = self.send(self.oc, "specify", 0, spec("Checks", kind, target))["feature"]
+        task = feature["tasks"][0]["id"]
+        request = {"feature_id": feature["id"], "phase": "start", "mode": "PARTIAL", "task_ids": [task]}
+        mandate = self.send(CODEX, "implement", 1, request)["feature"]["mandate"]
+        scope = {"feature_id": feature["id"], "mandate_id": mandate["id"], "task_id": task}
+        self.send(self.oc, "implement", 2, {**scope, "phase": "begin"})
+        self.send(self.oc, "implement", 3, {**scope, "phase": "report", "result": "SUCCEEDED", "report": "Done."})
+        return {**scope, "criterion_id": feature["criteria"][0]["id"]}
+
+    def test_neutral_observation_reuse_drift_failure_and_rebinding(self) -> None:
+        ids = self.prepare_check("python-unittest", "tests.test_export")
+        tests = self.root / "tests"
+        tests.mkdir()
+        (tests / "test_export.py").write_text(
+            "import unittest, export\nclass Check(unittest.TestCase):\n"
+            "    def test_csv(self):\n        self.assertEqual(export.format, 'CSV')\n", encoding="utf8")
+        source = self.root / "export.py"
+        source.write_text("format = 'CSV'", encoding="utf8")
+        self.send(CODEX, "verify", 4, {**ids, "report": "Pass"}, "UNSUPPORTED_EVIDENCE_METHOD")
+        for key in ("exit_code", "shell_observation", "bounded_observation", "source", "command"):
+            self.send(self.oc, "test", 4, {**ids, key: 0}, "INVALID_REQUEST")
+        def change_thread(scope: TestScope) -> TestObservation:
+            observation = observe(scope)
+            os.environ["CODEX_THREAD_ID"] = "f" + THREAD[1:]
+            return observation
+
+        before = self.ledger.read_bytes()
+        with patch("evospec.bounded_check.observe", side_effect=change_thread):
+            self.send(CODEX, "test", 4, ids, "INVALID_SESSION")
+        self.assertEqual(before, self.ledger.read_bytes())
+        result = self.send(self.local, "test", 4, ids)
+        self.assertEqual(result["observed_test"]["source"], "CLI_PYTHON_OBSERVED")
+        self.assertEqual(result["observed_test"]["evidence_status"], "VERIFIED")
+        self.compare(5, ids["feature_id"])
+        before = self.ledger.read_bytes()
+        with patch("evospec.bounded_check.observe", side_effect=AssertionError("unexpected test run")):
+            for client in (CODEX, self.oc, self.local):
+                reused = self.send(client, "test", 5, ids)
+                self.assertTrue(reused["reused"])
+                self.assertEqual(reused["reusable_evidence"]["source"], "CLI_PYTHON_OBSERVED")
+            self.send(CODEX, "test", 4, ids, "STALE_REVISION")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        source.write_text("format = 'PDF'", encoding="utf8")
+        review = self.call(CODEX, "review", ids["feature_id"])["review_feature"]
+        self.assertIn("Python test inputs changed", str(review["close_readiness"]))
+        failed = self.send(self.oc, "test", 5, ids)
+        self.assertEqual(failed["observed_test"]["evidence_status"], "FAILED")
+        self.assertEqual(failed["observed_test"]["source"], "CLI_PYTHON_OBSERVED")
+        source.write_text("format = 'CSV'", encoding="utf8")
+        result = self.send(CODEX, "test", 6, ids)
+        self.assertEqual(result["observed_test"]["source"], "CLI_PYTHON_OBSERVED")
+        checks = json.loads(self.ledger.read_bytes())["checks"]
+        self.assertEqual([r["evidence_status"] for r in checks], ["VERIFIED", "FAILED", "VERIFIED"])
+        self.compare(7, ids["feature_id"])
+
+    def test_shell_claim_is_never_an_observation(self) -> None:
+        ids = self.prepare_check("observed-shell", "npm test")
+        before = snapshot(self.root)
+        self.send(self.oc, "test", 4, ids, "UNSUPPORTED_EVIDENCE_METHOD")
+        self.send(CODEX, "verify", 4, {**ids, "shell_observation": {}}, "INVALID_REQUEST")
+        self.send(self.local, "verify", 4, ids, "UNSUPPORTED_EVIDENCE_METHOD")
+        self.assertEqual(snapshot(self.root), before)
+
+    def test_explicit_paths_and_protected_blockers_offline(self) -> None:
+        # Positive and negative controls: CLI projections only, no host process or network.
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected child process")):
+            for action in ACTIONS:
+                output = StringIO()
+                self.assertEqual(main(("help", action.name), output), 0)
+                guide = output.getvalue()
+                self.assertIn(action.effect, guide)
+                if action.name in ("policy", "discontinue"):
+                    self.assertIn("Blocked in the CLI", guide)
+                elif action.name == "complete":
+                    self.assertIn("operator may run evospec review FEATURE --close", guide)
+                elif action.name == "test":
+                    self.assertIn("Do not invoke CLI test", guide)
+                else:
+                    self.assertIn(action.name, COMMANDS)
+            project = self.root / "README.md"
+            project.write_text("Historical record", encoding="utf8")
+            before = snapshot(self.root)
+            inventory = self.call(self.oc, "adopt", "--discover", '{"sources":["README.md"]}')["adoption_inventory"]
+            charter = {"constitution_markdown": "# Project\n\nPreserve records.\n"}
+            adoption = {**charter, "rationale": "Keep history.", "adoption": {
+                "sources": ["README.md"], "snapshot_id": inventory["id"], "limitations": ["Only README."]}}
+            stack = self.call(self.local, "stack")
+            choices = {"stack_basis": stack["stack_basis"], "stack_markdown": "# Stack\n\nPython.\n"}
+            self.call(CODEX, "stack", "--preview", json.dumps(choices), "--revision", "0", error="STALE_STACK")
+            choices["stack_basis"] = self.call(CODEX, "stack")["stack_basis"]
+            for op, fields in (("constitution", charter), ("stack", choices), ("adopt", adoption)):
+                preview = self.call(CODEX, op, "--preview", json.dumps(fields), "--revision", "0")
+                self.assertIn("decision_proposal", preview)
+                for key in ("decision_phase", "decision_observation", "terminal_receipt"):
+                    self.call(self.oc, op, "--preview", json.dumps({**fields, key: "apply"}),
+                              "--revision", "0", error="INVALID_REQUEST")
+            self.assertEqual(snapshot(self.root), before)
+            fid = self.send(self.oc, "specify", 0, spec("Decisions"))["feature"]["id"]
+            before = snapshot(self.root)
+            answer = {"feature_id": fid, "question": "Which format?", "decision": "CSV"}
+            proposal = self.call(self.oc, "clarify", "--preview", json.dumps(answer), "--revision", "1")
+            self.assertIn("decision_proposal", proposal)
+            self.call(CODEX, "clarify", "--preview", json.dumps({**answer, "decision_phase": "apply"}),
+                      "--revision", "1", error="INVALID_REQUEST")
+            for client in (self.local, CODEX, self.oc):
+                for flag in ("--approve-all", "--close"):
+                    self.call(client, "review", fid, flag, error="INVALID_REQUEST")
+                self.send(client, "implement", 1, {"feature_id": fid, "phase": "start", "mode": "ALL",
+                                                  "close_feature": True}, "INVALID_REQUEST")
+            core = WorkflowService.open(self.root)
+            for operation, data in (("approval_policy", {"mode": "GROUPED", "version": 1}),
+                                    ("discontinue", {"outcome": "CANCELED", "reason": "Stop"}),
+                                    ("discontinue", {"outcome": "NO_GO", "reason": "Stop"}),
+                                    ("review_decision", {}), ("complete", {})):
+                with self.assertRaises(ContinuityError) as rejected:
+                    core.continuity(operation, 1, "codex:" + THREAD, {"feature_id": fid, **data})
+                self.assertEqual(rejected.exception.code, "DECISION_AGREEMENT_REQUIRED")
+            self.assertEqual(snapshot(self.root), before)
