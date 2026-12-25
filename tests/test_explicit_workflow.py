@@ -12,7 +12,11 @@ import unittest
 from unittest.mock import patch
 
 from evospec.bounded_check import TestObservation, TestScope, observe
+from evospec.action_catalog import ACTIONS
 from evospec.cli import main
+from evospec.cli_workflow import COMMANDS
+from evospec.domain import ContinuityError
+from evospec.workflow import WorkflowService
 from tests._tempdir import TemporaryDirectory, private_fixture_home
 from tests.test_explicit_integration import BOTH, snapshot
 
@@ -217,3 +221,59 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.send(CODEX, "verify", 4, {**ids, "shell_observation": {}}, "INVALID_REQUEST")
         self.send(self.local, "verify", 4, ids, "UNSUPPORTED_EVIDENCE_METHOD")
         self.assertEqual(snapshot(self.root), before)
+
+    def test_explicit_paths_and_protected_blockers_offline(self) -> None:
+        # Positive and negative controls: CLI projections only, no host process or network.
+        with patch("subprocess.Popen", side_effect=AssertionError("unexpected child process")):
+            for action in ACTIONS:
+                output = StringIO()
+                self.assertEqual(main(("help", action.name), output), 0)
+                guide = output.getvalue()
+                self.assertIn(action.effect, guide)
+                if action.name in ("policy", "discontinue"):
+                    self.assertIn("Blocked in the CLI", guide)
+                elif action.name == "complete":
+                    self.assertIn("operator may run evospec review FEATURE --close", guide)
+                elif action.name == "test":
+                    self.assertIn("Do not invoke CLI test", guide)
+                else:
+                    self.assertIn(action.name, COMMANDS)
+            project = self.root / "README.md"
+            project.write_text("Historical record", encoding="utf8")
+            before = snapshot(self.root)
+            inventory = self.call(self.oc, "adopt", "--discover", '{"sources":["README.md"]}')["adoption_inventory"]
+            charter = {"constitution_markdown": "# Project\n\nPreserve records.\n"}
+            adoption = {**charter, "rationale": "Keep history.", "adoption": {
+                "sources": ["README.md"], "snapshot_id": inventory["id"], "limitations": ["Only README."]}}
+            stack = self.call(self.local, "stack")
+            choices = {"stack_basis": stack["stack_basis"], "stack_markdown": "# Stack\n\nPython.\n"}
+            self.call(CODEX, "stack", "--preview", json.dumps(choices), "--revision", "0", error="STALE_STACK")
+            choices["stack_basis"] = self.call(CODEX, "stack")["stack_basis"]
+            for op, fields in (("constitution", charter), ("stack", choices), ("adopt", adoption)):
+                preview = self.call(CODEX, op, "--preview", json.dumps(fields), "--revision", "0")
+                self.assertIn("decision_proposal", preview)
+                for key in ("decision_phase", "decision_observation", "terminal_receipt"):
+                    self.call(self.oc, op, "--preview", json.dumps({**fields, key: "apply"}),
+                              "--revision", "0", error="INVALID_REQUEST")
+            self.assertEqual(snapshot(self.root), before)
+            fid = self.send(self.oc, "specify", 0, spec("Decisions"))["feature"]["id"]
+            before = snapshot(self.root)
+            answer = {"feature_id": fid, "question": "Which format?", "decision": "CSV"}
+            proposal = self.call(self.oc, "clarify", "--preview", json.dumps(answer), "--revision", "1")
+            self.assertIn("decision_proposal", proposal)
+            self.call(CODEX, "clarify", "--preview", json.dumps({**answer, "decision_phase": "apply"}),
+                      "--revision", "1", error="INVALID_REQUEST")
+            for client in (self.local, CODEX, self.oc):
+                for flag in ("--approve-all", "--close"):
+                    self.call(client, "review", fid, flag, error="INVALID_REQUEST")
+                self.send(client, "implement", 1, {"feature_id": fid, "phase": "start", "mode": "ALL",
+                                                  "close_feature": True}, "INVALID_REQUEST")
+            core = WorkflowService.open(self.root)
+            for operation, data in (("approval_policy", {"mode": "GROUPED", "version": 1}),
+                                    ("discontinue", {"outcome": "CANCELED", "reason": "Stop"}),
+                                    ("discontinue", {"outcome": "NO_GO", "reason": "Stop"}),
+                                    ("review_decision", {}), ("complete", {})):
+                with self.assertRaises(ContinuityError) as rejected:
+                    core.continuity(operation, 1, "codex:" + THREAD, {"feature_id": fid, **data})
+                self.assertEqual(rejected.exception.code, "DECISION_AGREEMENT_REQUIRED")
+            self.assertEqual(snapshot(self.root), before)

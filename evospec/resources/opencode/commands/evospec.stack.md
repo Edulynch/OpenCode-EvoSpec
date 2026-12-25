@@ -5,7 +5,7 @@ description: "Inspect or propose technology choices."
 # EvoSpec stack
 
 Inputs: Optional stack proposal and current basis.
-Effect: Read stack or preview an explicit amendment.
+Effect: Read stack. Use stack --preview - --revision N with the current basis. No CLI apply.
 Authority: Only a trusted human confirmation channel can commit this decision.
 Unsupported: Without trusted confirmation, report the pending decision and stop.
 

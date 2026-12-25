@@ -114,7 +114,12 @@ Local reads use a stateless identity by default. `evospec session open` prints a
 without writing a project file. Pass it before the command as `evospec --session HANDLE list`.
 See [ordinary writes](#ordinary-writes) to change selection for one session.
 
-In an integrated Codex Direct project, use `evospec --client codex status --json`.
+For explicit OpenCode commands run `evospec --client opencode session open` once in the project
+root. Keep its handle in that conversation and prefix calls with
+`evospec --client opencode --session HANDLE`. It correlates CLI work, without attesting a native
+OpenCode identity or granting permissions. Never substitute another session after losing the handle.
+
+In a project with explicit Codex skills or Codex Direct, use `evospec --client codex status --json`.
 Use that same prefix for every page. This requires the current registered root and native
 Codex thread. Missing metadata never falls back to the local reader. Do not combine it with
 `--project` or `--session`. JSON, client-bound and paged review cannot approve or close work.
@@ -154,10 +159,17 @@ to change just this session's selection. Bare `use` inspects it. To append a tas
    the same IDs and session for `phase: report`, with `result` and a factual `report`.
 4. For `verify --data -` add the criterion ID. Include a report for review checks only.
    EvoSpec derives the check and its basis from preflight. A report still needs human review.
-5. In a registered Codex Direct thread use `--client codex` instead of a local handle.
-   Only that client can run `test --revision N --data -` here. Supply exactly `feature_id`,
-   `mandate_id`, `task_id` and `criterion_id`. The bounded Python unittest runner checks for
-   reusable current evidence first. Inspect `observed_test.evidence_status` or `reused`.
+5. For authorized checks in trusted standard-library Python projects, run
+   `test --revision N --data - --json` with the same session or client prefix. Supply exactly
+   `feature_id`, `mandate_id`, `task_id` and `criterion_id`. The bounded runner checks for current
+   evidence first. Inspect `observed_test.evidence_status` or `reused`. A successful CLI call may
+   record a failed test. The runner executes project code and does not sandbox untrusted projects.
+
+Explicit integrations and terminal sessions record `CLI_PYTHON_OBSERVED`. Direct retains
+`CODEX_DIRECT_OBSERVED`. Reuse preserves the original source, attempt and evidence reference.
+Older readers may reject new sources. Update readers before writing new evidence.
+The host actions `/evospec.test` and `$evospec-test` report project behavior without writing receipts.
+Arbitrary shell output cannot substitute for a Core observation.
 
 See the [operation map](#operation-map) for `note`, `change`, `resume` and `converge`.
 Use `resume --data '{}'` only after inspecting a pending publication. Supply the exact Feature
@@ -197,7 +209,7 @@ Never try another syntax to bypass a failure. The optional Olympus executor must
 checks. It cannot change the worktree selection or initiate confirmation. Do not translate
 that invocation into an unrestricted command. No Olympus installation is required.
 
-Keep legacy syntax for clarification and adoption previews, specialized conflict resolution
+Use `clarify --preview -` or `adopt --preview -` with the current revision. Keep legacy syntax for specialized conflict resolution
 and optional Windows confirmation. Protected decisions stay separate from ordinary commands.
 Retirement depends on parity and verified upgrade and rollback paths. No removal date is set.
 
@@ -309,15 +321,16 @@ rejects a write phase. Output format changes neither effect nor permission.
 | Client | Binding and lifetime | On mismatch |
 | --- | --- | --- |
 | Local terminal | Explicit project-bound handle for ordinary stateful work, described below | Fail before dispatch |
-| Codex Direct | Registered physical root and native thread UUID mapped to `codex:<uuid>` | Reject missing registration, wrong root or thread |
-| OpenCode | Native plugin session in its worktree, with existing permission checks | Keep host errors and require the original session |
+| Codex skills or Direct | Registered physical root and native thread UUID mapped to `codex:<uuid>` | Reject missing registration, wrong root or thread |
+| OpenCode commands | Project-bound OpenCode CLI handle | Reject missing registration, wrong root or handle |
+| Legacy OpenCode | Native plugin session in its worktree, with existing permission checks | Keep host errors and require the original session |
 | Optional Codex MCP | Registered project, host thread and existing form channel | No fallback to shell approval |
 
 The plain terminal is the default for standalone invocations. The Codex skill must explicitly
 select `--client codex` for universal calls. Existing `direct` calls already select it. Reject
 conflicting client selectors, local handles in a host session and project overrides on Direct.
 If native thread metadata is present, never silently downgrade a host request to a local writer.
-OpenCode keeps its plugin. Never copy session IDs or permissions between clients. Share project
+Legacy OpenCode installations retain their plugin. Never copy session IDs or permissions between clients. Share project
 history through Core. Existing `direct ... --ordinary` keeps its narrower allowlist, JSON shape,
 stdin handling, errors and revision requirements, including `close_feature=false` on start.
 
@@ -394,7 +407,8 @@ interaction. Every row uses the result and failure rules below.
 | `converge` | W converge | Exact correction criteria and task fields, no dependencies |
 | `upgrade-docs` | W upgrade_markdown | Explicit clean-document upgrade only. No implicit migration |
 | `constitution`, `stack` | R consult or preview | Consult current terms. Apply remains protected |
-| Clarification and adoption previews | R clarify or adopt | Preview only. Existing protected routes handle decisions |
+| `clarify --preview -`, `adopt --preview -` | R clarify or adopt | Supply the revision and proposal fields. Existing protected routes handle decisions |
+| `adopt --discover -` | R adopt | Supply a JSON object with a nonempty `sources` array of authorized local paths |
 | `review FEATURE --approve-all` | P review_decision | Exact displayed pending reports and document basis, at most 200 per batch |
 | `review FEATURE --close` | P complete | Fresh basis, checks and separate interactive whole-Feature confirmation |
 

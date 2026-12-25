@@ -8,7 +8,7 @@ metadata:
 # EvoSpec policy
 
 Inputs: STANDARD, GROUPED or EXPLICIT, Feature ID and revision.
-Effect: Show the proposed policy change and its impact on future answers.
+Effect: Show the proposed policy change. Blocked in the CLI. Leave it pending for the owner in a trusted host.
 Authority: Only a trusted human confirmation channel can commit this decision.
 Unsupported: Without trusted confirmation, report the pending decision and stop.
 

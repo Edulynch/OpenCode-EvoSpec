@@ -8,7 +8,7 @@ metadata:
 # EvoSpec implement
 
 Inputs: Feature, task and authorized scope.
-Effect: Check Constitution, Stack and implement preflight. Start only within scope. Begin and report actual work under the same mandate and session.
+Effect: Check Constitution, Stack and implement preflight. Start only within scope. Begin and report actual work under the same mandate and session. Use verify --preflight before verification. For authorized trusted Python unittest modules, use test --revision N --data - --json with feature_id, mandate_id, task_id and criterion_id. Check observed_test.evidence_status or reused. Reviews use verify with a report and await a verdict.
 Authority: Require explicit scope and Core admission. Leave approvals pending.
 Unsupported: Stop on a missing plan, scope conflict or unavailable mandate.
 

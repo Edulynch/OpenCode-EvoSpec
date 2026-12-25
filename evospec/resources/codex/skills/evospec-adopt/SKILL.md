@@ -8,7 +8,7 @@ metadata:
 # EvoSpec adopt
 
 Inputs: Explicit source selection and scope.
-Effect: Preview adoption separately from initialization. Preserve source files.
+Effect: Use adopt --discover - with a sources array, then adopt --preview - --revision N with the snapshot ID. Preserve sources. No CLI apply.
 Authority: Only a trusted human confirmation channel can commit this decision.
 Unsupported: Without trusted confirmation, report the pending decision and stop.
 

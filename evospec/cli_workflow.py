@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 from typing import TextIO, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .agent_protocol_schema import ProtocolError, decode_request
 from .continuity import is_read_operation
@@ -37,6 +37,8 @@ COMMANDS = {
     "resume": "Reconcile interrupted work explicitly",
     "converge": "Add corrective work",
     "upgrade-docs": "Upgrade clean project documents explicitly",
+    "adopt": "Discover selected local sources or preview adoption without importing history",
+    "clarify": "Preview a material clarification without adopting a decision",
     "constitution": "Consult the Constitution or preview an amendment",
     "stack": "Consult the Stack or preview a proposal",
     "verify": "Preflight a check, inspect an artifact or submit a review report",
@@ -67,6 +69,16 @@ def read_data(payload: str, *, legacy: bool = False) -> dict[str, JsonValue]:
         return data
     except (ValueError, RecursionError) as error:
         raise ProtocolError("invalid UTF-8 JSON object") from error
+
+
+def codex_session(thread: object) -> str:
+    """Correlate a host thread without granting authority or a decision channel."""
+    try:
+        if isinstance(thread, str) and str(UUID(thread)) == thread:
+            return "codex:" + thread
+    except ValueError:
+        pass
+    raise ContinuityError("INVALID_SESSION", "native Codex thread metadata required")
 
 
 def _handle(root: Path, identity: tuple[int, int], nonce: str, *, opencode: bool = False) -> str:
@@ -184,11 +196,11 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     core = WorkflowService.open(root)
     project = None
     if args.client == "codex":
-        from .codex_tools import Project, _session as codex_session
-
         if explicit:
-            session = codex_session({"threadId": thread})
+            session = codex_session(thread)
         else:
+            from .codex_tools import Project
+
             project = Project(root, identity, "direct")
     revisions = args.revision or [None]
     revision: int | None = revisions[0]
@@ -260,9 +272,16 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     payload: dict[str, JsonValue] = {}
     if operation == "status":
         payload["summary"] = True
-    elif operation in ("constitution", "stack"):
+    elif operation in ("constitution", "stack", "adopt", "clarify"):
         payload["decision_phase"] = "consult"
-        if args.preview:
+        if operation == "adopt" and args.discover:
+            if len(args.discover) != 1:
+                raise ProtocolError("supply one source selection")
+            selection = read_data(args.discover[0])
+            if set(selection) != {"sources"} or not isinstance(selection["sources"], list) or not selection["sources"]:
+                raise ProtocolError("supply a nonempty sources list")
+            payload = {"decision_phase": "discover", "adoption": selection}
+        elif args.preview:
             if len(args.preview) != 1 or revision is None:
                 raise ProtocolError("preview requires one proposal and --revision")
             payload = read_data(args.preview[0])

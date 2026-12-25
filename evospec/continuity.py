@@ -2160,8 +2160,10 @@ def _mutate(
                 if (
                     not isinstance(python_observation, TestObservation) or mandate is None
                     or python_observation.scope.attempt != _direct_attempt(state, feature, task)
-                    or python_observation.scope != TestScope(store.root, state["revision"], feature_id, mandate["id"],
-                                                task_id, criterion["id"], criterion["check_target"], python_observation.scope.attempt)
+                    or python_observation.scope != TestScope(
+                        store.root, state["revision"], feature_id, mandate["id"], task_id,
+                        criterion["id"], criterion["check_target"], python_observation.scope.attempt,
+                    )
                     or python_observation.exit_code != exit_code or python_observation.output_sha256 != output_digest
                     or data.get("verification_basis") != basis
                 ):

@@ -7,10 +7,10 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 from typing import cast
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from .agent_protocol_schema import ProtocolError, parse_continuity_request
-from .cli_workflow import record_python_check, verification_context
+from .cli_workflow import codex_session, record_python_check, verification_context
 from .codex_integration import CodexIntegrationProvider, Transport
 from .continuity import is_read_operation
 from .continuity_status import completion_continuity_result
@@ -79,13 +79,7 @@ def codex_projection(result: dict[str, object], *, direct: bool = False, univers
 
 
 def _session(meta: JsonValue) -> str:
-    thread = meta.get("threadId") if isinstance(meta, dict) else None
-    try:
-        if isinstance(thread, str) and str(UUID(thread)) == thread:
-            return "codex:" + thread
-    except ValueError:
-        pass
-    raise ContinuityError("INVALID_SESSION", "native Codex thread metadata required")
+    return codex_session(meta.get("threadId") if isinstance(meta, dict) else None)
 
 
 def _object(value: object) -> dict[str, object]:

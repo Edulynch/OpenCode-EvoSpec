@@ -68,7 +68,7 @@ class CliTests(unittest.TestCase):
         parser = _parser()
         action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
         self.assertEqual(set(action.choices), {"help", "init", "status", "doctor", "integrate", "version", "update", "direct", "review",
-                                               "list", "tasks", "constitution", "stack", "verify", "session",
+                                               "list", "tasks", "constitution", "stack", "adopt", "clarify", "verify", "session",
                                                "use", "specify", "plan", "implement", "test", "note",
                                                "change", "resume", "converge", "upgrade-docs"})
 
@@ -79,7 +79,7 @@ class CliTests(unittest.TestCase):
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                     main(("--project", temporary, *args), io.StringIO())
             for command in (
-                "new", "clarify", "continue",
+                "new", "continue",
                 "accept-slice", "upgrade-e1-schema", "upgrade", "uninstall", "ui",
             ):
                 with self.subTest(command=command):

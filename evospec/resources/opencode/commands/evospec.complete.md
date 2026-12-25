@@ -5,7 +5,7 @@ description: "Request acceptance and closure."
 # EvoSpec complete
 
 Inputs: No arguments. Check the active Feature.
-Effect: Inspect current evidence and close readiness. Keep acceptance and closure distinct from release.
+Effect: Inspect evidence and close readiness. Only the operator may run evospec review FEATURE --close in an interactive terminal. Never automate confirmation. Closure does not authorize release.
 Authority: Only a trusted human confirmation channel can commit this decision.
 Unsupported: Reject arguments or blockers. Without trusted confirmation, report the pending decision and stop.
 

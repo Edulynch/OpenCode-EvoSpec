@@ -5,7 +5,7 @@ description: "Inspect a Feature and its evidence."
 # EvoSpec review
 
 Inputs: Exact Feature code or ID.
-Effect: Read review FEATURE --json. Separate evidence, blockers and human readiness.
+Effect: Read review FEATURE --json. Separate evidence, blockers and human readiness. Only the operator may run evospec review FEATURE --approve-all in an interactive terminal.
 Authority: Read only. Do not change selection or record decisions.
 Unsupported: Report missing or ambiguous targets without guessing.
 

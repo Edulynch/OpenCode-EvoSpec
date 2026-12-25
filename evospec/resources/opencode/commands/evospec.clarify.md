@@ -5,7 +5,7 @@ description: "Resolve material questions about requirements."
 # EvoSpec clarify
 
 Inputs: Feature, questions and user answers.
-Effect: Read working notes and policy. Use note for permitted working answers only.
+Effect: Read working notes and policy. Use note for permitted working answers only. Preview material decisions with clarify --preview - --revision N. No CLI apply.
 Authority: Agreements and EXPLICIT decisions require trusted confirmation.
 Unsupported: Leave unresolved questions pending. Never promote notes to agreements.
 

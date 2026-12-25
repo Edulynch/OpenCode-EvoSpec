@@ -8,7 +8,7 @@ metadata:
 # EvoSpec discontinue
 
 Inputs: CANCELED or NO_GO, exact Feature ID, revision and reason.
-Effect: Explain permanent discontinuation without delivery. Preserve unfinished history.
+Effect: Explain permanent discontinuation without delivery. Blocked in the CLI. Keep history and await a trusted host.
 Authority: Only a trusted human confirmation channel can commit this decision.
 Unsupported: Without trusted confirmation, report the pending decision and stop.
 

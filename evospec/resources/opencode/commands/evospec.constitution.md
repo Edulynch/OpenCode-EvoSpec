@@ -5,7 +5,7 @@ description: "Read or propose project rules."
 # EvoSpec constitution
 
 Inputs: Optional proposed Constitution.
-Effect: Read constitution or preview an explicit amendment.
+Effect: Read constitution. For an explicit amendment use constitution --preview - --revision N. No CLI apply.
 Authority: Only a trusted human confirmation channel can commit this decision.
 Unsupported: Without trusted confirmation, report the pending decision and stop.
 
