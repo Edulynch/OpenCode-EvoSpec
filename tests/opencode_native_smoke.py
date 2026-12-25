@@ -57,7 +57,7 @@ def wait_for_skill(root: Path, native: bool, inventory: Inventory, *, timeout: f
 
 
 @contextmanager
-def _server(executable: str, root: Path, env: dict[str, str]) -> Iterator[Inventory]:
+def _server(executable: str, root: Path, env: dict[str, str], *, method: str = "skill.list") -> Iterator[Inventory]:
     # Use the same private server contract as --standalone, but keep its stdin
     # open across queries. The first skill.list can precede project plugin setup.
     env = {**env, "OPENCODE_PASSWORD": secrets.token_urlsafe(32)}
@@ -87,7 +87,7 @@ def _server(executable: str, root: Path, env: dict[str, str]) -> Iterator[Invent
 
             def inventory(remaining: float) -> dict[str, Any]:
                 reply = subprocess.check_output(
-                    [executable, "api", "--server", url, "skill.list", "--param", f"location[directory]={root}"],
+                    [executable, "api", "--server", url, method, "--param", f"location[directory]={root}"],
                     env=env, cwd=root, timeout=remaining,
                 )
                 return json.loads(reply)

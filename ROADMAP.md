@@ -9,6 +9,7 @@ change. See [repository instructions](AGENTS.md) for maintenance rules.
 
 | Work | State |
 | --- | --- |
+| [Explicit actions #262](https://github.com/Edulynch/OpenCode-EvoSpec/issues/262) | One catalog generates 17 packaged OpenCode commands and 17 explicit Codex skills. Installer migration remains with [#263](https://github.com/Edulynch/OpenCode-EvoSpec/issues/263). |
 | Codex preview | [MCP](docs/codex.md) remains the default. [Experimental Direct](docs/codex.md#direct) supports ordinary changes without MCP and leaves protected decisions pending. [Qualification](docs/release-readiness.md#codex-preview) covers both engines with isolated fixtures. |
 | Agile command workflow | [#124](https://github.com/Edulynch/OpenCode-EvoSpec/pull/124) integrated the optional-stage workflow and intent-based decisions for v0.8.0. [#123](https://github.com/Edulynch/OpenCode-EvoSpec/issues/123) records representative product acceptance, not release qualification. |
 | Composed-only workflow | [AC0](docs/ac0-consolidated-mvp.md) describes the MVP; [AC4.R1](docs/ac4-r1-legacy-retirement.md) records State retirement without a migrator. Existing supported Composed history remains. |
