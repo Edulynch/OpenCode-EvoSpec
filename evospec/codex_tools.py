@@ -10,11 +10,12 @@ from typing import cast
 from uuid import UUID, uuid4
 
 from .agent_protocol_schema import ProtocolError, parse_continuity_request
+from .cli_workflow import verification_context
 from .codex_integration import CodexIntegrationProvider, Transport
 from .continuity import is_read_operation
 from .continuity_status import completion_continuity_result
 from .domain import ContinuityError
-from .opencode_integration import _redirected, project_directory_id
+from .integrations import _redirected, project_directory_id
 from .persistence import JsonValue
 from .workflow import WorkflowService
 
@@ -96,32 +97,6 @@ def _object(value: object) -> dict[str, object]:
 def _only(data: dict[str, object], *keys: str) -> None:
     if set(data) - set(keys):
         raise ProtocolError("unexpected data fields for this tool")
-
-
-def verification_context(
-    core: WorkflowService, session: str, revision: int | None, data: dict[str, object], name: str,
-) -> tuple[dict[str, object], dict[str, object]]:
-    # Never import a model-supplied exit code, digest or shell observation.
-    _only(data, "feature_id", "criterion_id", "task_id", "mandate_id", "report")
-    target = {k: v for k, v in data.items() if k != "report"}
-    if name == "test" and (set(data) != {"feature_id", "task_id", "criterion_id", "mandate_id"}
-                           or not all(isinstance(v, str) and v for v in data.values())):
-        raise ProtocolError("test requires exactly the four scope IDs")
-    pre = core.continuity("verify_preflight", revision, session, target)
-    kind = pre["check_kind"]
-    receipt = {
-        **target, "check_kind": kind, "check_target": pre["check_target"],
-        "verification_basis": {
-            k: pre[k] for k in ("feature_cycle", "task_digest", "criterion_digest", "outcome_digest",
-                                "increment_digest") if k in pre
-        },
-    }
-    if name == "write":
-        if kind == "review":
-            receipt["report"] = data.get("report")
-        elif kind != "artifact-present" or "report" in data:
-            raise ContinuityError("UNSUPPORTED_EVIDENCE_METHOD", "use the supported route for this check")
-    return pre, receipt
 
 
 @dataclass(frozen=True)

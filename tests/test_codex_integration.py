@@ -11,7 +11,7 @@ import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
-from evospec import opencode_integration as oc
+from evospec import integrations, opencode_integration as oc
 from evospec.cli import main
 from evospec.codex_integration import CONFIG, MANIFEST, SKILL, CodexIntegrationProvider
 from evospec.persistence import load_integration_index, load_integration_providers
@@ -225,7 +225,7 @@ class CodexIntegrationTests(unittest.TestCase):
         previous = snapshot(self.root)
         replacement = {**oc._resource_bytes(), oc.SKILL: b"new OpenCode skill"}
         new_block = self.config.read_bytes().replace(b'"writes"', b'"always"')
-        publish = oc._publish
+        publish = integrations._publish
 
         def fault(path, *args, **kwargs):
             if path == self.config:
@@ -238,7 +238,7 @@ class CodexIntegrationTests(unittest.TestCase):
             self.assertIn("OUTDATED", self.cli("doctor", code=1))
             self.assertIn("WOULD REFRESH", self.cli("integrate", "update", "--dry-run"))
             self.assertEqual(snapshot(self.root), previous)
-            with patch.object(oc, "_publish", side_effect=fault):
+            with patch.object(integrations, "_publish", side_effect=fault):
                 self.assertIn("rollback complete", self.cli("integrate", "--refresh", code=2))
             self.assertEqual(snapshot(self.root), previous)
             self.skill.write_bytes(b"conflict")
@@ -400,7 +400,7 @@ class CodexIntegrationTests(unittest.TestCase):
         original = snapshot(self.root)
         self.skill.unlink()
         before = snapshot(self.root)
-        publish = oc._publish
+        publish = integrations._publish
 
         def fault(path, *args, **kwargs):
             if path == self.manifest:
@@ -408,7 +408,7 @@ class CodexIntegrationTests(unittest.TestCase):
             return publish(path, *args, **kwargs)
 
         with patch.object(sys, "executable", str(Path(__file__).resolve())):
-            with patch.object(oc, "_publish", side_effect=fault):
+            with patch.object(integrations, "_publish", side_effect=fault):
                 self.assertIn("rollback complete", self.cli("integrate", "--refresh", code=2))
             self.assertEqual(snapshot(self.root), before)
         self.cli("integrate", "--refresh")

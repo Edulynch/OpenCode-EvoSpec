@@ -11,7 +11,7 @@ from .agent_protocol_schema import ProtocolError
 from .cli_workflow import read_data
 from .codex_tools import Project, codex_projection
 from .domain import ContinuityError
-from .opencode_integration import project_directory_id
+from .integrations import project_directory_id
 from .persistence import IntegrationRegistryError, JsonValue, RecoveryError
 
 

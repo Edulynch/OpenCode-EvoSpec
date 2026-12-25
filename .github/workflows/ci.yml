@@ -39,6 +39,7 @@ jobs:
           uv run --no-project --python ${{ matrix.python }} python -B -m unittest -v
           tests.test_domain
           tests.test_action_catalog
+          tests.test_explicit_integration
           tests.test_acceptance
           tests.test_authority_surface
           tests.test_agent_protocol

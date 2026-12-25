@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal
 from unittest.mock import patch
 
-from evospec import opencode_integration as writer
+from evospec import integrations as writer, opencode_integration as legacy
 from evospec.opencode_integration import (
     IMPLEMENTATION_GUIDE,
     MANIFEST,
@@ -5455,7 +5455,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             output = StringIO()
             with (
                 patch.object(OpenCodeIntegrationProvider, "_plan", new=delete_after_planning),
-                patch.object(writer, "_resource_bytes", return_value=updated),
+                patch.object(legacy, "_resource_bytes", return_value=updated),
                 patch.object(writer, "_publish", wraps=writer._publish) as publish,
             ):
                 status = main(("--project", temporary, "integrate", "--refresh"), output)
@@ -5557,14 +5557,14 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
             # Restore a full previous-installation manifest, including the thirteenth template.
             previous[collision] = f"old {collision}\n".encode()
             (root / collision).write_bytes(previous[collision])
-            (root / MANIFEST).write_bytes(writer._manifest_content(previous))
+            (root / MANIFEST).write_bytes(legacy._manifest_content(previous))
             refreshed = self.registry.refresh(root, dry_run=False)
             self.assertFalse(refreshed.conflicts)
             self.assertEqual(set(refreshed.changed), PREVIOUS_TEMPLATES | {MANIFEST, PLUGIN})
             self.assertEqual((root / PLUGIN).read_bytes(), candidate[PLUGIN])
             self.assertEqual(tuple(foreign.parent.iterdir()), (foreign,))
             self.assertEqual(foreign.read_bytes(), b"unrelated command")
-            self.assertEqual((root / MANIFEST).read_bytes(), writer._manifest_content(candidate))
+            self.assertEqual((root / MANIFEST).read_bytes(), legacy._manifest_content(candidate))
             self.assertEqual(self.provider.inspect(root).state, "CURRENT")
             self.assertEqual(self.registry.refresh(root, dry_run=False), IntegrationResult((), ()))
 
@@ -6095,7 +6095,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
 
                 output = StringIO()
                 with (
-                    patch.object(writer, "_resource_bytes", return_value=updated),
+                    patch.object(legacy, "_resource_bytes", return_value=updated),
                     patch.object(writer, "_apply", new=edit_then_apply),
                 ):
                     status = main(("--project", str(root), "integrate", "--refresh"), output)
@@ -6148,7 +6148,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
 
             output = StringIO()
             with (
-                patch.object(writer, "_resource_bytes", return_value=updated),
+                patch.object(legacy, "_resource_bytes", return_value=updated),
                 patch.object(FileOperations, "fsync_directory", new=sync),
             ):
                 status = main(("--project", str(root), "integrate", "--refresh"), output)
@@ -6211,7 +6211,7 @@ console.log("AC3 partial-to-ALL adapter/Core fixture passed " + JSON.stringify({
                 output = StringIO()
                 with (
                     patch("evospec.cli.load_integration_index", return_value=identities),
-                    patch.object(writer, "_resource_bytes", return_value=updated),
+                    patch.object(legacy, "_resource_bytes", return_value=updated),
                 ):
                     self.assertEqual(main(("integrate", "update"), output), 2)
                 self.assertIn(f"{roots[0]}: SKIPPED", output.getvalue())

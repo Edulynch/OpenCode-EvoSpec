@@ -10,7 +10,7 @@ from typing import TextIO, cast
 from uuid import uuid4
 
 from .domain import ContinuityError
-from .opencode_integration import project_directory_id
+from .integrations import project_directory_id
 from .persistence import IntegrationRegistryError, RecoveryError
 from .workflow import WorkflowService
 

@@ -6,6 +6,30 @@
 > remaining gates. `NATIVE_E2E=NOT_QUALIFIED` applies to the complete current
 > workflow. See [uv distribution](#uv-distribution) for availability.
 
+## Explicit project setup
+
+Available from source after v0.20.0. In an existing directory, empty or populated, run
+`evospec init` to choose integrations in a terminal. For scripts, select one or both hosts.
+
+```sh
+evospec init --agent opencode --agent codex --dry-run
+evospec init --agent opencode --agent codex
+evospec doctor
+evospec integrate --refresh
+```
+
+OpenCode receives `/evospec.<action>` commands and Codex receives explicit
+`$evospec-<action>` skills. Setup leaves history, project content and provider configuration
+alone. Request adoption separately through `/evospec.adopt` or `$evospec-adopt`.
+Use `evospec help ACTION` for host intent and `evospec COMMAND --help` for CLI syntax.
+Installing resources does not grant permission to run a workflow or authorize a decision.
+
+Existing `integrate opencode`, `integrate codex` and `integrate codex --direct` keep their
+legacy behavior. To switch modes, inspect `doctor`, preserve local edits and explicitly
+remove the old integration with `evospec integrate AGENT --remove` before installing the new one.
+The same removal command works for explicit actions. Use `--dry-run` to preview changes.
+A copied project or a conflicting ownership hash requires manual inspection.
+
 ## Terminal review
 
 Available from source after v0.20.0. Run in the project root or put
