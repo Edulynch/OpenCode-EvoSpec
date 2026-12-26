@@ -16,7 +16,7 @@ from evospec.action_catalog import ACTIONS
 from evospec.agent_protocol import execute
 from evospec.cli import main
 from evospec.cli_workflow import COMMANDS
-from evospec.domain import ContinuityError
+from evospec.domain import ContinuityError, validate_continuity_state
 from evospec.workflow import WorkflowService
 from tests._tempdir import TemporaryDirectory, private_fixture_home
 from tests.test_explicit_integration import BOTH, snapshot
@@ -341,6 +341,134 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.call(CODEX, *args, "all", "--view", "reviews", error="INVALID_REQUEST")
         self.call(CODEX, *args, "close", error="CLOSE_BLOCKED")
         self.assertEqual(snapshot(self.root), before)
+
+    def test_chat_relay_approves_only_the_proposal_and_closes_separately(self) -> None:
+        fid, revision, ids = self.pending_reports()
+        args = ("review", fid, "--propose")
+        scope = ",".join(ids[::2])
+        preview = self.call(CODEX, *args, scope)["proposal"]
+        relay = ("--revision", str(revision), "--relay", preview["proposal_id"])
+        before = snapshot(self.root)
+        self.call(CODEX, *args, "all", *relay, error="STALE_PROPOSAL")
+        self.call(self.oc, *args, scope, *relay, error="STALE_PROPOSAL")
+        self.call(CODEX, *args, scope, *relay, thread="f" + THREAD[1:], error="STALE_PROPOSAL")
+        self.call(CODEX, *args, scope, *relay[2:], error="INVALID_REQUEST")
+        self.call(CODEX, *args, scope, *relay, "--relay", preview["proposal_id"], error="INVALID_REQUEST")
+        self.call(CODEX, *args, scope, *relay[:-1], "invalid", error="INVALID_REQUEST")
+        self.call(self.local, *args, scope, *relay, error="INVALID_REQUEST")
+        self.assertEqual(snapshot(self.root), before)
+        written = self.call(CODEX, *args, scope, *relay)
+        self.assertEqual(written["revision"], revision + 1)
+        self.assertEqual(written["human_readiness"]["pending_reviews"], 1)
+        self.assertEqual(written["receipt"]["source"], "AGENT_RELAYED")
+        self.assertEqual(written["status"], "OPEN")
+        state = json.loads(self.ledger.read_bytes())
+        decisions = state["review_decisions"]
+        self.assertEqual([row["criterion_id"] for row in decisions], ids[::2])
+        self.assertEqual({row["verdict_message_id"] for row in decisions},
+                         {"agent-relay:codex:review_decision:" + preview["proposal_id"]})
+        self.assertFalse(state.get("closures"))
+        self.assertFalse(state.get("acceptances"))
+        before = snapshot(self.root)
+        self.call(CODEX, *args, scope, *relay, error="STALE_REVISION")
+        self.call(self.oc, *args, "close", error="CLOSE_BLOCKED")
+        self.assertEqual(snapshot(self.root), before)
+        remaining = self.call(self.oc, *args, "all")["proposal"]
+        self.assertEqual([row["criterion_id"] for row in remaining["reports"]], ids[1:2])
+        approved = self.call(self.oc, *args, "all", "--revision", str(revision + 1),
+                             "--relay", remaining["proposal_id"])
+        self.assertEqual(approved["human_readiness"]["pending_reviews"], 0)
+        self.assertEqual(approved["status"], "OPEN")
+        close = (*args, "close", "--revision", str(revision + 2))
+        before = snapshot(self.root)
+        proposal = self.call(self.oc, *close)["proposal"]
+        self.call(self.oc, *close, "--relay", remaining["proposal_id"], error="STALE_PROPOSAL")
+        self.assertEqual(snapshot(self.root), before)
+        closed = self.call(self.oc, *close, "--relay", proposal["proposal_id"])
+        self.assertEqual((closed["status"], closed["revision"]), ("CLOSED", revision + 3))
+        self.call(self.oc, *close, "--relay", proposal["proposal_id"], error="STALE_REVISION")
+        final = self.call(CODEX, "review", fid)["review_feature"]
+        self.assertEqual(final["status"], "CLOSED")
+        self.assertEqual(len(final["closure_history"]), 1)
+        for record in (final["closure_history"][0], final["acceptance"]):
+            self.assertEqual(record["observed_message_id"], "agent-relay:opencode:complete:" + proposal["proposal_id"])
+        for group, field, value in (
+            ("review_decisions", "verdict_message_id", "agent-relay:opencode:review_decision:" + preview["proposal_id"]),
+            ("acceptances", "observed_message_id", "agent-relay:opencode:review_decision:" + proposal["proposal_id"]),
+            ("closures", "observed_message_id", "agent-relay:opencode:complete:" + remaining["proposal_id"]),
+        ):
+            invalid = json.loads(self.ledger.read_bytes())
+            invalid[group][0][field] = value
+            with self.assertRaises(ContinuityError) as rejected:
+                validate_continuity_state(invalid)
+            self.assertEqual(rejected.exception.code, "CORRUPT_CONTINUITY")
+
+    def test_chat_relay_rechecks_the_project_and_document_basis(self) -> None:
+        fid, revision, ids = self.pending_reports()
+        args = ("review", fid, "--propose", ids[0], "--revision", str(revision))
+        preview = self.call(CODEX, *args)["proposal"]
+        relay = (*args, "--relay", preview["proposal_id"])
+        before = snapshot(self.root)
+        with patch("evospec.chat_review.project_directory_id", return_value=(0, 0)):
+            self.call(CODEX, *relay, error="STALE_PROPOSAL")
+        for key in ("data", "envelope"):
+            claim = {"agent_relay": preview["proposal_id"]}
+            request = {"action": "continuity", "session_id": "codex:" + THREAD, "operation": "review_decision",
+                       "expected_revision": revision, "data": {"feature_id": fid, "scope": ids[0],
+                                                              **(claim if key == "data" else {})},
+                       **(claim if key == "envelope" else {})}
+            self.assertIn("error", json.loads(execute(self.root, json.dumps(request))))
+        for extra in (("--approve-all",), ("--close",), ("--view", "reviews")):
+            self.call(CODEX, *relay, *extra, error="INVALID_REQUEST")
+        core = WorkflowService.open(self.root)
+        for op, extra in (("review_decision", {"decisions": []}), ("complete", {}), ("accept", {})):
+            with self.assertRaises(ContinuityError):
+                core.continuity(op, revision, "codex:" + THREAD, {"feature_id": fid, "scope": ids[0], **extra},
+                                agent_relay=preview["proposal_id"])
+        self.assertEqual(snapshot(self.root), before)
+        doc, = self.root.glob("specs/*/spec.md")
+        doc.write_bytes(doc.read_bytes().replace(b"Revisi", b"New revisi", 1))
+        changed = snapshot(self.root)
+        self.assertNotEqual(changed, before)
+        self.call(CODEX, *relay, error="STALE_PROPOSAL")
+        self.assertEqual(snapshot(self.root), changed)
+
+    def test_chat_relay_recovers_once_and_serializes_competing_writers(self) -> None:
+        fid, revision, ids = self.pending_reports()
+        args = ("review", fid, "--propose", ids[0], "--revision", str(revision))
+        proposal = self.call(self.oc, *args)["proposal"]
+        relay = (*args, "--relay", proposal["proposal_id"])
+        publish = os.replace
+
+        def interrupt(source: Path, target: Path) -> None:
+            if target.is_relative_to(self.root / "specs"):
+                raise PermissionError("interrupted")
+            publish(source, target)
+
+        with patch.object(os, "replace", side_effect=interrupt):
+            self.call(self.oc, *relay, error="RECOVERY_INCOMPLETE")
+        pending = snapshot(self.root)
+        self.call(self.oc, *relay, error="RECOVERY_REQUIRED")
+        self.assertEqual(snapshot(self.root), pending)
+        self.send(self.oc, "resume", revision, {})
+        self.call(self.oc, *relay, error="STALE_REVISION")
+        view = self.call(CODEX, "review", fid)["review_feature"]
+        self.assertEqual(len(view["pending_review_decisions"]), 2)
+        self.assertEqual(len(json.loads(self.ledger.read_bytes())["review_decisions"]), 1)
+        remaining = ("review", fid, "--propose", "all", "--revision", str(revision + 1))
+        token = self.call(self.oc, *remaining)["proposal"]["proposal_id"]
+
+        def confirm() -> str:
+            output = StringIO()
+            main((*self.oc, *remaining, "--relay", token, "--json"), output)
+            return json.loads(output.getvalue()).get("error", {}).get("code", "OK")
+
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(confirm) for _ in range(2)]
+        self.assertCountEqual([future.result() for future in futures], ["OK", "STALE_REVISION"])
+        state = json.loads(self.ledger.read_bytes())
+        self.assertEqual((state["revision"], len(state["review_decisions"])), (revision + 2, 3))
+        self.assertFalse(state.get("closures"))
 
     def test_chat_claims_cannot_approve_a_current_report_or_close(self) -> None:
         draft = spec("Chat review")

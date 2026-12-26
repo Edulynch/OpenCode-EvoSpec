@@ -69,6 +69,9 @@ def _parser() -> _ArgumentParser:
             query.add_argument("--propose", action="append", metavar="SCOPE",
                                help="Read a chat proposal for all, comma-separated criterion IDs, or close. "
                                     "Requires a registered --client and --json.")
+            query.add_argument("--relay", action="append", metavar="PROPOSAL_ID",
+                               help="Record an explicit reply to the same --propose scope at --revision N. "
+                                    "The agent reports consent. Core cannot authenticate the user.")
         if name in cli_workflow.DATA_COMMANDS:
             query.add_argument("--data", action="append", required=name not in ("tasks", "verify"),
                                metavar="JSON", help="One JSON object or - for UTF-8 stdin")
@@ -131,7 +134,7 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
     if arguments.command in cli_workflow.COMMANDS:
         plain = not (arguments.json or context or getattr(arguments, "revision", None))
         if (arguments.command == "review" and plain and not arguments.view and arguments.offset is None
-                and not arguments.propose):
+                and not arguments.propose and not arguments.relay):
             from .terminal_review import run
 
             return run(Path(arguments.root or "."), arguments.feature, arguments.approve_all, arguments.close, target)

@@ -25,7 +25,7 @@ from .workflow import WorkflowService
 COMMANDS = {
     "status": "Show status (compact with --json)",
     "list": "List Features and their selection",
-    "review": "Inspect a Feature, prepare a chat decision or confirm in the local terminal",
+    "review": "Inspect a Feature, relay a chat decision or confirm in the local terminal",
     "tasks": "Inspect tasks or append a task with --data",
     "use": "Inspect or select a Feature for this session",
     "specify": "Create a Feature",
@@ -279,7 +279,9 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     elif operation in ("review", "tasks", "verify_preflight", "use"):
         if operation == "review":
             if args.approve_all or args.close:
-                raise ProtocolError("approval and closure require plain local terminal review")
+                raise ProtocolError("--approve-all and --close require plain local terminal review")
+            if args.relay and (len(args.relay) != 1 or not args.propose or revision is None):
+                raise ProtocolError("relay one proposal with its exact --propose scope and --revision")
             if args.propose and (len(args.propose) != 1 or not args.client or not args.json
                                  or args.view or args.offset):
                 raise ProtocolError("use one --propose with a registered client and --json, without paging")
@@ -299,6 +301,8 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
         if args.feature is not None:
             listing = dispatch("list", {"feature_selector": args.feature})
             if "status" in listing:
+                if operation == "review" and args.propose:
+                    raise ContinuityError(str(listing["status"]), "resolve project status before proposing a decision")
                 return {"continuity": listing}
             selected = cast(dict[str, object], listing.get("selection") or {})
             if not selected or args.feature not in (selected["code"], selected["id"]):
@@ -311,6 +315,21 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
             if "status" in status or "feature" not in status:
                 return {"continuity": status}
             payload["feature_id"] = cast(str, cast(dict[str, object], status["feature"])["id"])
+    if operation == "review" and args.relay:
+        scope = args.propose[0]
+        action = "complete" if scope == "close" else "review_decision"
+        check_binding()
+        result = core.continuity(action, revision, session, {**payload, "scope": scope},
+                                 agent_relay=args.relay[0], compact=True)
+        if "feature" not in result:
+            return {"continuity": result}
+        feature = cast(dict[str, object], result["feature"])
+        return {"continuity": {
+            "revision": result["revision"], "feature_id": feature["id"], "status": feature["status"],
+            "human_readiness": feature["human_readiness"], "close_readiness": feature["close_readiness"],
+            "receipt": {"source": "AGENT_RELAYED", "client": args.client, "action": action,
+                        "proposal_id": args.relay[0]},
+        }}
     result = dispatch(operation, payload, write=operation == "use" and bool(payload))
     if operation == "review" and args.propose and "review_feature" in result:
         from .chat_review import proposal
@@ -398,6 +417,8 @@ def run(args: argparse.Namespace, output: TextIO) -> int:
     except (IntegrationRegistryError, OSError, RuntimeError, ValueError):
         body = {"error": {"code": "INVALID_PROJECT", "detail": "check the project root and evospec doctor"}}
     if args.json:
+        if command == "review" and args.relay and args.propose:
+            operation = "complete" if args.propose == ["close"] else "review_decision"
         print(json.dumps({"schema_version": 1, "operation": operation, **body}, ensure_ascii=False), file=output)
     elif "error" in body:
         failure = cast(dict[str, object], body["error"])

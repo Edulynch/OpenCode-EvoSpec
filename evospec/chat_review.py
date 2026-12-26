@@ -6,8 +6,10 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from typing import cast
+from uuid import uuid4
 
-from .domain import ContinuityError
+from .domain import ContinuityError, relay_client
+from .integrations import project_directory_id
 
 
 def proposal(
@@ -49,6 +51,7 @@ def proposal(
     mandate = cast(dict[str, object] | None, feature.get("mandate"))
     display = {
         "project": str(root), "revision": revision, "scope": scope,
+        "client": relay_client(session),
         "mandate_id": mandate["id"] if mandate else None,
         "action": "complete" if scope == "close" else "review_decision",
         "feature": {k: feature[k] for k in ("id", "code", "title", "cycle", "outcome")},
@@ -61,3 +64,35 @@ def proposal(
     binding = [identity, session, feature["completion_basis"], display]
     digest = sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {**display, "proposal_id": digest}
+
+
+def resolve(
+    root: Path, current: dict[str, object], session: str, operation: str,
+    data: dict[str, object], relay: str,
+) -> tuple[dict[str, object], str]:
+    """Under the Core writer lock, derive every ballot from the current review."""
+    client = relay_client(session)
+    scope = data.get("scope")
+    if client is None or set(data) != {"feature_id", "scope"} or not isinstance(scope, str):
+        raise ContinuityError("INVALID_REQUEST", "relay requires a client, Feature ID and exact scope")
+    features = cast(list[dict[str, object]], current.get("features", []))
+    feature = next((row for row in features if row["id"] == data["feature_id"]), None)
+    if feature is None or "status" in current:
+        raise ContinuityError("FEATURE_REQUIRED", "resolve project status and review the exact Feature again")
+    preview = proposal(root, project_directory_id(root), session, cast(int, current["revision"]), feature, scope)
+    if preview["action"] != operation or preview["proposal_id"] != relay:
+        raise ContinuityError("STALE_PROPOSAL", "scope changed. Present a fresh proposal and ask again.")
+    fields = {"feature_id": feature["id"], "basis_digest": feature["completion_basis"]}
+    if preview["mandate_id"]:
+        fields["mandate_id"] = preview["mandate_id"]
+    if operation == "review_decision":
+        fields["decisions"] = [
+            {"criterion_id": row["criterion_id"], "evidence_ref": row["evidence_ref"],
+             "decision": "ACCEPTED", "reason": "Explicit approval relayed by the agent."}
+            for row in cast(list[dict[str, object]], preview["reports"])
+        ]
+    else:
+        acceptance = cast(dict[str, object], feature["acceptance"] or {})
+        record = acceptance.get("status") != "CURRENT"
+        fields.update(record_acceptance=record, acceptance_id="D-" + uuid4().hex if record else acceptance["id"])
+    return fields, f"agent-relay:{client}:{operation}:{relay}"
