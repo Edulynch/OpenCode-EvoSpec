@@ -80,6 +80,8 @@ ACTIONS = (
            "Show the proposed policy change. Blocked in the CLI. Leave it pending for the owner in a trusted host.", PROTECTED, PENDING),
     Action("discontinue", "Cancel an unused correction.", "Exact active correction and explicit reason. Never switch selection.",
            "Check use --json. Preview review FEATURE --propose cancel --reason REASON --json. "
+           "If Core rejects the preview, report the reason and stop. "
+           "Omit close_readiness blockers from the cancellation prompt. "
            "Show the exact reason and ID. Cancellation is permanent without delivery, approval or closure. "
            "Never infer duplication. NO_GO and started work are unsupported. "
            "Verify CANCELED and the reason after confirmation.", RELAY, NO_RELAY),

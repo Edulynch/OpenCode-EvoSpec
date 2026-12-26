@@ -25,6 +25,8 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn("evidence_ref", body)
             elif action.name == "discontinue":
                 self.assertIn("--propose cancel --reason", body)
+                self.assertIn("If Core rejects the preview, report the reason and stop.", body)
+                self.assertIn("Omit close_readiness blockers from the cancellation prompt.", body)
                 self.assertIn("Verify CANCELED", body)
             else:
                 self.assertIn("Ask separately", body)
