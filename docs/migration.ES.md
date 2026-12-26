@@ -9,15 +9,22 @@
 
 | Versión y modalidad | Entrada | Canal de decisión |
 | --- | --- | --- |
-| Código fuente · comandos de OpenCode | `/evospec.status` | Propuestas. Aplicarlas exige un canal de confianza. |
-| Código fuente · skills de Codex | `$evospec-status` | Mismos límites que los comandos explícitos. |
+| Fuente · OpenCode | `/evospec.review 001` | Aprueba la selección. Confirma el cierre en `/evospec.complete`. |
+| Fuente · Codex | `$evospec-review 001` | Aprueba la selección. Confirma el cierre en `$evospec-complete`. |
 | Código fuente · terminal | `evospec review 001` | Confirmaciones separadas para revisión y cierre. |
 
 El código de esta rama retira el plugin, MCP, Direct, la confirmación privada y
 `direct --ordinary`. El [paquete publicado][release] aún usa los adaptadores anteriores.
 Carece de `init`, de las skills individuales y de la revisión en terminal. La adopción, las
-decisiones de gobierno, la política, la interrupción definitiva y los veredictos selectivos
-quedan pendientes. No uses el chat ni un permiso de ejecución para suplir la confirmación.
+decisiones de gobierno, la política y la interrupción definitiva quedan fuera de la
+[revisión en el chat](standalone-cli.md#chat-review).
+
+En el chat confías en el agente para transmitir tu respuesta. Core comprueba la propuesta
+exacta y registra al intermediario. No puede verificar quién respondió. Revisa la cantidad
+seleccionada antes de aprobar. Si varias tareas comparten un criterio, indica qué informes
+quieres aprobar. Cancelar el cierre conserva las aprobaciones. Tras una
+interrupción, comprueba las decisiones registradas antes de repetir la consulta.
+El permiso para ejecutar un comando nunca equivale a una aprobación.
 
 - 🔎 **Detección** · Las [pruebas aisladas](../tests/explicit_native_smoke.py) encontraron las
   17 acciones de cada cliente en Windows con OpenCode 2.6.7 y Codex CLI 0.180.0, solos y juntos.
@@ -36,8 +43,10 @@ de desarrollo puede mostrar el mismo número de versión que la publicada.
 | --- | --- |
 | Veredictos agrupados en terminal | [5237752][review] |
 | Evidencia `CLI_PYTHON_OBSERVED` | [522a7e6][evidence] |
+| Decisiones transmitidas por el agente | [a5dba89][relay] |
 
-v0.20.0 rechaza estos registros. Conserva un lector compatible con todo el historial.
+La versión publicada v0.20.0 no puede leer el historial completo. Incluso [a7402f8][prior]
+rechaza las aprobaciones agrupadas del chat. Conserva un lector compatible con todo el historial.
 
 <a id="switch"></a>
 
@@ -57,7 +66,8 @@ v0.20.0 rechaza estos registros. Conserva un lector compatible con todo el histo
 
 ## 🩺 Actualización
 
-Previsualiza los cambios. Aplica solo si reconoces todos los archivos administrados.
+Si ya usas integraciones explícitas, actualiza el ejecutable y los archivos de acciones juntos.
+Previsualiza los cambios. Aplica solo si reconoces todos los archivos y vuelve a cargar el cliente.
 
 ```sh
 evospec integrate --refresh --dry-run
@@ -93,3 +103,5 @@ conciliar el trabajo posterior. Nunca dividas ni reescribas recibos.
 [release]: https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.20.0
 [review]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/5237752b7698a4ce884c2a4f49ec7baaac42668a
 [evidence]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/522a7e6e0d346c0a907e3c754c07b13cb1fffce2
+[prior]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/a7402f860941e524c4bfae2a7bb3036e57ea6ee9
+[relay]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/a5dba89c18773135c271ef2a81595714f078d485

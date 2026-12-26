@@ -67,7 +67,7 @@ def _parser() -> _ArgumentParser:
             query.add_argument("--approve-all", action="store_true", help="Confirm pending reports interactively")
             query.add_argument("--close", action="store_true", help="Confirm acceptance and closure interactively")
             query.add_argument("--propose", action="append", metavar="SCOPE",
-                               help="Read a chat proposal for all, comma-separated criterion IDs, or close. "
+                               help="Preview all, comma-separated criterion IDs or evidence references, or close. "
                                     "Requires a registered --client and --json.")
             query.add_argument("--relay", action="append", metavar="PROPOSAL_ID",
                                help="Record an explicit reply to the same --propose scope at --revision N. "

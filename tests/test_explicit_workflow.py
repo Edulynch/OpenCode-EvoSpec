@@ -290,7 +290,7 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.send(self.local, "verify", 4, ids, "UNSUPPORTED_EVIDENCE_METHOD")
         self.assertEqual(snapshot(self.root), before)
 
-    def pending_reports(self, tasks: int = 1) -> tuple[str, int, list[str]]:
+    def pending_reports(self, tasks: int = 1, *, shared: bool = False) -> tuple[str, int, list[str]]:
         core = WorkflowService.open(self.root)
         revision = 0
 
@@ -301,11 +301,14 @@ class ExplicitWorkflowTests(unittest.TestCase):
             self.assertEqual(result["revision"], revision)
             return cast(dict[str, Any], result["selected_feature"])
 
+        groups = [list(range(i * 3, i * 3 + 3)) for i in range(tasks)]
+        if shared:
+            groups[-1].append(0)
         feature = write(
             "specify", title="Revisión compartida", outcome="Inspect the selected reports.",
             criteria=[{"description": f"Result {i}", "check_kind": "review", "check_target": f"view{i}"}
                       for i in range(tasks * 3)],
-            tasks=[{"title": f"Task {i}", "criteria": list(range(i * 3, i * 3 + 3))} for i in range(tasks)],
+            tasks=[{"title": f"Task {i}", "criteria": group} for i, group in enumerate(groups)],
         )
         fid = feature["id"]
         mandate = write("implement", feature_id=fid, phase="start", mode="ALL", close_feature=False)["mandate"]
@@ -313,7 +316,8 @@ class ExplicitWorkflowTests(unittest.TestCase):
             context = {"feature_id": fid, "task_id": task["id"], "mandate_id": mandate["id"]}
             write("implement", **context, phase="begin")
             write("implement", **context, phase="report", result="SUCCEEDED", report="Inspected.")
-            for criterion in feature["criteria"][3 * index:3 * index + 3]:
+            for position in groups[index]:
+                criterion = feature["criteria"][position]
                 write("verify", **context, criterion_id=criterion["id"], check_kind="review",
                       check_target=criterion["check_target"], report="Evidence ✓ " * 30)
         return fid, revision, [c["id"] for c in feature["criteria"]]
@@ -342,9 +346,26 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.call(CODEX, *args, "close", error="CLOSE_BLOCKED")
         self.assertEqual(snapshot(self.root), before)
 
-    def test_chat_relay_approves_only_the_proposal_and_closes_separately(self) -> None:
-        fid, revision, ids = self.pending_reports()
+    def test_chat_relay_can_select_one_report_under_a_shared_criterion(self) -> None:
+        fid, revision, ids = self.pending_reports(tasks=2, shared=True)
         args = ("review", fid, "--propose")
+        first, second = self.call(CODEX, *args, ids[0])["proposal"]["reports"]
+        self.assertNotEqual(first["task_id"], second["task_id"])
+        ref = second["evidence_ref"]
+        for bad in (ref + "," + ids[0], ref + "," + ref, ref + ",unknown"):
+            self.call(CODEX, *args, bad, error="INVALID_REQUEST")
+        preview = self.call(CODEX, *args, ref)["proposal"]
+        self.assertEqual(preview["reports"], [second])
+        self.call(CODEX, *args, ref, "--revision", str(revision), "--relay", preview["proposal_id"])
+        left = self.call(self.oc, *args, ids[0])["proposal"]
+        self.assertEqual((left["pending_count"], left["reports"]), (6, [first]))
+
+    def test_chat_relay_approves_only_the_proposal_and_closes_separately(self) -> None:
+        fid, revision, ids = self.pending_reports(tasks=10)
+        args = ("review", fid, "--propose")
+        all_reports = self.call(self.oc, *args, "all")["proposal"]
+        self.assertEqual((all_reports["task_count"], all_reports["selected_count"]), (10, 30))
+        self.assertEqual(len({row["evidence_ref"] for row in all_reports["reports"]}), 30)
         scope = ",".join(ids[::2])
         preview = self.call(CODEX, *args, scope)["proposal"]
         relay = ("--revision", str(revision), "--relay", preview["proposal_id"])
@@ -359,7 +380,7 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.assertEqual(snapshot(self.root), before)
         written = self.call(CODEX, *args, scope, *relay)
         self.assertEqual(written["revision"], revision + 1)
-        self.assertEqual(written["human_readiness"]["pending_reviews"], 1)
+        self.assertEqual(written["human_readiness"]["pending_reviews"], 15)
         self.assertEqual(written["receipt"]["source"], "AGENT_RELAYED")
         self.assertEqual(written["status"], "OPEN")
         state = json.loads(self.ledger.read_bytes())
@@ -371,10 +392,12 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.assertFalse(state.get("acceptances"))
         before = snapshot(self.root)
         self.call(CODEX, *args, scope, *relay, error="STALE_REVISION")
+        self.call(self.oc, *args, "all", "--revision", str(revision + 1),
+                  "--relay", all_reports["proposal_id"], error="STALE_PROPOSAL")
         self.call(self.oc, *args, "close", error="CLOSE_BLOCKED")
         self.assertEqual(snapshot(self.root), before)
         remaining = self.call(self.oc, *args, "all")["proposal"]
-        self.assertEqual([row["criterion_id"] for row in remaining["reports"]], ids[1:2])
+        self.assertEqual([row["criterion_id"] for row in remaining["reports"]], ids[1::2])
         approved = self.call(self.oc, *args, "all", "--revision", str(revision + 1),
                              "--relay", remaining["proposal_id"])
         self.assertEqual(approved["human_readiness"]["pending_reviews"], 0)
@@ -390,6 +413,7 @@ class ExplicitWorkflowTests(unittest.TestCase):
         final = self.call(CODEX, "review", fid)["review_feature"]
         self.assertEqual(final["status"], "CLOSED")
         self.assertEqual(len(final["closure_history"]), 1)
+        self.assertEqual(len(json.loads(self.ledger.read_bytes())["review_decisions"]), 30)
         for record in (final["closure_history"][0], final["acceptance"]):
             self.assertEqual(record["observed_message_id"], "agent-relay:opencode:complete:" + proposal["proposal_id"])
         for group, field, value in (

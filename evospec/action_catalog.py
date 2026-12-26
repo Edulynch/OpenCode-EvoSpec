@@ -55,6 +55,7 @@ ACTIONS = (
     Action("review", "Review evidence and relay explicit approvals.", "Exact Feature code or ID and optional selection.",
            "Start with review FEATURE --json. Inspection alone is read-only. For approval use "
            "review FEATURE --propose SCOPE --json with all or comma-separated pending criterion IDs. "
+           "For individual reports under a shared criterion use comma-separated evidence_ref values instead. "
            "Group by task. Show selected count, IDs, evidence and limitations. For truncated reports read "
            "review FEATURE --view reviews --revision N --offset K --json starting at 0. "
            "If selection changes, present a new proposal. Report pending counts. Never close from review.",

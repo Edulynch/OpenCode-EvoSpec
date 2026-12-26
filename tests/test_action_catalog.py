@@ -22,6 +22,7 @@ class CatalogTests(unittest.TestCase):
             if action.name == "review":
                 self.assertIn("Never close from review", body)
                 self.assertIn("pending criterion IDs", body)
+                self.assertIn("evidence_ref", body)
             else:
                 self.assertIn("Ask separately", body)
                 self.assertIn("Verify CLOSED", body)

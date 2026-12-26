@@ -31,9 +31,10 @@ def proposal(
         if scope != "all":
             ids = scope.split(",")
             wanted = set(ids)
-            selected = [row for row in pending if row["criterion_id"] in wanted]
-            if len(wanted) != len(ids) or wanted != {row["criterion_id"] for row in selected}:
-                raise ContinuityError("INVALID_REQUEST", "select distinct pending criterion IDs or all")
+            key = "evidence_ref" if wanted <= {row["evidence_ref"] for row in pending} else "criterion_id"
+            selected = [row for row in pending if row[key] in wanted]
+            if len(wanted) != len(ids) or wanted != {row[key] for row in selected}:
+                raise ContinuityError("INVALID_REQUEST", "select distinct pending criterion IDs, evidence refs or all")
         if not 1 <= len(selected) <= 200:
             raise ContinuityError("INVALID_REQUEST", "select between 1 and 200 pending reports")
 

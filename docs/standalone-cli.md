@@ -49,9 +49,11 @@ Use the same registered client prefix and session throughout. The following suff
 | --- | --- |
 | `review FEATURE --propose all --json` | Preview all pending reports, up to 200. |
 | `review FEATURE --propose C-ID,C-ID --json` | Preview all pending reports for these exact criterion IDs. |
+| `review FEATURE --propose REF,REF --json` | Preview only the reports with these exact `evidence_ref` values. |
 | `review FEATURE --propose close --json` | Preview acceptance and closure of the active, eligible Feature. |
 
-For one criterion, pass its single ID. Inspect long reports with
+For one criterion, pass its single ID. If several Tasks share it, use the report reference
+to select just one Task's evidence. Keep IDs and references in separate proposals. Inspect long reports with
 `review FEATURE --view reviews --revision N --offset K --json`, starting at zero.
 The preview writes nothing. Only after showing the proposal and receiving explicit consent,
 repeat its command with `--revision N --relay PROPOSAL_ID` from that preview.
@@ -372,7 +374,7 @@ CLI syntax errors before command dispatch retain usage on stderr and exit 2.
 Use at most one `--data` JSON object inline or via `--data -` on stdin, bounded to 1 MiB UTF-8.
 Reject duplicate keys, unknown fields, caller-provided authority and contradictory targets.
 Supply one nonnegative `--revision N` for mutations, including zero for first specification.
-For protected prompts the CLI captures the revision and basis itself. Use the returned revision
+For terminal prompts the CLI captures the revision and basis itself. Use the returned revision
 even after a no-op. Compact output must retain omissions, next action, blockers, recovery signals
 and separate technical, human and closure states. Fetch detail pages at the same revision.
 
