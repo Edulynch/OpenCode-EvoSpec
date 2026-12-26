@@ -37,9 +37,14 @@ def _ownership(raw: bytes, name: str, root: Path, identity: tuple[int, int],
     data = decode_request(raw.decode())
     digests = data.pop("resources", None)
     directory = data.get("directory")
+    # Only the exact previous catalog is upgradeable. Never claim new paths already on disk.
+    previous = resources.keys() - {
+        ".opencode/commands/evospec.delegation.md",
+        ".agents/skills/evospec-delegation/SKILL.md", ".agents/skills/evospec-delegation/agents/openai.yaml",
+    }
     if (type(data.get("schema")) is not int or data != _binding(name, root, identity)
             or not isinstance(directory, list) or any(type(part) is not int for part in directory)
-            or not isinstance(digests, dict) or digests.keys() != resources.keys()):
+            or not isinstance(digests, dict) or digests.keys() not in (resources.keys(), previous)):
         raise ValueError("invalid ownership")
     result: dict[str, str] = {}
     for path, digest in digests.items():
@@ -122,7 +127,7 @@ class ExplicitProvider:
                 current = _snapshot(path, root)
                 observed[path] = current
                 if current is None:
-                    if indexed is not None:
+                    if indexed is not None and target in owned:
                         conflicts.append(target)
                 elif sha256(current.content).hexdigest() != owned.get(target):
                     conflicts.append(target)

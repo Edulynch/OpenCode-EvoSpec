@@ -1,7 +1,7 @@
 # 🖥️ EvoSpec en OpenCode
 
 🌐 **[English](opencode.md) · Español** · [EvoSpec](../README.ES.md) ·
-[17 acciones](../README.ES.md#actions) · [Migración](migration.ES.md)
+[18 acciones](../README.ES.md#actions) · [Migración](migration.ES.md)
 
 ## ⚡ Conecta el proyecto
 
@@ -16,9 +16,12 @@ evospec doctor
 ```
 
 Busca `OpenCode actions readiness: READY`. Abre OpenCode en esa raíz.
-Los 17 comandos están en `.opencode/commands/`. No necesitas el plugin.
+Los comandos están en `.opencode/commands/`. No necesitas el plugin.
 Si la primera lista parece vacía, vuelve a consultarla en el mismo servidor después del arranque.
 Las skills compartidas de Codex tienen la invocación automática desactivada.
+
+En el código posterior a v0.22.0, `/evospec.delegation` muestra los permisos vigentes.
+La [delegación firmada](standalone-cli.md#delegation) es opcional. Sin ella decides tú.
 
 ## 🎯 Prueba el recorrido
 

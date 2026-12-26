@@ -26,6 +26,7 @@ COMMANDS = {
     "status": "Show status (compact with --json)",
     "list": "List Features and their selection",
     "review": "Inspect a Feature, relay a chat decision or confirm in the local terminal",
+    "delegation": "Inspect project authority and history, preview a scope or apply signed decisions",
     "tasks": "Inspect tasks or append a task with --data",
     "use": "Inspect or select a Feature for this session",
     "specify": "Create a Feature",
@@ -44,7 +45,7 @@ COMMANDS = {
     "verify": "Preflight a check, inspect an artifact or submit a review report",
     "session": "Open a local project-bound session without modifying the project",
 }
-DATA_COMMANDS = ("specify", "plan", "tasks", "implement", "verify", "test", "note", "change", "resume", "converge")
+DATA_COMMANDS = ("delegation", "specify", "plan", "tasks", "implement", "verify", "test", "note", "change", "resume", "converge")
 VIEWS = (*WORK_DETAIL_VIEWS, "reviews", "working_notes")
 READ_SESSION = "evospec:read-only-status"
 
@@ -227,6 +228,16 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
                 raise ProtocolError("preflight requires Feature, --task and --criterion without --data")
         elif not args.data or args.feature is not None or args.task or args.criterion or args.mandate:
             raise ProtocolError("use --preflight with IDs or --data alone")
+    if operation == "delegation":
+        if args.data and len(args.data) != 1:
+            raise ProtocolError("supply at most one delegation request")
+        request: dict[str, JsonValue] = read_data(args.data[0]) if args.data else {"phase": "inspect"}
+        phase = request.get("phase")
+        if phase not in ("inspect", "preview", "apply"):
+            raise ProtocolError("use inspect, preview or apply")
+        if phase != "inspect" and (not args.client or not args.json or revision is None):
+            raise ProtocolError("signed requests require a registered --client, --json and --revision")
+        return {"continuity": dispatch(operation, request, write=phase == "apply")}
     if args.command in DATA_COMMANDS and args.data:
         if len(args.data) != 1 or getattr(args, "feature", None) is not None:
             raise ProtocolError("supply one --data object without a positional Feature")
@@ -366,6 +377,8 @@ def _render(body: dict[str, object], output: TextIO) -> None:
         return
     view = cast(dict[str, object], body["continuity"])
     print("Revision:", view.get("revision", "-"), file=output)
+    if "delegation" in view and ("feature" in view or "review_feature" in view):
+        print("Delegation", _show(view["delegation"]), file=output)
     if "features" in view:
         features = cast(list[dict[str, object]], view["features"])
         if not features:

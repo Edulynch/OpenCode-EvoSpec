@@ -79,6 +79,7 @@ class _ContinuityFeatureState(TypedDict):
 
 
 class _ContinuityReviewDecision(TypedDict):
+    verdict_message_id: NotRequired[str]
     feature_id: str
     feature_cycle: int
     criterion_id: str
@@ -1080,6 +1081,8 @@ def _review_decision_current(
         if (
             decision["criterion_id"] == criterion_id
             and decision["evidence_ref"] == check["evidence_ref"]
+            and (not decision.get("verdict_message_id", "").startswith("delegated:")
+                 or decision["feature_cycle"] == feature_cycle)
             and decision["criterion_digest"] == check.get("criterion_digest")
             and decision["task_id"] == check.get("task_id")
             and decision["task_digest"] == check.get("task_digest")
@@ -1235,3 +1238,18 @@ def _mandate_task_scope_matches(mandate: ContinuityMandate, tasks: Sequence[Cont
         (task["increment_id"] is None or task["increment_id"] in increments) and set(task["criteria_ids"]) <= criteria
         for task in selected
     )
+
+
+# Visible markers travel with the criterion digest and survive Markdown round trips.
+_HUMAN_BOUNDARY = re.compile(
+    r"\b(?:human[- ]only|owner[- ]only|real[- ]participant(?:s)?|unresolved product decision)\b"
+    r"|\[(?:participant|product-decision)\]", re.IGNORECASE,
+)
+
+
+def delegation_boundary(feature: ContinuityFeatureDocument, task: ContinuityTaskDocument, criterion_id: str) -> bool:
+    criterion = next(c for c in feature["criteria"] if c["id"] == criterion_id)
+    return any(_HUMAN_BOUNDARY.search(text) for text in (
+        feature["title"], feature["outcome"], task["title"], task["description"],
+        criterion["description"], criterion["check_target"],
+    ))

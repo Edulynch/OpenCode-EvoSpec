@@ -13,6 +13,7 @@ from typing import Final, TypeVar, cast
 from uuid import uuid4
 
 import evospec.adoption as adoption
+from . import delegation
 
 from .continuity_documents import (
     CONSTITUTION_QUESTION,
@@ -120,6 +121,7 @@ from .domain import (
     ContinuityMandateTaskReference,
     ContinuityReviewDecision,
     ContinuityStateData,
+    DelegationEvent,
     ApprovalPolicy,
     POLICY_MODES,
     WorkingNote,
@@ -168,6 +170,7 @@ from .continuity_status import (
     _review_report_superseded,
     _task_owner,
     compact_continuity_result,
+    delegation_summary,
     detail_page,
     feature_directory_code,
     feature_selection_summary,
@@ -190,7 +193,7 @@ _COMMANDS = frozenset((
     "adopt", "constitution", "stack", "specify", "clarify", "plan", "tasks", "implement", "use", "change",
     "status", "list", "review", "converge", "verify_preflight", "verify", "review_decision", "accept",
     "resume", "close", "complete",
-    "upgrade_markdown", "working_note", "discontinue", "approval_policy",
+    "upgrade_markdown", "working_note", "discontinue", "approval_policy", "delegation",
 ))
 
 _DocumentRecord = TypeVar("_DocumentRecord", bound=Mapping[str, object])
@@ -280,6 +283,7 @@ def is_read_operation(operation: str, data: Mapping[str, object]) -> bool:
     """Use the same effect classification for host tools and Core synchronization."""
     return (
         operation in ("status", "list", "review", "verify_preflight")
+        or operation == "delegation" and data.get("phase") in ("inspect", "preview")
         or operation in ("adopt", "constitution", "stack") and data.get("decision_phase") != "apply"
         or operation == "clarify" and data.get("decision_phase") == "preview"
         or operation == "tasks" and set(data) <= {"feature_id"}
@@ -376,6 +380,8 @@ def execute(
     if operation == "status" and data.get("summary") is True and "status" not in result:
         reply = compact_continuity_result(result, status_only=True)
         reply["approval_policy"] = result.get("approval_policy", {"version": 1, "mode": "STANDARD"})
+        if "delegation" in result:
+            reply["delegation"] = result["delegation"]
         return reply
     if compact and operation == "use" and not data and "status" not in result:
         feature = cast(dict[str, object] | None, result.get("selected_feature"))
@@ -383,7 +389,7 @@ def execute(
             "mode": result["mode"], "revision": result["revision"],
             "feature": feature_selection_summary(feature) if feature else None,
         }
-    if not compact:
+    if not compact or operation == "delegation":
         return result
     # Only the originating successful write can acknowledge a new checkpoint.
     receipt = None
@@ -398,8 +404,9 @@ def execute(
         result, data.get("feature_id"), receipt=receipt,
         task_id=data.get("task_id"), criterion_id=data.get("criterion_id"),
     )
-    if "approval_policy" in result:
-        reply["approval_policy"] = result["approval_policy"]
+    for field in ("approval_policy", "delegation"):
+        if field in result:
+            reply[field] = result[field]
     return reply
 
 
@@ -475,6 +482,44 @@ def _execute_operation(
         recovered = store.load()
         assert recovered is not None
         return _project(store, recovered, session_id)
+    if operation == "delegation":
+        if data.get("phase") == "inspect":
+            if expected_revision is not None or data.get("offset"):
+                _expect_revision(expected_revision, state["revision"])
+            return delegation.inspect_history(root, state, data)
+        _expect_revision(expected_revision, state["revision"])
+        if data.get("phase") not in ("preview", "apply"):
+            raise ContinuityError("INVALID_REQUEST", "use inspect, preview or apply")
+        if data.get("action") in delegation.ACTIONS:
+            from .delegation_evidence import decision_statement
+
+            statement = decision_statement(store, state, session_id, data)
+            if data["phase"] == "preview":
+                return delegation.preview(statement)
+            event = delegation.signed_event(statement, data.get("signatures"))
+            operation_name, fields = delegation.mutation(state, event)
+
+            def guard_decision() -> None:
+                if decision_statement(store, state, session_id, data) != statement:
+                    raise ContinuityError("STALE_PROPOSAL", "delegated scope or evidence changed before commit")
+                delegation.guard_grant(root, state, statement)
+
+            written = _mutate(
+                store, state, operation_name, session_id, fields, observed_message_id="delegated:" + event["id"],
+                delegated=event, delegation_guard=guard_decision,
+            )
+            return {"mode": "COMPOSED", "revision": written["revision"], "feature_id": statement["feature_id"],
+                    "status": "CLOSED" if operation_name == "close" else "OPEN", "receipt": event}
+        statement = delegation.owner_statement(root, state, session_id, data)
+        if data["phase"] == "preview":
+            return delegation.preview(statement)
+        event = delegation.signed_event(statement, data.get("signatures"))
+        candidate = _copy_state(state)
+        candidate.setdefault("delegation_history", []).append(event)
+        candidate["revision"] = event["revision"]
+        store.commit(state, candidate, {}, read_set={}, commit_guard=lambda: delegation.guard_owner(root, statement))
+        return {"mode": "COMPOSED", "revision": event["revision"], "receipt": event,
+                "delegation": delegation.grant_status(root, candidate)}
     if operation == "verify_preflight":
         _keys(data, {"feature_id", "criterion_id", "task_id", "mandate_id"})
         if expected_revision is not None:
@@ -547,6 +592,7 @@ def _execute_operation(
             return {"mode": "COMPOSED", "revision": state["revision"], **detail_page(feature, work_view, work_offset)}
         return {
             "mode": "COMPOSED", "revision": state["revision"],
+            **delegation_summary(root, state, feature_id),
             **(review_work_page(feature, work_view, work_offset) if isinstance(work_view, str) else {
                 "review_feature": feature, "review_reconciliation": review_reconciliation(feature, state),
             }),
@@ -566,6 +612,7 @@ def _execute_operation(
         return {
             "mode": "COMPOSED", "revision": state["revision"], "feature_id": feature_id,
             "basis": _digest(parsed["bytes_digests"]),
+            **delegation_summary(root, state, feature_id),
             "mandate": None if mandate is None else {
                 "id": mandate["id"], "mode": mandate["mode"],
                 "task_ids": mandate.get("task_ids", []), "increment_ids": mandate.get("increment_ids", []),
@@ -593,6 +640,8 @@ def _execute_operation(
 
         data, observed_message_id = resolve(root, _project(store, state, session_id), session_id,
                                             operation, data, agent_relay)
+    if operation in ("accept", "close") and "delegation_history" in state and observation_source is None:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "use signed delegation or explicit human review")
     if operation == "approval_policy":
         return _set_policy(store, state, session_id, data, observation_source)
     if operation == "discontinue":
@@ -1547,6 +1596,7 @@ def _mutate(
     store: ContinuityPersistence, state: ContinuityStateData, operation: str,
     session_id: str, data: dict[str, object],
     *, observed_message_id: str | None = None, constitution_assessed: str | None = None,
+    delegated: DelegationEvent | None = None, delegation_guard: Callable[[], None] | None = None,
 ) -> dict[str, object]:
     root = store.root
     if operation == "status":
@@ -1661,6 +1711,8 @@ def _mutate(
         if used:
             raise ContinuityError("DECISION_AGREEMENT_REPLAY", "the user request already admitted a decision")
     candidate = _copy_state(state)
+    if delegated is not None:
+        candidate.setdefault("delegation_history", []).append(delegated)
     if operation == "use":
         _keys(data, {"feature_id", "feature_selector", "scope"})
         scope = data.get("scope", "session")
@@ -1695,6 +1747,10 @@ def _mutate(
     feature = cast(ContinuityFeatureDocument, parsed["spec"])
     tasks = cast(list[ContinuityTaskDocument], parsed["tasks"])
     decisions = cast(list[ContinuityDecisionDocument], parsed["decisions"])
+    if delegated is not None and (writes or aliases or delegated["statement"]["basis_digest"] != _completion_basis_digest(
+        feature_id, state["features"][feature_id]["cycle"], cast(dict[str, str | None], parsed["bytes_digests"]),
+    )):
+        raise ContinuityError("STALE_PROPOSAL", "a delegated decision cannot admit document changes")
     # IDs shown by a read-only preview can be named on the continuation that admits them.
     data = {
         key: (
@@ -1705,7 +1761,7 @@ def _mutate(
         else value
         for key, value in data.items()
     }
-    commit_guard: Callable[[], None] | None = None
+    commit_guard: Callable[[], None] | None = delegation_guard
     previous_spec: ContinuityFeatureDocument | None = None
     spec_path = f"specs/{state['features'][feature_id]['directory']}/spec.md"
     if (
@@ -2264,6 +2320,14 @@ def _mutate(
                 check["artifact_sha256"] = artifact_sha256
         elif report is not None:
             check["report"] = report
+            # A descriptive or unavailable target remains reviewable by a person.
+            if ("delegation_history" in state
+                    and delegation.grant_status(root, state, feature_id)["state"] == "ACTIVE"):
+                try:
+                    digest = store.artifact_hash(criterion["check_target"])
+                except ContinuityError:
+                    digest = None
+                check["review_sha256"] = digest
         if mandate is not None:
             check["mandate_id"] = mandate["id"]
         candidate["checks"].append(check)
@@ -2398,7 +2462,7 @@ def _mutate(
 
         if any(item["check_kind"] == "artifact-present" for item in feature["criteria"]):
             assert_current_artifacts()
-            commit_guard = assert_current_artifacts
+            commit_guard = delegation_guard or assert_current_artifacts
         coverage = continuity_objective_coverage(state_view, feature_view, task_views)
         blockers = continuity_close_blockers(
             state_view, feature_id, {"status": feature_state["status"]}, feature_view, task_views, coverage,
@@ -2406,7 +2470,7 @@ def _mutate(
         if blockers:
             raise ContinuityError("CLOSE_BLOCKED" if operation == "close" else "ACCEPTANCE_BLOCKED", "; ".join(blockers))
         basis = _acceptance_basis(
-            state, feature_id, feature, tasks, mandate_id, coverage, require_observed_reviews=operation == "complete",
+            state, feature_id, feature, tasks, mandate_id, coverage, require_observed_reviews=operation == "complete" or delegated is not None,
         ) if operation in ("accept", "complete") else None
         current_acceptance = acceptance is not None and _acceptance_matches_current(
             state, acceptance, feature_id, feature, tasks, mandate_id, coverage, basis=basis,
@@ -2446,7 +2510,8 @@ def _mutate(
         elif not current_acceptance:
             raise ContinuityError("ACCEPTANCE_STALE", "accepted criteria, checks, Tasks, Increments, or scope changed")
         if operation == "accept":
-            return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set, commit_guard=commit_guard)
+            return _publish_mutation(store, state, candidate, writes, session_id, read_set=read_set,
+                                     commit_guard=commit_guard, stage_governance=delegated is None)
         receipt: ContinuityClosure = {
             "id": _new_id("D", candidate), "feature_id": feature_id, "cycle": feature_state["cycle"],
             "revision": state["revision"] + 1, "session_id": session_id,
@@ -2596,7 +2661,7 @@ def _mutate(
     return _publish_mutation(
         store, state, candidate, writes, session_id,
         commit_guard=commit_guard, read_set=read_set, refresh_index=operation in ("plan", "change"),
-        stage_governance=operation != "complete",
+        stage_governance=operation != "complete" and delegated is None,
         receipt_feature=feature_id if operation in ("complete", "close") else None,
         previous_spec=previous_spec, constitution_assessed=constitution_assessed,
     )

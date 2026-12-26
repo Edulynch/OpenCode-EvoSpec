@@ -1,7 +1,7 @@
 # 🧩 EvoSpec in Codex
 
 🌐 **English · [Español](codex.ES.md)** · [EvoSpec](../README.md) ·
-[17 actions](../README.md#actions) · [Migration](migration.md)
+[18 actions](../README.md#actions) · [Migration](migration.md)
 
 ## ⚡ Connect the project
 
@@ -16,9 +16,12 @@ evospec doctor
 ```
 
 Look for `Codex actions readiness: READY`. Open Codex at that root.
-The 17 skills in `.agents/skills/` require explicit invocation. Start a fresh thread.
+The skills in `.agents/skills/` require explicit invocation. Start a fresh thread.
 Codex must supply its own thread ID. Never set it manually. Setup leaves MCP settings and hooks
 untouched.
+
+In source after v0.22.0, `$evospec-delegation` shows the current project grant.
+Without [signed delegation](standalone-cli.md#delegation), decisions stay with you.
 
 ## 🎯 Try the workflow
 

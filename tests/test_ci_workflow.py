@@ -130,7 +130,7 @@ class CIWorkflowTests(unittest.TestCase):
             command,
             (
                 "uv run --no-project --python ${{ matrix.python }} python -B -m unittest -v "
-                "tests.test_domain tests.test_action_catalog tests.test_guides tests.test_explicit_integration tests.test_explicit_workflow "
+                "tests.test_domain tests.test_action_catalog tests.test_guides tests.test_explicit_integration tests.test_explicit_workflow tests.test_delegation "
                 "tests.test_continuity.ContinuityTests.test_terminal_review_batch_and_completion "
                 "tests.test_continuity.ContinuityTests.test_grouped_review_rolls_back_if_any_report_is_stale_and_rejects_replay "
                 "tests.test_acceptance tests.test_authority_surface "

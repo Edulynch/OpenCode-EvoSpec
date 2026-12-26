@@ -65,7 +65,7 @@ _CONTINUITY_SEMANTIC_FIELDS = _CONTINUITY_FIELDS | frozenset(("semantic_digests"
 _CONTINUITY_IDENTITY_FIELDS = _CONTINUITY_SEMANTIC_FIELDS | frozenset(("identity_metadata",))
 _CONTINUITY_OPTIONAL_FIELDS = frozenset((
     "mandate", "mandates", "mandate_history", "task_events",
-    "review_decisions", "acceptances", "decision_admissions", "working_notes", "approval_policies",
+    "review_decisions", "acceptances", "decision_admissions", "working_notes", "approval_policies", "delegation_history",
 ))
 _CONTINUITY_ID = re.compile(r"^[FSTCD]-[0-9a-f]{32}$")
 _CONTINUITY_DIR = re.compile(r"^[0-9]{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -226,7 +226,10 @@ def _grouped_verdict(session: object, message: object) -> str | None:
     """Only recognized, correctly bound receipts may cover multiple decisions."""
     if not isinstance(message, str):
         return None
-    if message.startswith("agent-relay:"):
+    if message.startswith("delegated:"):
+        if relay_client(session) is None or not re.fullmatch("delegated:[a-f0-9]{64}", message):
+            raise ContinuityError("CORRUPT_CONTINUITY", "Invalid delegated verdict")
+    elif message.startswith("agent-relay:"):
         if not _valid_relay(session, message, "review_decision"):
             raise ContinuityError("CORRUPT_CONTINUITY", "Invalid agent-relayed review receipt")
     elif message.startswith("terminal:"):
@@ -513,6 +516,7 @@ class ContinuityCheck(TypedDict):
     increment_digest: NotRequired[str]
     artifact_present: NotRequired[bool]
     artifact_sha256: NotRequired[str]
+    review_sha256: NotRequired[str | None]
     report: NotRequired[str]
     shell_observation: NotRequired[ContinuityShellObservation]
 
@@ -682,6 +686,14 @@ def working_note_key(value: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
 
 
+class DelegationEvent(TypedDict):
+    id: str
+    source: Literal["OWNER_SIGNED", "DELEGATED"]
+    revision: int
+    statement: dict[str, object]
+    signatures: dict[str, str]
+
+
 class ContinuityStateData(TypedDict):
     schema: int
     mode: str
@@ -713,6 +725,7 @@ class ContinuityStateData(TypedDict):
     decision_admissions: NotRequired[list[ContinuityDecisionAdmission]]
     working_notes: NotRequired[list[WorkingNote]]
     approval_policies: NotRequired[list[ApprovalPolicy]]
+    delegation_history: NotRequired[list[DelegationEvent]]
 
 
 def _validate_working_notes(
@@ -1242,7 +1255,7 @@ def validate_continuity_state(
         "exit_code", "output_sha256", "observed_input_scope", "task_digest",
         "mandate_id", "feature_id", "feature_cycle", "purpose",
         "evidence_status", "source", "evidence_ref", "input_snapshot_before",
-        "input_snapshot_after", "artifact_present", "artifact_sha256", "report", "outcome_digest",
+        "input_snapshot_after", "artifact_present", "artifact_sha256", "review_sha256", "report", "outcome_digest",
         "increment_digest", "shell_observation", "direct_attempt", "python_inputs_sha256",
     }
     check_mandate_ids: set[str] = set()
@@ -1263,6 +1276,12 @@ def validate_continuity_state(
             type(check) is not dict
             or not legacy_check_fields <= check_fields
             or not check_fields <= legacy_check_fields | optional_check_fields
+            or "review_sha256" in check_fields and not (
+                new_record and kind == "review" and "delegation_history" in state and (
+                    check["review_sha256"] is None or isinstance(check["review_sha256"], str)
+                    and re.fullmatch(r"[0-9a-f]{64}", check["review_sha256"])
+                )
+            )
             or "increment_digest" in check_fields and not (
                 new_record and "outcome_digest" in check_fields
                 and isinstance(check.get("increment_digest"), str)
@@ -2653,6 +2672,17 @@ def validate_continuity_state(
         ):
             invalid("in-flight Task checkpoint is not bound to its Feature mandate")
 
+    if ("delegation_history" in state or any(
+        str(item.get("verdict_message_id", item.get("observed_message_id", ""))).startswith("delegated:")
+        for group in (review_decisions, acceptances, closures) for item in cast(list[dict[str, object]], group)
+    )):
+        from .delegation import validate_history
+
+        try:
+            validate_history(cast(ContinuityStateData, cast(object, state)))
+        except (ContinuityError, ValueError, TypeError, KeyError, RecursionError) as error:
+            raise ContinuityError("CORRUPT_CONTINUITY", "invalid delegation history") from error
+
     if pending is not None:
         _validate_continuity_journal(state, pending, repository_id, invalid)
 
@@ -2695,6 +2725,16 @@ def _validate_continuity_journal(
     validate_continuity_state(
         next_state, repository_id=repository_id, pending_state=True,
     )
+    before_events = cast(list[DelegationEvent], state.get("delegation_history", []))
+    after_events = cast(list[DelegationEvent], next_state.get("delegation_history", []))
+    if before_events != after_events and (
+        len(after_events) != len(before_events) + 1 or after_events[:-1] != before_events
+        or after_events[-1]["revision"] != revision + 1
+        or after_events[-1]["source"] == "OWNER_SIGNED" and (
+            writes or next_state != {**state, "pending": None, "revision": revision + 1, "delegation_history": after_events}
+        )
+    ):
+        invalid("delegations require an append and owner changes must be isolated")
     previous = cast(list[ApprovalPolicy], state.get("approval_policies", []))
     updated = cast(list[ApprovalPolicy], next_state.get("approval_policies", []))
     if previous != updated and (

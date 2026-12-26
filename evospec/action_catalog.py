@@ -57,6 +57,16 @@ ACTIONS = (
     Action("plan", "Inspect or refine a Feature plan.", "Feature and optional proposed plan.",
            "Read the plan first. Use plan for an authorized initial plan, change for revisions. Never start work.",
            ORDINARY, "Report conflicts with the Constitution or Stack before writing."),
+    Action("delegation", "Inspect or use signed project delegation.",
+           "Project, action and exact Feature ID for delegated decisions.",
+           "Run delegation --json. Show scope, keys, expiry, history and blockers. "
+           "Use delegation --revision N --data - --json with phase preview, then apply the same request with signatures. "
+           "Grant or revoke needs the owner signature. Grant specifies actor, reviewer, permissions, features, expires_at and reason. "
+           "For each eligible review, accept or close, use action, feature_id, assessment FAVORABLE and reason. "
+           "Review also needs evidence_refs (all or selected references). Require both implementing actor and independent reviewer "
+           "to sign exact signing_text in their own namespaces. Confirm each DELEGATED receipt and read fresh status.",
+           "Only signed scope permits unattended decisions. Never sign for others, access private keys or automate human prompts.",
+           "Without valid proofs leave the action pending. Keep human-only requirements, participant tests and product decisions separate."),
     Action("review", "Review evidence and relay explicit approvals.", "Exact Feature code or ID and optional selection.",
            "Start with review FEATURE --json. Inspection alone is read-only. For approval use "
            "review FEATURE --propose SCOPE --json with all or comma-separated pending criterion IDs. "
@@ -67,11 +77,12 @@ ACTIONS = (
            RELAY, NO_RELAY),
     Action("implement", "Implement and verify agreed work.", "Feature, task and authorized scope.",
            "Check Constitution, Stack and implement preflight. Start only within scope. "
-           "Begin and report actual work under the same mandate and session. "
+           "Inspect effective delegation before work. Begin and report actual work under the same mandate and session. "
            "Use verify --preflight before verification. For authorized trusted Python unittest modules, "
            "use test --revision N --data - --json with feature_id, mandate_id, task_id and criterion_id. "
            "Check observed_test.evidence_status or reused. Reviews use verify with a report and await a verdict.",
-           ORDINARY, "Stop on a missing plan, scope conflict or unavailable mandate."),
+           "Use the signed delegation workflow only within an ACTIVE grant. Otherwise leave approvals pending.",
+           "Stop on a missing plan, scope conflict or unavailable mandate."),
     Action("test", "Test implemented behavior without changing or accepting it.",
            "Implemented target and authorized project checks.",
            "Exercise the target with existing tools. Report observations only. "
@@ -121,6 +132,11 @@ def instructions(action: Action, *, opencode: bool = False) -> str:
             if opencode else "Stop on a different target, pending reports or blockers. "
         )
         effect = f"Read use --json and review FEATURE --json. {check}{effect}"
+    boundary = (
+        "Never replay blindly or automate owner prompts. Only verified signed scope permits unattended transitions."
+        if action.name in ("delegation", "implement") else
+        "Never replay blindly, advance phases automatically, simulate confirmation or infer human approval."
+    )
     return f"""# EvoSpec {action.name}
 
 Inputs: {action.inputs}
@@ -138,7 +154,7 @@ If uninitialized, check `list --json` for revision zero. Never create a Feature 
 Consult CLI help on demand. Stop on denial or unavailable operations. Never switch identity.
 For authorized writes use exact IDs and the current `--revision N`. Never edit authority files.
 On stale revision or uncertain publication, stop and reconcile fresh status before recovery.
-Never replay blindly, advance phases automatically, simulate confirmation or infer human approval.
+{boundary}
 """
 
 

@@ -1,7 +1,7 @@
 # 🧩 EvoSpec en Codex
 
 🌐 **[English](codex.md) · Español** · [EvoSpec](../README.ES.md) ·
-[17 acciones](../README.ES.md#actions) · [Migración](migration.ES.md)
+[18 acciones](../README.ES.md#actions) · [Migración](migration.ES.md)
 
 ## ⚡ Conecta el proyecto
 
@@ -16,9 +16,12 @@ evospec doctor
 ```
 
 Busca `Codex actions readiness: READY`. Abre Codex en esa raíz.
-Las 17 skills de `.agents/skills/` requieren una llamada explícita. Abre un hilo nuevo.
+Las skills de `.agents/skills/` requieren una llamada explícita. Abre un hilo nuevo.
 El cliente debe proporcionar su propio identificador de hilo. Nunca lo definas a mano.
 La instalación deja intacta la configuración de MCP y los hooks.
+
+En el código posterior a v0.22.0, `$evospec-delegation` muestra los permisos vigentes.
+La [delegación firmada](standalone-cli.md#delegation) es opcional. Sin ella decides tú.
 
 ## 🎯 Prueba el recorrido
 

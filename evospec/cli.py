@@ -74,7 +74,7 @@ def _parser() -> _ArgumentParser:
                                help="Record an explicit reply to the same --propose scope at --revision N. "
                                     "The agent reports consent. Core cannot authenticate the user.")
         if name in cli_workflow.DATA_COMMANDS:
-            query.add_argument("--data", action="append", required=name not in ("tasks", "verify"),
+            query.add_argument("--data", action="append", required=name not in ("tasks", "verify", "delegation"),
                                metavar="JSON", help="One JSON object or - for UTF-8 stdin")
         if name in ("tasks", "use"):
             query.add_argument("feature", nargs="?", help="Exact code or ID (default: current selection)")
