@@ -6,7 +6,7 @@
 ## ⚡ Conecta el proyecto
 
 Los archivos de las skills individuales están en el [código fuente](standalone-cli.md#install-from-source)
-de v0.22.0. Si ya usas MCP o Direct, sigue la [migración](migration.ES.md#switch).
+de v0.23.0. Si ya usas MCP o Direct, sigue la [migración](migration.ES.md#switch).
 En una carpeta nueva o existente, comprueba primero los archivos que se instalarán.
 
 ```sh
@@ -20,7 +20,7 @@ Las skills de `.agents/skills/` requieren una llamada explícita. Abre un hilo n
 El cliente debe proporcionar su propio identificador de hilo. Nunca lo definas a mano.
 La instalación deja intacta la configuración de MCP y los hooks.
 
-En el código posterior a v0.22.0, `$evospec-delegation` muestra los permisos vigentes.
+En v0.23.0, `$evospec-delegation` muestra los permisos vigentes.
 Puedes pedir «Delega la revisión, aceptación y cierre de las Features de este proyecto».
 Confirma el alcance una vez. Se mantiene hasta que pidas revocarlo. El cliente transmite
 tu decisión y debe asignar un revisor independiente. Sin revisor, decides tú.

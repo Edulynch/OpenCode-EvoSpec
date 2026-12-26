@@ -6,7 +6,7 @@
 ## ⚡ Conecta el proyecto
 
 Los comandos Markdown están en el [código fuente](standalone-cli.md#install-from-source)
-de v0.22.0. Si ya usas el plugin, sigue la [migración](migration.ES.md#switch).
+de v0.23.0. Si ya usas el plugin, sigue la [migración](migration.ES.md#switch).
 En una carpeta nueva o existente, comprueba primero los archivos que se instalarán.
 
 ```sh
@@ -20,7 +20,7 @@ Los comandos están en `.opencode/commands/`. No necesitas el plugin.
 Si la primera lista parece vacía, vuelve a consultarla en el mismo servidor después del arranque.
 Las skills compartidas de Codex tienen la invocación automática desactivada.
 
-En el código posterior a v0.22.0, `/evospec.delegation` muestra los permisos vigentes.
+En v0.23.0, `/evospec.delegation` muestra los permisos vigentes.
 Puedes pedir «Delega la revisión, aceptación y cierre de las Features de este proyecto».
 Confirma el alcance una vez. Se mantiene hasta que pidas revocarlo. El cliente transmite
 tu decisión y debe asignar un revisor independiente. Sin revisor, decides tú.

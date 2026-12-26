@@ -1,6 +1,6 @@
 # Standalone CLI
 
-This guide covers v0.22.0 and source-only additions marked below. The [release guide][published] covers v0.20.0.
+This guide covers v0.23.0. The [release guide][published] covers v0.20.0.
 Read [migration](migration.md) before switching versions.
 
 [published]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/standalone-cli.md
@@ -28,7 +28,7 @@ Retired registrations require removal with their original executable.
 
 ## Delegation
 
-**Source after v0.22.0.** Human review is the default. The owner can delegate review,
+**v0.23.0.** Human review is the default. The owner can delegate review,
 acceptance and closure separately. A grant never authorizes release, deployment, cancellation,
 destructive operations or governance changes. Upgrade all readers and refresh both clients
 before the first grant. Older readers reject unfamiliar history even after revocation.
@@ -374,8 +374,8 @@ For a published build, download the wheel and `SHA256SUMS` from the same
 [GitHub release](https://github.com/Edulynch/OpenCode-EvoSpec/releases).
 Compare the wheel digest with the manifest using `Get-FileHash -Algorithm SHA256`
 or `sha256sum`. Stop on a mismatch. Install the verified local wheel with
-`uv tool install ./evospec-0.22.0-py3-none-any.whl` and check `evospec --version`.
-If v0.22.0 is unavailable, use the reviewed candidate revision below for testing.
+`uv tool install ./evospec-0.23.0-py3-none-any.whl` and check `evospec --version`.
+If v0.23.0 is unavailable, use the reviewed candidate revision below for testing.
 
 For a source build, start outside the target project with Git, uv and Python 3.11 or newer.
 Replace `REVIEWED_COMMIT` with the exact commit you inspected.
