@@ -2,6 +2,25 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.21.0 - Native chat workflows
+
+- Install 17 explicit Codex skills and 17 OpenCode commands with `evospec init`.
+  Both clients use the same CLI and Core. Setup leaves existing history intact.
+- Review selected reports in chat, then confirm acceptance and closure separately.
+  Core checks the proposal, session and revision. It trusts the agent to relay your
+  reply and cannot authenticate the speaker. Interactive terminal review is also available.
+- Keep the same OpenCode session across turns. Live testing covered OpenCode Build
+  on Windows. Kael and Desktop V1 remain outside that qualification.
+- Chat cannot commit adoption, binding clarifications, governance or policy changes,
+  or discontinuation. The CLI can record bounded Python test observations.
+- **Breaking migration from v0.20.0.** The plugin, MCP, Direct and private desktop
+  confirmation are removed. Stop writers, back up the complete project and disconnect
+  old registrations with their original executable before switching. Upgrade every
+  reader to v0.21.0 or a compatible successor before recording new evidence or decisions.
+  Older readers may reject the history. Removing integrations does not undo receipts.
+  Keep a compatible reader or restore a consistent backup after preserving later work.
+  Follow the [migration guide](https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.21.0/docs/migration.md).
+
 ## 0.20.0 - Conversational work and technical readiness
 
 - Keep routine answers as unverified working notes in Codex Direct. Project owners

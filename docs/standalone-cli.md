@@ -1,13 +1,13 @@
 # Standalone CLI
 
-This guide covers source on master. The [release guide][published] covers v0.20.0.
+This guide covers v0.21.0. The [release guide][published] covers v0.20.0.
 Read [migration](migration.md) before switching versions.
 
 [published]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/standalone-cli.md
 
 ## Explicit project setup
 
-Available from source after v0.20.0. In an existing directory, empty or populated, run
+In an existing directory, empty or populated, run
 `evospec init` to choose integrations in a terminal. For scripts, select one or both hosts.
 
 ```sh
@@ -29,7 +29,7 @@ Retired registrations require removal with their original executable.
 ## Chat review
 
 Use the explicit [Codex skills](codex.md) or [OpenCode commands](opencode.md) from
-the current source build. You stay in the conversation. The agent runs the CLI.
+v0.21.0. You stay in the conversation. The agent runs the CLI.
 Core trusts the agent to report your explicit answer. It checks the exact proposal
 but cannot authenticate the person answering. A mistaken or malicious agent can
 misreport consent. Choose [terminal review](#terminal-review) for direct confirmation.
@@ -223,12 +223,20 @@ Run `evospec --help` for the command list. Use `evospec help implement` for host
 
 ### Install from source
 
-Start outside the target project with Git, uv and Python 3.11 or newer.
-Inspect the source and record its revision.
+For a published build, download the wheel and `SHA256SUMS` from the same
+[GitHub release](https://github.com/Edulynch/OpenCode-EvoSpec/releases).
+Compare the wheel digest with the manifest using `Get-FileHash -Algorithm SHA256`
+or `sha256sum`. Stop on a mismatch. Install the verified local wheel with
+`uv tool install ./evospec-0.21.0-py3-none-any.whl` and check `evospec --version`.
+If v0.21.0 is unavailable, use the reviewed candidate revision below for testing.
+
+For a source build, start outside the target project with Git, uv and Python 3.11 or newer.
+Replace `REVIEWED_COMMIT` with the exact commit you inspected.
 
 ```sh
 git clone https://github.com/Edulynch/OpenCode-EvoSpec.git
 cd OpenCode-EvoSpec
+git checkout --detach REVIEWED_COMMIT
 git rev-parse HEAD
 uv venv --python 3.11 .venv
 uv pip install .

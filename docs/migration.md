@@ -9,12 +9,12 @@
 
 | Build and mode | Entry point | Decision channel |
 | --- | --- | --- |
-| Source · OpenCode | `/evospec.review 001` | Approve selected reports. Confirm closure in `/evospec.complete`. |
-| Source · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
-| Source · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
+| v0.21.0 · OpenCode | `/evospec.review 001` | Approve selected reports. Confirm closure in `/evospec.complete`. |
+| v0.21.0 · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
+| v0.21.0 · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
 
-This branch removes the plugin, MCP, Direct, private confirmation and `direct --ordinary`.
-The [published package][release] still uses the earlier adapters. It lacks `init`, individual
+v0.21.0 removes the plugin, MCP, Direct, private confirmation and `direct --ordinary`.
+The [v0.20.0 package][release] still uses the earlier adapters. It lacks `init`, individual
 skills and terminal review. Adoption, governance decisions, policy changes and discontinuation
 remain outside the [chat review](standalone-cli.md#chat-review) flow.
 
@@ -30,6 +30,9 @@ before asking again. Permission to run a command never counts as approval.
   sessions. They check selection, evidence, permissions and recovery across three clients.
 - 👤 **Human validation** · Discovery and scripted tests cannot establish live model execution,
   the appearance of a permission dialog or personal approval.
+
+The [live Build trial](release-readiness.md#live-chat) used separate replies for approval
+and closure. Keep one OpenCode session throughout. Kael remains pending.
 
 ### 🔐 Check readers
 

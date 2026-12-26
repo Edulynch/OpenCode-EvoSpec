@@ -25,10 +25,10 @@ by EvoSpec. Invoke an action when you want a Feature, a plan or a record of the 
 
 Choose the instructions that match your build. You need [uv][uv], Git and Python 3.11 or newer.
 
-- 📦 **Published v0.20.0.** Use the [release guide][stable] for the OpenCode plugin or Codex
-  with MCP or experimental Direct. This version lacks `init` and the individual Codex skills.
-- 🧰 **Source on master.** Follow the [source installation guide][source] for the explicit actions
-  below. Check `evospec init --help`. A development build can still display `0.20.0`.
+- 📦 **v0.21.0.** Follow the [installation guide][source] for the explicit actions below.
+  Check `evospec init --help` before connecting a project.
+- **Previous v0.20.0 installations.** The [previous guide][stable] covers the retired
+  OpenCode plugin, MCP and Direct.
 - 🔁 **Already connected?** Read the [migration guide](docs/migration.md) before switching modes.
 
 From an empty or existing project directory, choose OpenCode, Codex or both.

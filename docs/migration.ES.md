@@ -9,12 +9,12 @@
 
 | Versión y modalidad | Entrada | Canal de decisión |
 | --- | --- | --- |
-| Fuente · OpenCode | `/evospec.review 001` | Aprueba la selección. Confirma el cierre en `/evospec.complete`. |
-| Fuente · Codex | `$evospec-review 001` | Aprueba la selección. Confirma el cierre en `$evospec-complete`. |
-| Código fuente · terminal | `evospec review 001` | Confirmaciones separadas para revisión y cierre. |
+| v0.21.0 · OpenCode | `/evospec.review 001` | Aprueba la selección. Confirma el cierre en `/evospec.complete`. |
+| v0.21.0 · Codex | `$evospec-review 001` | Aprueba la selección. Confirma el cierre en `$evospec-complete`. |
+| v0.21.0 · terminal | `evospec review 001` | Confirmaciones separadas para revisión y cierre. |
 
-El código de esta rama retira el plugin, MCP, Direct, la confirmación privada y
-`direct --ordinary`. El [paquete publicado][release] aún usa los adaptadores anteriores.
+La versión v0.21.0 retira el plugin, MCP, Direct, la confirmación privada y
+`direct --ordinary`. El [paquete v0.20.0][release] aún usa los adaptadores anteriores.
 Carece de `init`, de las skills individuales y de la revisión en terminal. La adopción, las
 decisiones de gobierno, la política y la interrupción definitiva quedan fuera de la
 [revisión en el chat](standalone-cli.md#chat-review).
@@ -32,6 +32,9 @@ El permiso para ejecutar un comando nunca equivale a una aprobación.
   comprueban selección, evidencia, permisos y recuperación entre los tres clientes.
 - 👤 **Validación humana** · Estas pruebas dejan sin verificar la ejecución con modelos reales,
   la aparición del diálogo de permisos y la aprobación personal.
+
+La [prueba real con Build](release-readiness.md#live-chat) usó respuestas distintas para
+aprobar y cerrar. Conserva la misma sesión de OpenCode. Kael queda pendiente.
 
 ### 🔐 Comprueba los lectores
 

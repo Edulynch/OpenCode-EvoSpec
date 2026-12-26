@@ -62,6 +62,15 @@ for the bounded projection and 1,854 for the summary. Only the control raises th
 CLI v1 status adds 44 bytes for a total of 1,898 before the newline. Subsequent pages cost
 additional bytes. The earlier 45,790/4,330 estimate used a different fixture and is excluded.
 
+### Live chat
+
+[PR #279](https://github.com/Edulynch/OpenCode-EvoSpec/pull/279) records the Windows
+OpenCode V2 2.6.7 Build trial in a disposable project. In the same session, the agent
+reviewed two reports at revision 6. Approval left the Feature open at revision 7.
+A separate reply authorized closure, verified at revision 8. The replies were relayed
+from Codex into the OpenCode CLI conversation. This trial did not exercise Desktop V1,
+authenticate the speaker or qualify [Kael](https://github.com/Edulynch/OpenCode-OlympusAgents/issues/486).
+
 ### Retirement and release boundaries
 
 - **Removed.** MCP, Direct, private desktop, plugin and hooks have no packaged executors.
@@ -72,10 +81,9 @@ additional bytes. The earlier 45,790/4,330 estimate used a different fixture and
 - **History.** Follow [reader minimums and rollback](migration.md). Old registrations block
   setup and refresh. Disconnect with the original executable. Preserve unrelated files,
   documents and evidence sources. Older readers can reject new records after disconnection.
-- **Release recommendation: HOLD.** Record the breaking installer change, unsupported decisions,
-  reader minimums and rollback limits in the next version's changelog before proposing a release.
-  The leading 0.20.0 section belongs to the published package. Technical qualification cannot
-  authorize a tag, installation change, human acceptance or publication.
+- **v0.21.0 candidate.** [Release notes](../CHANGELOG.md) cover the breaking migration.
+  Follow the [release checklist](#future-release-checklist) for each candidate.
+  Technical qualification cannot authorize publication.
 
 [qualification]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/266
 [baseline]: https://github.com/Edulynch/OpenCode-EvoSpec/tree/b24582b585fe246f685c3b3e50371fe63363daba
