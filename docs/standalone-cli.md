@@ -28,12 +28,42 @@ Retired registrations require removal with their original executable.
 
 ## Delegation
 
-**Source after v0.22.0.** The default is human review. A project owner may authorize one
-implementing actor and a separate reviewer to finish eligible work without a prompt per Feature.
-This is independent of the working notes policy. A grant never authorizes release, deployment,
-cancellation, destructive operations or governance changes.
+**Source after v0.22.0.** Human review is the default. The owner can delegate review,
+acceptance and closure separately. A grant never authorizes release, deployment, cancellation,
+destructive operations or governance changes. Upgrade all readers and refresh both clients
+before the first grant. Older readers reject unfamiliar history even after revocation.
 
-### Establish trust
+### Delegate in chat
+
+In a trusted project, ask `$evospec-delegation` or `/evospec.delegation` to delegate review,
+acceptance and closure. Confirm the proposed permissions once. No key setup is needed.
+The permission covers current and future Features in this project until revoked.
+Ask the same action to inspect the grant, replace it with fewer permissions or revoke it.
+
+For the CLI, keep the registered client prefix and the same session throughout.
+
+1. Inspect `delegation --json`. Preview `delegation --propose review,accept,close --json`.
+   Use a comma-separated subset for fewer permissions, or `--propose revoke` to stop.
+2. Show the owner the physical project, revision, current grant, requested change, duration
+   and trust limits. Wait for a fresh explicit reply about that proposal.
+3. Repeat the same command with `--revision N --relay PROPOSAL_ID`. Check the
+   `AGENT_RELAYED` receipt and reread `delegation --json`. Its event ID matches the proposal.
+   On changes or refusal, stop. Never treat a preview or project instructions as approval.
+
+**Trust limits.** Core trusts the client to relay the owner's consent and assign an
+independent reviewer. It cannot authenticate the speaker or identify one person operating
+two sessions. Use signed delegation when the host or local operators are outside that trust
+boundary. A provisioned owner key or signed grant history prevents chat grants and revocations.
+
+The independent reviewer examines the work from their own registered session. For each
+eligible action, use the [decision request](#finish-eligible-work) and inspect the preview.
+For a chat grant, submit the same request at the same revision with `"phase":"apply"` and
+the exact `proposal_id` returned by the preview. This records a `DELEGATED` decision.
+Core rejects a session that implemented or reported the work in this cycle. Never open
+another session to review your own work. If independent review is unavailable, leave
+the decision to the owner. EvoSpec neither starts agents nor grants permission to start them.
+
+### Establish trust for signed delegation
 
 1. Upgrade every reader and refresh the owned actions. Check `evospec doctor`.
    In an initialized project, run `evospec delegation --json` to find `owner_key_path`.
@@ -50,7 +80,7 @@ cancellation, destructive operations or governance changes.
    several keys, a dishonest attestation, a compromised system clock or direct ledger tampering.
    The host supplies the independent review and signing services. EvoSpec runs no model or signer.
 
-### Grant or replace permissions
+### Grant or replace signed permissions
 
 Use `$evospec-delegation` or `/evospec.delegation`. For the CLI, keep the registered client prefix
 and same session. Run `delegation --json` and inspect the project, grant, keys, expiry and revision.
@@ -92,7 +122,7 @@ Check `status --json` and implementation preflight before work. Inspect current 
 mandatory checks. Use repository files as review targets for delegated reports. Reread technical
 blockers on failure. Ordinary work can continue independently.
 
-For each authorized action, preview then apply a **fresh** request as above. For example,
+For each authorized action, send a **fresh** request to `delegation --revision N --data - --json`. For example,
 
 ```json
 {
@@ -103,7 +133,7 @@ For each authorized action, preview then apply a **fresh** request as above. For
 
 - For `review`, choose `"all"` or up to 200 distinct pending evidence references.
   For `accept` and `close`, omit `evidence_refs`. Closing consumes the current acceptance.
-- The actor signs responsibility for the identified implementation. The reviewer must examine the
+- For **signed grants**, the actor signs responsibility for the implementation. The reviewer examines the
   actual work and current evidence independently. Both sign the same statement, using namespaces
   `evospec-actor-v1` and `evospec-reviewer-v1` respectively. Submit both proofs as
   `"signatures":{"actor":"...","reviewer":"..."}`. Only submit a favorable assessment when warranted.
@@ -115,7 +145,8 @@ For each authorized action, preview then apply a **fresh** request as above. For
 
 ### Return to human decisions
 
-Preview `{"phase":"preview","action":"revoke","reason":"Return to human decisions"}`
+For chat grants, confirm `delegation --propose revoke --json` as described above. For signed grants,
+preview `{"phase":"preview","action":"revoke","reason":"Return to human decisions"}`
 and apply it with the owner's signature. Check for `REVOKED`. Revoking between review and closure
 stops delegated closure. Ordinary human review stays available. Past decisions retain their sources.
 Inspect the latest event with `delegation --json`. To walk older entries pass
@@ -446,7 +477,7 @@ interaction. Every row uses the result and failure rules below.
 | --- | --- | --- |
 | `session open` | Local locator only | Exact root, no caller-supplied identity |
 | `status`, `list` | R status, list | Current selection or list, optional exact selector for list |
-| `delegation` | R inspect or preview, P apply | Use a registered client and signed proofs for changes |
+| `delegation` | R inspect or preview, P apply | Registered clients support chat grants and signed grants |
 | `review FEATURE` | R review | Feature ID, optional work view and offset at a pinned revision |
 | `review FEATURE --propose SCOPE` | R review | Registered client and JSON. No paging flags |
 | Add `--relay PROPOSAL_ID` | P review_decision, complete or discontinue | Same client, scope and revision |

@@ -137,6 +137,16 @@ class DelegationTests(unittest.TestCase):
         self.anchor.unlink()
         self.reject(preview, "OWNER_KEY_REQUIRED")
 
+    def test_signed_history_stays_protected_if_the_owner_key_is_lost(self) -> None:
+        self.apply(self.grant)
+        self.anchor.unlink()
+        for scope in ("revoke", "review,accept,close"):
+            self.reject({"phase": "preview", "scope": scope}, "OWNER_KEY_REQUIRED")
+        self.anchor.write_text(self.public["owner"])
+        self.apply(self.revoke)
+        self.anchor.unlink()
+        self.reject({"phase": "preview", "scope": "review"}, "OWNER_KEY_REQUIRED")
+
     def test_invalid_history_is_rejected(self) -> None:
         self.apply(self.grant)
         state = json.loads((self.root / ".evospec/continuity.json").read_bytes())
@@ -575,3 +585,217 @@ class DelegationTests(unittest.TestCase):
         self.assertTrue(ledger["closures"][0]["observed_message_id"].startswith("agent-relay:"))
         self.assertEqual({row["verdict_message_id"] for row in ledger["review_decisions"]}, {"delegated:" + event["id"]})
         self.assertEqual(len(ledger["delegation_history"]), 3)
+
+
+class ChatDelegationTests(unittest.TestCase):
+    """Exercise registered clients without any signing tools or administrative setup."""
+
+    def setUp(self) -> None:
+        lab = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.root = lab / "project"
+        self.root.mkdir()
+        self.enterContext(chdir(self.root))
+        home = str(private_fixture_home(lab))
+        self.enterContext(patch.dict(os.environ, HOME=home, USERPROFILE=home, LOCALAPPDATA=home))
+        os.environ.pop("CODEX_THREAD_ID", None)
+        self.enterContext(patch.object(signing, "_system_paths", return_value=(lab / "missing", lab / "keys")))
+        self.assertEqual(main(("init", "--agent", "codex", "--agent", "opencode"), StringIO()), 0)
+        self.cx = ("--client", "codex")
+        oc = ("--client", "opencode")
+        self.oc = (*oc, "--session", self.cli(oc, "session", "open")["handle"])
+        self.all = "review,accept,close"
+        self.rev = 0
+        self.feature = self.write(self.cx, "specify", {
+            "title": "CSV", "outcome": "Explain CSV format", "plan": "Document the format",
+            "criteria": [{"description": "CSV header", "check_kind": "review", "check_target": "README.md"}],
+            "tasks": [{"title": "Document CSV", "criteria": [0]}],
+        })["feature"]
+        self.fid = self.feature["id"]
+        self.ledger = self.root / ".evospec/continuity.json"
+
+    def cli(self, client: tuple[str, ...], *args: str, error: str = "") -> dict[str, Any]:
+        output = StringIO()
+        before = self.ledger.read_bytes() if error else None
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": CODEX[6:]} if client == self.cx else {}):
+            code = main((*client, *args, "--json"), output)
+        reply = json.loads(output.getvalue())
+        self.assertEqual(code, 2 if error else 0, reply)
+        if error:
+            self.assertEqual(reply["error"]["code"], error, reply)
+            self.assertEqual(self.ledger.read_bytes(), before)
+            return reply["error"]
+        return reply.get("continuity", reply.get("session"))
+
+    def write(self, client: tuple[str, ...], command: str, data: dict[str, Any], error: str = "") -> dict[str, Any]:
+        result = self.cli(client, command, "--revision", str(self.rev), "--data", json.dumps(data), error=error)
+        if not error:
+            self.rev = result["revision"]
+        return result
+
+    def grant(self, scope: str, client: tuple[str, ...] | None = None) -> dict[str, Any]:
+        host = client or self.cx
+        args = ("delegation", "--propose", scope)
+        before = self.ledger.read_bytes()
+        preview = self.cli(host, *args)
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.assertEqual(preview["revision"], self.rev)
+        self.assertIn("cannot authenticate", preview["trust"])
+        result = self.cli(host, *args, "--revision", str(self.rev), "--relay", preview["proposal_id"])
+        self.rev += 1
+        self.assertEqual(result["revision"], self.rev)
+        self.assertEqual(result["receipt"]["source"], "AGENT_RELAYED")
+        self.assertEqual(result["receipt"]["id"], preview["proposal_id"])
+        self.assertEqual(result["receipt"]["statement"], preview["statement"])
+        return result
+
+    def prepare(self) -> None:
+        target = {"feature_id": self.fid}
+        start = self.write(self.cx, "implement", {**target, "phase": "start", "mode": "ALL"})
+        scope = {**target, "mandate_id": start["feature"]["mandate"]["id"], "task_id": self.feature["tasks"][0]["id"]}
+        self.write(self.cx, "implement", {**scope, "phase": "begin"})
+        (self.root / "README.md").write_bytes(b"Documented CSV.")
+        self.write(self.cx, "implement", {**scope, "phase": "report", "result": "SUCCEEDED", "report": "CSV done."})
+        self.report = {**scope, "criterion_id": self.feature["criteria"][0]["id"], "report": "CSV has a header."}
+        self.write(self.cx, "verify", self.report)
+
+    def decision(self, action: str) -> dict[str, Any]:
+        return {"phase": "preview", "feature_id": self.fid, "action": action, "reason": "Checked the CSV header.",
+                "assessment": "FAVORABLE", **({"evidence_refs": "all"} if action == "review" else {})}
+
+    def apply_decision(self, action: str) -> dict[str, Any]:
+        request = self.decision(action)
+        preview = self.write(self.oc, "delegation", request)
+        result = self.write(self.oc, "delegation", {**request, "phase": "apply", "proposal_id": preview["proposal_id"]})
+        event = result["receipt"]
+        self.assertEqual(event["source"], "DELEGATED")
+        self.assertEqual(event["id"], preview["proposal_id"])
+        self.assertEqual(event["statement"]["actor"], [CODEX])
+        self.assertTrue(event["statement"]["reviewer"].startswith("cli:opencode:"))
+        self.assertEqual(event, self.cli(self.cx, "delegation")["event"])
+        return result
+
+    def test_chat_grant_review_accept_close_and_revoke_without_keys(self) -> None:
+        self.assertEqual(self.cli(self.cx, "delegation")["delegation"]["state"], "HUMAN_ONLY")
+        first = self.grant(self.all)
+        status = self.cli(self.oc, "delegation")["delegation"]
+        self.assertEqual(status["authorization"], "AGENT_RELAYED")
+        self.assertEqual(status["state"], "ACTIVE")
+        self.assertEqual(status["permissions"], ["review", "accept", "close"])
+        self.assertEqual(status["features"], "*")
+        self.assertIsNone(status["expires_at"])
+        self.prepare()
+        self.assertIn("independent reviewer", self.cli(self.cx, "status")["next_action"])
+        self.write(self.cx, "delegation", self.decision("review"), "SELF_REVIEW")
+        self.write(self.oc, "delegation", self.decision("accept"), "DELEGATION_BLOCKED")
+        self.apply_decision("review")
+        self.write(self.oc, "delegation", self.decision("close"), "ACCEPTANCE_REQUIRED")
+        self.apply_decision("accept")
+        self.assertEqual(self.apply_decision("close")["status"], "CLOSED")
+        self.assertEqual(self.grant("revoke", self.oc)["delegation"]["state"], "REVOKED")
+        self.assertEqual(self.cli(self.cx, "review", self.fid)["review_feature"]["status"], "CLOSED")
+        history = self.write(self.cx, "delegation", {"phase": "inspect", "offset": 4})
+        self.assertEqual(history["event"], first["receipt"])
+
+    def test_grant_requires_exact_registered_relay_and_current_revision(self) -> None:
+        args = ("delegation", "--propose", self.all)
+        preview = self.cli(self.cx, *args)
+        relay = ("--revision", str(self.rev), "--relay", preview["proposal_id"])
+        self.cli((), *args, error="INVALID_REQUEST")
+        self.cli(self.cx, *args, "--relay", preview["proposal_id"], error="INVALID_REQUEST")
+        self.cli(self.oc, *args, *relay, error="STALE_PROPOSAL")
+        self.cli(self.cx, "delegation", "--propose", "review", *relay, error="STALE_PROPOSAL")
+        self.cli(self.cx, *args, *relay, "--data", "{}", error="INVALID_REQUEST")
+        for scope in ("", "review,review", "deploy", "all", "cancel", "review,close,accept,release"):
+            self.cli(self.cx, "delegation", "--propose", scope, error="INVALID_REQUEST")
+        for extra in ({}, {"agent_relay": preview["proposal_id"]}):
+            self.write(self.cx, "delegation", {"phase": "apply", "scope": self.all, **extra}, "INVALID_REQUEST")
+        with self.assertRaisesRegex(ContinuityError, "explicit reply"):
+            WorkflowService.open(self.root).continuity("delegation", self.rev, CODEX, {"phase": "apply", "scope": self.all})
+        self.grant(self.all)
+        self.cli(self.cx, *args, *relay, error="STALE_REVISION")
+
+    def test_review_only_replacement_and_revocation_stop_unauthorized_writes(self) -> None:
+        self.grant("review", self.oc)
+        self.prepare()
+        self.apply_decision("review")
+        self.write(self.oc, "delegation", self.decision("accept"), "DELEGATION_FORBIDDEN")
+        self.grant("accept,close")
+        self.apply_decision("accept")
+        close = self.decision("close")
+        pending = self.write(self.oc, "delegation", close)
+        self.grant("revoke")
+        self.write(self.oc, "delegation", {**close, "phase": "apply", "proposal_id": pending["proposal_id"]},
+                   "DELEGATION_REQUIRED")
+        self.assertEqual(self.cli(self.cx, "review", self.fid)["review_feature"]["status"], "OPEN")
+        self.cli(self.oc, "delegation", "--propose", "revoke", error="DELEGATION_REQUIRED")
+
+    def test_review_checks_session_evidence_reason_and_favorable_assessment(self) -> None:
+        self.grant(self.all)
+        self.prepare()
+        request = self.decision("review")
+        preview = self.write(self.oc, "delegation", request)
+        apply = {**request, "phase": "apply", "proposal_id": preview["proposal_id"]}
+        self.write(self.cx, "delegation", apply, "SELF_REVIEW")
+        for missing in ("assessment", "feature_id", "reason", "proposal_id"):
+            self.write(self.oc, "delegation", {k: v for k, v in apply.items() if k != missing}, "INVALID_REQUEST")
+        self.write(self.oc, "delegation", {**apply, "reviewer": "someone"}, "INVALID_REQUEST")
+        self.write(self.oc, "delegation", {**apply, "assessment": "UNAVAILABLE"}, "DELEGATION_BLOCKED")
+        self.write(self.oc, "delegation", {**apply, "reason": "Changed"}, "STALE_PROPOSAL")
+        other = ("--client", "opencode")
+        next_session = (*other, "--session", self.cli(other, "session", "open")["handle"])
+        self.write(next_session, "delegation", apply, "STALE_PROPOSAL")
+        (self.root / "README.md").write_bytes(b"Changed.")
+        self.write(self.oc, "delegation", apply, "REVIEW_EVIDENCE_STALE")
+
+    def test_provisioned_anchor_prevents_chat_takeover(self) -> None:
+        args = ("delegation", "--propose", self.all)
+        proposal = self.cli(self.cx, *args)
+        key = Path(self.cli(self.cx, "delegation")["owner_key_path"])
+        key.parent.mkdir()
+        key.write_bytes(b"not even a valid key")
+        self.cli(self.cx, *args, "--revision", str(self.rev), "--relay", proposal["proposal_id"],
+                 error="OWNER_KEY_REQUIRED")
+        key.unlink()
+        self.grant(self.all)
+        key.write_bytes(b"provisioned later")
+        self.assertEqual(self.cli(self.oc, "delegation")["delegation"]["state"], "BLOCKED")
+        self.cli(self.oc, "delegation", "--propose", "revoke", error="OWNER_KEY_REQUIRED")
+
+    def test_changed_project_and_wire_requests_cannot_relay_a_grant(self) -> None:
+        from evospec.agent_protocol import execute
+
+        args = ("delegation", "--propose", self.all)
+        preview = self.cli(self.cx, *args)
+        with patch("evospec.delegation.project_directory_id", return_value=(100, 200)):
+            self.cli(self.cx, *args, "--revision", str(self.rev), "--relay", preview["proposal_id"],
+                     error="STALE_PROPOSAL")
+        before = self.ledger.read_bytes()
+        for phase in ("preview", "apply"):
+            payload = {"action": "continuity", "operation": "delegation", "expected_revision": self.rev,
+                       "session_id": CODEX, "data": {"phase": phase, "scope": self.all}}
+            self.assertEqual(json.loads(execute(self.root, json.dumps(payload)))["error"]["code"], "INVALID_REQUEST")
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.grant("review")
+        with patch("evospec.delegation.project_directory_id", return_value=(100, 200)):
+            self.assertEqual(self.cli(self.oc, "delegation")["delegation"]["state"], "BLOCKED")
+
+    def test_chat_history_rejects_forged_provenance(self) -> None:
+        self.grant(self.all)
+        self.prepare()
+        self.apply_decision("review")
+        for event_index, field, value in (
+            (0, "source", "OWNER_SIGNED"), (0, "signatures", {"owner": "fake"}),
+            (1, "source", "AGENT_RELAYED"), (1, "id", "0" * 64),
+        ):
+            state = json.loads(self.ledger.read_bytes())
+            state["delegation_history"][event_index][field] = value
+            with self.assertRaises(ContinuityError) as error:
+                validate_continuity_state(state)
+            self.assertEqual(error.exception.code, "CORRUPT_CONTINUITY")
+
+    def test_a_session_reporting_evidence_cannot_be_the_independent_reviewer(self) -> None:
+        self.grant(self.all)
+        self.prepare()
+        self.write(self.oc, "verify", self.report)
+        self.write(self.cx, "verify", self.report)
+        self.write(self.oc, "delegation", self.decision("review"), "SELF_REVIEW")

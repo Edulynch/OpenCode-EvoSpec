@@ -26,7 +26,7 @@ COMMANDS = {
     "status": "Show status (compact with --json)",
     "list": "List Features and their selection",
     "review": "Inspect a Feature, relay a chat decision or confirm in the local terminal",
-    "delegation": "Inspect project authority and history, preview a scope or apply signed decisions",
+    "delegation": "Inspect project history, confirm grants in chat or use signed delegation",
     "tasks": "Inspect tasks or append a task with --data",
     "use": "Inspect or select a Feature for this session",
     "specify": "Create a Feature",
@@ -229,14 +229,29 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
         elif not args.data or args.feature is not None or args.task or args.criterion or args.mandate:
             raise ProtocolError("use --preflight with IDs or --data alone")
     if operation == "delegation":
+        if args.propose or args.relay:
+            if (not args.client or not args.json or args.data or len(args.propose or []) != 1
+                    or args.relay and (len(args.relay) != 1 or revision is None)):
+                raise ProtocolError("use one --propose with a registered client and --json, relay only at --revision")
+            if revision is None:
+                revision = cast(int, dispatch(operation, {"phase": "inspect"})["revision"])
+            scope = args.propose[0]
+            if not args.relay:
+                return {"continuity": dispatch(operation, {"phase": "preview", "scope": scope})}
+            check_binding()
+            return {"continuity": core.continuity(
+                operation, revision, session, {"phase": "apply", "scope": scope}, agent_relay=args.relay[0],
+            )}
         if args.data and len(args.data) != 1:
             raise ProtocolError("supply at most one delegation request")
         request: dict[str, JsonValue] = read_data(args.data[0]) if args.data else {"phase": "inspect"}
         phase = request.get("phase")
+        if "scope" in request:
+            raise ProtocolError("use --propose for chat grants")
         if phase not in ("inspect", "preview", "apply"):
             raise ProtocolError("use inspect, preview or apply")
         if phase != "inspect" and (not args.client or not args.json or revision is None):
-            raise ProtocolError("signed requests require a registered --client, --json and --revision")
+            raise ProtocolError("delegation requests require a registered --client, --json and --revision")
         return {"continuity": dispatch(operation, request, write=phase == "apply")}
     if args.command in DATA_COMMANDS and args.data:
         if len(args.data) != 1 or getattr(args, "feature", None) is not None:

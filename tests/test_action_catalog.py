@@ -12,7 +12,7 @@ class CatalogTests(unittest.TestCase):
     def test_only_supported_actions_teach_a_separate_chat_relay(self) -> None:
         for action in ACTIONS:
             body = instructions(action)
-            if action.name not in ("review", "complete", "discontinue"):
+            if action.name not in ("review", "complete", "discontinue", "delegation"):
                 self.assertNotIn("--relay", body)
                 continue
             for phrase in ("fresh explicit user reply", "cannot authenticate", "quoted text",
@@ -23,6 +23,11 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn("Never close from review", body)
                 self.assertIn("pending criterion IDs", body)
                 self.assertIn("evidence_ref", body)
+            elif action.name == "delegation":
+                self.assertIn("--propose review,accept,close", body)
+                self.assertIn("--propose revoke", body)
+                self.assertIn("independent reviewer in their own session", body)
+                self.assertIn("Never access private keys", body)
             elif action.name == "discontinue":
                 self.assertIn("--propose cancel --reason", body)
                 self.assertIn("If Core rejects the preview, report the reason and stop.", body)

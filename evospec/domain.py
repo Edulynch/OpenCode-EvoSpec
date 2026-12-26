@@ -688,7 +688,7 @@ def working_note_key(value: str) -> str:
 
 class DelegationEvent(TypedDict):
     id: str
-    source: Literal["OWNER_SIGNED", "DELEGATED"]
+    source: Literal["OWNER_SIGNED", "AGENT_RELAYED", "DELEGATED"]
     revision: int
     statement: dict[str, object]
     signatures: dict[str, str]
@@ -2730,7 +2730,7 @@ def _validate_continuity_journal(
     if before_events != after_events and (
         len(after_events) != len(before_events) + 1 or after_events[:-1] != before_events
         or after_events[-1]["revision"] != revision + 1
-        or after_events[-1]["source"] == "OWNER_SIGNED" and (
+        or after_events[-1]["source"] in ("OWNER_SIGNED", "AGENT_RELAYED") and (
             writes or next_state != {**state, "pending": None, "revision": revision + 1, "delegation_history": after_events}
         )
     ):

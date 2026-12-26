@@ -319,7 +319,9 @@ def execute(
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
     source: ToolDecisionSource | None = "OPENCODE_TOOL_PERMISSION" if opencode_observed else None
     if agent_relay is not None and (
-        source or terminal_receipt is not None or operation not in ("review_decision", "complete", "discontinue")
+        source or terminal_receipt is not None
+        or operation not in ("review_decision", "complete", "discontinue", "delegation")
+        or operation == "delegation" and (set(data) != {"phase", "scope"} or data["phase"] != "apply")
         or not isinstance(agent_relay, str) or not re.fullmatch(r"[0-9a-f]{64}", agent_relay)
     ):
         raise ContinuityError("INVALID_REQUEST", "invalid agent relay")
@@ -496,7 +498,8 @@ def _execute_operation(
             statement = decision_statement(store, state, session_id, data)
             if data["phase"] == "preview":
                 return delegation.preview(statement)
-            event = delegation.signed_event(statement, data.get("signatures"))
+            event = (delegation.chat_event(statement, data.get("proposal_id")) if statement["schema"] == 2
+                     else delegation.signed_event(statement, data.get("signatures")))
             operation_name, fields = delegation.mutation(state, event)
 
             def guard_decision() -> None:
@@ -510,10 +513,14 @@ def _execute_operation(
             )
             return {"mode": "COMPOSED", "revision": written["revision"], "feature_id": statement["feature_id"],
                     "status": "CLOSED" if operation_name == "close" else "OPEN", "receipt": event}
-        statement = delegation.owner_statement(root, state, session_id, data)
+        chat = "scope" in data
+        if chat and data["phase"] == "apply" and agent_relay is None:
+            raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "relay an explicit reply to the current grant proposal")
+        statement = (delegation.chat_statement if chat else delegation.owner_statement)(root, state, session_id, data)
         if data["phase"] == "preview":
             return delegation.preview(statement)
-        event = delegation.signed_event(statement, data.get("signatures"))
+        event = (delegation.chat_event(statement, agent_relay) if chat
+                 else delegation.signed_event(statement, data.get("signatures")))
         candidate = _copy_state(state)
         candidate.setdefault("delegation_history", []).append(event)
         candidate["revision"] = event["revision"]

@@ -98,7 +98,7 @@ Choose the column for your host. The [OpenCode guide](docs/opencode.md) and
 | 🎯 `/evospec.specify` | `$evospec-specify` | Define the outcome and checks. |
 | 💬 `/evospec.clarify` | `$evospec-clarify` | Resolve questions and preview decisions. |
 | 🗺️ `/evospec.plan` | `$evospec-plan` | Organize tasks and checks. |
-| 🔐 `/evospec.delegation` | `$evospec-delegation` | Use [signed delegation](docs/standalone-cli.md#delegation). |
+| 🔐 `/evospec.delegation` | `$evospec-delegation` | Manage [delegation](docs/standalone-cli.md#delegation). |
 | 🔎 `/evospec.review` | `$evospec-review` | Inspect evidence and approve selected reports. |
 | 🛠️ `/evospec.implement` | `$evospec-implement` | Build and verify agreed work. |
 | 🧪 `/evospec.test` | `$evospec-test` | Try existing behavior without recording evidence. |

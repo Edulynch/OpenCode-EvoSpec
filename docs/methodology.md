@@ -24,7 +24,7 @@ agreed work and record demonstrable objective checks without routine
 confirmation. Successful work can unblock dependent Tasks while some evidence
 is pending; it does not establish a PASS. Defer checks that need later work
 and leave subjective judgment and final completion with the owner by default.
-With [signed project delegation](standalone-cli.md#delegation), an owner can authorize specific
+With [project delegation](standalone-cli.md#delegation), an owner can authorize specific
 decisions for eligible work. Each delegated decision needs independent review and retains its
 own provenance. Explicit human requirements and unresolved product choices stay with the owner.
 

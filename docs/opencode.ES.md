@@ -21,7 +21,10 @@ Si la primera lista parece vacía, vuelve a consultarla en el mismo servidor des
 Las skills compartidas de Codex tienen la invocación automática desactivada.
 
 En el código posterior a v0.22.0, `/evospec.delegation` muestra los permisos vigentes.
-La [delegación firmada](standalone-cli.md#delegation) es opcional. Sin ella decides tú.
+Puedes pedir «Delega la revisión, aceptación y cierre de las Features de este proyecto».
+Confirma el alcance una vez. Se mantiene hasta que pidas revocarlo. El cliente transmite
+tu decisión y debe asignar un revisor independiente. Sin revisor, decides tú.
+Consulta los [límites de la delegación por chat y la opción con firmas](standalone-cli.md#delegation).
 
 ## 🎯 Prueba el recorrido
 

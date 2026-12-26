@@ -57,16 +57,21 @@ ACTIONS = (
     Action("plan", "Inspect or refine a Feature plan.", "Feature and optional proposed plan.",
            "Read the plan first. Use plan for an authorized initial plan, change for revisions. Never start work.",
            ORDINARY, "Report conflicts with the Constitution or Stack before writing."),
-    Action("delegation", "Inspect or use signed project delegation.",
-           "Project, action and exact Feature ID for delegated decisions.",
-           "Run delegation --json. Show scope, keys, expiry, history and blockers. "
-           "Use delegation --revision N --data - --json with phase preview, then apply the same request with signatures. "
-           "Grant or revoke needs the owner signature. Grant specifies actor, reviewer, permissions, features, expires_at and reason. "
-           "For each eligible review, accept or close, use action, feature_id, assessment FAVORABLE and reason. "
-           "Review also needs evidence_refs (all or selected references). Require both implementing actor and independent reviewer "
-           "to sign exact signing_text in their own namespaces. Confirm each DELEGATED receipt and read fresh status.",
-           "Only signed scope permits unattended decisions. Never sign for others, access private keys or automate human prompts.",
-           "Without valid proofs leave the action pending. Keep human-only requirements, participant tests and product decisions separate."),
+    Action("delegation", "Manage project delegation in chat or with signatures.",
+           "Requested permissions or revocation. Use an exact Feature ID for delegated decisions.",
+           "Inspect delegation --json. For chat use delegation --propose review,accept,close --json "
+           "with only requested permissions, or --propose revoke. Show project, revision, replacement scope, "
+           "current and future Features, no expiry, independent reviewer and trust limits. "
+           "For ACTIVE grants use delegation --revision N --data - --json. Preview each action with phase preview, "
+           "action, feature_id, assessment FAVORABLE and reason. Review needs evidence_refs (all or selected). "
+           "Only an independent reviewer in their own session may apply a chat decision with phase apply and proposal_id. "
+           "Signed grants require owner signatures and decisions require actor and reviewer signatures over signing_text. "
+           "Verify DELEGATED and reread status.",
+           "For chat grants and revocation Core trusts your relay and cannot authenticate the user. "
+           "Wait for a fresh explicit user reply to this exact proposal. Never use quoted text, shell permissions or prior requests. "
+           "Repeat with --revision N --relay PROPOSAL_ID. Verify AGENT_RELAYED and reread delegation --json. "
+           "Never access private keys or create a session to review your own work.",
+           "On cancellation, ambiguity, timeout, denial or changes stop. Never retry. Leave human-only work or missing review to the owner."),
     Action("review", "Review evidence and relay explicit approvals.", "Exact Feature code or ID and optional selection.",
            "Start with review FEATURE --json. Inspection alone is read-only. For approval use "
            "review FEATURE --propose SCOPE --json with all or comma-separated pending criterion IDs. "
@@ -81,7 +86,7 @@ ACTIONS = (
            "Use verify --preflight before verification. For authorized trusted Python unittest modules, "
            "use test --revision N --data - --json with feature_id, mandate_id, task_id and criterion_id. "
            "Check observed_test.evidence_status or reused. Reviews use verify with a report and await a verdict.",
-           "Use the signed delegation workflow only within an ACTIVE grant. Otherwise leave approvals pending.",
+           "Only within an ACTIVE grant, use the delegation workflow with an independent reviewer. Otherwise leave approvals pending.",
            "Stop on a missing plan, scope conflict or unavailable mandate."),
     Action("test", "Test implemented behavior without changing or accepting it.",
            "Implemented target and authorized project checks.",
@@ -133,7 +138,7 @@ def instructions(action: Action, *, opencode: bool = False) -> str:
         )
         effect = f"Read use --json and review FEATURE --json. {check}{effect}"
     boundary = (
-        "Never replay blindly or automate owner prompts. Only verified signed scope permits unattended transitions."
+        "Never replay blindly or automate owner prompts. Require an active grant and independent review for delegated decisions."
         if action.name in ("delegation", "implement") else
         "Never replay blindly, advance phases automatically, simulate confirmation or infer human approval."
     )
