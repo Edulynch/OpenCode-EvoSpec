@@ -24,8 +24,9 @@ manifest digest. A version label alone cannot identify a development wheel.
 | specify | 1605 | 1382 | Explicit creation with scoped criteria and revision. |
 | clarify | 1697 | 1474 | Working notes and previews only. No binding decision. |
 | plan | 1623 | 1397 | Initial plan. Amend through change. |
+| delegation | 2309 | 2089 | Inspect grants and relay signed requests to Core. |
 | review | 2635 | 2411 | Read reports and relay explicit approval of an exact selection. |
-| implement | 1952 | 1731 | Mandate, begin, report and bounded evidence. No auto-close. |
+| implement | 2033 | 1812 | Inspect scope, mandate, begin, report and bounded evidence. |
 | test | 1747 | 1521 | Host observation only. CLI test is a separate Python check. |
 | converge | 1664 | 1442 | Scoped corrections with criterion links. No new dependencies. |
 | policy | 1649 | 1425 | Explain the request. Changes remain pending. |
@@ -38,11 +39,15 @@ manifest digest. A version label alone cannot identify a development wheel.
 
 This table describes catalog intent and the shared CLI boundary. Run
 `python -B -m tests.test_action_catalog` to measure each UTF-8 Markdown entry including metadata.
-The 17 commands total 30,605 bytes. The 17 skills including their invocation policies total
-27,537 bytes. The synthesized name/help index is 933 bytes per host. These are source sizes.
+The 18 commands total 33,433 bytes. The 18 skills including their invocation policies total
+29,988 bytes. The synthesized name/help index is 995 bytes per host. These are source sizes.
 Discovery checks the Codex initial prompt for zero EvoSpec action names and bodies using visible
 and hidden controls. OpenCode reports invocation metadata only. Its initial prompt size, actual
 model behavior, billed tokens, native permission UI and personal approval remain unverified.
+
+Run the [delegation fixtures](../tests/test_delegation.py) with system OpenSSH on both platforms.
+Require the signed lifecycle and rejection cases to execute. A skip is not qualification.
+The fixtures use disposable keys, isolated trust directories and synthetic host sessions.
 
 For [chat review](standalone-cli.md#chat-review), the [scripted clients](../tests/test_explicit_workflow.py)
 share ten Tasks and 30 reports. Check the 15-report selection, remaining 15, stale proposal
@@ -52,7 +57,7 @@ cannot verify the speaker. Keep live user observations separate from these check
 
 At [b24582b][baseline], the five adapter resources totalled 138,221 bytes including the
 86,457-byte plugin, the 26,673-byte OpenCode skill and the 7,463-byte Direct skill.
-Compare the five files under `evospec/resources` excluding AGENTS.md with the 51 current
+Compare the five files under `evospec/resources` excluding AGENTS.md with the 54 current
 action files. The distribution changed scope. Neither total measures text sent to a model.
 
 Run `python -B -m unittest tests.test_explicit_workflow.ExplicitWorkflowTests.test_summary_large_utf8_and_lossless_pages`.

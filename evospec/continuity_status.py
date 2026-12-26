@@ -142,6 +142,7 @@ def _current_review_decision(
         if (
             decision["feature_id"] == feature_id
             and decision["feature_cycle"] == check.get("feature_cycle", cycle)
+            and (not decision.get("verdict_message_id", "").startswith("delegated:") or decision["feature_cycle"] == cycle)
             and decision["criterion_id"] == criterion["id"]
             and decision["criterion_digest"] == _digest(criterion)
             and decision["evidence_ref"] == check.get("evidence_ref")
@@ -873,6 +874,8 @@ def _readiness(
             "UNKNOWN" if feature["status"] == "CLOSED" else "PENDING"
         ),
         "pending_reviews": len(waiting), "rejected_reviews": len(rejected),
+        **({"acceptance_source": "DELEGATED"} if acceptance
+           and str(acceptance.get("observed_message_id")).startswith("delegated:") else {}),
         **({"next_review": {k: waiting[0][k] for k in ("task_id", "criterion_id")}} if waiting else {}),
     }
     if "discontinuation" in feature:
@@ -984,6 +987,23 @@ def _readiness(
     }
 
 
+def delegation_summary(root: Path, state: ContinuityStateData, feature_id: object) -> dict[str, object]:
+    if "delegation_history" not in state:
+        return {}
+    from .delegation import grant_status
+
+    summary = grant_status(root, state, feature_id)
+    last = next((e for e in reversed(state["delegation_history"]) if e["source"] == "DELEGATED"
+                 and e["statement"]["feature_id"] == feature_id), None)
+    if last:
+        summary["last_decision"] = {
+            "source": last["source"], "id": last["id"], "revision": last["revision"],
+            **{k: last["statement"][k] for k in ("grant_id", "grant_version", "feature_id", "cycle", "action",
+                                                 "actor", "reviewer", "reason")},
+        }
+    return {"delegation": summary}
+
+
 def _project_status(
     root: Path, state: ContinuityStateData, session_id: str,
     *, decision_view: str | None = None, decision_offset: int = 0, receipt_feature: str | None = None,
@@ -1052,6 +1072,7 @@ def _project_status(
         "mode": "COMPOSED", "revision": state["revision"],
         **({"approval_policy": state["approval_policies"][-1]} if "approval_policies" in state else {}),
         "default_feature_id": state["default_feature_id"],
+        **delegation_summary(root, state, selected),
         "selected_feature_id": selected,
         "selection_scope": "session" if session_id in state["session_features"] else (
             "automatic" if selected is not None else "none"
@@ -1947,6 +1968,12 @@ def compact_continuity_result(
         next_action = "Use /evospec.complete when ready to accept and close."
     else:
         next_action = "Review the current blockers and remaining criteria before continuing."
+    authority = cast(dict[str, object], result.get("delegation", {}))
+    action = str(readiness["next_action"]).lower()
+    if (authority.get("state") == "ACTIVE" and feature["id"] == result.get("selected_feature_id")
+            and readiness["status"] == "COMPLETE" and action in cast(list[str], authority["permissions"])
+            and not pending_detour and not cast(dict[str, object], feature["close_readiness"]).get("reconfirm")):
+        next_action = f"Inspect the signed delegation preview for {action}. Require current independent proofs."
     if historical_outcome_unknown:
         current["historical_outcome_unknown"] = True
         next_action += " Historical Outcome is unknown; the current Outcome is not confirmed as accepted."

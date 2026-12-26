@@ -1,0 +1,140 @@
+"""Construct a signed decision from current Core projections, never from caller-supplied evidence."""
+
+from __future__ import annotations
+
+from typing import cast
+
+from . import delegation
+from .continuity_documents import parse_all
+from .continuity_status import (
+    _continuity_feature_view, _continuity_state_view, _continuity_task_view, _current_review_decision, _project_status,
+)
+from .domain import (
+    ContinuityError, ContinuityFeatureDocument, ContinuityStateData, ContinuityTaskDocument, DelegationEvent,
+)
+from .lifecycle import _continuity_digest, _review_is_observed, continuity_current_checks, delegation_boundary
+from .persistence import ContinuityPersistence
+
+
+def _review_hash(
+    store: ContinuityPersistence, state: ContinuityStateData, check: dict[str, object],
+    prior: DelegationEvent | None,
+) -> str:
+    target = str(check["check_target"])
+    if target in state["documents"]:
+        raise ContinuityError("DELEGATION_BLOCKED", "review of managed documents requires a person")
+    digest = store.artifact_hash(target)
+    if digest is None:
+        raise ContinuityError("DELEGATION_BLOCKED", "delegated review requires an existing repository file: " + target)
+    ref = str(check["evidence_ref"])
+    if (check.get("review_sha256", digest) != digest
+            or prior and cast(dict[str, str], prior["statement"]["review_hashes"]).get(ref) != digest):
+        raise ContinuityError("REVIEW_EVIDENCE_STALE", "review target changed, submit a fresh report: " + target)
+    return digest
+
+
+def _evidence(
+    store: ContinuityPersistence, state: ContinuityStateData, feature: ContinuityFeatureDocument,
+    tasks: list[ContinuityTaskDocument], selected: set[str], action: str, reviewer: object,
+) -> dict[str, object]:
+    fid = feature["id"]
+    view = _continuity_feature_view(feature, state, tasks)
+    state_view = _continuity_state_view(state)
+    task_views = tuple(_continuity_task_view(t) for t in tasks)
+    criteria = {c["id"]: c for c in feature["criteria"]}
+    cycle = state["features"][fid]["cycle"]
+    decisions = {"delegated:" + e["id"]: e for e in state.get("delegation_history", [])
+                 if e["source"] == "DELEGATED" and e["statement"]["feature_id"] == fid}
+    attempts = {a["task_id"]: a for a in state["attempts"] if a.get("feature_id") == fid}
+    evidence: list[dict[str, object]] = []
+    review_hashes: dict[str, str] = {}
+    refs: list[str] = []
+    for task in tasks:
+        attempt = attempts.get(task["id"])
+        if attempt is None or attempt.get("feature_cycle") != cycle or not attempt.get("evidence_ref"):
+            raise ContinuityError("DELEGATION_BLOCKED", "require attributable implementation in this Feature cycle")
+        checks = continuity_current_checks(state_view, view, tasks=task_views, task_id=task["id"])
+        for cid in task["criteria_ids"]:
+            check = checks.get(cid)
+            if (not check or check.get("feature_cycle") != cycle or not check.get("evidence_ref")
+                    or check.get("status") not in ("VERIFIED", "REPORTED")):
+                raise ContinuityError("DELEGATION_BLOCKED", "missing or stale evidence for " + cid)
+            ref = str(check["evidence_ref"])
+            verdict = _current_review_decision(state, fid, cycle, criteria[cid], check, view.get("mandate_id"))
+            prior = decisions.get(verdict.get("verdict_message_id", "")) if verdict else None
+            if action != "review" or ref in selected:
+                if delegation_boundary(feature, task, cid) and not (_review_is_observed(verdict) and not prior):
+                    raise ContinuityError("HUMAN_REQUIRED", "resolve the human-only requirement for " + cid)
+                if check["check_kind"] == "review" and ref not in selected and not _review_is_observed(verdict):
+                    raise ContinuityError("DELEGATION_BLOCKED", "a current review is required for " + cid)
+            if ref in selected and check.get("mandate_id") != view.get("mandate_id"):
+                raise ContinuityError("REVIEW_EVIDENCE_STALE", "refresh the report under the current mandate")
+            if ref in selected or prior or (action != "review" and check.get("review_sha256")):
+                review_hashes[ref] = _review_hash(store, state, check, prior)
+            refs.append(ref)
+            evidence.append({"check": check, "review": verdict})
+    if not selected <= set(refs) or len(refs) != len(set(refs)):
+        raise ContinuityError("DELEGATION_BLOCKED", "ambiguous or superseded evidence")
+    if any(e["statement"]["actor"] == reviewer and e["statement"]["cycle"] == cycle for e in decisions.values()):
+        raise ContinuityError("SELF_REVIEW", "the reviewer already attested to implementing this Feature cycle")
+    return {
+        "evidence_refs": refs, "review_hashes": review_hashes,
+        "implementation_refs": [attempts[t["id"]]["evidence_ref"] for t in tasks],
+        "evidence_digest": _continuity_digest([attempts, evidence]),
+    }
+
+
+def decision_statement(
+    store: ContinuityPersistence, state: ContinuityStateData, session: str, data: dict[str, object],
+) -> dict[str, object]:
+    action = data.get("action")
+    fields = {"phase", "action", "feature_id", "reason", "assessment"}
+    if action == "review":
+        fields.add("evidence_refs")
+    if data["phase"] == "apply":
+        fields.add("signatures")
+    if not isinstance(action, str) or action not in delegation.ACTIONS or set(data) != fields:
+        raise ContinuityError("INVALID_REQUEST", "supply the exact signed decision fields")
+    if data["assessment"] != "FAVORABLE":
+        raise ContinuityError("DELEGATION_BLOCKED", "a favorable independent assessment is required")
+    fid = data["feature_id"]
+    if not isinstance(fid, str) or fid not in state["features"]:
+        raise ContinuityError("FEATURE_REQUIRED", "use an exact project Feature ID")
+    root = store.root
+    common = delegation.common(root, state, session, data)
+    head = delegation.active_grant(root, state, action, fid)
+    grant = head["statement"]
+    current = _project_status(root, state, session)
+    feature = cast(dict[str, object] | None, current.get("selected_feature"))
+    if ("status" in current or not feature or feature["id"] != fid or feature["status"] != "OPEN"
+            or feature["paused"] or feature.get("pending_evolution")):
+        raise ContinuityError("FEATURE_REQUIRED", "select an open, unpaused Feature with admitted scope")
+    parsed = parse_all(root, state, fid)
+    if any(state["documents"].get(path) != value for path, value in cast(
+        dict[str, str | None], parsed["bytes_digests"],
+    ).items()):
+        raise ContinuityError("DOCUMENT_DIVERGED", "admit changed Feature documents before delegation")
+    technical = cast(dict[str, object], feature["technical_readiness"])
+    if technical["status"] != "COMPLETE":
+        blockers = cast(list[dict[str, str]], technical["blockers"])
+        raise ContinuityError("DELEGATION_BLOCKED", "resolve technical blocker: " + blockers[0]["reason"])
+    mandate = cast(dict[str, object] | None, feature.get("mandate"))
+    if not mandate or mandate["mode"] != "ALL":
+        raise ContinuityError("DELEGATION_BLOCKED", "a whole-Feature implementation mandate is required")
+    selected = delegation.select_reviews(feature, data)
+    readiness = cast(dict[str, object], feature["close_readiness"])
+    acceptance = cast(dict[str, object], feature.get("acceptance") or {})
+    if action == "accept" and readiness["status"] not in ("ACCEPTANCE_REQUIRED", "ACCEPTANCE_STALE"):
+        raise ContinuityError("ACCEPTANCE_BLOCKED", "accept only eligible work without a current acceptance")
+    if action == "close" and (readiness["status"] != "READY" or acceptance.get("status") != "CURRENT"):
+        raise ContinuityError("ACCEPTANCE_REQUIRED", "closure requires the exact current acceptance")
+    refs = [str(row["evidence_ref"]) for row in selected]
+    evidence = _evidence(store, state, cast(ContinuityFeatureDocument, parsed["spec"]),
+                         cast(list[ContinuityTaskDocument], parsed["tasks"]), set(refs), action, grant["reviewer"])
+    return {
+        **common, "actor": grant["actor"], "reviewer": grant["reviewer"], "grant_id": head["id"],
+        "grant_version": grant["grant_version"], "feature_id": fid, "cycle": feature["cycle"],
+        "mandate_id": mandate["id"], "basis_digest": feature["completion_basis"], "review_refs": refs,
+        "acceptance_id": acceptance["id"] if action == "close" else None, "assessment": "FAVORABLE",
+        "attestation": delegation.ATTESTATION, **evidence,
+    }

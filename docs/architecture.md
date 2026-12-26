@@ -54,9 +54,14 @@ Pre-admission state needs no migration. Older Core versions do not understand
 the optional admission history or the managed project decision path; do not
 downgrade a ledger after adding scoped decisions.
 
-The action catalog generates 17 commands and 17 explicit-only skills. Both chat review
+The action catalog generates 18 commands and 18 explicit-only skills. Both chat review
 and [terminal review](standalone-cli.md#terminal-review) separate verdicts from
-whole-Feature acceptance and closure. Other protected decisions remain pending.
+whole-Feature acceptance and closure. [Signed delegation](standalone-cli.md#delegation)
+uses the same lifecycle mutations and writer lock. The optional schema 1 delegation history
+links each signed event to its exact verdicts, acceptance or closure. Publication checks the
+grant, physical directory, evidence and expiry again before recording the journal.
+Recovery finishes the already admitted journal. Reading history never needs a private key.
+Delegation cannot authorize governance changes, cancellation, deployment or release.
 Core preserves the provenance of historical receipts.
 See [migration](migration.md) for reader compatibility.
 

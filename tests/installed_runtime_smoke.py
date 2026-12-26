@@ -515,7 +515,7 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
             raise AssertionError(f"wheel includes retired adapter: {retired}")
     commands = {p.stem.removeprefix("evospec.") for p in (package / "opencode/commands").glob("evospec.*.md")}
     skills = package / "codex/skills"
-    if len(commands) != 17 or commands != {p.name.removeprefix("evospec-") for p in skills.glob("evospec-*")}:
+    if len(commands) != 18 or commands != {p.name.removeprefix("evospec-") for p in skills.glob("evospec-*")}:
         raise AssertionError("installed wheel lacks matching explicit actions")
     for action in commands:
         folder = skills / f"evospec-{action}"
@@ -532,8 +532,8 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
     for args in (("init", "--agent", "opencode", "--agent", "codex"), ("integrate", "--refresh"), ("doctor",)):
         _ = subprocess.run((str(cli), "--project", str(explicit_root), *args), cwd=workspace,
                            env=context.environment, capture_output=True, check=True, timeout=60)
-    if (len(list((explicit_root / ".opencode/commands").glob("evospec.*.md"))) != 17
-            or len(list((explicit_root / ".agents/skills").glob("evospec-*/SKILL.md"))) != 17
+    if (len(list((explicit_root / ".opencode/commands").glob("evospec.*.md"))) != 18
+            or len(list((explicit_root / ".agents/skills").glob("evospec-*/SKILL.md"))) != 18
             or any((explicit_root / name).exists() for name in (".evospec/continuity.json", ".opencode/plugins",
                                                                   ".codex/config.toml"))):
         raise AssertionError("unexpected explicit installation footprint")

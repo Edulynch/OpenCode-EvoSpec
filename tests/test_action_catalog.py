@@ -36,7 +36,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_public_vocabulary(self) -> None:
         expected = set("constitution stack adopt specify clarify plan review implement test converge "
-                       "policy discontinue complete list status use change".split())
+                       "policy delegation discontinue complete list status use change".split())
         self.assertEqual(len(ACTIONS), len(expected))
         self.assertEqual({a.name for a in ACTIONS}, expected)
 

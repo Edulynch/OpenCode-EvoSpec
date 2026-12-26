@@ -5,7 +5,9 @@ entry points `evospec-agent` and `evospec-agent-protocol` share its WorkflowServ
 They have no host confirmation flags. The registered CLI handles
 [agent-relayed chat decisions](standalone-cli.md#chat-review). Direct local confirmation
 uses [terminal review](standalone-cli.md#terminal-review). An agent cannot supply a relay
-through this JSON protocol. See [migration](migration.md) for historical readers.
+through this JSON protocol. The wire accepts only the read-only delegation operation
+with phase inspect. Use a registered CLI for [signed requests](standalone-cli.md#delegation).
+See [migration](migration.md) for historical readers.
 
 ## Composed continuity wire contract
 

@@ -53,9 +53,9 @@ class ExplicitTests(unittest.TestCase):
         installed = snapshot(self.root)
         for agent, manifest in EXPLICIT.items():
             hashes = json.loads(installed[manifest])["resources"]
-            self.assertEqual(len(hashes), 17 if agent == "opencode" else 34)
+            self.assertEqual(len(hashes), 18 if agent == "opencode" else 36)
             self.assertEqual(hashes, {name: sha256(installed[name]).hexdigest() for name in hashes})
-        self.assertEqual(len(installed.keys() - initial.keys()), 54)
+        self.assertEqual(len(installed.keys() - initial.keys()), 57)
         self.assertIn("Authority: UNINITIALIZED", self.cli("doctor"))
         self.assertEqual(self.cli(*BOTH), "CURRENT\n")
         self.assertEqual(self.cli("integrate", "--refresh"), "CURRENT\n")
@@ -141,7 +141,8 @@ class ExplicitTests(unittest.TestCase):
         resources = explicit_integration._resources
 
         def old(agent: str) -> dict[str, bytes]:
-            return {name: b"old" if name.endswith(".md") else data for name, data in resources(agent).items()}
+            return {name: b"old" if name.endswith(".md") else data for name, data in resources(agent).items()
+                    if "delegation" not in name}
 
         with patch.object(explicit_integration, "_resources", old):
             self.cli(*BOTH)
@@ -164,6 +165,17 @@ class ExplicitTests(unittest.TestCase):
         self.cli("integrate", "update")
         self.assertIn("Readiness: READY", self.cli("doctor"))
         self.assertEqual(self.cli(*BOTH), "CURRENT\n")
+
+    def test_previous_catalog_does_not_own_new_delegation_files(self) -> None:
+        resources = explicit_integration._resources
+        with patch.object(explicit_integration, "_resources",
+                          lambda agent: {k: v for k, v in resources(agent).items() if "delegation" not in k}):
+            self.cli(*BOTH)
+        path = ".opencode/commands/evospec.delegation.md"
+        (self.root / path).write_bytes(b"local command")
+        before = snapshot(self.root)
+        self.assertIn(path, self.cli("integrate", "--refresh", code=2))
+        self.assertEqual(snapshot(self.root), before)
 
     def test_local_cli_imports_no_providers(self) -> None:
         program = """

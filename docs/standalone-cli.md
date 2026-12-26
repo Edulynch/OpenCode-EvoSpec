@@ -1,6 +1,6 @@
 # Standalone CLI
 
-This guide covers v0.22.0. The [release guide][published] covers v0.20.0.
+This guide covers v0.22.0 and source-only additions marked below. The [release guide][published] covers v0.20.0.
 Read [migration](migration.md) before switching versions.
 
 [published]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/standalone-cli.md
@@ -25,6 +25,102 @@ Installing resources does not grant permission to run a workflow or authorize a 
 
 Use `evospec integrate AGENT --remove` to disconnect. Preview with `--dry-run`.
 Retired registrations require removal with their original executable.
+
+## Delegation
+
+**Source after v0.22.0.** The default is human review. A project owner may authorize one
+implementing actor and a separate reviewer to finish eligible work without a prompt per Feature.
+This is independent of the working notes policy. A grant never authorizes release, deployment,
+cancellation, destructive operations or governance changes.
+
+### Establish trust
+
+1. Upgrade every reader and refresh the owned actions. Check `evospec doctor`.
+   In an initialized project, run `evospec delegation --json` to find `owner_key_path`.
+   The path uses the repository ID. Signed grants also bind the physical directory.
+   Project instructions, session metadata, working notes and requests to implement cannot grant authority.
+2. Have a trusted administrator provision one OpenSSH Ed25519 **public** key there, under
+   `/etc/evospec/owners` or the Windows Common Files directory in a subfolder named `EvoSpec\owners`.
+   Protect the directory and key from project writers. Only a holder of the corresponding
+   owner signing key can issue, replace or revoke a grant. Losing the anchor blocks delegated
+   writes. Restore it to revoke normally. Provisioning and key recovery belong to the operator.
+3. Use the system OpenSSH `ssh-keygen` with SSH signature support. Keep the three signing keys
+   in independent custody outside the workspace. The owner must verify the assignment of keys
+   to people or services. Core verifies distinct signatures. It cannot detect one person controlling
+   several keys, a dishonest attestation, a compromised system clock or direct ledger tampering.
+   The host supplies the independent review and signing services. EvoSpec runs no model or signer.
+
+### Grant or replace permissions
+
+Use `$evospec-delegation` or `/evospec.delegation`. For the CLI, keep the registered client prefix
+and same session. Run `delegation --json` and inspect the project, grant, keys, expiry and revision.
+Pass one JSON object to `delegation --revision N --data - --json` on stdin. For example, replace
+the placeholders below with canonical public keys without comments.
+
+```json
+{
+  "phase": "preview", "action": "grant", "reason": "Routine documentation changes",
+  "actor": "ssh-ed25519 ACTOR_BASE64", "reviewer": "ssh-ed25519 REVIEWER_BASE64",
+  "features": "*", "permissions": ["review", "accept", "close"],
+  "expires_at": "2027-06-30T23:59:59Z"
+}
+```
+
+Use `"*"` for current and future Features or a list of up to 200 exact Feature IDs.
+Each permission stands alone. Set `expires_at` to a future UTC timestamp or explicitly to
+`null` for no expiry. A new signed grant replaces all prior permissions for the project.
+
+Inspect the returned statement before signing. The signer receives the exact ASCII bytes of
+`continuity.signing_text`, including the final LF. Never reformat the JSON, add another newline
+or use the proposal ID as consent. On the signer's trusted system, for example, extract the
+message from the saved preview and sign the inspected bytes using the indicated namespace.
+
+```sh
+python -c 'import json,sys; sys.stdout.buffer.write(json.load(sys.stdin)["continuity"]["signing_text"].encode("ascii"))' < preview.json > request.txt
+ssh-keygen -Y sign -f /secure/owner -n evospec-owner-v1 request.txt
+```
+
+Send the same request at the same revision with `"phase":"apply"` instead of `"preview"`.
+Add `"signatures":{"owner":"..."}` with the full ASCII-armored text of `request.txt.sig`
+encoded as a JSON string. Expect `OWNER_SIGNED` and an active grant. Never submit private keys.
+See the [OpenSSH signature instructions](https://man.openbsd.org/ssh-keygen.1#Y) for signer options.
+
+### Finish eligible work
+
+Check `status --json` and implementation preflight before work. Inspect current evidence with
+`review FEATURE --json`. Select the active Feature and complete its whole-Feature mandate and
+mandatory checks. Use repository files as review targets for delegated reports. Reread technical
+blockers on failure. Ordinary work can continue independently.
+
+For each authorized action, preview then apply a **fresh** request as above. For example,
+
+```json
+{
+  "phase": "preview", "action": "review", "feature_id": "F-EXACT_ID",
+  "evidence_refs": "all", "assessment": "FAVORABLE", "reason": "The CSV example matches the output."
+}
+```
+
+- For `review`, choose `"all"` or up to 200 distinct pending evidence references.
+  For `accept` and `close`, omit `evidence_refs`. Closing consumes the current acceptance.
+- The actor signs responsibility for the identified implementation. The reviewer must examine the
+  actual work and current evidence independently. Both sign the same statement, using namespaces
+  `evospec-actor-v1` and `evospec-reviewer-v1` respectively. Submit both proofs as
+  `"signatures":{"actor":"...","reviewer":"..."}`. Only submit a favorable assessment when warranted.
+- Inspect the `DELEGATED` receipt and read the new revision after each write. Stop on a missing
+  reviewer, failed or ambiguous evidence, a changed grant or a stale preview. Never replay signatures.
+  Mark protected criteria with `[human-only]`, `[participant]` or `[product-decision]` in their description.
+  Keep real participant tests and open product decisions with the owner even when text lacks markers.
+  A reviewer must decline to sign unresolved work. A new cycle needs current work and new evidence.
+
+### Return to human decisions
+
+Preview `{"phase":"preview","action":"revoke","reason":"Return to human decisions"}`
+and apply it with the owner's signature. Check for `REVOKED`. Revoking between review and closure
+stops delegated closure. Ordinary human review stays available. Past decisions retain their sources.
+Inspect the latest event with `delegation --json`. To walk older entries pass
+`{"phase":"inspect","offset":1}` at that revision, then follow `next_offset` until null.
+Use the audit trail to reconcile an interrupted client before taking any further action.
 
 ## Chat review
 
@@ -350,6 +446,7 @@ interaction. Every row uses the result and failure rules below.
 | --- | --- | --- |
 | `session open` | Local locator only | Exact root, no caller-supplied identity |
 | `status`, `list` | R status, list | Current selection or list, optional exact selector for list |
+| `delegation` | R inspect or preview, P apply | Use a registered client and signed proofs for changes |
 | `review FEATURE` | R review | Feature ID, optional work view and offset at a pinned revision |
 | `review FEATURE --propose SCOPE` | R review | Registered client and JSON. No paging flags |
 | Add `--relay PROPOSAL_ID` | P review_decision, complete or discontinue | Same client, scope and revision |

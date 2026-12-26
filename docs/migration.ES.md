@@ -13,6 +13,11 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Aprueba la selección. Confirma el cierre en `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Confirmaciones separadas para revisión y cierre. |
 
+**El código posterior a v0.22.0** agrega la [delegación firmada](standalone-cli.md#delegation).
+Actualiza los dos clientes y todos los lectores antes de conceder el primer permiso.
+Las versiones anteriores rechazan el historial nuevo incluso después de revocar el permiso.
+Para volver a las decisiones humanas, revoca el permiso en la versión actual y conserva el historial.
+
 La versión v0.21.0 retiró el plugin, MCP, Direct, la confirmación privada y
 `direct --ordinary`. El [paquete v0.20.0][release] aún usa los adaptadores anteriores.
 Carece de `init`, de las skills individuales y de la revisión en terminal. La adopción, las
