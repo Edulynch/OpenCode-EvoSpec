@@ -2,6 +2,24 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.23.0 - Delegate Feature decisions in chat
+
+- Use `$evospec-delegation` in Codex or `/evospec.delegation` in OpenCode to
+  grant, inspect or revoke project permissions. Choose review, acceptance
+  and closure independently. One chat confirmation covers current and future
+  Features until revoked. Human decisions remain the default.
+- The client relays consent and assigns an independent reviewer. Core checks
+  separate sessions, current evidence and permissions. It cannot authenticate
+  people. Signed grants support selected Features and expiry. Chat cannot
+  override a signed project.
+- Human-only decisions stay with the owner. Delegation excludes releases,
+  deployments, cancellation and governance changes. This version also
+  clarifies cancellation prompts and the OpenCode closure preview.
+- **Upgrade every reader before granting permissions.** Keep a backup, update
+  the CLI, preview `evospec integrate --refresh --dry-run`, then apply
+  `evospec integrate --refresh`. Reload clients and check `evospec doctor`.
+  Earlier releases reject delegation history even after revocation.
+
 ## 0.22.0 - Cancel unused corrections from chat
 
 - Use `$evospec-discontinue` in Codex or `/evospec.discontinue` in OpenCode

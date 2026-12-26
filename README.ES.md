@@ -26,10 +26,10 @@ preparar un plan o registrar el trabajo.
 
 Elige la guía que corresponde a tu versión. Necesitas [uv][uv], Git y Python 3.11 o posterior.
 
-- 📦 **v0.22.0.** Sigue la [guía de instalación][source] para usar las acciones de esta página.
+- 📦 **v0.23.0.** Sigue la [guía de instalación][source] para usar las acciones de esta página.
   Comprueba `evospec init --help` antes de conectar el proyecto.
 - **Instalaciones de v0.20.0.** La [guía anterior][stable] cubre el plugin de OpenCode,
-  MCP y Direct, retirados en esta versión.
+  MCP y Direct, retirados en v0.21.0.
 - 🔁 **¿Ya conectaste el proyecto?** Lee la [guía de migración](docs/migration.ES.md) antes de cambiar.
 
 En una carpeta vacía o en la raíz de un proyecto existente, elige OpenCode, Codex o ambos.
