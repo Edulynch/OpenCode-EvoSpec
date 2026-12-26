@@ -34,6 +34,15 @@ before asking again. Permission to run a command never counts as approval.
 The [live Build trial](release-readiness.md#live-chat) used separate replies for approval
 and closure. Keep one OpenCode session throughout. Kael remains pending.
 
+<a id="cancel"></a>
+
+### Cancel an unused correction
+
+[Source after v0.21.0](standalone-cli.md#cancel-an-unused-correction) supports permanent
+cancellation in either chat. Before writing a cancellation, update every reader to a build
+that understands agent-relayed cancellation receipts and refresh the installed actions.
+The v0.21.0 reader rejects these records. Preserve a compatible reader for rollback.
+
 ### 🔐 Check readers
 
 Before writing new records, upgrade every reader, including teammates, automation and bound

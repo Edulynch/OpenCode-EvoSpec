@@ -1355,6 +1355,15 @@ def _project_status(
                 **({"reconfirm": {"count": len(reconfirm), "items": reconfirm[:10]}} if reconfirm else {}),
             },
         }
+        if (feature["kind"] == "CORRECTION" and current_status == "OPEN" and feature_id == selected
+                and feature_state["cycle"] == 1 and not pending_evolution and not feature_view["paused"]
+                and state["execution"] is None and feature_mandate is None and not feature_view["acceptance_history"]
+                and not feature_view["task_events"] and not pending_review_decisions
+                and all(task["attempts"] == 0 for task in task_projection)
+                and all(row["evidence_status"] == "PENDING" for row in criterion_projection)
+                and not any(item.get("feature_id") == feature_id for item in state["checks"])
+                and not any(item["feature_id"] == feature_id for item in state.get("review_decisions", []))):
+            feature_view["can_cancel"] = True
         if feature_mandate is not None:
             feature_view["mandate"] = _implementation_projection(
                 state, feature_mandate, feature, tasks,

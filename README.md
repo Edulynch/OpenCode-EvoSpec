@@ -103,7 +103,7 @@ Choose the column for your host. The [OpenCode guide](docs/opencode.md) and
 | 🧪 `/evospec.test` | `$evospec-test` | Try existing behavior without recording evidence. |
 | 🔧 `/evospec.converge` | `$evospec-converge` | Fix a demonstrated gap and retest. |
 | ⚙️ `/evospec.policy` | `$evospec-policy` | Request a change to the working notes policy. |
-| 🛑 `/evospec.discontinue` | `$evospec-discontinue` | Request cancellation or NO_GO without delivery. |
+| 🛑 `/evospec.discontinue` | `$evospec-discontinue` | [Cancel a correction](docs/migration.md#cancel) (source). |
 | ✅ `/evospec.complete` | `$evospec-complete` | Confirm acceptance and closure separately. |
 | 📋 `/evospec.list` | `$evospec-list` | Find Features and their codes. |
 | 📊 `/evospec.status` | `$evospec-status` | See progress, evidence and blockers. |

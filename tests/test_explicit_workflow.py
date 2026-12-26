@@ -571,6 +571,90 @@ class ExplicitWorkflowTests(unittest.TestCase):
                         self.assertEqual(json.loads(execute(self.root, json.dumps(payload)))["error"]["code"], code)
         self.assertEqual(snapshot(self.root), before)
 
+    def correction(self, revision: int) -> str:
+        result = WorkflowService.open(self.root).continuity("change", revision, "fixture", {
+            "title": "Duplicate", "outcome": "Duplicate of 001", "task_title": "Unused",
+            "criteria": spec("Duplicate")["criteria"],
+        })
+        return str(result["default_feature_id"])
+
+    def test_cancel_correction(self) -> None:
+        original = self.send(CODEX, "specify", 0, spec("Original"))["feature"]["id"]
+        revision = 1
+        for client, name in ((CODEX, "codex"), (self.oc, "opencode")):
+            fid = self.correction(revision)
+            self.call(client, "use", fid, "--revision", str(revision + 1))
+            revision += 2
+            before = snapshot(self.root)
+            args = ("review", fid, "--propose", "cancel", "--reason", "Duplicado de 001")
+            preview = self.call(client, *args)["proposal"]
+            self.assertEqual((preview["reason"], preview["outcome"], preview["action"]),
+                             (args[-1], "CANCELED", "discontinue"))
+            relay = ("--revision", str(revision), "--relay", preview["proposal_id"])
+            self.call(client, *args[:-1], "Changed", *relay, error="STALE_PROPOSAL")
+            self.call(self.local, *args, *relay, error="INVALID_REQUEST")
+            self.assertEqual(snapshot(self.root), before)
+            result = self.call(client, *args, *relay)
+            self.assertEqual(result["receipt"]["source"], "AGENT_RELAYED")
+            self.assertEqual(result["status"], "CANCELED")
+            revision += 1
+            state = json.loads(self.ledger.read_bytes())
+            self.assertEqual(state["revision"], revision)
+            stop = state["features"][fid]["discontinuation"]
+            self.assertEqual(stop["message_id"], f"agent-relay:{name}:discontinue:" + preview["proposal_id"])
+            self.assertEqual(stop["reason"], args[-1])
+            self.assertEqual(stop["source"], "AGENT_RELAYED")
+            invalid = json.loads(self.ledger.read_bytes())
+            invalid["features"][fid]["discontinuation"]["message_id"] = "agent-relay:codex:complete:" + preview["proposal_id"]
+            with self.assertRaises(ContinuityError):
+                validate_continuity_state(invalid)
+            historical = json.loads(self.ledger.read_bytes())
+            historical["features"][fid]["discontinuation"].update(
+                source="OPENCODE_NATIVE_COMMAND", message_id=f"discontinue:{fid}:{revision - 1}",
+            )
+            validate_continuity_state(historical)
+            self.assertFalse(state.get("closures") or state.get("acceptances"))
+            self.assertIn("Canceled", (self.root / "specs/README.md").read_text("utf8"))
+            after = snapshot(self.root)
+            self.call(client, *args, *relay, error="STALE_REVISION")
+            self.send(client, "implement", revision, {"feature_id": fid, "phase": "start"},
+                      error="FEATURE_DISCONTINUED")
+            self.assertNotIn("next_task", self.call(client, "status"))
+            self.assertEqual(self.call(self.local, "use")["feature"]["id"], original)
+            review = self.call(self.local, "review", fid)["review_feature"]
+            self.assertEqual(review["technical_readiness"]["status"], "DISCONTINUED")
+            self.assertEqual(snapshot(self.root), after)
+
+    def test_cancel_boundaries(self) -> None:
+        original = self.send(CODEX, "specify", 0, spec("Original"))["feature"]["id"]
+        args = ("--propose", "cancel", "--reason", "Duplicate")
+        self.call(CODEX, "review", original, *args, error="CANCEL_BLOCKED")
+        fid = self.correction(1)
+        self.call(CODEX, "review", fid, *args, error="CANCEL_BLOCKED")
+        self.call(CODEX, "use", fid, "--revision", "2")
+        before = snapshot(self.root)
+        for reason in (" ", "x\ny", "á" * 513):
+            self.call(CODEX, "review", fid, *args[:-1], reason, error="INVALID_REQUEST")
+        self.call(CODEX, "review", fid, "--propose", "NO_GO", error="INVALID_REQUEST")
+        self.call(CODEX, "review", fid, "--propose", "cancel", error="INVALID_REQUEST")
+        token = self.call(CODEX, "review", fid, *args)["proposal"]["proposal_id"]
+        relay = ("--revision", "3", "--relay", token)
+        self.call(self.oc, "review", fid, *args, *relay, error="STALE_PROPOSAL")
+        self.call(CODEX, "review", fid, *args, *relay, thread="f" + THREAD[1:], error="STALE_PROPOSAL")
+        self.assertEqual(snapshot(self.root), before)
+        with patch("evospec.chat_review.project_directory_id", return_value=(0, 0)):
+            self.call(CODEX, "review", fid, *args, *relay, error="STALE_PROPOSAL")
+        doc, = self.root.glob("specs/002-*/spec.md")
+        saved = doc.read_bytes()
+        doc.write_bytes(saved.replace(b"Duplicate of 001", b"Revised scope"))
+        changed = snapshot(self.root)
+        self.assertNotEqual(changed, before)
+        self.call(CODEX, "review", fid, *args, *relay, error="STALE_PROPOSAL")
+        self.assertEqual(snapshot(self.root), changed)
+        doc.write_bytes(saved)
+        self.send(CODEX, "implement", 3, {"feature_id": fid, "phase": "start"})
+        self.call(CODEX, "review", fid, *args, error="CANCEL_BLOCKED")
+
     def test_explicit_paths_and_protected_blockers_offline(self) -> None:
         # Positive and negative controls: CLI projections only, no host process or network.
         with patch("subprocess.Popen", side_effect=AssertionError("unexpected child process")):
@@ -579,7 +663,7 @@ class ExplicitWorkflowTests(unittest.TestCase):
                 self.assertEqual(main(("help", action.name), output), 0)
                 guide = output.getvalue()
                 self.assertIn(action.effect, guide)
-                if action.name in ("policy", "discontinue"):
+                if action.name == "policy":
                     self.assertIn("Blocked in the CLI", guide)
                 elif action.name == "complete":
                     self.assertIn("--propose close", guide)

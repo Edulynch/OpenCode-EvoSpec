@@ -12,9 +12,13 @@ from .domain import ContinuityError, relay_client
 from .integrations import project_directory_id
 
 
+def relay_action(scope: str) -> str:
+    return {"close": "complete", "cancel": "discontinue"}.get(scope, "review_decision")
+
+
 def proposal(
     root: Path, identity: tuple[int, int], session: str, revision: int,
-    feature: dict[str, object], scope: str,
+    feature: dict[str, object], scope: str, reason: object = None,
 ) -> dict[str, object]:
     """Build a stateless scope check. The digest neither authenticates nor authorizes the user."""
     if feature["status"] != "OPEN" or feature["paused"] or feature.get("pending_evolution"):
@@ -22,7 +26,12 @@ def proposal(
     pending = cast(list[dict[str, object]], feature["pending_review_decisions"])
     readiness = cast(dict[str, object], feature["close_readiness"])
     selected: list[dict[str, object]] = []
-    if scope == "close":
+    if scope == "cancel":
+        if not feature.get("can_cancel"):
+            raise ContinuityError("CANCEL_BLOCKED", "select an open, unused correction without a mandate")
+        if not isinstance(reason, str) or not reason.strip() or not reason.isprintable() or len(reason.encode()) > 1024:
+            raise ContinuityError("INVALID_REQUEST", "give a visible reason of up to 1024 UTF-8 bytes")
+    elif scope == "close":
         if (pending or not feature["reviews_observed"]
                 or readiness["status"] not in ("READY", "ACCEPTANCE_REQUIRED", "ACCEPTANCE_STALE")):
             raise ContinuityError("CLOSE_BLOCKED", "inspect review and resolve outstanding criteria or blockers")
@@ -54,7 +63,9 @@ def proposal(
         "project": str(root), "revision": revision, "scope": scope,
         "client": relay_client(session),
         "mandate_id": mandate["id"] if mandate else None,
-        "action": "complete" if scope == "close" else "review_decision",
+        "action": relay_action(scope),
+        **({"reason": reason, "outcome": "CANCELED", "effect": "Permanent. No delivery, acceptance or closure."}
+           if scope == "cancel" else {}),
         "feature": {k: feature[k] for k in ("id", "code", "title", "cycle", "outcome")},
         "task_count": len(cast(list[object], feature["tasks"])),
         "criterion_count": len(cast(list[object], feature["criteria"])),
@@ -74,19 +85,25 @@ def resolve(
     """Under the Core writer lock, derive every ballot from the current review."""
     client = relay_client(session)
     scope = data.get("scope")
-    if client is None or set(data) != {"feature_id", "scope"} or not isinstance(scope, str):
+    expected = {"feature_id", "scope"}
+    if operation == "discontinue":
+        expected.add("reason")
+    if client is None or set(data) != expected or not isinstance(scope, str):
         raise ContinuityError("INVALID_REQUEST", "relay requires a client, Feature ID and exact scope")
     features = cast(list[dict[str, object]], current.get("features", []))
     feature = next((row for row in features if row["id"] == data["feature_id"]), None)
     if feature is None or "status" in current:
         raise ContinuityError("FEATURE_REQUIRED", "resolve project status and review the exact Feature again")
-    preview = proposal(root, project_directory_id(root), session, cast(int, current["revision"]), feature, scope)
+    preview = proposal(root, project_directory_id(root), session, cast(int, current["revision"]),
+                       feature, scope, data.get("reason"))
     if preview["action"] != operation or preview["proposal_id"] != relay:
         raise ContinuityError("STALE_PROPOSAL", "scope changed. Present a fresh proposal and ask again.")
     fields = {"feature_id": feature["id"], "basis_digest": feature["completion_basis"]}
     if preview["mandate_id"]:
         fields["mandate_id"] = preview["mandate_id"]
-    if operation == "review_decision":
+    if operation == "discontinue":
+        fields.update(reason=preview["reason"])
+    elif operation == "review_decision":
         fields["decisions"] = [
             {"criterion_id": row["criterion_id"], "evidence_ref": row["evidence_ref"],
              "decision": "ACCEPTED", "reason": "Explicit approval relayed by the agent."}

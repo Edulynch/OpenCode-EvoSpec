@@ -104,7 +104,7 @@ Elige la columna de tu cliente. Las guías de [OpenCode](docs/opencode.ES.md) y
 | 🧪 `/evospec.test` | `$evospec-test` | Prueba el comportamiento sin guardar evidencia. |
 | 🔧 `/evospec.converge` | `$evospec-converge` | Corrige una falla comprobada y vuelve a probar. |
 | ⚙️ `/evospec.policy` | `$evospec-policy` | Solicita un cambio de política de notas. |
-| 🛑 `/evospec.discontinue` | `$evospec-discontinue` | Solicita cancelar o registrar NO_GO sin entrega. |
+| 🛑 `/evospec.discontinue` | `$evospec-discontinue` | [Cancela corrección](docs/migration.ES.md#cancel) (fuente). |
 | ✅ `/evospec.complete` | `$evospec-complete` | Confirma por separado la aceptación y el cierre. |
 | 📋 `/evospec.list` | `$evospec-list` | Consulta las funcionalidades y sus códigos. |
 | 📊 `/evospec.status` | `$evospec-status` | Consulta avance, evidencia y bloqueos. |
