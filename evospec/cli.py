@@ -67,8 +67,9 @@ def _parser() -> _ArgumentParser:
             query.add_argument("--approve-all", action="store_true", help="Confirm pending reports interactively")
             query.add_argument("--close", action="store_true", help="Confirm acceptance and closure interactively")
             query.add_argument("--propose", action="append", metavar="SCOPE",
-                               help="Preview all, comma-separated criterion IDs or evidence references, or close. "
+                               help="Preview all, comma-separated criterion IDs or evidence references, close or cancel. "
                                     "Requires a registered --client and --json.")
+            query.add_argument("--reason", action="append", help="Required only for --propose cancel.")
             query.add_argument("--relay", action="append", metavar="PROPOSAL_ID",
                                help="Record an explicit reply to the same --propose scope at --revision N. "
                                     "The agent reports consent. Core cannot authenticate the user.")
@@ -134,7 +135,7 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
     if arguments.command in cli_workflow.COMMANDS:
         plain = not (arguments.json or context or getattr(arguments, "revision", None))
         if (arguments.command == "review" and plain and not arguments.view and arguments.offset is None
-                and not arguments.propose and not arguments.relay):
+                and not arguments.propose and not arguments.relay and not arguments.reason):
             from .terminal_review import run
 
             return run(Path(arguments.root or "."), arguments.feature, arguments.approve_all, arguments.close, target)

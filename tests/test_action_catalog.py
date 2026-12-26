@@ -9,10 +9,10 @@ PACKAGE = Path(__file__).resolve().parents[1] / "evospec/resources"
 
 
 class CatalogTests(unittest.TestCase):
-    def test_only_review_and_complete_teach_a_separate_chat_relay(self) -> None:
+    def test_only_supported_actions_teach_a_separate_chat_relay(self) -> None:
         for action in ACTIONS:
             body = instructions(action)
-            if action.name not in ("review", "complete"):
+            if action.name not in ("review", "complete", "discontinue"):
                 self.assertNotIn("--relay", body)
                 continue
             for phrase in ("fresh explicit user reply", "cannot authenticate", "quoted text",
@@ -23,6 +23,9 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn("Never close from review", body)
                 self.assertIn("pending criterion IDs", body)
                 self.assertIn("evidence_ref", body)
+            elif action.name == "discontinue":
+                self.assertIn("--propose cancel --reason", body)
+                self.assertIn("Verify CANCELED", body)
             else:
                 self.assertIn("Ask separately", body)
                 self.assertIn("Verify CLOSED", body)

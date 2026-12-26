@@ -315,7 +315,7 @@ def execute(
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
     source: ToolDecisionSource | None = "OPENCODE_TOOL_PERMISSION" if opencode_observed else None
     if agent_relay is not None and (
-        source or terminal_receipt is not None or operation not in ("review_decision", "complete")
+        source or terminal_receipt is not None or operation not in ("review_decision", "complete", "discontinue")
         or not isinstance(agent_relay, str) or not re.fullmatch(r"[0-9a-f]{64}", agent_relay)
     ):
         raise ContinuityError("INVALID_REQUEST", "invalid agent relay")
@@ -596,7 +596,7 @@ def _execute_operation(
     if operation == "approval_policy":
         return _set_policy(store, state, session_id, data, observation_source)
     if operation == "discontinue":
-        return _discontinue(store, state, session_id, data, observation_source)
+        return _discontinue(store, state, session_id, data, observed_message_id)
     if operation == "working_note":
         return _append_working_note(store, state, session_id, data)
     if (operation == "clarify" and data.get("decision_phase") != "preview"
@@ -1108,12 +1108,12 @@ def _set_policy(
 
 def _discontinue(
     store: ContinuityPersistence, state: ContinuityStateData, session: str, data: dict[str, object],
-    source: ToolDecisionSource | None,
+    message_id: str | None,
 ) -> dict[str, object]:
     """Record a terminal non-delivery outcome without running the acceptance or closure workflow."""
-    if source != "OPENCODE_TOOL_PERMISSION":
+    if message_id is None:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a protected discontinuation decision is required")
-    _keys(data, {"feature_id", "basis_digest", "outcome", "reason"})
+    _keys(data, {"feature_id", "basis_digest", "reason"})
     fid = _selected_feature(state, session, data.get("feature_id"))
     entry = state["features"][fid]
     if entry["status"] != "OPEN":
@@ -1124,10 +1124,7 @@ def _discontinue(
         raise ContinuityError("OUTCOME_UNKNOWN", "reconcile the checkpoint before discontinuing")
     if fid in state["paused_features"]:
         raise ContinuityError("FEATURE_PAUSED", "resume paused work before discontinuing")
-    outcome = data.get("outcome")
-    reason = _text(data.get("reason"), "reason", maximum=1024).strip()
-    if outcome not in ("CANCELED", "NO_GO") or not reason.isprintable():
-        raise ContinuityError("INVALID_REQUEST", "choose CANCELED or NO_GO and a visible reason")
+    reason = _text(data.get("reason"), "reason", maximum=1024)
     parsed = _parse_all_documents(store.root, state, fid)
     reads = dict(cast(dict[str, str | None], parsed["bytes_digests"]))
     basis = _completion_basis_digest(fid, entry["cycle"], reads)
@@ -1135,17 +1132,16 @@ def _discontinue(
         raise ContinuityError("STALE_REVISION", "review the current admitted Feature documents")
     reads.update(_governance_read_digests(state))
     revision = state["revision"] + 1
-    message_id = f"discontinue:{fid}:{state['revision']}"
     if any(item.get("discontinuation", {}).get("message_id") == message_id for item in state["features"].values()):
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "discontinuation decision already used")
     candidate = _copy_state(state)
     candidate["revision"] = revision
     target = candidate["features"][fid]
-    target["status"] = "NO_GO" if outcome == "NO_GO" else "CANCELED"
+    target["status"] = "CANCELED"
     target["discontinuation"] = {
         "feature_id": fid, "cycle": entry["cycle"], "revision": revision, "outcome": target["status"],
         "reason": reason, "session_id": session, "basis_digest": basis, "message_id": message_id,
-        "source": "OPENCODE_NATIVE_COMMAND",
+        "source": "AGENT_RELAYED",
     }
     title = cast(ContinuityFeatureDocument, parsed["spec"])["title"]
     writes = _index_write_selected(store.root, candidate, fid, title)

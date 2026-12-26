@@ -1,6 +1,6 @@
 # Standalone CLI
 
-This guide covers v0.21.0. The [release guide][published] covers v0.20.0.
+This guide covers v0.21.0 and explicitly marked source additions. The [release guide][published] covers v0.20.0.
 Read [migration](migration.md) before switching versions.
 
 [published]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/standalone-cli.md
@@ -65,6 +65,26 @@ On ambiguity, silence, cancellation, denial or lost session, stop. A tool result
 or shell permission never counts as consent. Discard the proposal. After interruption read status,
 reconcile any pending publication, and inspect the recorded decisions before asking again.
 Never replay a write blindly. A changed project, session, revision or evidence needs a fresh proposal.
+
+## Cancel an unused correction
+
+Available in source after v0.21.0. Upgrade all readers and refresh both clients before
+recording a cancellation. The v0.21.0 reader rejects the new receipt.
+
+Invoke `$evospec-discontinue` or `/evospec.discontinue` with the exact active correction and
+a reason. The agent checks `use --json` and previews
+`review FEATURE --propose cancel --reason "Duplicate of 001" --json` with the same client
+and session. Use a single printable line of up to 1024 UTF-8 bytes. Do not include secrets.
+Inspect the project, ID, cycle, revision and exact reason. Only a fresh explicit reply to
+that proposal permits the [chat relay](#chat-review). Core trusts the agent to convey the
+reply and cannot authenticate the speaker.
+
+Cancellation permanently sets `CANCELED` and retains the history without delivery, acceptance
+or closure. Reread the correction and check its reason. An existing session may still display
+the record but cannot start work on it. A new automatic selection skips it. The original
+Feature is unchanged. Only an open, unpaused correction in its first cycle without a mandate,
+work attempts, evidence or delivery decisions is eligible. Reconcile outstanding execution
+first. Ordinary Features, `NO_GO`, merging, deleting and reopening are outside this action.
 
 ## Terminal review
 
@@ -332,7 +352,7 @@ interaction. Every row uses the result and failure rules below.
 | `status`, `list` | R status, list | Current selection or list, optional exact selector for list |
 | `review FEATURE` | R review | Feature ID, optional work view and offset at a pinned revision |
 | `review FEATURE --propose SCOPE` | R review | Registered client and JSON. No paging flags |
-| Same proposal plus `--relay PROPOSAL_ID` | P review_decision or complete | Same client, scope and revision |
+| Add `--relay PROPOSAL_ID` | P review_decision, complete or discontinue | Same client, scope and revision |
 | `use` | R use without data, W use with target | Exact Feature, session scope by default |
 | `specify` | W specify | Title, outcome, criteria, optional increments, tasks and plan |
 | `plan` | W plan | Feature, plan text, bindings or work rows. Preserve 16,384 UTF-8 bytes |
@@ -351,7 +371,7 @@ interaction. Every row uses the result and failure rules below.
 | `review FEATURE --approve-all` | P review_decision | Displayed reports and document basis, up to 200 per batch |
 | `review FEATURE --close` | P complete | Fresh basis, checks and separate interactive whole-Feature confirmation |
 
-Leave governance decisions, adoption, policy changes, discontinuation and rejection pending.
+Leave governance decisions, adoption, policy changes, other discontinuation outcomes and rejection pending.
 The local review flow uses fresh terminal receipts, independent of ordinary handles.
 Keep both terminal prompts interactive. Refuse redirected confirmation and terminal flags with JSON.
 A cancelled close leaves a previously confirmed batch intact.

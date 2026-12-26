@@ -993,7 +993,9 @@ def _validate_feature_outcomes(
                 or not valid_text(stop["message_id"], 256)
                 or not isinstance(stop["basis_digest"], str) or not re.fullmatch(r"[0-9a-f]{64}", stop["basis_digest"])
                 or not (
-                    stop["source"] == "OPENCODE_NATIVE_COMMAND"
+                    stop["source"] == "AGENT_RELAYED" and stop["outcome"] == "CANCELED"
+                    and _valid_relay(stop["session_id"], stop["message_id"], "discontinue")
+                    or stop["source"] == "OPENCODE_NATIVE_COMMAND"
                     and stop["message_id"] == f"discontinue:{feature_id}:{stop['revision'] - 1}"
                     or stop["source"] == "CODEX_MCP_ELICITATION"
                     and codex_elicitation_identity(stop["session_id"], stop["message_id"])

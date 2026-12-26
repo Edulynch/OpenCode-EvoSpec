@@ -36,6 +36,18 @@ El permiso para ejecutar un comando nunca equivale a una aprobación.
 La [prueba real con Build](release-readiness.md#live-chat) usó respuestas distintas para
 aprobar y cerrar. Conserva la misma sesión de OpenCode. Kael queda pendiente.
 
+<a id="cancel"></a>
+
+### Cancelar una corrección sin iniciar
+
+El código posterior a v0.21.0 permite usar `$evospec-discontinue` o `/evospec.discontinue`
+con la corrección activa y un motivo. Comprueba el proyecto, ID, ciclo, revisión y motivo
+antes de confirmar. Core confía en que el agente transmita tu respuesta. La cancelación
+es permanente y conserva el historial sin registrar entrega, aceptación ni cierre.
+Solo se admite una corrección abierta sin mandato, intentos ni evidencias.
+Actualiza todos los lectores y las acciones antes de usarla. v0.21.0 rechaza los nuevos
+recibos. Conserva un lector compatible para cualquier reversión.
+
 ### 🔐 Comprueba los lectores
 
 Antes de registrar datos nuevos, actualiza todos los lectores, incluidos los del equipo, las

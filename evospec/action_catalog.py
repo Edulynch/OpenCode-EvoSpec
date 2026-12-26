@@ -78,8 +78,11 @@ ACTIONS = (
            ORDINARY, "Report scope expansion separately and stop."),
     Action("policy", "Change the working notes policy.", "STANDARD, GROUPED or EXPLICIT, Feature ID and revision.",
            "Show the proposed policy change. Blocked in the CLI. Leave it pending for the owner in a trusted host.", PROTECTED, PENDING),
-    Action("discontinue", "Permanently stop delivery.", "CANCELED or NO_GO, exact Feature ID, revision and reason.",
-           "Explain permanent discontinuation without delivery. Blocked in the CLI. Keep history and await a trusted host.", PROTECTED, PENDING),
+    Action("discontinue", "Cancel an unused correction.", "Exact active correction and explicit reason. Never switch selection.",
+           "Check use --json. Preview review FEATURE --propose cancel --reason REASON --json. "
+           "Show the exact reason and ID. Cancellation is permanent without delivery, approval or closure. "
+           "Never infer duplication. NO_GO and started work are unsupported. "
+           "Verify CANCELED and the reason after confirmation.", RELAY, NO_RELAY),
     Action("complete", "Accept and close an eligible Feature.", "Active Feature. Never switch selection.",
            "Read use --json and review FEATURE --json. Stop on a different target, pending reports or blockers. "
            "Use review FEATURE --propose close --json. Summarize outcomes and evidence. "

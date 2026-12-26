@@ -285,6 +285,8 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
             if args.propose and (len(args.propose) != 1 or not args.client or not args.json
                                  or args.view or args.offset):
                 raise ProtocolError("use one --propose with a registered client and --json, without paging")
+            if len(args.reason or []) != int(args.propose == ["cancel"]):
+                raise ProtocolError("supply one --reason only with --propose cancel")
             if args.offset and (not args.view or len(args.offset) != 1):
                 raise ProtocolError("use one --offset with a view")
             if args.view:
@@ -316,11 +318,21 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
                 return {"continuity": status}
             payload["feature_id"] = cast(str, cast(dict[str, object], status["feature"])["id"])
     if operation == "review" and args.relay:
+        from .chat_review import relay_action
+
         scope = args.propose[0]
-        action = "complete" if scope == "close" else "review_decision"
+        action = relay_action(scope)
+        if args.reason:
+            payload["reason"] = args.reason[0]
         check_binding()
         result = core.continuity(action, revision, session, {**payload, "scope": scope},
                                  agent_relay=args.relay[0], compact=True)
+        if "discontinuation" in result:
+            stop = cast(dict[str, object], result["discontinuation"])
+            return {"continuity": {"revision": result["revision"], "feature_id": stop["feature_id"],
+                                   "status": stop["outcome"], "receipt": {
+                                       "source": stop["source"], "client": args.client, "action": action,
+                                       "proposal_id": args.relay[0], "reason": stop["reason"]}}}
         if "feature" not in result:
             return {"continuity": result}
         feature = cast(dict[str, object], result["feature"])
@@ -341,7 +353,7 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
             active = cast(dict[str, object] | None, dispatch("use", {}).get("feature"))
             if not active or active["id"] != feature["id"]:
                 raise ContinuityError("FEATURE_REQUIRED", "closure requires the active Feature")
-        preview = proposal(root, identity, session, revision, feature, scope)
+        preview = proposal(root, identity, session, revision, feature, scope, (args.reason or [None])[0])
         return {"continuity": {"revision": revision, "proposal": preview}}
     if operation == "use" and not payload and revision is not None and result.get("revision") != revision:
         raise ContinuityError("STALE_REVISION", "inspect the current selection again")
