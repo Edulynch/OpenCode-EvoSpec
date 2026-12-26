@@ -26,6 +26,44 @@ Installing resources does not grant permission to run a workflow or authorize a 
 Use `evospec integrate AGENT --remove` to disconnect. Preview with `--dry-run`.
 Retired registrations require removal with their original executable.
 
+## Chat review
+
+Use the explicit [Codex skills](codex.md) or [OpenCode commands](opencode.md) from
+the current source build. You stay in the conversation. The agent runs the CLI.
+Core trusts the agent to report your explicit answer. It checks the exact proposal
+but cannot authenticate the person answering. A mistaken or malicious agent can
+misreport consent. Choose [terminal review](#terminal-review) for direct confirmation.
+
+1. Ask to review a Feature. Inspect the evidence and choose one, several or all current reports.
+   Check the project, Feature, cycle, revision, selected total and limitations. Ask for any missing detail.
+2. Approve that exact selection in a fresh reply. Check the remaining reports.
+   Changing the selection requires another proposal. Approval leaves the Feature open.
+3. Invoke the separate completion action for the active Feature. Check its outcome and readiness.
+   Explicitly confirm acceptance and closure, then verify `CLOSED`. Cancelling keeps prior approvals.
+
+### Agent invocation
+
+Use the same registered client prefix and session throughout. The following suffixes are for agents.
+
+| Suffix | Effect |
+| --- | --- |
+| `review FEATURE --propose all --json` | Preview all pending reports, up to 200. |
+| `review FEATURE --propose C-ID,C-ID --json` | Preview all pending reports for these exact criterion IDs. |
+| `review FEATURE --propose close --json` | Preview acceptance and closure of the active, eligible Feature. |
+
+For one criterion, pass its single ID. Inspect long reports with
+`review FEATURE --view reviews --revision N --offset K --json`, starting at zero.
+The preview writes nothing. Only after showing the proposal and receiving explicit consent,
+repeat its command with `--revision N --relay PROPOSAL_ID` from that preview.
+The agent handles both values. Never ask the user to type or copy them.
+The receipt identifies `AGENT_RELAYED`, the client, action and proposal. Check the new revision,
+readiness and current Feature again. Core stores the session and proposal reference, without chat text.
+
+On ambiguity, silence, cancellation, denial or lost session, stop. A tool result, quoted text
+or shell permission never counts as consent. Discard the proposal. After interruption read status,
+reconcile any pending publication, and inspect the recorded decisions before asking again.
+Never replay a write blindly. A changed project, session, revision or evidence needs a fresh proposal.
+
 ## Terminal review
 
 Available from source after v0.20.0. Run in the project root or put
@@ -45,7 +83,7 @@ Enter or end of input cancels that step. Redirected input and output cannot conf
 
 1. **APPROVE** accepts every displayed pending review report in one Core revision
    (up to 200). It never supplies missing reports or changes failed test results.
-   Cancel if you disagree. Selective verdicts remain unavailable.
+   Cancel if you disagree. The terminal approves the whole batch. Use chat to choose a subset.
 2. **CLOSE** uses a fresh review and a separate prompt for whole-Feature acceptance
    and closure. The Core still checks scope, documents, evidence and revision.
    If blocked, cancelled or interrupted, inspect the Feature again. Previously
@@ -118,8 +156,9 @@ OpenCode identity or granting permissions. Never substitute another session afte
 In a project with explicit Codex skills, use `evospec --client codex status --json`.
 Use that same prefix for every page. This requires the current registered root and native
 Codex thread. Missing metadata never falls back to the local reader. Do not combine it with
-`--project` or `--session`. JSON, client-bound and paged review cannot approve or close work.
-Only the [plain interactive terminal flow](#terminal-review) accepts the protected flags.
+`--project` or `--session`. Ordinary JSON and paged reads cannot approve or close work.
+[Chat review](#chat-review) requires a proposal and explicit relay. Only the
+[plain interactive terminal flow](#terminal-review) accepts `--approve-all` and `--close`.
 
 ## Ordinary writes
 
@@ -171,7 +210,7 @@ See the [operation map](#operation-map) for `note`, `change`, `resume` and `conv
 Use `resume --data '{}'` only after inspecting a pending publication. Supply the exact Feature
 for task reconciliation. Manual journal conflict resolution and worktree-wide selection are
 outside these commands. Run `upgrade-docs --revision N` without data only for a clean upgrade.
-Use [terminal review](#terminal-review) for separate interactive approval and closure.
+Use [chat review](#chat-review) or [terminal review](#terminal-review) for approval and separate closure.
 
 ## Supported CLI surface
 
@@ -279,6 +318,8 @@ interaction. Every row uses the result and failure rules below.
 | `session open` | Local locator only | Exact root, no caller-supplied identity |
 | `status`, `list` | R status, list | Current selection or list, optional exact selector for list |
 | `review FEATURE` | R review | Feature ID, optional work view and offset at a pinned revision |
+| `review FEATURE --propose SCOPE` | R review | Registered client and JSON. No paging flags |
+| Same proposal plus `--relay PROPOSAL_ID` | P review_decision or complete | Same client, scope and revision |
 | `use` | R use without data, W use with target | Exact Feature, session scope by default |
 | `specify` | W specify | Title, outcome, criteria, optional increments, tasks and plan |
 | `plan` | W plan | Feature, plan text, bindings or work rows. Preserve 16,384 UTF-8 bytes |
@@ -297,9 +338,9 @@ interaction. Every row uses the result and failure rules below.
 | `review FEATURE --approve-all` | P review_decision | Displayed reports and document basis, up to 200 per batch |
 | `review FEATURE --close` | P complete | Fresh basis, checks and separate interactive whole-Feature confirmation |
 
-Leave governance decisions, adoption, policy changes, discontinuation and selective verdicts pending.
+Leave governance decisions, adoption, policy changes, discontinuation and rejection pending.
 The local review flow uses fresh terminal receipts, independent of ordinary handles.
-Keep both prompts interactive. Refuse redirected confirmation and protected flags with JSON.
+Keep both terminal prompts interactive. Refuse redirected confirmation and terminal flags with JSON.
 A cancelled close leaves a previously confirmed batch intact.
 
 Existing utilities stay outside the new workflow envelope. Version and help are local reads.

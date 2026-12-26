@@ -470,6 +470,50 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.assertEqual((state["revision"], len(state["review_decisions"])), (revision + 2, 3))
         self.assertFalse(state.get("closures"))
 
+    def test_codex_chat_round_trip_requires_the_original_thread(self) -> None:
+        fid, revision, _ = self.pending_reports()
+        self.assertEqual(self.call(CODEX, "use")["feature"]["id"], fid)
+        for scope, status in (("all", "OPEN"), ("close", "CLOSED")):
+            args = ("review", fid, "--propose", scope)
+            before = snapshot(self.root)
+            preview = self.call(CODEX, *args)["proposal"]
+            self.assertEqual((preview["client"], preview["revision"]), ("codex", revision))
+            confirm = (*args, "--revision", str(revision), "--relay", preview["proposal_id"])
+            self.call(CODEX, *confirm, thread="", error="INVALID_SESSION")
+            self.call(CODEX, *confirm, thread="f" + THREAD[1:], error="STALE_PROPOSAL")
+            self.assertEqual(snapshot(self.root), before)
+            receipt = self.call(CODEX, *confirm)
+            revision += 1
+            self.assertEqual((receipt["revision"], receipt["receipt"]["client"]), (revision, "codex"))
+            view = self.call(CODEX, "review", fid)["review_feature"]
+            self.assertEqual((view["status"], view["pending_review_decisions"]), (status, []))
+
+    def test_opencode_chat_needs_the_same_handle_and_current_commands(self) -> None:
+        fid, revision, _ = self.pending_reports()
+        other = (*OPEN, "--session", self.call(OPEN, "session", "open")["handle"])
+        for scope, status in (("all", "OPEN"), ("close", "CLOSED")):
+            args = ("review", fid, "--propose", scope)
+            preview = self.call(self.oc, *args)["proposal"]
+            self.assertEqual((preview["client"], preview["revision"]), ("opencode", revision))
+            confirm = (*args, "--revision", str(revision), "--relay", preview["proposal_id"])
+            before = snapshot(self.root)
+            self.call(OPEN, *confirm, error="INVALID_SESSION")
+            self.call(other, *confirm, error="STALE_PROPOSAL")
+            command = self.root / ".opencode/commands" / f"evospec.{'review' if scope == 'all' else 'complete'}.md"
+            original = command.read_bytes()
+            self.assertIn(b"--relay PROPOSAL_ID", original)
+            command.write_bytes(original + b"Local edit\n")
+            self.call(self.oc, *confirm, error="INVALID_PROJECT")
+            command.write_bytes(original)
+            self.assertEqual(snapshot(self.root), before)
+            # Obtain a fresh proposal after the user resolves the conflict.
+            fresh = self.call(self.oc, *args)["proposal"]
+            receipt = self.call(self.oc, *args, "--revision", str(fresh["revision"]), "--relay", fresh["proposal_id"])
+            revision += 1
+            self.assertEqual((receipt["revision"], receipt["receipt"]["client"]), (revision, "opencode"))
+            view = self.call(self.oc, "review", fid)["review_feature"]
+            self.assertEqual((view["status"], view["pending_review_decisions"]), (status, []))
+
     def test_chat_claims_cannot_approve_a_current_report_or_close(self) -> None:
         draft = spec("Chat review")
         draft["criteria"] = draft["criteria"][:1]
@@ -514,7 +558,8 @@ class ExplicitWorkflowTests(unittest.TestCase):
                 if action.name in ("policy", "discontinue"):
                     self.assertIn("Blocked in the CLI", guide)
                 elif action.name == "complete":
-                    self.assertIn("operator may run evospec review FEATURE --close", guide)
+                    self.assertIn("--propose close", guide)
+                    self.assertIn("Ask separately", guide)
                 elif action.name == "test":
                     self.assertIn("Do not invoke CLI test", guide)
                 else:

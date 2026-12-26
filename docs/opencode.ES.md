@@ -28,6 +28,16 @@ Las skills compartidas de Codex tienen la invocación automática desactivada.
 - 🧪 `/evospec.test` · Comprueba el CSV sin modificar el producto ni registrar evidencia.
 - 🔎 `/evospec.review 001` · Sustituye `001` por tu código y revisa los informes.
 
+## 💬 Decide en la conversación
+
+Pide a `/evospec.review 001` que muestre todos los informes pendientes o elige algunos.
+Revisa la evidencia y el total antes de aprobar. El agente indica cuántos quedan.
+Cuando quieras cerrar la funcionalidad activa, invoca `/evospec.complete`. Confirma por separado
+la aceptación y el cierre. Comprueba que aparezca `CLOSED`. Cancelar conserva las aprobaciones previas.
+
+La [revisión por chat](standalone-cli.md#chat-review) confía en que OpenCode transmita tu decisión.
+Un permiso de ejecución no aprueba informes. Si se pierde la sesión, detente y revisa de nuevo.
+
 ## 📥 Examina el trabajo existente
 
 Usa `/evospec.adopt` con archivos autorizados para revisar su alcance y limitaciones.

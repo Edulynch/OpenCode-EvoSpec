@@ -28,6 +28,17 @@ untouched.
 - 🧪 `$evospec-test` · Check the CSV without editing the product or recording evidence.
 - 🔎 `$evospec-review 001` · Substitute your Feature code and inspect the reports.
 
+## 💬 Decide in the same thread
+
+Ask `$evospec-review 001` to show the reports for the criteria you want to approve.
+Check the project, revision, each selected report and the total. You can ask for more detail
+or change the selection before replying. For example, “I approve the two reports just shown.”
+Check the remaining count. To accept and close the active Feature, invoke `$evospec-complete`
+and confirm that new proposal separately. Check for `CLOSED`.
+
+The [chat flow](standalone-cli.md#chat-review) trusts Codex to relay your decision.
+A new thread needs a new proposal. Cancel or leave the question unanswered to keep it pending.
+
 ## 🔄 Resume
 
 Use `$evospec-status` for a summary. Ask for just the missing task or criterion page.
