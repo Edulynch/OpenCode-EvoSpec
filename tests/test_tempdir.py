@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
@@ -184,6 +185,18 @@ class TemporaryDirectoryTests(unittest.TestCase):
 
         # Then: cleanup was attempted but did not replace the body exception
         directory.cleanup.assert_called_once_with()
+
+    def test_windows_default_temp_parent_uses_its_physical_path(self) -> None:
+        with (
+            patch("tests._tempdir.IS_WINDOWS", True),
+            patch("tests._tempdir.tempfile.gettempdir", return_value="RUNNER~1"),
+            patch("tests._tempdir.Path.resolve", autospec=True) as resolve,
+            patch("tests._tempdir.tempfile.TemporaryDirectory") as factory,
+        ):
+            with _tempdir.TemporaryDirectory():
+                pass
+            resolve.assert_called_once_with(Path("RUNNER~1"), strict=True)
+            self.assertIs(factory.call_args.kwargs["dir"], resolve.return_value)
 
     def test_constructor_arguments_and_enter_path_are_preserved(self) -> None:
         # Given: constructor arguments and a wrapped directory path
