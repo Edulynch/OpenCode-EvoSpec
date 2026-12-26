@@ -231,7 +231,7 @@ def continuity_stale_artifacts(
         item["id"]: target for item in feature["criteria"]
         if item.get("check_kind") == "artifact-present" and isinstance(target := item.get("check_target"), str)
     }
-    # Only Direct receipts with an input snapshot can become stale through Python file changes.
+    # Only Python receipts with an input snapshot can become stale through Python file changes.
     python_ids = {item["id"] for item in feature["criteria"] if item.get("check_kind") == "python-unittest"}
     if python_ids:
         targets.update({

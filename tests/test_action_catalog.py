@@ -1,7 +1,6 @@
 """Check generated assets and report reproducible byte counts with python -m tests.test_action_catalog."""
 
 from pathlib import Path
-import re
 import unittest
 
 from evospec.action_catalog import ACTIONS, instructions, resources
@@ -10,15 +9,11 @@ PACKAGE = Path(__file__).resolve().parents[1] / "evospec/resources"
 
 
 class CatalogTests(unittest.TestCase):
-    def test_public_vocabulary_and_legacy_parity(self) -> None:
+    def test_public_vocabulary(self) -> None:
         expected = set("constitution stack adopt specify clarify plan review implement test converge "
                        "policy discontinue complete list status use change".split())
         self.assertEqual(len(ACTIONS), len(expected))
         self.assertEqual({a.name for a in ACTIONS}, expected)
-        plugin = (PACKAGE / "opencode/plugins/evospec/index.ts").read_text("utf8")
-        table = plugin.split("const COMMANDS = [", 1)[1].split("\n]", 1)[0]
-        legacy = re.findall(r'\["evospec\.(\w+)"', table.replace("COMPLETE_NAME", '"evospec.complete"'))
-        self.assertCountEqual(legacy, expected)
 
     def test_exact_packaged_content_and_budget(self) -> None:
         actual = {p.relative_to(PACKAGE).as_posix(): p.read_bytes()
@@ -56,8 +51,7 @@ class CatalogTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    for provider, prefix, legacy in (("opencode", "/evospec.", "opencode/skills/evospec/SKILL.md"),
-                                     ("codex", "$evospec-", "codex/DIRECT.md")):
+    for provider, prefix in (("opencode", "/evospec."), ("codex", "$evospec-")):
         index = "".join(f"{prefix}{a.name} {a.help}\n" for a in ACTIONS)
         files = [s for p, s in resources().items() if p.startswith(provider + "/")]
         entries = [s for s in files if s.startswith("---")]
@@ -66,5 +60,5 @@ if __name__ == "__main__":
               "largest body", max(len(s.encode()) for s in bodies),
               "largest entry (lines, words, bytes)", max(len(s.splitlines()) for s in entries),
               max(len(s.split()) for s in entries), max(len(s.encode()) for s in entries),
-              "all files", sum(len(s.encode()) for s in files), "legacy", (PACKAGE / legacy).stat().st_size)
+              "all files", sum(len(s.encode()) for s in files))
     unittest.main()

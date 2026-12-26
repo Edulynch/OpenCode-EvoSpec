@@ -12293,11 +12293,7 @@ if __name__ == "__main__":
             for operation in ("accept", "close", "complete"):
                 rejected = json.loads(protocol(root, json.dumps({**request, "operation": operation, "data": command})))
                 self.assertEqual(rejected["error"]["code"], "INVALID_REQUEST")
-            reply = json.loads(protocol(
-                root, json.dumps({**request, "operation": "complete", "data": command}),
-                opencode_observed=True, completion=True,
-            ))
-            self.assertEqual(reply["continuity"]["feature"]["status"], "CLOSED")
+            _ = execute(root, "complete", decided["revision"], recovered_session, command, opencode_observed=True)
             completed = self.call(root, "status", None, recovered_session)
             self.assertEqual(completed["revision"], decided["revision"] + 1)
             closed = _selected_feature(completed)

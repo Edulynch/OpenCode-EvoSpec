@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import stat
-import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -30,31 +29,6 @@ CODEX_MANIFEST = ".evospec/codex-resources.json"
 EXPLICIT = {"opencode": ".evospec/opencode-actions.json", "codex": ".evospec/codex-actions.json"}
 _REGISTRY = ".evospec/integrations.json"
 
-# Start without site or environment hooks, then admit only this runtime's package.
-_CORE_BOOTSTRAP = """\
-import sys
-from importlib.util import find_spec
-from pathlib import Path
-
-def require_origin(name, expected):
-    spec = find_spec(name)
-    if spec is None or spec.origin is None or Path(spec.origin).resolve(strict=True) != expected:
-        raise ValueError(f"unverified module: {name}")
-
-try:
-    package = Path(sys.argv[1])
-    for path in (package / "__init__.py", package / "__EVOSPEC_TRANSPORT__.py"):
-        if not path.is_absolute() or path.resolve(strict=True) != path or not path.is_file():
-            raise ValueError(f"unverified Core file: {path.name}")
-    sys.path.append(str(package.parent))
-    require_origin("evospec", package / "__init__.py")
-    require_origin("evospec.__EVOSPEC_TRANSPORT__", package / "__EVOSPEC_TRANSPORT__.py")
-except (ImportError, OSError, ValueError) as error:
-    sys.exit(f"EvoSpec Core binding unavailable; reinstall or refresh integration: {error}")
-from evospec.__EVOSPEC_TRANSPORT__ import main
-raise SystemExit(main(sys.argv[2:]))
-"""
-
 
 @dataclass(frozen=True, slots=True)
 class IntegrationResult:
@@ -75,18 +49,9 @@ class IntegrationInspection:
         statuses = (self.registration, self.manifest) + tuple(
             status for _, status in self.resources
         )
-        for status in (
-            "UNREADABLE", "RETIRED_UNREADABLE",
-            "CONFLICT", "RETIRED_CONFLICT",
-            "STALE", "RETIRED_OWNED",
-            "MISSING",
-        ):
+        for status in ("UNREADABLE", "CONFLICT", "STALE", "MISSING"):
             if status in statuses:
-                return {
-                    "RETIRED_UNREADABLE": "UNREADABLE",
-                    "RETIRED_CONFLICT": "CONFLICT",
-                    "RETIRED_OWNED": "STALE",
-                }.get(status, status)
+                return status
         return "CURRENT"
 
     @property
@@ -155,7 +120,7 @@ class IntegrationProvider(Protocol):
     @property
     def name(self) -> str: ...
 
-    def discover_legacy(self, root: Path) -> bool: ...
+    def has_manifest(self, root: Path) -> bool: ...
 
     def _plan(
         self, root: Path, *, remove: bool,
@@ -177,28 +142,18 @@ class IntegrationRegistry:
             raise ValueError("integration providers must have unique names")
         object.__setattr__(self, "providers", entries)
 
-    def integrate(
-        self, root: Path, provider_name: str, *, dry_run: bool, remove: bool
+    def remove(
+        self, root: Path, agent: str, *, dry_run: bool
     ) -> IntegrationResult:
-        provider = self._provider(provider_name)
+        provider = self._provider(agent + "-actions")
         with _integration_root(root, dry_run) as root:
             try:
                 before, registered = _registry_membership(root)
             except OSError:
                 return IntegrationResult((), (_REGISTRY,))
-            if provider_name in EXPLICIT and (provider_name + "-actions" in registered
-                                              or os.path.lexists(root / EXPLICIT[provider_name])):
-                if not remove:
-                    return IntegrationResult((), (EXPLICIT[provider_name],))
-                if not any(p.name == provider_name + "-actions" for p in self.providers):
-                    return IntegrationResult((), (EXPLICIT[provider_name],))
-                provider = self._provider(provider_name + "-actions")
-            if remove:
-                registered.discard(provider.name)
-            else:
-                registered.add(provider.name)
+            registered.discard(provider.name)
             plan = provider._plan(
-                root, remove=remove, registry_before=before,
+                root, remove=True, registry_before=before,
                 registry_content=integration_registry_content(registered),
             )
             return plan if isinstance(plan, IntegrationResult) else plan.finish(dry_run)
@@ -224,10 +179,7 @@ class IntegrationRegistry:
                              dry_run=dry_run, indexed=indexed)
 
     def _discover(self, root: Path, registered: set[str]) -> set[str]:
-        # Explicit Markdown commands overlap paths retired by the plugin.
-        return {p.name for p in self.providers if p.name not in registered and p.name + "-actions" not in registered
-                and not (p.name in EXPLICIT and os.path.lexists(root / EXPLICIT[p.name]))
-                and p.discover_legacy(root)}
+        return {p.name for p in self.providers if p.name not in registered and p.has_manifest(root)}
 
     def initialize(self, root: Path, agents: set[str], *, dry_run: bool) -> IntegrationResult:
         selected = {name + "-actions" for name in agents}
@@ -288,23 +240,6 @@ class IntegrationRegistry:
         raise ValueError(f"unknown integration provider {name}")
 
 
-def core_command(module: str) -> tuple[str, ...]:
-    """Bind a packaged transport to this exact interpreter and package."""
-    if module not in {"agent_protocol", "codex_mcp"}:
-        raise ValueError("unknown EvoSpec transport")
-    executable = Path(sys.executable)
-    try:
-        if not executable.is_absolute() or not executable.is_file():
-            raise OSError("the running Python is not an absolute executable file")
-        executable = executable.resolve(strict=True)
-    except (OSError, RuntimeError) as error:
-        raise OSError("EvoSpec Core requires a resolvable Python executable; use a trusted non-alias Python") from error
-    return (
-        str(executable), "-I", "-S", "-B", "-c", _CORE_BOOTSTRAP.replace("__EVOSPEC_TRANSPORT__", module),
-        str(Path(__file__).resolve(strict=True).parent),
-    )
-
-
 def _redirected(info: object) -> bool:
     return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
@@ -330,7 +265,7 @@ def _registration_id(root: Path) -> tuple[int, int, int] | None:
     path = root / _REGISTRY
     if not _safe_file(path, root):
         raise IntegrationRegistryError("unsafe project provider registry")
-    if not {"opencode", "codex", "opencode-actions", "codex-actions"}.intersection(load_integration_providers(root)):
+    if not {"opencode-actions", "codex-actions"}.intersection(load_integration_providers(root)):
         return None
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_ino or _redirected(info):
@@ -348,12 +283,6 @@ def record_integration_project(root: Path, directory_id: tuple[int, int], *, rem
         if remove:
             update_integration_index(root, directory_id, None)
         return
-    if "opencode" in load_integration_providers(root):
-        from .opencode_integration import _read_manifest, _resource_bytes
-
-        _, ownership = _read_manifest(root, root, _resource_bytes())
-        if not ownership:
-            raise IntegrationRegistryError("OpenCode ownership manifest is missing or invalid")
     update_integration_index(root, directory_id, (*directory_id, *registration))
 
 
@@ -365,7 +294,7 @@ def check_indexed_project(root: Path, identity: ProjectIdentity) -> None:
         raise IntegrationRegistryError("no supported integration is registered")
     if registration != identity[2:]:
         providers = set(load_integration_providers(root))
-        host = "OpenCode" if providers == {"opencode"} else "Codex" if providers == {"codex"} else "project"
+        host = "OpenCode" if providers == {"opencode-actions"} else "Codex" if providers == {"codex-actions"} else "project"
         raise IntegrationRegistryError(f"{host} provider registry was replaced or changed")
 
 
@@ -430,6 +359,10 @@ def _registry_membership(root: Path) -> tuple[_Snapshot | None, set[str]]:
     finally:
         if _snapshot(path, root) != before:
             raise _Diverged(path)
+    if set(providers).intersection(EXPLICIT) or any(
+        os.path.lexists(root / path) for path in (MANIFEST, CODEX_MANIFEST)
+    ):
+        raise IntegrationRegistryError("retired integration detected, disconnect with the original runtime")
     return before, set(providers)
 
 
@@ -509,17 +442,6 @@ def _apply(
     try:
         for path, expected in observed.items():
             check(path, expected)
-        # Recheck blocker-only paths without replanning any validated managed target.
-        conflicts: tuple[str, ...] = ()
-        if root / MANIFEST in observed and root / EXPLICIT["opencode"] not in observed:
-            from .opencode_integration import _legacy_v1_conflicts, _RETIRED_RESOURCES, _inspect_unowned_retired_resource
-
-            conflicts = _legacy_v1_conflicts(root, root) + tuple(
-                target for target in _RETIRED_RESOURCES
-                if root / target not in observed and _inspect_unowned_retired_resource(root / target, root) != "MISSING"
-            )
-        if conflicts:
-            return IntegrationResult((), tuple(sorted(conflicts)))
         for operation in operations:
             path, content = operation.path, operation.content
             before = observed[path]

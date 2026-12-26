@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from evospec.agent_protocol import execute
 from evospec.persistence import JsonValue
+from evospec.workflow import WorkflowService
 from tests._tempdir import TemporaryDirectory
 
 
@@ -50,15 +51,6 @@ class AgentProtocolTests(unittest.TestCase):
             full = json.loads(execute(root, status))["continuity"]
             self.assertEqual(full["selected_feature"]["id"], mutation["feature"]["id"])
             self.assertEqual(full["features"], [full["selected_feature"]])
-            completion = json.loads(execute(root, status, completion=True))["continuity"]
-            self.assertEqual(set(completion), {"mode", "revision", "feature", "selection_scope"})
-            self.assertEqual(completion["feature"]["id"], mutation["feature"]["id"])
-            self.assertRegex(completion["feature"]["basis_digest"], r"^[0-9a-f]{64}$")
-            for field in ("criteria", "tasks", "closure_history", "acceptance_history"):
-                self.assertNotIn(field, completion["feature"])
-            self.assertEqual(json.loads(execute(
-                root, status, compact=True, completion=True,
-            ))["error"]["code"], "INVALID_REQUEST")
             for bad in (
                 request("continuity", operation="status", session_id="s1", compact=True),
                 request("continuity", operation="status", session_id="s1", data={"compact": True}),
@@ -86,13 +78,9 @@ class AgentProtocolTests(unittest.TestCase):
             consult: dict[str, JsonValue] = {"decision_phase": "consult"}
             result = json.loads(execute(root, request("continuity", **base, data=consult)))
             self.assertEqual(result["continuity"], {"mode": "COMPOSED", "revision": 0, "constitution": None})
-            observed_read = json.loads(execute(root, request("continuity", **base, data=consult), opencode_observed=True))
-            self.assertEqual(observed_read["error"]["code"], "INVALID_REQUEST")
             for retired in ("propose", "record"):
                 payload = request("continuity", **base, data={"decision_phase": retired, "constitution_markdown": markdown})
-                for observed in (False, True):
-                    self.assertEqual(json.loads(execute(root, payload, opencode_observed=observed))["error"]["code"],
-                                     "INVALID_REQUEST")
+                self.assertEqual(json.loads(execute(root, payload))["error"]["code"], "INVALID_REQUEST")
             proposal: dict[str, JsonValue] = {"decision_phase": "preview", "constitution_markdown": markdown}
             reply = json.loads(execute(root, request("continuity", **base, data=proposal)))
             record: dict[str, JsonValue] = {
@@ -101,17 +89,16 @@ class AgentProtocolTests(unittest.TestCase):
                     "message_id": "m1",
                 },
             }
-            for target, session, observed in (
-                (root, "s1", False), (root, "s2", True), (Path(other), "s1", True),
-            ):
+            for target, session in ((root, "s1"), (root, "s2"), (Path(other), "s1")):
                 payload = request("continuity", **{**base, "session_id": session}, data=record)
-                denied = json.loads(execute(target, payload, opencode_observed=observed))
+                denied = json.loads(execute(target, payload))
                 self.assertEqual(denied["error"]["code"], "DECISION_AGREEMENT_REQUIRED")
                 self.assertEqual(list(target.iterdir()), [])
-            approved = json.loads(execute(root, request("continuity", **base, data=record), opencode_observed=True))
-            self.assertEqual(approved["continuity"]["revision"], 1)
-            self.assertEqual(approved["continuity"]["constitution_version"], 1)
-            self.assertEqual(approved["continuity"]["constitution_id"], approved["continuity"]["recorded_decision_id"])
+            # Seed a historical receipt through Core. The wire has no observation channel.
+            approved = WorkflowService.open(root).continuity("constitution", 0, "s1", dict(record),
+                                                            opencode_observed=True)
+            self.assertEqual(approved["revision"], 1)
+            self.assertEqual(approved["constitution_id"], approved["recorded_decision_id"])
             current = json.loads(execute(root, request("continuity", **{**base, "expected_revision": 1}, data=consult)))
             self.assertEqual(current["continuity"]["constitution"]["message_id"], "m1")
             self.assertEqual(current["continuity"]["constitution"]["constitution_markdown"], markdown)
@@ -123,12 +110,12 @@ class AgentProtocolTests(unittest.TestCase):
             markdown = "# Exact Markdown\n\n<!-- evospec-notes:start -->\n" + "\x01" * (50 * 1024) + "\u2028"
             preview: dict[str, JsonValue] = {"decision_phase": "preview", "constitution_markdown": markdown}
             proposed = json.loads(execute(root, request("continuity", **base, data=preview)))["continuity"]["decision_proposal"]
-            receipt = execute(root, request("continuity", **base, data={
+            receipt = WorkflowService.open(root).continuity("constitution", 0, "s1", {
                 **preview, "decision_phase": "apply",
                 "decision_observation": {"binding": proposed["binding"], "message_id": "m1"},
-            }), opencode_observed=True)
-            self.assertLess(len(receipt), 1024)
-            head = json.loads(receipt)["continuity"]["constitution_id"]
+            }, opencode_observed=True)
+            self.assertLess(len(json.dumps(receipt)), 1024)
+            head = str(receipt["constitution_id"])
             current = {**base, "expected_revision": 1}
             for phase, field in (("consult", "constitution"), ("history", "constitution_history")):
                 text = execute(root, request("continuity", **current, data={"decision_phase": phase}))

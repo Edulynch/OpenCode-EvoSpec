@@ -17,7 +17,7 @@ requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.package-data]
-evospec = ["AGENTS.md", "resources/AGENTS.md", "resources/opencode/**/*", "resources/codex/SKILL.md", "resources/codex/DIRECT.md", "resources/codex/skills/**/*"]
+evospec = ["AGENTS.md", "resources/AGENTS.md", "resources/opencode/AGENTS.md", "resources/opencode/commands/*.md", "resources/codex/skills/**/*"]
 
 [tool.setuptools]
 include-package-data = false

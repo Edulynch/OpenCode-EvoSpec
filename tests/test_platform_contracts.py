@@ -7,7 +7,8 @@ from typing import cast
 
 from evospec.agent_protocol import execute
 from evospec.discovery import DiscoveryPolicy
-from evospec.opencode_integration import MANIFEST, PLUGIN, SKILL, integrate
+from evospec.explicit_integration import ExplicitProvider
+from evospec.integrations import EXPLICIT, IntegrationRegistry
 from tests._tempdir import TemporaryDirectory
 from evospec.workflow import WorkflowService
 
@@ -55,7 +56,8 @@ class PlatformContractTests(unittest.TestCase):
             recovered = WorkflowService.open(root).continuity(
                 "status", None, "platform-contract-recovery",
             )
-            installation = integrate(root)
+            installation = IntegrationRegistry([ExplicitProvider(a) for a in EXPLICIT]).initialize(
+                root, set(EXPLICIT), dry_run=False)
             protocol = json.loads(execute(root, json.dumps({
                 "action": "continuity",
                 "operation": "status",
@@ -91,6 +93,6 @@ class PlatformContractTests(unittest.TestCase):
                 },
             )
             self.assertEqual(installation.conflicts, ())
-            self.assertTrue((root / PLUGIN).is_file())
-            self.assertTrue((root / SKILL).is_file())
-            self.assertTrue((root / MANIFEST).is_file())
+            self.assertTrue((root / ".opencode/commands/evospec.status.md").is_file())
+            self.assertTrue((root / ".agents/skills/evospec-status/SKILL.md").is_file())
+            self.assertTrue((root / EXPLICIT["opencode"]).is_file())

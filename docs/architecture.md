@@ -9,13 +9,11 @@
 ## Current architecture: Composed continuity
 
 ```text
-OpenCode skill and commands          Codex project skill
-            |                                 |
-    evospec_continuity             stdio MCP or Direct CLI
-            |                                 |
-      agent_protocol                    codex_tools
-            |                                 |
-            +------- WorkflowService ---------+
+OpenCode commands       Codex skills        Terminal
+            |                 |                 |
+            +------------ Python CLI -----------+
+                            |
+                     WorkflowService
                             |
                     continuity.execute
                             |
@@ -26,8 +24,8 @@ OpenCode skill and commands          Codex project skill
 
 Composed continuity is the sole supported operational authority in the selected
 AC4.R1 target. Core owns revision checks, validation, canonical Feature and
-Task projections, publication, journaling and recovery. OpenCode supplies the executing session.
-The [Codex adapter](codex.md) uses its host thread, the same workflow facade and the same project lock.
+Task projections, publication, journaling and recovery. OpenCode commands use a CLI session handle.
+[Codex skills](codex.md) use the current thread. Both share the project lock.
 `.evospec/continuity.json` stores workflow identity and lifecycle state.
 Managed Markdown under `specs/<feature-directory>/` holds human-readable Feature,
 criterion, Increment, Task, plan and decision definitions. The delimited
@@ -56,47 +54,11 @@ Pre-admission state needs no migration. Older Core versions do not understand
 the optional admission history or the managed project decision path; do not
 downgrade a ledger after adding scoped decisions.
 
-OpenCode also searches `.agents/skills`. The Codex skill opts out of automatic invocation there.
-When both hosts are integrated, the project OpenCode skill takes precedence over the compatibility path.
-
-The Codex project manifest selects one transport. MCP keeps its schema 1 skill and configuration
-ownership. [Direct](agent-protocol.md#codex-direct) uses schema 2 to bind the project and runtime
-and owns only its skill. Both transports check the installed mode before dispatch. Removing one
-mode before installing the other keeps a stale server from acting on a Direct project.
-Direct can preview protected actions. A thread ID or shell approval cannot turn a preview into a decision.
-The opt-in [private review](agent-protocol.md#private-review) binds one new Feature clarification to a
-specific preview. Only its local process can submit the in-memory grant to the same Core writer. Normal
-tool dispatch cannot request a desktop switch or supply an approval.
-
-The [Codex MCP contract](agent-protocol.md#codex-mcp) uses a fresh native form reply for protected
-decisions. The additional `CODEX_MCP_ELICITATION` admission source records the thread and request ID.
-A Codex review or closure keeps the form ID in its existing verdict or observation field.
-Old records retain their provenance. Refresh both adapters to the same build before writing from Codex.
-Older readers can reject the new source, even after removing the Codex integration.
-
-The OpenCode adapter uses the same structured path for Constitution, Adopt and Clarify
-in chat and slash commands. It obtains a revision-bound Core preflight,
-requests ordinary host permission, and rechecks the exact terms, scope,
-requester, root and any adoption snapshot before writing. It does not
-reconstruct a transcript, match approval phrases, or ask for an approval ID.
-The agent records only what the user requested or explicitly decided.
-`OPENCODE_TOOL_PERMISSION` records the tool message identity, not a human
-signature or evidence of a visible permission prompt. Older observed records
-are retained as history; ordinary provider-neutral clarification uses
-`CALLER_SUPPLIED` without invented host attribution. Core validates revision,
-bound scope and publication atomically. The adapter's local
-subprocess boundary is not a signature or protection against arbitrary code
-running as the same OS user. Model-free adapter tests are not evidence of host
-execution or a real permission dialog.
-
-Completion uses the native command boundary, not an observed chat message.
-The argument-free command binds the active Feature and its cycle once,
-then checks the existing acceptance and closure permissions before one Core
-transaction; a current accepted-but-open decision needs only the closure
-permission. The existing journal carries both receipts together. A title,
-shared default or historical display is not completion authority. It does
-not synthesize message provenance. See the
-[protocol contract](agent-protocol.md#composed-continuity-wire-contract).
+The action catalog generates 17 commands and 17 explicit-only skills. Neither host can
+supply approval through an action. [Terminal review](standalone-cli.md#terminal-review)
+separates grouped verdicts from whole-Feature acceptance and closure. Other protected
+decisions remain pending. Core preserves the provenance of historical receipts.
+See [migration](migration.md) for reader compatibility.
 
 `WorkflowService` is the single application facade. It resolves the repository
 root and forwards each operation, including injected `FileOperations`, to
@@ -148,15 +110,8 @@ to a completed Feature start a new cycle on authorized admission, retaining
 old closure and acceptance and still-applicable evidence; editorial changes
 do not create another cycle. Progress is derived from work and receipts.
 
-The installed OpenCode route is `evospec_continuity` with seventeen Composed
-commands; it has no legacy dispatcher or State fallback. The standalone CLI
-keeps `version`, read-only `status` and `doctor`, and integration
-install/refresh/remove. It does not provide Composed lifecycle
-mutation parity. The two request-scoped objective variants and their dedicated
-browser verifier are not Composed features and are retired by the selected
-scope. See [OpenCode integration](opencode.md), the
-[agent protocol](agent-protocol.md), and the
-[Composed MVP contract](ac0-consolidated-mvp.md).
+See [OpenCode](opencode.md), [Codex](codex.md), the [CLI](standalone-cli.md)
+and the [agent protocol](agent-protocol.md).
 
 [State-era Semantic Locks](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/semantic-locks.md)
 are historical, not Composed authority.

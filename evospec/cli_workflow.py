@@ -1,4 +1,4 @@
-"""Universal CLI boundary for the Composed Core and registered Codex Direct projects."""
+"""Universal CLI boundary for the Composed Core and explicit host actions."""
 
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ from .agent_protocol_schema import ProtocolError, decode_request
 from .continuity import is_read_operation
 from .continuity_status import WORK_DETAIL_VIEWS
 from .domain import ContinuityError
-from .integrations import EXPLICIT, project_directory_id
-from .persistence import IntegrationRegistryError, JsonValue, RecoveryError, load_integration_providers
+from .integrations import project_directory_id
+from .persistence import IntegrationRegistryError, JsonValue, RecoveryError
 from .terminal_review import _show
 from .workflow import WorkflowService
 
@@ -52,7 +52,7 @@ READ_SESSION = "evospec:read-only-status"
 _MAX_DATA = 1024 * 1024
 
 
-def read_data(payload: str, *, legacy: bool = False) -> dict[str, JsonValue]:
+def read_data(payload: str) -> dict[str, JsonValue]:
     try:
         if payload == "-":
             source = getattr(sys.stdin, "buffer", None)
@@ -62,7 +62,7 @@ def read_data(payload: str, *, legacy: bool = False) -> dict[str, JsonValue]:
         else:
             raw = payload.encode()
         if len(raw) > _MAX_DATA:
-            raise ProtocolError("Direct data exceeds 1 MiB" if legacy else "data exceeds 1 MiB")
+            raise ProtocolError("data exceeds 1 MiB")
         data = decode_request(raw.decode())
         # JSON escapes can represent lone surrogates and exponents can overflow.
         json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
@@ -131,7 +131,7 @@ def verification_context(
 
 def record_python_check(
     core: WorkflowService, root: Path, session: str, revision: int, data: dict[str, object],
-    pre: dict[str, object], receipt: dict[str, object], check_binding: Callable[[], None], *, direct: bool,
+    pre: dict[str, object], receipt: dict[str, object], check_binding: Callable[[], None],
 ) -> dict[str, object]:
     from .bounded_check import TestScope, observe
 
@@ -147,12 +147,12 @@ def record_python_check(
         str(pre["criterion_id"]), str(pre["check_target"]), attempt,
     ))
     check_binding()
-    receipt["direct_observation" if direct else "bounded_observation"] = observation
+    receipt["bounded_observation"] = observation
     receipt.update(exit_code=observation.exit_code, output_sha256=observation.output_sha256)
     result = core.continuity("verify", revision, session, receipt, compact=True)
     result["observed_test"] = {
         **data, "check_kind": pre["check_kind"], "check_target": pre["check_target"],
-        "source": "CODEX_DIRECT_OBSERVED" if direct else "CLI_PYTHON_OBSERVED", "direct_attempt": attempt,
+        "source": "CLI_PYTHON_OBSERVED", "direct_attempt": attempt,
         "python_inputs_sha256": observation.inputs, "output_sha256": observation.output_sha256,
         "exit_code": observation.exit_code, "evidence_status": "FAILED" if observation.exit_code else "VERIFIED",
     }
@@ -166,14 +166,11 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     identity = project_directory_id(root)
     thread = os.environ.get("CODEX_THREAD_ID")
     opencode = args.client == "opencode"
-    explicit = opencode or (args.client == "codex" and (
-        "codex-actions" in load_integration_providers(root) or os.path.lexists(root / EXPLICIT["codex"])
-    ))
 
     def check_binding() -> None:
         if project_directory_id(root) != identity:
             raise ContinuityError("INVALID_PROJECT", "project directory changed")
-        if explicit:
+        if args.client is not None:
             from .explicit_integration import ExplicitProvider
 
             if (Path.cwd().resolve(strict=True) != root
@@ -194,14 +191,8 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
         raise ContinuityError("INVALID_SESSION", "use evospec --client opencode session open first")
     session = _session(root, identity, handles[0], opencode=opencode)
     core = WorkflowService.open(root)
-    project = None
     if args.client == "codex":
-        if explicit:
-            session = codex_session(thread)
-        else:
-            from .codex_tools import Project
-
-            project = Project(root, identity, "direct")
+        session = codex_session(thread)
     revisions = args.revision or [None]
     revision: int | None = revisions[0]
     if len(revisions) != 1 or (revision is not None and revision < 0):
@@ -219,9 +210,6 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
                           "terminal_receipt", "opencode_observed", "codex_elicitation", "threadId",
                           "_meta", "session_id", "direct_observation", "bounded_observation"}:
             raise ProtocolError("host metadata is not accepted")
-        if project is not None:
-            tool = "test" if args.command == "test" else "write" if write else "read"
-            return project.shell(tool, op, revision, data, thread=thread)
         check_binding()
         if op == "verify":
             testing = args.command == "test"
@@ -229,7 +217,7 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
             if testing:
                 assert revision is not None
                 return record_python_check(core, root, session, revision, dict(data), pre, receipt,
-                                           check_binding, direct=False)
+                                           check_binding)
             return core.continuity(op, revision, session, receipt, compact=True)
         return core.continuity(op, revision, session, dict(data), compact=True)
 

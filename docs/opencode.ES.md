@@ -1,0 +1,43 @@
+# 🖥️ EvoSpec en OpenCode
+
+🌐 **[English](opencode.md) · Español** · [EvoSpec](../README.ES.md) ·
+[17 acciones](../README.ES.md#actions) · [Migración](migration.ES.md)
+
+## ⚡ Conecta el proyecto
+
+Los comandos Markdown están en el [código fuente](standalone-cli.md#install-from-source)
+posterior a v0.20.0. Si ya usas el plugin, sigue la [migración](migration.ES.md#switch).
+En una carpeta nueva o existente, comprueba primero los archivos que se instalarán.
+
+```sh
+evospec init --agent opencode --dry-run
+evospec init --agent opencode
+evospec doctor
+```
+
+Busca `OpenCode actions readiness: READY`. Abre OpenCode en esa raíz.
+Los 17 comandos están en `.opencode/commands/`. No necesitas el plugin.
+Si la primera lista parece vacía, vuelve a consultarla en el mismo servidor después del arranque.
+Las skills compartidas de Codex tienen la invocación automática desactivada.
+
+## 🎯 Prueba el recorrido
+
+- 📋 `/evospec.list` · Revisa las funcionalidades antes de crear otra.
+- 🎯 `/evospec.specify Exporta los gastos a CSV y conserva las tildes.`
+- 🛠️ `/evospec.implement` · Solicita el trabajo acordado cuando el alcance esté claro.
+- 🧪 `/evospec.test` · Comprueba el CSV sin modificar el producto ni registrar evidencia.
+- 🔎 `/evospec.review 001` · Sustituye `001` por tu código y revisa los informes.
+
+## 📥 Examina el trabajo existente
+
+Usa `/evospec.adopt` con archivos autorizados para revisar su alcance y limitaciones.
+Los comandos actuales no permiten aprobar la adopción. Conserva los originales y deja pendiente
+la propuesta.
+
+## 🔄 Retoma el trabajo
+
+Usa `/evospec.status` para ver un resumen. Pide solo la página de tareas o criterios que falte.
+Cada conversación conserva su propio identificador de trabajo de la CLI. Si lo pierdes, revisa
+el estado y concilia la tarea antes de volver a ejecutarla.
+Una denegación de permisos exige detenerse. Concede solo el acceso necesario a la misma raíz.
+Consulta la [matriz](migration.ES.md#matrix) antes de pedir una decisión protegida.

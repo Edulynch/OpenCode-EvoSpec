@@ -54,7 +54,7 @@ none overrides Core authority or grants permission to write.
 | Information | Canonical owner | Do not store it in |
 | --- | --- | --- |
 | Python domain, workflow, protocol and persistence implementation | `evospec/` | `docs/`, `specs/`, generated `.evospec/` files |
-| Packaged host skills and OpenCode plugin | `evospec/resources/` | Edited local `.opencode/` or `.agents/` copies |
+| Packaged Codex skills and OpenCode commands | `evospec/resources/` | Edited local `.opencode/` or `.agents/` copies |
 | Composed workflow authority (Feature identity, lifecycle, revisions, evidence and checkpoints) | Core-managed project-local `.evospec/continuity.json` through supported operations, paired with managed Feature documents under `specs/` | `AGENTS.md`, chat history, arbitrary Markdown, direct JSON edits |
 | Composed Feature definitions (outcomes, criteria, Increments, Tasks, plans and decisions) | Core-validated managed Markdown in `specs/<feature-directory>/spec.md` and sibling documents; edits are adopted through the revision-bound Core operation | Legacy `.evospec/living-specs/` publication, tests, source-code comments |
 | Composed Feature navigation index | Core-maintained delimited index in `specs/README.md`; it points to Feature documents but is not workflow authority | Manual or independent claims about current Feature authority |
@@ -75,6 +75,6 @@ for agents, not a storage schema, permission gate, or workflow authority.
 
 Find product references in the [README](README.md#-documentation), release
 gates in [release readiness](docs/release-readiness.md), and packaged agent
-behavior in the [EvoSpec skill](evospec/resources/opencode/skills/evospec/SKILL.md).
+behavior in the [action catalog](evospec/action_catalog.py).
 Keep [ROADMAP.md](ROADMAP.md) current after major integrated changes; the
 [#72 queue](https://github.com/Edulynch/OpenCode-EvoSpec/issues/72) owns priorities.

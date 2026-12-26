@@ -14,7 +14,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -293,122 +292,6 @@ def _verify_invalid_protocol_version(
         backup.replace(metadata)
 
 
-def _verify_rendered_core_binding(
-    plugin: str, python: Path, installed_module: Path, root: Path, status: Mapping[str, object], context: RuntimeContext,
-) -> None:
-    line, = [entry for entry in plugin.splitlines() if entry.startswith("const AGENT_COMMAND = ")]
-    command = json.loads(line.removeprefix("const AGENT_COMMAND = "))
-    if (
-        not isinstance(command, list) or len(command) != 7
-        or Path(command[0]) != python.resolve(strict=True)
-        or command[1:5] != ["-I", "-S", "-B", "-c"]
-        or Path(command[-1]) != installed_module.parent
-    ):
-        raise AssertionError("rendered Core binding did not name the isolated installed interpreter and package")
-
-    empty = context.workspace / "empty-python-environment"
-    empty.mkdir()
-    environment = dict(context.environment) | {
-        "PYTHONPATH": str(empty), "PYTHONHOME": str(empty), "PYTHONUSERBASE": str(empty),
-    }
-    inspection = subprocess.check_output(
-        (*command[:5], "import sys; print(sys.flags.isolated, sys.flags.no_site, sys.flags.ignore_environment); print(*sys.path, sep='\\n')"),
-        cwd=context.workspace, env=environment, text=True, timeout=30,
-    ).splitlines()
-    if inspection[0] != "1 1 1" or any(
-        not path or Path(path).resolve().is_relative_to(context.workspace.resolve()) for path in inspection[1:]
-    ):
-        raise AssertionError("Core's interpreter options admitted the working directory or Python environment")
-    before = _snapshot_files(root)
-    request = json.dumps(_continuity_request("status"))
-    actual = subprocess.run(
-        (*command, "--root", str(root)), cwd=Path(command[0]).parent, env=environment,
-        input=request, text=True, capture_output=True, check=True, timeout=30,
-    )
-    observed = json.loads(actual.stdout)["continuity"]
-    if observed["revision"] != status["revision"] or observed["selected_feature"]["id"] != status["selected_feature_id"]:
-        raise AssertionError("rendered Core command did not read the expected Composed state")
-    missing = subprocess.run(
-        (*command[:-1], str(empty), "--root", str(root)), cwd=Path(command[0]).parent, env=environment,
-        input=request, text=True, capture_output=True, check=False, timeout=30,
-    )
-    if not missing.returncode or missing.stdout or "Core binding unavailable" not in missing.stderr:
-        raise AssertionError("a missing bound package did not fail before dispatch")
-    if _snapshot_files(root) != before:
-        raise AssertionError("Core binding checks changed project bytes")
-
-
-def _verify_installed_codex(
-    cli: Path, python: Path, installed_module: Path, root: Path,
-    status: dict[str, object], context: RuntimeContext,
-) -> None:
-    """Exercise both wheel-bound transports with a synthetic thread, without a host or model."""
-    before = _snapshot_files(root)
-    command = (str(cli), "--project", str(root), "integrate", "codex")
-    _ = subprocess.run(command, cwd=context.workspace, env=context.environment, check=True)
-    config = tomllib.loads((root / ".codex/config.toml").read_text(encoding="utf-8"))
-    server = config["mcp_servers"]["evospec"]
-    if (Path(server["command"]) != python.resolve(strict=True)
-            or Path(server["args"][-4]) != installed_module.parent
-            or server["args"][:4] != ["-I", "-S", "-B", "-c"]
-            or server["default_tools_approval_mode"] != "writes"
-            or (root / ".agents/skills/evospec/SKILL.md").read_bytes()
-            != (installed_module.parent / "resources/codex/SKILL.md").read_bytes()):
-        raise AssertionError("Codex did not bind the isolated interpreter, package and skill")
-    packets = [
-        {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}}},
-        {"method": "notifications/initialized"},
-        {"id": 2, "method": "tools/call", "params": {
-            "name": "read", "arguments": {"operation": "status"},
-            "_meta": {"threadId": "00000000-0000-4000-8000-000000000001"},
-        }},
-    ]
-    stream = "".join(json.dumps({"jsonrpc": "2.0", **row}) + "\n" for row in packets)
-    replies = subprocess.check_output(
-        [server["command"], *server["args"]], input=stream.encode(), cwd=root, env=context.environment, timeout=30,
-    ).splitlines()
-    info, result = (json.loads(reply)["result"] for reply in replies)
-    observed = json.loads(result["content"][0]["text"])["continuity"]
-    if (info["serverInfo"]["version"] != context.expected_version or observed["revision"] != status["revision"]
-            or observed["feature"]["id"] != status["selected_feature_id"]):
-        raise AssertionError("wheel MCP did not read the same Composed Feature")
-    _ = subprocess.run((*command, "--remove"), cwd=context.workspace, env=context.environment, check=True)
-    if _snapshot_files(root) != before:
-        raise AssertionError("Codex removal changed OpenCode resources or workflow state")
-
-    _ = subprocess.run((*command, "--direct"), cwd=context.workspace, env=context.environment, check=True)
-    if ((root / ".codex/config.toml").exists() or (root / ".agents/skills/evospec/SKILL.md").read_bytes()
-            != (installed_module.parent / "resources/codex/DIRECT.md").read_bytes()):
-        raise AssertionError("Direct must install only its packaged skill and ownership data")
-    direct_env = dict(context.environment, CODEX_THREAD_ID="00000000-0000-4000-8000-000000000002")
-    direct = (str(cli), "direct")
-    result = subprocess.check_output((*direct, "read", "status"), cwd=root, env=direct_env, timeout=20)
-    view = json.loads(result)["continuity"]
-    if view["revision"] != observed["revision"] or view["feature"]["id"] != observed["feature"]["id"]:
-        raise AssertionError("wheel Direct did not read the same MCP and OpenCode Feature")
-    for module in ("direct_confirmation.py", "_direct_window.py", "_private_desktop.py"):
-        if not (installed_module.parent / module).is_file():
-            raise AssertionError(f"missing Direct private review module {module}")
-    # Invalid data must be rejected before any UI, even on interactive Windows workers.
-    refused = subprocess.run(
-        (*direct, "confirm", "clarify", "--revision", str(view["revision"]), "--data", "-"),
-        input=json.dumps({"feature_id": view["feature"]["id"], "decision_observation": {}}).encode(),
-        capture_output=True, cwd=root, env=direct_env, timeout=20,
-    )
-    if refused.returncode != 2 or json.loads(refused.stdout)["error"]["code"] != "INVALID_REQUEST":
-        raise AssertionError("Direct accepted a caller-supplied local confirmation")
-    pending = subprocess.run(
-        (*direct, "decide", "complete", "--revision", str(view["revision"]), "--data", "-"),
-        input=json.dumps({"feature_id": view["feature"]["id"]}).encode(), capture_output=True,
-        cwd=root, env=direct_env, timeout=20,
-    )
-    if pending.returncode != 2 or json.loads(pending.stdout)["error"]["code"] != "CONFIRMATION_REQUIRED":
-        raise AssertionError("Direct did not leave completion pending")
-    _ = subprocess.run((*command, "--remove"), cwd=context.workspace, env=context.environment, check=True)
-    if _snapshot_files(root) != before:
-        raise AssertionError("Direct changed OpenCode resources or workflow state")
-
-
 def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = None) -> None:
     """Use real uv tool commands and launchers outside the checkout without user state."""
     runtime_root = context.workspace / f"{wheel.parent.name}-{wheel.stem}"
@@ -433,7 +316,7 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
         _ = subprocess.run((*install, older.as_uri()), cwd=workspace, env=environment, check=True)
         existing.mkdir()
         _ = subprocess.run(
-            (str(cli), "--project", str(existing), "integrate", "opencode"),
+            (str(cli), "--project", str(existing), "init", "--agent", "opencode"),
             cwd=workspace, env=environment, check=True,
         )
         _ = _exercise_composed_protocol(scripts, executable_suffix, workspace, environment, existing)
@@ -505,41 +388,18 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
     metadata, = installed_module.parents[1].glob("evospec-*.dist-info/METADATA")
     _verify_invalid_protocol_version(metadata, scripts, executable_suffix, workspace, root, context)
     _ = subprocess.run(
-        (str(scripts / f"evospec{executable_suffix}"), "--project", str(root), "integrate", "opencode"),
+        (str(scripts / f"evospec{executable_suffix}"), "--project", str(root), "init", "--agent", "opencode"),
         check=True,
         cwd=workspace,
         env=context.environment,
     )
-    plugin = root / ".opencode" / "plugins" / "evospec" / "index.ts"
-    manifest = root / ".evospec" / "opencode-resources.json"
-    if not plugin.is_file() or not manifest.is_file():
-        raise AssertionError("installed wheel did not provide its packaged resources")
-    if not plugin.read_text(encoding="utf-8").startswith("// EvoSpec-managed: opencode-v2"):
-        raise AssertionError("installed wheel did not package the OpenCode V2 plugin")
-    plugin_text = plugin.read_text(encoding="utf-8")
-    if any(
-        marker in plugin_text
-        for marker in (
-            "continuation.mjs", "evospec_context", "StateStore",
-            "evospec_accepted_task_progress", "evospec_criterion_test",
-        )
-    ):
-        raise AssertionError("installed plugin contains a retired protocol or legacy route")
-    installed_manifest = json.loads(manifest.read_text(encoding="utf-8"))
-    resources = installed_manifest.get("resources")
-    if not isinstance(resources, dict):
-        raise AssertionError("installed OpenCode manifest has no resource map")
-    expected_resources = {
-        ".opencode/plugins/evospec/index.ts",
-        ".opencode/skills/evospec/SKILL.md",
-        ".opencode/skills/evospec/IMPLEMENTATION.md",
-    }
-    if set(resources) != expected_resources:
-        raise AssertionError("installed OpenCode manifest omitted or retained unexpected resources")
-    if tuple((root / ".opencode/commands").glob("evospec.*.md")):
-        raise AssertionError("installed OpenCode integration emitted a retired template")
-    # Explicit entry points ship alongside the legacy integration until installer migration.
     package = installed_module.parent / "resources"
+    for retired in ("codex_mcp.py", "codex_direct.py", "codex_tools.py", "direct_confirmation.py",
+                    "opencode_integration.py", "codex_integration.py", "_private_desktop.py", "_direct_window.py",
+                    "resources/opencode/plugins", "resources/opencode/skills",
+                    "resources/codex/SKILL.md", "resources/codex/DIRECT.md"):
+        if (installed_module.parent / retired).exists():
+            raise AssertionError(f"wheel includes retired adapter: {retired}")
     commands = {p.stem.removeprefix("evospec.") for p in (package / "opencode/commands").glob("evospec.*.md")}
     skills = package / "codex/skills"
     if len(commands) != 17 or commands != {p.name.removeprefix("evospec-") for p in skills.glob("evospec-*")}:
@@ -553,8 +413,6 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
     status = _exercise_composed_protocol(scripts, executable_suffix, workspace, context.environment, root)
     if status.get("mode") != "COMPOSED":
         raise AssertionError("installed protocol did not preserve Composed authority")
-    _verify_rendered_core_binding(plugin_text, python, installed_module, root, status, context)
-    _verify_installed_codex(cli, python, installed_module, root, status, context)
 
     explicit_root = workspace / "explicit-project"
     explicit_root.mkdir()
