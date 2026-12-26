@@ -81,7 +81,9 @@ authenticate the speaker or qualify [Kael](https://github.com/Edulynch/OpenCode-
 - **History.** Follow [reader minimums and rollback](migration.md). Old registrations block
   setup and refresh. Disconnect with the original executable. Preserve unrelated files,
   documents and evidence sources. Older readers can reject new records after disconnection.
-- **v0.21.0 candidate.** [Release notes](../CHANGELOG.md) cover the breaking migration.
+- **v0.22.0 candidate.** [Release notes](../CHANGELOG.md) cover cancellation and reader compatibility.
+  [Scripted clients](../tests/test_explicit_workflow.py) exercise cancellation with synthetic
+  replies. The live Build trial above covered approval and closure only. Kael remains pending.
   Follow the [release checklist](#future-release-checklist) for each candidate.
   Technical qualification cannot authorize publication.
 

@@ -1,6 +1,6 @@
 # Standalone CLI
 
-This guide covers v0.21.0 and explicitly marked source additions. The [release guide][published] covers v0.20.0.
+This guide covers v0.22.0. The [release guide][published] covers v0.20.0.
 Read [migration](migration.md) before switching versions.
 
 [published]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/standalone-cli.md
@@ -29,7 +29,7 @@ Retired registrations require removal with their original executable.
 ## Chat review
 
 Use the explicit [Codex skills](codex.md) or [OpenCode commands](opencode.md) from
-v0.21.0. You stay in the conversation. The agent runs the CLI.
+v0.22.0. You stay in the conversation. The agent runs the CLI.
 Core trusts the agent to report your explicit answer. It checks the exact proposal
 but cannot authenticate the person answering. A mistaken or malicious agent can
 misreport consent. Choose [terminal review](#terminal-review) for direct confirmation.
@@ -68,7 +68,7 @@ Never replay a write blindly. A changed project, session, revision or evidence n
 
 ## Cancel an unused correction
 
-Available in source after v0.21.0. Upgrade all readers and refresh both clients before
+Available in v0.22.0. Upgrade all readers and refresh both clients before
 recording a cancellation. The v0.21.0 reader rejects the new receipt.
 
 Invoke `$evospec-discontinue` or `/evospec.discontinue` with the exact active correction and
@@ -247,8 +247,8 @@ For a published build, download the wheel and `SHA256SUMS` from the same
 [GitHub release](https://github.com/Edulynch/OpenCode-EvoSpec/releases).
 Compare the wheel digest with the manifest using `Get-FileHash -Algorithm SHA256`
 or `sha256sum`. Stop on a mismatch. Install the verified local wheel with
-`uv tool install ./evospec-0.21.0-py3-none-any.whl` and check `evospec --version`.
-If v0.21.0 is unavailable, use the reviewed candidate revision below for testing.
+`uv tool install ./evospec-0.22.0-py3-none-any.whl` and check `evospec --version`.
+If v0.22.0 is unavailable, use the reviewed candidate revision below for testing.
 
 For a source build, start outside the target project with Git, uv and Python 3.11 or newer.
 Replace `REVIEWED_COMMIT` with the exact commit you inspected.
@@ -269,8 +269,8 @@ its search path. Follow [setup](#explicit-project-setup).
 
 ### Reader and rollback boundary
 
-Check [minimum reader revisions](migration.md#matrix) before recording evidence or grouped
-verdicts. Development wheels can share a version label with the published release.
+Check [minimum reader revisions](migration.md#matrix) before recording evidence, approvals
+or cancellations. Development wheels can share a version label with the published release.
 
 ## Universal CLI contract
 

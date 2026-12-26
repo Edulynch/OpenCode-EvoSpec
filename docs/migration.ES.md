@@ -9,14 +9,14 @@
 
 | Versión y modalidad | Entrada | Canal de decisión |
 | --- | --- | --- |
-| v0.21.0 · OpenCode | `/evospec.review 001` | Aprueba la selección. Confirma el cierre en `/evospec.complete`. |
-| v0.21.0 · Codex | `$evospec-review 001` | Aprueba la selección. Confirma el cierre en `$evospec-complete`. |
-| v0.21.0 · terminal | `evospec review 001` | Confirmaciones separadas para revisión y cierre. |
+| v0.22.0 · OpenCode | `/evospec.review 001` | Aprueba la selección. Confirma el cierre en `/evospec.complete`. |
+| v0.22.0 · Codex | `$evospec-review 001` | Aprueba la selección. Confirma el cierre en `$evospec-complete`. |
+| v0.22.0 · terminal | `evospec review 001` | Confirmaciones separadas para revisión y cierre. |
 
-La versión v0.21.0 retira el plugin, MCP, Direct, la confirmación privada y
+La versión v0.21.0 retiró el plugin, MCP, Direct, la confirmación privada y
 `direct --ordinary`. El [paquete v0.20.0][release] aún usa los adaptadores anteriores.
 Carece de `init`, de las skills individuales y de la revisión en terminal. La adopción, las
-decisiones de gobierno, la política y la interrupción definitiva quedan fuera de la
+decisiones de gobierno, los cambios de política y `NO_GO` quedan fuera de la
 [revisión en el chat](standalone-cli.md#chat-review).
 
 En el chat confías en el agente para transmitir tu respuesta. Core comprueba la propuesta
@@ -40,13 +40,14 @@ aprobar y cerrar. Conserva la misma sesión de OpenCode. Kael queda pendiente.
 
 ### Cancelar una corrección sin iniciar
 
-El código posterior a v0.21.0 permite usar `$evospec-discontinue` o `/evospec.discontinue`
+La versión v0.22.0 permite usar `$evospec-discontinue` o `/evospec.discontinue`
 con la corrección activa y un motivo. Comprueba el proyecto, ID, ciclo, revisión y motivo
 antes de confirmar. Core confía en que el agente transmita tu respuesta. La cancelación
 es permanente y conserva el historial sin registrar entrega, aceptación ni cierre.
 Solo se admite una corrección abierta sin mandato, intentos ni evidencias.
 Actualiza todos los lectores y las acciones antes de usarla. v0.21.0 rechaza los nuevos
-recibos. Conserva un lector compatible para cualquier reversión.
+recibos con `CORRUPT_CONTINUITY`. Usa un lector compatible antes de intentar reparaciones
+y consérvalo para cualquier reversión.
 
 ### 🔐 Comprueba los lectores
 
@@ -58,7 +59,8 @@ de desarrollo puede mostrar el mismo número de versión que la publicada.
 | --- | --- |
 | Veredictos agrupados en terminal | [5237752][review] |
 | Evidencia `CLI_PYTHON_OBSERVED` | [522a7e6][evidence] |
-| Decisiones transmitidas por el agente | [a5dba89][relay] |
+| Aprobación y cierre desde el chat | [a5dba89][relay] |
+| Cancelación de correcciones | [b588aea][cancel-reader] |
 
 La versión publicada v0.20.0 no puede leer el historial completo. Incluso [a7402f8][prior]
 rechaza las aprobaciones agrupadas del chat. Conserva un lector compatible con todo el historial.
@@ -119,4 +121,5 @@ conciliar el trabajo posterior. Nunca dividas ni reescribas recibos.
 [review]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/5237752b7698a4ce884c2a4f49ec7baaac42668a
 [evidence]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/522a7e6e0d346c0a907e3c754c07b13cb1fffce2
 [prior]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/a7402f860941e524c4bfae2a7bb3036e57ea6ee9
+[cancel-reader]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/b588aeaded35cd2767cbaacaed768982d397a4d2
 [relay]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/a5dba89c18773135c271ef2a81595714f078d485

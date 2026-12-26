@@ -25,7 +25,7 @@ by EvoSpec. Invoke an action when you want a Feature, a plan or a record of the 
 
 Choose the instructions that match your build. You need [uv][uv], Git and Python 3.11 or newer.
 
-- 📦 **v0.21.0.** Follow the [installation guide][source] for the explicit actions below.
+- 📦 **v0.22.0.** Follow the [installation guide][source] for the explicit actions below.
   Check `evospec init --help` before connecting a project.
 - **Previous v0.20.0 installations.** The [previous guide][stable] covers the retired
   OpenCode plugin, MCP and Direct.
@@ -103,7 +103,7 @@ Choose the column for your host. The [OpenCode guide](docs/opencode.md) and
 | 🧪 `/evospec.test` | `$evospec-test` | Try existing behavior without recording evidence. |
 | 🔧 `/evospec.converge` | `$evospec-converge` | Fix a demonstrated gap and retest. |
 | ⚙️ `/evospec.policy` | `$evospec-policy` | Request a change to the working notes policy. |
-| 🛑 `/evospec.discontinue` | `$evospec-discontinue` | [Cancel a correction](docs/migration.md#cancel) (source). |
+| 🛑 `/evospec.discontinue` | `$evospec-discontinue` | [Cancel an unused correction](docs/migration.md#cancel). |
 | ✅ `/evospec.complete` | `$evospec-complete` | Confirm acceptance and closure separately. |
 | 📋 `/evospec.list` | `$evospec-list` | Find Features and their codes. |
 | 📊 `/evospec.status` | `$evospec-status` | See progress, evidence and blockers. |

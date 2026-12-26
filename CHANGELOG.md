@@ -2,6 +2,22 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.22.0 - Cancel unused corrections from chat
+
+- Use `$evospec-discontinue` in Codex or `/evospec.discontinue` in OpenCode
+  to cancel an active, unused correction. Review the exact target, revision and
+  reason before confirming. Core trusts the agent to relay the reply and
+  cannot authenticate the speaker.
+- Cancellation is permanent. Core records `CANCELED`, retains the history and
+  excludes the correction from automatic work selection. It records no delivery,
+  acceptance or closure. Ordinary Features, work already started and `NO_GO`
+  remain outside this action.
+- **Upgrade every reader before the first cancellation.** Back up the project,
+  update the CLI, teammates and automation to v0.22.0 or a compatible successor,
+  then preview and apply `evospec integrate --refresh`. Reload the clients and
+  check `evospec doctor`. v0.21.0 rejects the new receipt. Keep a compatible
+  reader for rollback. Removing the actions leaves the receipt intact.
+
 ## 0.21.0 - Native chat workflows
 
 - Install 17 explicit Codex skills and 17 OpenCode commands with `evospec init`.

@@ -26,7 +26,7 @@ preparar un plan o registrar el trabajo.
 
 Elige la guía que corresponde a tu versión. Necesitas [uv][uv], Git y Python 3.11 o posterior.
 
-- 📦 **v0.21.0.** Sigue la [guía de instalación][source] para usar las acciones de esta página.
+- 📦 **v0.22.0.** Sigue la [guía de instalación][source] para usar las acciones de esta página.
   Comprueba `evospec init --help` antes de conectar el proyecto.
 - **Instalaciones de v0.20.0.** La [guía anterior][stable] cubre el plugin de OpenCode,
   MCP y Direct, retirados en esta versión.
@@ -104,7 +104,7 @@ Elige la columna de tu cliente. Las guías de [OpenCode](docs/opencode.ES.md) y
 | 🧪 `/evospec.test` | `$evospec-test` | Prueba el comportamiento sin guardar evidencia. |
 | 🔧 `/evospec.converge` | `$evospec-converge` | Corrige una falla comprobada y vuelve a probar. |
 | ⚙️ `/evospec.policy` | `$evospec-policy` | Solicita un cambio de política de notas. |
-| 🛑 `/evospec.discontinue` | `$evospec-discontinue` | [Cancela corrección](docs/migration.ES.md#cancel) (fuente). |
+| 🛑 `/evospec.discontinue` | `$evospec-discontinue` | [Cancela una corrección](docs/migration.ES.md#cancel). |
 | ✅ `/evospec.complete` | `$evospec-complete` | Confirma por separado la aceptación y el cierre. |
 | 📋 `/evospec.list` | `$evospec-list` | Consulta las funcionalidades y sus códigos. |
 | 📊 `/evospec.status` | `$evospec-status` | Consulta avance, evidencia y bloqueos. |
