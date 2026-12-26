@@ -27,6 +27,8 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn("--propose cancel --reason", body)
                 self.assertIn("If Core rejects the preview, report the reason and stop.", body)
                 self.assertIn("Omit close_readiness blockers from the cancellation prompt.", body)
+                self.assertNotIn("scope and blockers", action.authority)
+                self.assertIn("Exclude all closure checks and blockers.", action.authority)
                 self.assertIn("Verify CANCELED", body)
             else:
                 self.assertIn("Ask separately", body)
