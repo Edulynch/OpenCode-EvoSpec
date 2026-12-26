@@ -24,13 +24,13 @@ manifest digest. A version label alone cannot identify a development wheel.
 | specify | 1347 | 1382 | Explicit creation with scoped criteria and revision. |
 | clarify | 1439 | 1474 | Working notes and previews only. No binding decision. |
 | plan | 1365 | 1397 | Initial plan. Amend through change. |
-| review | 1403 | 1437 | Read reports. Only a terminal operator can approve a batch. |
+| review | 2377 | 2411 | Read reports and relay explicit approval of an exact selection. |
 | implement | 1694 | 1731 | Mandate, begin, report and bounded evidence. No auto-close. |
 | test | 1489 | 1521 | Host observation only. CLI test is a separate Python check. |
 | converge | 1406 | 1442 | Scoped corrections with criterion links. No new dependencies. |
 | policy | 1391 | 1425 | Explain the request. Changes remain pending. |
 | discontinue | 1400 | 1439 | Cancellation and NO_GO remain pending. |
-| complete | 1491 | 1527 | Inspect readiness. Only a terminal operator can confirm closure. |
+| complete | 2180 | 2216 | Inspect readiness and relay separate acceptance and closure. |
 | list | 1255 | 1287 | Read available Features without initializing. |
 | status | 1301 | 1335 | Read compact progress. Fetch pages at the same revision. |
 | use | 1363 | 1394 | Inspect or explicitly select in one session. |
@@ -38,11 +38,17 @@ manifest digest. A version label alone cannot identify a development wheel.
 
 This table describes catalog intent and the shared CLI boundary. Run
 `python -B -m tests.test_action_catalog` to measure each UTF-8 Markdown entry including metadata.
-The 17 commands total 23,810 bytes. The 17 skills including their invocation policies total
-25,128 bytes. The synthesized name/help index is 915 bytes per host. These are source sizes.
+The 17 commands total 25,473 bytes. The 17 skills including their invocation policies total
+26,791 bytes. The synthesized name/help index is 931 bytes per host. These are source sizes.
 Discovery checks the Codex initial prompt for zero EvoSpec action names and bodies using visible
 and hidden controls. OpenCode reports invocation metadata only. Its initial prompt size, actual
 model behavior, billed tokens, native permission UI and personal approval remain unverified.
+
+For [chat review](standalone-cli.md#chat-review), the [scripted clients](../tests/test_explicit_workflow.py)
+share ten Tasks and 30 reports. Check the 15-report selection, remaining 15, stale proposal
+refusal, separate closure and reread from the other client. The installed smoke reverses the
+order of clients. Both use synthetic decisions. Core records the agent as intermediary and
+cannot verify the speaker. Keep live user observations separate from these checks.
 
 At [b24582b][baseline], the five adapter resources totalled 138,221 bytes including the
 86,457-byte plugin, the 26,673-byte OpenCode skill and the 7,463-byte Direct skill.

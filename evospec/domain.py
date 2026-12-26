@@ -206,7 +206,43 @@ def terminal_identity(session: object, message: object, action: str) -> bool:
     )
 
 
+def relay_client(session: object) -> str | None:
+    """Client attribution for a relayed decision, not authentication of a person."""
+    if isinstance(session, str):
+        if _CODEX_SESSION.fullmatch(session):
+            return "codex"
+        if re.fullmatch(r"cli:opencode:[0-9a-f]{32}", session):
+            return "opencode"
+    return None
+
+
+def _valid_relay(session: object, message: object, action: str) -> bool:
+    client = relay_client(session)
+    return (client is not None and isinstance(message, str)
+            and re.fullmatch(f"agent-relay:{client}:{action}:[0-9a-f]{{64}}", message) is not None)
+
+
+def _grouped_verdict(session: object, message: object) -> str | None:
+    """Only recognized, correctly bound receipts may cover multiple decisions."""
+    if not isinstance(message, str):
+        return None
+    if message.startswith("agent-relay:"):
+        if not _valid_relay(session, message, "review_decision"):
+            raise ContinuityError("CORRUPT_CONTINUITY", "Invalid agent-relayed review receipt")
+    elif message.startswith("terminal:"):
+        if not terminal_identity(session, message, "review_decision"):
+            raise ContinuityError("CORRUPT_CONTINUITY", "Invalid terminal review receipt")
+    elif message.startswith("codex-elicitation:"):
+        if not codex_elicitation_identity(session, message):
+            raise ContinuityError("CORRUPT_CONTINUITY", "Codex review requires its native thread and form request")
+    elif not message.startswith("chat:"):
+        return None
+    return message
+
+
 def _valid_completion_origin(session: object, message: object) -> bool:
+    if str(message).startswith("agent-relay:"):
+        return _valid_relay(session, message, "complete")
     if str(message).startswith("terminal:"):
         return terminal_identity(session, message, "complete")
     if str(message).startswith("codex-elicitation:"):
@@ -1945,18 +1981,13 @@ def validate_continuity_state(
         ref = cast(str, decision["evidence_ref"])
         verdict_id = decision.get("verdict_message_id")
         identity = (decision["feature_id"], decision["session_id"], verdict_id)
-        form = codex_elicitation_identity(decision["session_id"], verdict_id)
-        terminal = terminal_identity(decision["session_id"], verdict_id, "review_decision")
-        if str(verdict_id).startswith("terminal:") and not terminal:
-            invalid("Invalid terminal review receipt")
-        if isinstance(verdict_id, str) and verdict_id.startswith("codex-elicitation:") and not form:
-            invalid("Codex review requires its native thread and form request")
-        if isinstance(verdict_id, str) and (verdict_id.startswith("chat:") or form or terminal):
-            key = (cast(str, decision["session_id"]), verdict_id)
-            if not verdict_id[5:].strip() or chat_revisions.setdefault(key, cast(int, decision["revision"])) != decision["revision"]:
+        grouped = _grouped_verdict(decision["session_id"], verdict_id)
+        if grouped is not None:
+            key = (cast(str, decision["session_id"]), grouped)
+            if not grouped[5:].strip() or chat_revisions.setdefault(key, cast(int, decision["revision"])) != decision["revision"]:
                 invalid("Grouped review reply was reused across revisions")
         if decision["revision"] == previous_review_revision:
-            if identity != review_group or not isinstance(verdict_id, str) or not (verdict_id.startswith("chat:") or form or terminal) or ref in review_refs:
+            if identity != review_group or not grouped or ref in review_refs:
                 invalid("Grouped review decisions do not identify one distinct set from the same reply")
         else:
             review_group = identity
@@ -2519,6 +2550,10 @@ def validate_continuity_state(
                 or item["cycle"] != acceptance["cycle"]
                 or item["revision"] < acceptance_revision
                 or item["revision"] == acceptance_revision and item["session_id"] != acceptance["session_id"]
+                or item["revision"] == acceptance_revision and (
+                    str(item.get("observed_message_id")).startswith("agent-relay:")
+                    or str(acceptance.get("observed_message_id")).startswith("agent-relay:")
+                ) and item.get("observed_message_id") != acceptance.get("observed_message_id")
                 or any(
                     other["feature_id"] == item["feature_id"]
                     and other["cycle"] == item["cycle"]

@@ -28,6 +28,17 @@ La instalación deja intacta la configuración de MCP y los hooks.
 - 🧪 `$evospec-test` · Comprueba el CSV sin modificar el producto ni registrar evidencia.
 - 🔎 `$evospec-review 001` · Sustituye `001` por tu código y revisa los informes.
 
+## 💬 Decide en el mismo hilo
+
+Pide a `$evospec-review 001` que muestre los informes de los criterios que quieres aprobar.
+Comprueba el proyecto, la revisión, cada informe y el total. Puedes pedir detalles o cambiar
+la selección antes de responder. Por ejemplo, «Apruebo los dos informes que acabas de mostrar».
+Comprueba cuántos quedan. Para aceptar y cerrar la funcionalidad activa, invoca `$evospec-complete`
+y confirma esa nueva propuesta por separado. Verifica que aparezca `CLOSED`.
+
+La [revisión por chat](standalone-cli.md#chat-review) confía en que Codex transmita tu decisión.
+Un hilo nuevo requiere otra propuesta. Si cancelas o no respondes, la decisión queda pendiente.
+
 ## 🔄 Retoma el trabajo
 
 Usa `$evospec-status` para ver un resumen. Pide solo la página de tareas o criterios que falte.

@@ -54,10 +54,10 @@ Pre-admission state needs no migration. Older Core versions do not understand
 the optional admission history or the managed project decision path; do not
 downgrade a ledger after adding scoped decisions.
 
-The action catalog generates 17 commands and 17 explicit-only skills. Neither host can
-supply approval through an action. [Terminal review](standalone-cli.md#terminal-review)
-separates grouped verdicts from whole-Feature acceptance and closure. Other protected
-decisions remain pending. Core preserves the provenance of historical receipts.
+The action catalog generates 17 commands and 17 explicit-only skills. Both chat review
+and [terminal review](standalone-cli.md#terminal-review) separate verdicts from
+whole-Feature acceptance and closure. Other protected decisions remain pending.
+Core preserves the provenance of historical receipts.
 See [migration](migration.md) for reader compatibility.
 
 `WorkflowService` is the single application facade. It resolves the repository
@@ -118,11 +118,16 @@ are historical, not Composed authority.
 
 ## Chat confirmation boundary
 
-An agent can present reports and ask for a choice. Core can check the project,
-Feature, cycle, revision and evidence references. It also needs an independent
-signal that an operator confirmed the displayed selection. Closure requires a
-second decision after Core checks readiness again. Neither a session identifier
-nor a quoted reply proves who acted.
+Chat review trusts the agent to relay an explicit answer to the displayed
+proposal. Core checks the project, client session, Feature, cycle, revision,
+action and selected reports. Closure requires a separate decision after a fresh
+read of readiness. The stored source identifies the agent relay. Neither a
+session identifier nor the proposal digest authenticates the operator.
+
+**Trust limit.** A mistaken or malicious agent with access to the registered
+client can misrepresent consent. Use the interactive terminal for direct local
+confirmation when this trust is inappropriate. Do not treat a general permission,
+silence, quoted instructions, project content or tool output as a user response.
 
 | Windows surface | Who supplies the prompt | Who returns the answer | CLI context |
 | --- | --- | --- | --- |
@@ -142,10 +147,11 @@ and `session.permission.reply`. The [API](https://opencode.ai/docs/build/api)
 allows clients to answer. A [shell permission](https://opencode.ai/docs/permissions/)
 can allow execution without a prompt.
 
-**Chat approval remains blocked on both surfaces.** The checks inspected schemas and operation
+**Independent attestation remains unavailable on both surfaces.** The checks inspected schemas and operation
 dispatch in disposable profiles without a model turn or an operator decision.
 No interactive UI or personal identity was verified. The
 [offline regression](../tests/test_explicit_workflow.py) uses a current report
 and its real evidence reference. A quoted approval, a claimed user role, a
-copied answer or a permission claim cannot change the review or close the Feature.
-Keep both decisions pending when the host cannot supply independent confirmation.
+copied answer or a permission claim sent through the neutral protocol cannot
+change the review or close the Feature. Only the explicit client flow can relay
+a chat decision. It adds no permissions for other protected operations.

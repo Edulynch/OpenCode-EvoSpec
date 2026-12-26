@@ -337,6 +337,7 @@ def _exercise_explicit_clients(cli: Path, root: Path, context: RuntimeContext) -
     oc = ("--client", "opencode", "--session", handle)
     cx = ("--client", "codex")
     draft = _composed_specification_data("Shared wheel fixture")
+    draft["criteria"] = [{"description": "Check export", "check_kind": "review", "check_target": "export"}]
     created = query(*oc, "specify", "--revision", "0", "--data", "-", data=draft)
     feature = created["feature"]
     if created["revision"] != 1 or not isinstance(feature, dict):
@@ -360,9 +361,31 @@ def _exercise_explicit_clients(cli: Path, root: Path, context: RuntimeContext) -
     _ = run("integrate", "codex", "--direct", rejected=True)
     if before != _snapshot_files(root):
         raise AssertionError("inspection or refused command changed the project")
+    started = query(*cx, "implement", "--revision", "2", "--data", "-",
+                    data={"feature_id": fid, "phase": "start", "mode": "ALL", "close_feature": False})
+    current = started["feature"]
+    if not isinstance(current, dict):
+        raise AssertionError("missing implementation scope")
+    scope = {"feature_id": fid, "mandate_id": current["mandate"]["id"], "task_id": current["tasks"][0]["id"]}
+    _ = query(*cx, "implement", "--revision", "3", "--data", "-", data={**scope, "phase": "begin"})
+    _ = query(*cx, "implement", "--revision", "4", "--data", "-",
+              data={**scope, "phase": "report", "result": "SUCCEEDED", "report": "Fixture export."})
+    _ = query(*cx, "verify", "--revision", "5", "--data", "-",
+              data={**scope, "criterion_id": current["criteria"][0]["id"], "report": "Ready to review."})
+    for client, action, revision, status in ((oc, "all", 6, "OPEN"), (cx, "close", 7, "CLOSED")):
+        args = (*client, "review", fid, "--propose", action)
+        preview = query(*args)["proposal"]
+        if not isinstance(preview, dict) or preview["revision"] != revision:
+            raise AssertionError("missing installed chat proposal")
+        confirmed = query(*args, "--revision", str(revision), "--relay", preview["proposal_id"])
+        receipt = confirmed["receipt"]
+        if (not isinstance(receipt, dict) or receipt["source"] != "AGENT_RELAYED"
+                or confirmed["status"] != status or confirmed["revision"] != revision + 1):
+            raise AssertionError("installed chat decision did not match the proposal")
+    before = _snapshot_files(root)
     for agent in ("opencode", "codex"):
         _ = run("integrate", agent, "--remove")
-        if agent == "opencode" and query(*cx, "status")["revision"] != 2:
+        if agent == "opencode" and query(*cx, "status")["revision"] != 8:
             raise AssertionError("removing OpenCode disrupted Codex")
     after = _snapshot_files(root)
     owned = {".evospec/integrations.json", ".evospec/codex-actions.json", ".evospec/opencode-actions.json"}
@@ -379,7 +402,7 @@ def _exercise_explicit_clients(cli: Path, root: Path, context: RuntimeContext) -
             if b"retired integration" not in run(*args, rejected=True) or _snapshot_files(root) != blocked:
                 raise AssertionError("obsolete registration was not preserved")
         marker.unlink()
-    print("Installed CLI: shared revision 2, protected refusals, selective removal and old registrations passed")
+    print("Installed CLI passed shared revision 8, chat relay, protected refusals, removal and old registrations")
 
 
 def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = None) -> None:

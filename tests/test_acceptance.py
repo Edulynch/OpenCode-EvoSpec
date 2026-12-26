@@ -27,6 +27,7 @@ class AcceptanceTests(unittest.TestCase):
                 "agent_protocol.py",
                 "agent_protocol_schema.py",
                 "bounded_check.py",
+                "chat_review.py",
                 "cli.py",
                 "cli_workflow.py",
                 "terminal_review.py",

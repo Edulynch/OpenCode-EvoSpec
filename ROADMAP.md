@@ -9,6 +9,7 @@ change. See [repository instructions](AGENTS.md) for maintenance rules.
 
 | Work | State |
 | --- | --- |
+| [Chat review · Feature 007](docs/standalone-cli.md#chat-review) | Registered clients can relay approvals of selected reports and a separate acceptance and closure. Core checks scope and records the agent as intermediary. Human identity and live host behavior remain unverified. |
 | [Explicit actions #262](https://github.com/Edulynch/OpenCode-EvoSpec/issues/262) | One catalog generates 17 packaged OpenCode commands and 17 explicit Codex skills. [Project setup #263](https://github.com/Edulynch/OpenCode-EvoSpec/issues/263) installs selected actions with `evospec init --agent opencode --agent codex`. [Shared CLI #264](https://github.com/Edulynch/OpenCode-EvoSpec/issues/264) supports session-bound work and bounded Python evidence. Terminal review supports grouped approval and separate closure. |
 | [Explicit clients #265](docs/migration.md) | Source removes MCP, Direct, private confirmation and the OpenCode plugin. Retain Core readers. [Qualification #266](docs/release-readiness.md#explicit-source-integrations) checks installed clients, historical readers and protected decisions. Publication remains separate. |
 | Agile command workflow | [#124](https://github.com/Edulynch/OpenCode-EvoSpec/pull/124) integrated the optional-stage workflow and intent-based decisions for v0.8.0. [#123](https://github.com/Edulynch/OpenCode-EvoSpec/issues/123) records representative product acceptance, not release qualification. |

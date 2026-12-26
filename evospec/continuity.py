@@ -301,6 +301,7 @@ def execute(
     *,
     opencode_observed: bool = False,
     terminal_receipt: str | None = None,
+    agent_relay: str | None = None,
     compact: bool = False,
 ) -> dict[str, object]:
     """Run a read or revision-bound write; compact only the outward reply if requested."""
@@ -313,15 +314,18 @@ def execute(
     if type(data) is not dict:
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
     source: ToolDecisionSource | None = "OPENCODE_TOOL_PERMISSION" if opencode_observed else None
+    if agent_relay is not None and (
+        source or terminal_receipt is not None or operation not in ("review_decision", "complete")
+        or not isinstance(agent_relay, str) or not re.fullmatch(r"[0-9a-f]{64}", agent_relay)
+    ):
+        raise ContinuityError("INVALID_REQUEST", "invalid agent relay")
     if terminal_receipt is not None and (
         source or operation not in ("review_decision", "complete")
         or not terminal_identity(session_id, terminal_receipt, operation) or not data.get("feature_id")
     ):
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "invalid terminal confirmation")
-    if operation == "complete" and not source and terminal_receipt is None:
-        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "complete requires the native human command")
-    if operation == "review_decision" and not source and terminal_receipt is None:
-        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "review requires a host-observed human verdict")
+    if operation in ("complete", "review_decision") and not source and terminal_receipt is None and agent_relay is None:
+        raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "an explicit operator decision is required")
     if operation == "verify" and "shell_observation" in data and not opencode_observed:
         raise ContinuityError("OBSERVATION_REQUIRED", "only the host observation route can record a shell result")
     observed_message_id = terminal_receipt
@@ -367,7 +371,7 @@ def execute(
         with store.transaction():
             result = _execute_operation(
                 store, operation, expected_revision, session_id, data, source,
-                observed_message_id=observed_message_id,
+                observed_message_id=observed_message_id, agent_relay=agent_relay,
             )
     if operation == "status" and data.get("summary") is True and "status" not in result:
         reply = compact_continuity_result(result, status_only=True)
@@ -402,7 +406,7 @@ def execute(
 def _execute_operation(
     store: ContinuityPersistence, operation: str, expected_revision: int | None,
     session_id: str, data: dict[str, object], observation_source: ToolDecisionSource | None = None,
-    *, observed_message_id: str | None = None,
+    *, observed_message_id: str | None = None, agent_relay: str | None = None,
 ) -> dict[str, object]:
     """Preserve existing semantics after the caller selects synchronization."""
     root = store.root
@@ -584,6 +588,11 @@ def _execute_operation(
             _expect_revision(expected_revision, state["revision"])
         return _project(store, state, session_id, decision_view=view, decision_offset=offset)
     _expect_revision(expected_revision, state["revision"])
+    if agent_relay is not None:
+        from .chat_review import resolve
+
+        data, observed_message_id = resolve(root, _project(store, state, session_id), session_id,
+                                            operation, data, agent_relay)
     if operation == "approval_policy":
         return _set_policy(store, state, session_id, data, observation_source)
     if operation == "discontinue":
@@ -2371,8 +2380,7 @@ def _mutate(
         mandate = _validate_mandate_request(
             candidate, feature_id, data, feature, tasks, equivalent_accepted_scope=accepted_scope,
         )
-        # Only native Complete supplies independent whole-Feature authority.
-        # Its evidence checks below cover every task, even outside the last implementation.
+        # Complete checks every task, even outside the last implementation.
         if operation != "complete" and mandate is not None and mandate["mode"] == "PARTIAL":
             verb = "CLOSE" if operation == "close" else "ACCEPT"
             raise ContinuityError(
@@ -2427,6 +2435,7 @@ def _mutate(
                 "basis_revision": state["revision"], "revision": state["revision"] + 1,
                 "session_id": session_id,
                 "reason": "Confirmed in the EvoSpec terminal." if terminal_identity(session_id, observed_message_id, "complete")
+                else "Explicit acceptance and closure relayed by the agent." if str(observed_message_id).startswith("agent-relay:")
                 else "Requested through /evospec.complete." if record_acceptance
                 else _text(data.get("reason"), "reason", maximum=2048),
                 "mandate_id": mandate_id, "outcome_digest": _acceptance_definition_digest(feature, tasks),

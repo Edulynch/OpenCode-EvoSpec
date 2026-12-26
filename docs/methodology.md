@@ -12,8 +12,10 @@ This guide describes the method, not a permission grant or API specification.
 See the [current OpenCode workflow](opencode.md) and [Composed MVP contract](ac0-consolidated-mvp.md).
 
 The v0.8.0 happy path is **specify → implement → complete**. Governance and
-controlled stages are optional. Review is read-only, converge corrects and
-rechecks only agreed scope, and neither implies completion.
+controlled stages are optional. Inspecting reports is read-only. With
+[chat review](standalone-cli.md#chat-review), the agent can also relay explicit approval
+of a selection. Converge corrects and rechecks only agreed scope. Completion requires
+a separate decision.
 The [approved E0 validation and scenario matrix](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/e0-v2-validation.md)
 records the original method-only approval, not today's command surface.
 

@@ -2,8 +2,10 @@
 
 The explicit integrations use the [Python CLI](standalone-cli.md). The independent JSON
 entry points `evospec-agent` and `evospec-agent-protocol` share its WorkflowService and Core.
-They have no host confirmation flags. Use [terminal review](standalone-cli.md#terminal-review)
-for grouped approval and closure. See [migration](migration.md) for historical readers.
+They have no host confirmation flags. The registered CLI handles
+[agent-relayed chat decisions](standalone-cli.md#chat-review). Direct local confirmation
+uses [terminal review](standalone-cli.md#terminal-review). An agent cannot supply a relay
+through this JSON protocol. See [migration](migration.md) for historical readers.
 
 ## Composed continuity wire contract
 

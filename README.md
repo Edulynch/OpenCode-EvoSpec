@@ -56,10 +56,12 @@ Agree on the result. Ask for `plan` if you need a breakdown, then request `imple
 Try reopening the app offline. Use `review` to compare what happened with the agreed checks.
 A report can be ready for your review while the Feature is still open.
 
-**You decide.** Chat replies can become working notes. Protected decisions require a supported
-confirmation channel. The explicit `complete` action checks readiness. In the
-[terminal review](docs/standalone-cli.md#terminal-review), approving reports and accepting
-the whole Feature for closure are separate prompts. Cancelling closure keeps prior approvals.
+**Decide in chat.** Use `/evospec.review 001` or `$evospec-review 001` to inspect and select
+reports. Confirm the displayed selection. To accept and close the active Feature, invoke
+`/evospec.complete` or `$evospec-complete` and confirm separately. Cancelling keeps prior approvals.
+In [chat review](docs/standalone-cli.md#chat-review), you trust the agent to relay your answer.
+Core cannot verify who replied. [Terminal review](docs/standalone-cli.md#terminal-review)
+remains available for direct confirmation.
 
 <a id="resume"></a>
 
@@ -96,13 +98,13 @@ Choose the column for your host. The [OpenCode guide](docs/opencode.md) and
 | 🎯 `/evospec.specify` | `$evospec-specify` | Define the outcome and checks. |
 | 💬 `/evospec.clarify` | `$evospec-clarify` | Resolve questions and preview decisions. |
 | 🗺️ `/evospec.plan` | `$evospec-plan` | Organize tasks and checks. |
-| 🔎 `/evospec.review` | `$evospec-review` | Inspect requirements, reports and blockers. |
+| 🔎 `/evospec.review` | `$evospec-review` | Inspect evidence and approve selected reports. |
 | 🛠️ `/evospec.implement` | `$evospec-implement` | Build and verify agreed work. |
 | 🧪 `/evospec.test` | `$evospec-test` | Try existing behavior without recording evidence. |
 | 🔧 `/evospec.converge` | `$evospec-converge` | Fix a demonstrated gap and retest. |
 | ⚙️ `/evospec.policy` | `$evospec-policy` | Request a change to the working notes policy. |
 | 🛑 `/evospec.discontinue` | `$evospec-discontinue` | Request cancellation or NO_GO without delivery. |
-| ✅ `/evospec.complete` | `$evospec-complete` | Check whether the owner can accept and close. |
+| ✅ `/evospec.complete` | `$evospec-complete` | Confirm acceptance and closure separately. |
 | 📋 `/evospec.list` | `$evospec-list` | Find Features and their codes. |
 | 📊 `/evospec.status` | `$evospec-status` | See progress, evidence and blockers. |
 | 📍 `/evospec.use` | `$evospec-use` | Inspect or select a Feature for this session. |

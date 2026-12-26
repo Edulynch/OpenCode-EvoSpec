@@ -9,14 +9,20 @@
 
 | Build and mode | Entry point | Decision channel |
 | --- | --- | --- |
-| Source · OpenCode commands | `/evospec.status` | Proposals only. Use a trusted channel to apply. |
-| Source · Codex skills | `$evospec-status` | Same limits as the explicit commands. |
+| Source · OpenCode | `/evospec.review 001` | Approve selected reports. Confirm closure in `/evospec.complete`. |
+| Source · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
 | Source · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
 
 This branch removes the plugin, MCP, Direct, private confirmation and `direct --ordinary`.
 The [published package][release] still uses the earlier adapters. It lacks `init`, individual
-skills and terminal review. Adoption, governance decisions, policy changes, discontinuation and
-selective verdicts remain pending. Neither chat nor permission to run a command can confirm them.
+skills and terminal review. Adoption, governance decisions, policy changes and discontinuation
+remain outside the [chat review](standalone-cli.md#chat-review) flow.
+
+In chat you trust the agent to relay your reply. Core checks the exact proposal and records
+the intermediary. It cannot verify who replied. Check the selected count before approving.
+If several tasks share a criterion, name the specific reports you want to approve.
+Cancelling closure keeps the approvals. After an interruption check the recorded decisions
+before asking again. Permission to run a command never counts as approval.
 
 - 🔎 **Discovery** · [Isolated probes](../tests/explicit_native_smoke.py) found all 17 actions per
   host on Windows with OpenCode 2.6.7 and Codex CLI 0.180.0, separately and together.
@@ -34,8 +40,10 @@ interpreters. Verify the build commit. A development wheel can display the same 
 | --- | --- |
 | Grouped terminal verdicts | [5237752][review] |
 | `CLI_PYTHON_OBSERVED` evidence | [522a7e6][evidence] |
+| Agent-relayed decisions | [a5dba89][relay] |
 
-v0.20.0 rejects these records. Keep a reader compatible with the entire history.
+The published v0.20.0 cannot read the complete history. Even [a7402f8][prior] rejects
+grouped chat approvals. Keep a reader compatible with the entire history.
 
 <a id="switch"></a>
 
@@ -55,7 +63,8 @@ v0.20.0 rejects these records. Keep a reader compatible with the entire history.
 
 ## 🩺 Refresh
 
-Preview changes. Apply only if you recognize every managed file.
+For existing explicit integrations, update the runtime and refresh the action files together.
+Preview changes. Apply only if you recognize every managed file. Reload the host afterward.
 
 ```sh
 evospec integrate --refresh --dry-run
@@ -91,3 +100,5 @@ Never split or rewrite receipts.
 [release]: https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.20.0
 [review]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/5237752b7698a4ce884c2a4f49ec7baaac42668a
 [evidence]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/522a7e6e0d346c0a907e3c754c07b13cb1fffce2
+[prior]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/a7402f860941e524c4bfae2a7bb3036e57ea6ee9
+[relay]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/a5dba89c18773135c271ef2a81595714f078d485

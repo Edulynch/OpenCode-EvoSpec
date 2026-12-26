@@ -28,6 +28,16 @@ disabled.
 - 🧪 `/evospec.test` · Check the CSV without editing the product or recording evidence.
 - 🔎 `/evospec.review 001` · Substitute your Feature code and inspect the reports.
 
+## 💬 Decide in the conversation
+
+Ask `/evospec.review 001` to show all pending reports or choose a subset. Read the evidence and
+check the total before approving. The agent reports the remaining count. Ask `/evospec.complete`
+for the active Feature only when ready. Confirm acceptance and closure separately and check for
+`CLOSED`. Cancelling at this point preserves previous approvals.
+
+The [chat flow](standalone-cli.md#chat-review) trusts OpenCode to relay your decision.
+A shell permission grants no approval. If the conversation loses its handle, stop and review again.
+
 ## 📥 Inspect existing work
 
 Use `/evospec.adopt` with specific authorized files to preview their scope and limitations.
