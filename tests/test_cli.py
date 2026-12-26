@@ -10,19 +10,20 @@ import subprocess
 import sys
 import unittest
 from typing import Any
-from hashlib import sha256
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from evospec.cli import _parser, main
-from evospec.opencode_integration import (
-    MANIFEST, PLUGIN, IntegrationRegistry, OpenCodeIntegrationProvider, _agent_command, _resource_bytes, project_directory_id,
-)
+from evospec.explicit_integration import ExplicitProvider, _resources
+from evospec.integrations import EXPLICIT, IntegrationRegistry, project_directory_id
 from evospec.persistence import (
     RecoveryError, load_integration_index, save_integration_providers, update_integration_index,
 )
 from evospec.version import source_version
+
+MANIFEST = EXPLICIT["opencode"]
+COMMAND = ".opencode/commands/evospec.status.md"
 from evospec.workflow import WorkflowService
 from tests._tempdir import TemporaryDirectory, private_fixture_home
 
@@ -67,7 +68,7 @@ class CliTests(unittest.TestCase):
     def test_cli_exposes_only_retained_standalone_commands(self) -> None:
         parser = _parser()
         action = next(item for item in parser._actions if isinstance(item, argparse._SubParsersAction))
-        self.assertEqual(set(action.choices), {"help", "init", "status", "doctor", "integrate", "version", "update", "direct", "review",
+        self.assertEqual(set(action.choices), {"help", "init", "status", "doctor", "integrate", "version", "update", "review",
                                                "list", "tasks", "constitution", "stack", "adopt", "clarify", "verify", "session",
                                                "use", "specify", "plan", "implement", "test", "note",
                                                "change", "resume", "converge", "upgrade-docs"})
@@ -297,21 +298,6 @@ class CliTests(unittest.TestCase):
                 os.chdir(previous)
             self.assertEqual(_files(parent), before)
 
-    def test_doctor_blocks_unverifiable_binding_and_preserves_authority_diagnostics(self) -> None:
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            _ = _specify_composed(WorkflowService.open(root))
-            before = _files(root)
-            with patch.object(sys, "executable", str(root / "missing-python")):
-                with self.assertRaisesRegex(OSError, "resolvable Python executable"):
-                    _agent_command()
-                output = io.StringIO()
-                self.assertEqual(main(("--project", temporary, "doctor"), output), 2)
-            self.assertIn("OpenCode binding: UNAVAILABLE", output.getvalue())
-            self.assertIn("Authority: COMPOSED", output.getvalue())
-            self.assertIn("Readiness: BLOCKED", output.getvalue())
-            self.assertEqual(_files(root), before)
-
     def test_update_dispatches_runtime_only_without_a_project(self) -> None:
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         _ = (root / "project.txt").write_bytes(b"keep")
@@ -361,29 +347,6 @@ class CliTests(unittest.TestCase):
             resolve.assert_not_called()
             self.assertEqual(_files(root), before)
 
-    def test_explicit_refresh_replaces_manifest_owned_portable_binding_only(self) -> None:
-        self._use_private_profile()
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            portable = root.parent / ("evospec-agent.exe" if os.name == "nt" else "evospec-agent")
-            with patch("evospec.opencode_integration._agent_command", return_value=(str(portable),)):
-                self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
-            _ = _specify_composed(WorkflowService.open(root))
-            foreign = root / ".opencode" / "commands" / "user.md"
-            foreign.parent.mkdir(parents=True, exist_ok=True)
-            _ = foreign.write_bytes(b"user-owned command")
-            before = _files(root)
-            self.assertIn(json.dumps([str(portable)]).encode(), before[Path(PLUGIN)])
-            diagnose = io.StringIO()
-            self.assertEqual(main(("--project", temporary, "doctor"), diagnose), 1)
-            self.assertIn("OpenCode: OUTDATED", diagnose.getvalue())
-            self.assertEqual(_files(root), before)
-            self.assertEqual(main(("--project", temporary, "integrate", "--refresh"), io.StringIO()), 0)
-            after = _files(root)
-            self.assertEqual(after.keys(), before.keys())
-            self.assertEqual({path for path in after if before[path] != after[path]}, {Path(PLUGIN), Path(MANIFEST)})
-            self.assertIn(json.dumps(_agent_command()).encode(), after[Path(PLUGIN)])
-
     def test_doctor_reports_recovery_and_integration_states_without_mutation(self) -> None:
         self._use_private_profile()
         with TemporaryDirectory() as temporary:
@@ -396,8 +359,8 @@ class CliTests(unittest.TestCase):
             self.assertIn("Authority: UNINITIALIZED", output.getvalue())
             self.assertNotIn("revision 0", output.getvalue())
             self.assertIn("CLI: READY", output.getvalue())
-            self.assertIn("OpenCode: NOT INTEGRATED", output.getvalue())
-            self.assertIn("OpenCode readiness: REFRESH_REQUIRED", output.getvalue())
+            self.assertIn("OpenCode actions: NOT INTEGRATED", output.getvalue())
+            self.assertIn("OpenCode actions readiness: REFRESH_REQUIRED", output.getvalue())
 
             _specify_composed(WorkflowService.open(root))
             output = io.StringIO()
@@ -405,24 +368,24 @@ class CliTests(unittest.TestCase):
             self.assertIn("Authority: COMPOSED revision 1", output.getvalue())
             self.assertIn("CLI: READY", output.getvalue())
             self.assertIn("Workflow: CLI Composed Feature / OPEN", output.getvalue())
-            self.assertIn("OpenCode: NOT INTEGRATED", output.getvalue())
-            self.assertIn("OpenCode readiness: REFRESH_REQUIRED", output.getvalue())
-            self.assertIn("Remediation: evospec integrate opencode", output.getvalue())
+            self.assertIn("OpenCode actions: NOT INTEGRATED", output.getvalue())
+            self.assertIn("OpenCode actions readiness: REFRESH_REQUIRED", output.getvalue())
+            self.assertIn("Remediation: evospec init --agent opencode", output.getvalue())
 
             output = io.StringIO()
-            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
+            self.assertEqual(main(("--project", temporary, "init", "--agent", "opencode"), io.StringIO()), 0)
             integrated_before = {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
             self.assertEqual(main(("--project", temporary, "doctor"), output), 0)
             self.assertEqual({path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}, integrated_before)
             self.assertIn("Authority: COMPOSED revision 1", output.getvalue())
             self.assertIn("CLI: READY", output.getvalue())
-            self.assertIn("OpenCode: UP TO DATE", output.getvalue())
-            self.assertIn("OpenCode readiness: READY", output.getvalue())
+            self.assertIn("OpenCode actions: UP TO DATE", output.getvalue())
+            self.assertIn("OpenCode actions readiness: READY", output.getvalue())
 
             output = io.StringIO()
             self.assertEqual(main(("--project", temporary, "doctor"), output), 0)
             self.assertIn("Authority: COMPOSED revision 1", output.getvalue())
-            self.assertIn("OpenCode: UP TO DATE", output.getvalue())
+            self.assertIn("OpenCode actions: UP TO DATE", output.getvalue())
 
     def test_doctor_default_stdout_preserves_unicode_under_legacy_pipe_encoding(self) -> None:
         self._use_private_profile()
@@ -430,7 +393,7 @@ class CliTests(unittest.TestCase):
             root = Path(temporary) / "repository cafe\u0301 \u6f22\u5b57"
             root.mkdir()
             _ = _specify_composed(WorkflowService.open(root))
-            self.assertEqual(main(("--project", str(root), "integrate", "opencode"), io.StringIO()), 0)
+            self.assertEqual(main(("--project", str(root), "init", "--agent", "opencode"), io.StringIO()), 0)
             before = _files(root)
             repo = Path(__file__).resolve().parents[1]
             environment = os.environ.copy()
@@ -489,7 +452,7 @@ class CliTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             _specify_composed(WorkflowService.open(root))
-            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
+            self.assertEqual(main(("--project", temporary, "init", "--agent", "opencode"), io.StringIO()), 0)
             before = _files(root)
             output = io.StringIO()
 
@@ -498,8 +461,8 @@ class CliTests(unittest.TestCase):
 
             self.assertEqual(result, 2)
             self.assertIn("Authority: RECOVERY_REQUIRED", output.getvalue())
-            self.assertIn("OpenCode: UP TO DATE", output.getvalue())
-            self.assertIn("OpenCode readiness: READY", output.getvalue())
+            self.assertIn("OpenCode actions: UP TO DATE", output.getvalue())
+            self.assertIn("OpenCode actions readiness: READY", output.getvalue())
             self.assertIn("Workflow: UNAVAILABLE - Composed authority rejected (RECOVERY_REQUIRED)", output.getvalue())
             self.assertEqual(_files(root), before)
 
@@ -507,12 +470,12 @@ class CliTests(unittest.TestCase):
         self._use_private_profile()
         with TemporaryDirectory() as temporary:
             output = io.StringIO()
-            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
+            self.assertEqual(main(("--project", temporary, "init", "--agent", "opencode"), io.StringIO()), 0)
 
             self.assertEqual(main(("--project", temporary, "doctor"), output), 0)
 
             self.assertIn("Authority: UNINITIALIZED", output.getvalue())
-            self.assertIn("OpenCode: UP TO DATE", output.getvalue())
+            self.assertIn("OpenCode actions: UP TO DATE", output.getvalue())
             self.assertIn("Workflow: not started", output.getvalue())
             self.assertIn("Readiness: READY", output.getvalue())
             self.assertNotIn("Remediation:", output.getvalue())
@@ -524,7 +487,7 @@ class CliTests(unittest.TestCase):
             enrolled, local = parent / "enrolled", parent / "local"
             enrolled.mkdir()
             local.mkdir()
-            self.assertEqual(main(("--project", str(enrolled), "integrate", "opencode"), io.StringIO()), 0)
+            self.assertEqual(main(("--project", str(enrolled), "init", "--agent", "opencode"), io.StringIO()), 0)
             before = load_integration_index()
             snapshot = _files(self.index_home)
             self.assertEqual(set(before), {enrolled})
@@ -539,45 +502,45 @@ class CliTests(unittest.TestCase):
 
             applied = io.StringIO()
             with patch.object(Path, "lstat", new=refuse_locator):
-                self.assertEqual(main(("--project", str(local), "integrate", "opencode"), applied), 0)
+                self.assertEqual(main(("--project", str(local), "init", "--agent", "opencode"), applied), 0)
                 warning, result_line = applied.getvalue().splitlines()
                 self.assertEqual(
                     warning, "WARNING project operation completed; inventory not confirmed: "
                     f"integration index could not be updated: {reason}",
                 )
-                self.assertIn(PLUGIN, result_line.split(" | "))
+                self.assertEqual(result_line, "opencode: explicit actions installed")
                 for target in ("list", "update"):
                     output = io.StringIO()
                     self.assertEqual(main(("integrate", target), output), 2)
                     self.assertEqual(output.getvalue(), f"ERROR integration index cannot be read: {reason}\n")
-            self.assertEqual(OpenCodeIntegrationProvider().inspect(local).state, "CURRENT")
+            self.assertEqual(ExplicitProvider("opencode").inspect(local).state, "CURRENT")
             self.assertEqual(_files(self.index_home), snapshot)
             self.assertEqual(load_integration_index(), before)
 
     def test_doctor_reports_stale_opencode_as_refresh_required_without_mutation(self) -> None:
         self._use_private_profile()
-        # Given: an initialized integration whose manifest-owned plugin is an older packaged version
+        # Given: an initialized integration whose manifest-owned command is an older packaged version
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             _specify_composed(WorkflowService.open(root))
-            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
+            self.assertEqual(main(("--project", temporary, "init", "--agent", "opencode"), io.StringIO()), 0)
             before = {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
             output = io.StringIO()
 
-            updated = dict(_resource_bytes())
-            updated[PLUGIN] += b"\n// newer packaged plugin\n"
-            with patch("evospec.opencode_integration._resource_bytes", return_value=updated):
-                # When: doctor observes an older but unmodified manifest-owned plugin
+            updated = dict(_resources("opencode"))
+            updated[COMMAND] += b"\n// newer packaged command\n"
+            with patch("evospec.explicit_integration._resources", return_value=updated):
+                # When: doctor observes an older but unmodified manifest-owned command
                 exit_code = main(("--project", temporary, "doctor"), output)
 
             # Then: refresh is required and doctor leaves every byte unchanged
             self.assertEqual(exit_code, 1)
-            self.assertIn("OpenCode: OUTDATED", output.getvalue())
+            self.assertIn("OpenCode actions: OUTDATED", output.getvalue())
             self.assertIn(
                 "Your project's EvoSpec integration is outdated. Update it to use the installed EvoSpec version.",
                 output.getvalue().splitlines(),
             )
-            self.assertIn("OpenCode readiness: REFRESH_REQUIRED", output.getvalue())
+            self.assertIn("OpenCode actions readiness: REFRESH_REQUIRED", output.getvalue())
             self.assertIn("Remediation: evospec integrate --refresh", output.getvalue())
             self.assertEqual(
                 {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()},
@@ -590,9 +553,9 @@ class CliTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             _specify_composed(WorkflowService.open(root))
-            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
-            plugin = root / PLUGIN
-            plugin.write_bytes(plugin.read_bytes() + b"\nstale\n")
+            self.assertEqual(main(("--project", temporary, "init", "--agent", "opencode"), io.StringIO()), 0)
+            command = root / COMMAND
+            command.write_bytes(command.read_bytes() + b"\nstale\n")
             before = {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
             output = io.StringIO()
 
@@ -601,8 +564,8 @@ class CliTests(unittest.TestCase):
 
             # Then: blocked OpenCode state is exit 2, asks for manual review, and stays read-only
             self.assertEqual(exit_code, 2)
-            self.assertIn("OpenCode: CONFLICT DETECTED", output.getvalue())
-            self.assertIn("OpenCode readiness: BLOCKED", output.getvalue())
+            self.assertIn("OpenCode actions: CONFLICT DETECTED", output.getvalue())
+            self.assertIn("OpenCode actions readiness: BLOCKED", output.getvalue())
             self.assertIn("Readiness: BLOCKED", output.getvalue())
             self.assertIn("Remediation: manual review required", output.getvalue())
             self.assertNotIn("Next: new", output.getvalue())
@@ -610,46 +573,6 @@ class CliTests(unittest.TestCase):
                 {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()},
                 before,
             )
-
-    def test_doctor_distinguishes_unowned_retired_conflict_from_owned_cleanup(self) -> None:
-        self._use_private_profile()
-        retired = ".opencode/commands/evospec.init.md"
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            path = root / retired
-            path.parent.mkdir(parents=True)
-            path.write_bytes(b"unowned retired command\n")
-            before = _files(root)
-            output = io.StringIO()
-
-            self.assertEqual(main(("--project", temporary, "doctor"), output), 2)
-
-            self.assertIn("OpenCode: CONFLICT DETECTED", output.getvalue())
-            self.assertIn(f"OpenCode retired resources: RETIRED_CONFLICT {retired}", output.getvalue())
-            self.assertEqual(_files(root), before)
-
-        with TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            _specify_composed(WorkflowService.open(root))
-            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
-            path = root / retired
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"owned retired command\n")
-            manifest_path = root / MANIFEST
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            manifest["resources"][retired] = sha256(path.read_bytes()).hexdigest()
-            manifest_path.write_text(
-                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            before = _files(root)
-            output = io.StringIO()
-
-            self.assertEqual(main(("--project", temporary, "doctor"), output), 1)
-
-            self.assertIn("OpenCode: OUTDATED", output.getvalue())
-            self.assertIn(f"OpenCode retired resources: RETIRED_OWNED {retired}", output.getvalue())
-            self.assertEqual(_files(root), before)
 
     def test_status_renders_fresh_and_composed_projection_without_legacy_state(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -709,14 +632,14 @@ class CliTests(unittest.TestCase):
             root = Path(temporary)
             output = io.StringIO()
 
-            self.assertEqual(main(("--project", temporary, "integrate", "opencode", "--dry-run"), output), 0)
+            self.assertEqual(main(("--project", temporary, "init", "--agent", "opencode", "--dry-run"), output), 0)
             self.assertEqual(main(("integrate", "list"), output), 0)
             self.assertEqual(list(root.iterdir()), [])
             self.assertEqual(list(self.index_home.iterdir()), [])
 
             # When: OpenCode is explicitly integrated then refreshed without a provider
-            installed = main(("--project", temporary, "integrate", "opencode"), output)
-            (root / ".opencode" / "plugins" / "evospec" / "index.ts").unlink()
+            installed = main(("--project", temporary, "init", "--agent", "opencode"), output)
+            (root / COMMAND).unlink()
             refreshed = main(("--project", temporary, "integrate", "--refresh"), output)
 
             # Then: the provider is durable and refresh dispatches it from the registry
@@ -725,9 +648,9 @@ class CliTests(unittest.TestCase):
             self.assertEqual(set(load_integration_index()), {root.resolve()})
             self.assertEqual(
                 json.loads((root / ".evospec" / "integrations.json").read_text(encoding="utf-8")),
-                {"providers": ["opencode"], "schema": 1},
+                {"providers": ["opencode-actions"], "schema": 1},
             )
-            self.assertTrue((root / ".opencode" / "plugins" / "evospec" / "index.ts").is_file())
+            self.assertTrue((root / COMMAND).is_file())
 
     def test_integrate_remove_unregisters_provider(self) -> None:
         self._use_private_profile()
@@ -735,7 +658,7 @@ class CliTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             output = io.StringIO()
-            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), output), 0)
+            self.assertEqual(main(("--project", temporary, "init", "--agent", "opencode"), output), 0)
 
             # When: the provider is removed
             removed = main(("--project", temporary, "integrate", "opencode", "--remove"), output)
@@ -747,34 +670,7 @@ class CliTests(unittest.TestCase):
                 json.loads((root / ".evospec" / "integrations.json").read_text(encoding="utf-8")),
                 {"providers": [], "schema": 1},
             )
-            self.assertFalse((root / ".opencode" / "plugins" / "evospec" / "index.ts").exists())
-
-    def test_refresh_refuses_legacy_v1_resources_and_ignores_arbitrary_config(self) -> None:
-        self._use_private_profile()
-        # Given: an unmanifested V1 resource and a separate project with only user configuration
-        with TemporaryDirectory() as temporary, TemporaryDirectory() as unrelated_temporary:
-            root = Path(temporary)
-            unrelated = Path(unrelated_temporary)
-            output = io.StringIO()
-            legacy = root / ".opencode" / "tools" / "evospec.ts"
-            legacy.parent.mkdir(parents=True)
-            legacy.write_text("// EvoSpec-managed: opencode-v1\nexport default {}\n", encoding="utf-8")
-            arbitrary_config = unrelated / "opencode.json"
-            arbitrary_config.write_text('{"instructions": []}\n', encoding="utf-8")
-            legacy_before = legacy.read_bytes()
-            config_before = arbitrary_config.read_bytes()
-
-            # When: provider-less refresh observes V1 residue and arbitrary configuration
-            refused = main(("--project", temporary, "integrate", "--refresh"), output)
-            ignored = main(("--project", unrelated_temporary, "integrate", "--refresh"), output)
-
-            # Then: V1 files remain untouched, while config alone neither adopts nor mutates OpenCode
-            self.assertEqual(refused, 2)
-            self.assertEqual(ignored, 0)
-            self.assertEqual(legacy.read_bytes(), legacy_before)
-            self.assertFalse((root / ".evospec" / "integrations.json").exists())
-            self.assertFalse((unrelated / ".evospec" / "integrations.json").exists())
-            self.assertEqual(arbitrary_config.read_bytes(), config_before)
+            self.assertFalse((root / COMMAND).exists())
 
     def test_refresh_does_not_adopt_clean_root_through_parent_alias(self) -> None:
         self._use_private_profile()
@@ -794,8 +690,8 @@ class CliTests(unittest.TestCase):
         self._use_private_profile()
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
-            registry = IntegrationRegistry((OpenCodeIntegrationProvider(),))
-            self.assertEqual(registry.integrate(root, "opencode", dry_run=False, remove=False).conflicts, ())
+            registry = IntegrationRegistry((ExplicitProvider("opencode"),))
+            self.assertEqual(registry.initialize(root, {"opencode"}, dry_run=False).conflicts, ())
             before = _files(root)
             refresh = ("--project", str(root), "integrate", "--refresh")
             self.assertEqual(main((*refresh, "--dry-run"), io.StringIO()), 0)
@@ -814,22 +710,22 @@ class CliTests(unittest.TestCase):
             root.mkdir()
             if root == valid:
                 _specify_composed(WorkflowService.open(root))
-            self.assertEqual(main(("--project", str(root), "integrate", "opencode"), io.StringIO()), 0)
+            self.assertEqual(main(("--project", str(root), "init", "--agent", "opencode"), io.StringIO()), 0)
         missing.rename(parent / "moved-absent")
         moved = reoccupied.rename(parent / "moved-reoccupied")
         shutil.copytree(moved, reoccupied)
-        (conflict / PLUGIN).write_bytes(b"locally changed")
-        (incomplete / PLUGIN).unlink()
+        (conflict / COMMAND).write_bytes(b"locally changed")
+        (incomplete / COMMAND).unlink()
         (unregistered / ".evospec/integrations.json").unlink()
         before = _files(parent)
         index_before = _files(self.index_home)
-        updated = _resource_bytes()
-        updated[PLUGIN] += b"\n// updated packaged plugin\n"
-        with patch("evospec.opencode_integration._resource_bytes", return_value=updated):
+        updated = _resources("opencode")
+        updated[COMMAND] += b"\n// updated packaged command\n"
+        with patch("evospec.explicit_integration._resources", return_value=updated):
             listing = io.StringIO()
             self.assertEqual(main(("integrate", "list"), listing), 0)
-            self.assertIn(f"{valid}: OUTDATED", listing.getvalue())
-            self.assertIn(f"{conflict}: CONFLICT DETECTED", listing.getvalue())
+            self.assertIn(f"{valid}: OpenCode actions: OUTDATED", listing.getvalue())
+            self.assertIn(f"{conflict}: OpenCode actions: CONFLICT DETECTED", listing.getvalue())
             dry_run = io.StringIO()
             self.assertEqual(main(("integrate", "update", "--dry-run"), dry_run), 2)
             self.assertIn(f"{valid}: WOULD REFRESH", dry_run.getvalue())
@@ -842,52 +738,14 @@ class CliTests(unittest.TestCase):
             self.assertIn(f"{valid}: REFRESHED", output.getvalue())
         after = _files(parent)
         changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
-        self.assertEqual(changed, {Path(valid.name) / name for name in (PLUGIN, MANIFEST)})
-        self.assertEqual((valid / PLUGIN).read_bytes(), updated[PLUGIN])
+        self.assertEqual(changed, {Path(valid.name) / name for name in (COMMAND, MANIFEST)})
+        self.assertEqual((valid / COMMAND).read_bytes(), updated[COMMAND])
         self.assertEqual(_files(self.index_home), index_before)
-
-    def test_batch_refresh_retires_owned_templates_but_rejects_missing_owned_templates(self) -> None:
-        self._use_private_profile()
-        with TemporaryDirectory() as temporary:
-            parent = Path(temporary).resolve()
-            healthy, damaged = parent / "healthy", parent / "damaged"
-            prefix = ".opencode/commands/evospec."
-            retired = {f"{prefix}{name}.md" for name in ("constitution", "review", "converge", "status")}
-            candidate = _resource_bytes()
-            previous = {**candidate, **{path: f"previous {path}\n".encode() for path in retired}}
-            with patch("evospec.opencode_integration._resource_bytes", return_value=previous), patch(
-                "evospec.opencode_integration._RETIRED_RESOURCES", frozenset(),
-            ):
-                for root in (healthy, damaged):
-                    root.mkdir()
-                    self.assertEqual(main(("--project", str(root), "integrate", "opencode"), io.StringIO()), 0)
-
-            missing = f"{prefix}status.md"
-            (damaged / missing).unlink()
-            before = _files(parent)
-            index_before = _files(self.index_home)
-            dry_run, applied = io.StringIO(), io.StringIO()
-            self.assertEqual(main(("integrate", "update", "--dry-run"), dry_run), 2)
-            self.assertIn(f"{healthy}: WOULD REFRESH", dry_run.getvalue())
-            self.assertIn(f"{damaged}: SKIPPED", dry_run.getvalue())
-            self.assertIn(missing, dry_run.getvalue())
-            self.assertEqual(_files(parent), before)
-            self.assertEqual(_files(self.index_home), index_before)
-
-            self.assertEqual(main(("integrate", "update"), applied), 2)
-            self.assertIn(f"{healthy}: REFRESHED", applied.getvalue())
-            self.assertIn(f"{damaged}: SKIPPED", applied.getvalue())
-            after = _files(parent)
-            changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
-            self.assertEqual(changed, {Path(healthy.name) / path for path in retired | {MANIFEST}})
-            for path in candidate:
-                self.assertEqual((healthy / path).read_bytes(), candidate[path])
-            self.assertEqual(_files(self.index_home), index_before)
 
     def test_batch_refuses_unsafe_locator_and_requires_independent_ownership(self) -> None:
         self._use_private_profile()
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        save_integration_providers(root, {"opencode"})
+        save_integration_providers(root, {"opencode-actions"})
         directory = project_directory_id(root)
         registration = (root / ".evospec/integrations.json").lstat()
         entry = (*directory, registration.st_dev, registration.st_ino, registration.st_ctime_ns)
@@ -931,7 +789,7 @@ class CliTests(unittest.TestCase):
         run_git("init", "--template=", "-b", "primary")
         run_git("commit", "--allow-empty", "-m", "Baseline")
         run_git("worktree", "add", "-b", "linked", str(linked))
-        self.assertEqual(main(("--project", str(root), "integrate", "opencode"), io.StringIO()), 0)
+        self.assertEqual(main(("--project", str(root), "init", "--agent", "opencode"), io.StringIO()), 0)
         identity = load_integration_index()
         self.assertEqual(set(identity), {root})
         self.assertFalse((linked / ".evospec").exists())
@@ -943,9 +801,9 @@ class CliTests(unittest.TestCase):
         self.assertFalse((root / "branch-data").exists())
         output = io.StringIO()
         self.assertEqual(main(("integrate", "list"), output), 0)
-        self.assertIn(f"{root}: UP TO DATE", output.getvalue())
+        self.assertIn(f"{root}: OpenCode actions: UP TO DATE", output.getvalue())
         self.assertEqual(load_integration_index(), identity)
-        self.assertEqual(main(("--project", str(linked), "integrate", "opencode"), io.StringIO()), 0)
+        self.assertEqual(main(("--project", str(linked), "init", "--agent", "opencode"), io.StringIO()), 0)
         self.assertEqual(set(load_integration_index()), {root, linked})
         self.assertFalse((linked / ".evospec/continuity.json").exists())
 
@@ -953,12 +811,12 @@ class CliTests(unittest.TestCase):
         self._use_private_profile()
         with TemporaryDirectory() as temporary, patch("socket.getaddrinfo") as resolve:
             root = Path(temporary)
-            self.assertEqual(main(("--project", temporary, "integrate", "opencode"), io.StringIO()), 0)
+            self.assertEqual(main(("--project", temporary, "init", "--agent", "opencode"), io.StringIO()), 0)
             (root / MANIFEST).write_bytes(b"not an ownership manifest")
             before, index_before = _files(root), _files(self.index_home)
             output = io.StringIO()
             self.assertEqual(main(("--project", temporary, "doctor"), output), 2)
-            self.assertIn("OpenCode: UNABLE TO VERIFY", output.getvalue())
+            self.assertIn("OpenCode actions: CONFLICT DETECTED", output.getvalue())
             self.assertIn("manual review required", output.getvalue())
             resolve.assert_not_called()
             self.assertEqual(_files(root), before)

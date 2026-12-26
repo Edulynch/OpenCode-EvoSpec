@@ -7,8 +7,8 @@ import unittest
 from collections.abc import Iterator
 
 LANES = ("linux", "linux-integration", "linux-mandate")
-INTEGRATION = "tests.test_opencode_integration."
-MANDATE = INTEGRATION + "OpenCodeIntegrationTests.test_composed_all_plugin_executes_one_mandate_through_protocol_and_core"
+INTEGRATION = ("tests.test_explicit_integration.", "tests.test_explicit_workflow.")
+MANDATE = "tests.test_explicit_workflow.ExplicitWorkflowTests.test_round_trip_and_partial_ownership"
 
 
 def cases(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:

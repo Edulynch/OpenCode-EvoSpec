@@ -1,4 +1,4 @@
-"""Terminal commands, project integrations and the Codex Direct shell adapter."""
+"""Terminal commands and explicit project integrations."""
 
 from __future__ import annotations
 
@@ -89,20 +89,14 @@ def _parser() -> _ArgumentParser:
                                "No workflow, adoption or Feature is created. Use /evospec.adopt or "
                                "$evospec-adopt separately to request adoption.",
                                epilog="Repeat --agent for both. Refresh with integrate --refresh. "
-                               "Remove with integrate AGENT --remove. Existing modes require explicit removal first.")
+                               "Remove with integrate AGENT --remove. Disconnect retired integrations with their original runtime.")
     init.add_argument("--agent", choices=tuple(EXPLICIT), action="append", help="Select a host (repeatable)")
     init.add_argument("--dry-run", action="store_true", help="Show changes without writing")
     commands.add_parser("doctor", help="Inspect the project and its installed integrations")
     _ = commands.add_parser("update", help="Check for a newer stable release; show manual install and indexed integration refresh commands")
-    direct = commands.add_parser("direct", allow_abbrev=False, help="Compatibility commands for existing Codex clients. Prefer --client codex")
-    direct.add_argument("tool", choices=("read", "write", "decide", "confirm", "test"),
-                        help="Read, write, run a scoped test with test verify, or request confirm clarify.")
-    direct.add_argument("--ordinary", action="store_true", help="Restrict operations to non-interactive executor work")
-    direct.add_argument("operation", help="EvoSpec operation, e.g. status or specify")
-    direct.add_argument("--revision", type=int, action="append", help="Exact expected revision (required for changes)")
-    direct.add_argument("--data", action="append", help="JSON data object or - for UTF-8 stdin (up to 1 MiB)")
-    integration = commands.add_parser("integrate", allow_abbrev=False)
-    integration.add_argument("--direct", action="store_true", help="Install experimental Codex Direct without MCP")
+    integration = commands.add_parser("integrate", allow_abbrev=False,
+        help="Refresh, list, update or remove installed actions",
+        description="Use init to install. Use integrate AGENT --remove to disconnect.")
     integration.add_argument("target", choices=("opencode", "codex", "list", "update"), nargs="?")
     integration.add_argument("--dry-run", action="store_true")
     integration.add_argument("--remove", action="store_true")
@@ -151,17 +145,6 @@ def main(argv: Sequence[str] | None = None, output: TextIO | None = None) -> int
     if arguments.command == "version":
         print(parser.version, file=target)
         return 0
-    if arguments.command == "direct":
-        from . import codex_direct
-
-        if arguments.root is not None:
-            parser.error("direct must run at the integrated root without --project")
-        revisions = arguments.revision or [None]
-        payloads = arguments.data or ["{}"]
-        if len(revisions) != 1 or len(payloads) != 1:
-            parser.error("direct accepts at most one --revision and one --data")
-        return codex_direct.run(arguments.tool, arguments.operation, revisions[0], payloads[0], target,
-                                ordinary=arguments.ordinary)
     if arguments.command == "init":
         return _run_init(parser, arguments, target)
     if arguments.command == "integrate":
@@ -220,11 +203,8 @@ def _nearest_project() -> Path | None:
 
 def _hosts():
     from .explicit_integration import ExplicitProvider
-    from .codex_integration import CodexIntegrationProvider
-    from .opencode_integration import OpenCodeIntegrationProvider
 
-    return {"OpenCode": OpenCodeIntegrationProvider(), "Codex": CodexIntegrationProvider(),
-            "OpenCode actions": ExplicitProvider("opencode"), "Codex actions": ExplicitProvider("codex")}
+    return {"OpenCode actions": ExplicitProvider("opencode"), "Codex actions": ExplicitProvider("codex")}
 
 
 def _inspect_hosts(root: Path, output: TextIO, *, indexed: bool = False) -> dict[str, IntegrationInspection]:
@@ -234,10 +214,10 @@ def _inspect_hosts(root: Path, output: TextIO, *, indexed: bool = False) -> dict
     except (OSError, IntegrationRegistryError):
         if indexed:
             raise
-        active = {"opencode", "codex"}
+        active = {provider.name for provider in hosts.values()}
     inspections: dict[str, IntegrationInspection] = {}
     for name, provider in hosts.items():
-        if provider.name in (active or {"opencode"}):
+        if provider.name in (active or {"opencode-actions", "codex-actions"}):
             try:
                 inspections[name] = provider.inspect(root)
             except (OSError, IntegrationRegistryError) as error:
@@ -278,8 +258,6 @@ def _run_init(parser: _ArgumentParser, arguments: argparse.Namespace, output: Te
 def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, output: TextIO) -> int:
     listing = arguments.target == "list"
     batch = arguments.target == "update"
-    if arguments.direct and (arguments.target != "codex" or arguments.remove):
-        parser.error("--direct is only for installing Codex. Use integrate codex --remove for either mode.")
     if arguments.refresh and arguments.target is not None:
         parser.error("--refresh cannot be combined with an integration target")
     if arguments.refresh and arguments.remove:
@@ -301,16 +279,11 @@ def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, out
         else:
             if arguments.target is None:
                 parser.error("an integration target is required unless --refresh is used")
-            if arguments.target == "codex" and not arguments.remove:
-                from .codex_integration import CodexIntegrationProvider
-
-                provider = CodexIntegrationProvider("direct" if arguments.direct else "mcp")
-                registry = IntegrationRegistry((provider,))
-            result = registry.integrate(root, arguments.target, dry_run=arguments.dry_run, remove=arguments.remove)
+            if not arguments.remove:
+                parser.error("use init --agent AGENT to install actions")
+            result = registry.remove(root, arguments.target, dry_run=arguments.dry_run)
         if result.conflicts:
             print(f"ERROR conflicts: {', '.join(result.conflicts)}", file=output)
-            if arguments.target == "codex" and not arguments.remove:
-                print("Check evospec doctor. To switch modes, first run evospec integrate codex --remove.", file=output)
             return 2
     except (IntegrationRegistryError, OSError, RecoveryError, RuntimeError) as error:
         print(f"ERROR {error}", file=output)
@@ -339,9 +312,7 @@ def _indexed_integrations(output: TextIO, *, listing: bool, dry_run: bool) -> in
             if listing:
                 check_indexed_project(root, identity)
                 hosts = _inspect_hosts(root, output, indexed=True)
-                label = (hosts["OpenCode"].label if set(hosts) == {"OpenCode"} else
-                         " | ".join(f"{name}: {inspection.label}{_mode(inspection)}"
-                                    for name, inspection in hosts.items()))
+                label = " | ".join(f"{name}: {inspection.label}" for name, inspection in hosts.items())
             else:
                 result = IntegrationRegistry(_hosts().values()).refresh(root, dry_run=dry_run, indexed=identity)
                 if result.conflicts:
@@ -448,7 +419,7 @@ def _render_doctor(root: Path, workflow: WorkflowService, version: str, output: 
         print("Authority: UNINITIALIZED", file=output)
         cli_readiness = "READY"
         start = " or ".join("/evospec.specify" if name.startswith("OpenCode") else
-                            "$evospec-specify" if name == "Codex actions" else "$evospec" for name in hosts)
+                            "$evospec-specify" for name in hosts)
         print(f"Workflow: not started - use {start} when ready", file=output)
     else:
         if status.get("mode") != "COMPOSED":
@@ -494,22 +465,9 @@ def _render_doctor_workflow(status: dict[str, object], output: TextIO) -> None:
     print(f"Workflow: {feature.get('title', feature.get('id', 'Feature'))} / {feature.get('status', 'unavailable')}", file=output)
 
 
-def _is_direct(inspection: IntegrationInspection) -> bool:
-    from .codex_integration import CodexInspection
-
-    return isinstance(inspection, CodexInspection) and inspection.transport == "direct"
-
-
-def _mode(inspection: IntegrationInspection) -> str:
-    return " (Direct, experimental)" if _is_direct(inspection) else ""
-
-
 def _render_host_readiness(name: str, inspection: IntegrationInspection, output: TextIO) -> None:
     readiness = "READY" if inspection.state == "CURRENT" else "REFRESH_REQUIRED" if inspection.state in ("STALE", "MISSING") else "BLOCKED"
-    print(f"{name} readiness: {readiness}{_mode(inspection)}", file=output)
-    if _is_direct(inspection):
-        print("Direct supports reads and ordinary changes. Protected decisions remain pending by default.", file=output)
-        print("Windows experiment for a new Feature clarification only: direct confirm clarify.", file=output)
+    print(f"{name} readiness: {readiness}", file=output)
 
 
 def _render_remediation(
@@ -523,11 +481,7 @@ def _render_remediation(
         print("Your project's EvoSpec integration is outdated. Update it to use the installed EvoSpec version.", file=output)
         print("Remediation: evospec integrate --refresh", file=output)
     elif integration.label == "NOT INTEGRATED":
-        if name.endswith(" actions"):
-            print(f"Remediation: evospec init --agent {name.split()[0].lower()}", file=output)
-            return
-        option = " --direct" if _is_direct(integration) else ""
-        print(f"Remediation: evospec integrate {name.lower()}{option}", file=output)
+        print(f"Remediation: evospec init --agent {name.split()[0].lower()}", file=output)
     elif integration.state in ("CONFLICT", "UNREADABLE"):
         print("Remediation: manual review required", file=output)
     elif not authority_ready:
@@ -539,19 +493,11 @@ def _render_integration(name: str, inspection: IntegrationInspection, output: Te
         f"{state}:{sum(1 for _, observed in inspection.resources if observed == state)}"
         for state in (
             "CURRENT", "STALE", "CONFLICT", "UNREADABLE", "MISSING",
-            "RETIRED_OWNED", "RETIRED_CONFLICT", "RETIRED_UNREADABLE",
         )
         if any(observed == state for _, observed in inspection.resources)
     )
     summary = f"{name}: {inspection.label} registration:{inspection.registration} manifest:{inspection.manifest} resources:{resource_states}"
     print(summary, file=output)
-    retired = sorted(
-        (path, state) for path, state in inspection.resources
-        if state.startswith("RETIRED_")
-    )
-    if retired:
-        details = ", ".join(f"{state} {path}" for path, state in retired)
-        print(f"OpenCode retired resources: {details}", file=output)
 
 
 if __name__ == "__main__":

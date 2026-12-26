@@ -61,9 +61,6 @@ class ExplicitTests(unittest.TestCase):
         self.assertEqual(self.cli("integrate", "--refresh"), "CURRENT\n")
         self.assertIn("UP TO DATE", self.cli("integrate", "update"))
         self.assertEqual(snapshot(self.root), installed)
-        for host in EXPLICIT:
-            self.cli("integrate", host, code=2)
-        self.assertEqual(snapshot(self.root), installed)
         self.cli("integrate", "opencode", "--remove")
         self.assertNotIn("OpenCode", self.cli("doctor"))
         self.assertIn("$evospec-specify", self.cli("doctor"))
@@ -98,15 +95,17 @@ class ExplicitTests(unittest.TestCase):
         history = self.root / ".evospec/continuity.json"
         history.parent.mkdir()
         history.write_bytes(b'{"sentinel":"preserve verbatim"}\n')
+        original_history = history.read_bytes()
         for host in EXPLICIT:
-            self.cli("integrate", host)
-        before = snapshot(self.root)
-        self.cli(*BOTH, code=2)
-        self.assertEqual(snapshot(self.root), before)
-        for host in EXPLICIT:
-            self.cli("integrate", host, "--remove")
+            marker = history.parent / f"{host}-resources.json"
+            marker.write_bytes(b"original")
+            before = snapshot(self.root)
+            for args in (BOTH, ("integrate", host, "--remove"), ("integrate", "--refresh"), ("doctor",)):
+                self.assertIn("retired integration", self.cli(*args, code=2))
+                self.assertEqual(snapshot(self.root), before)
+            marker.unlink()
         self.cli(*BOTH)
-        self.assertEqual(history.read_bytes(), before[".evospec/continuity.json"])
+        self.assertEqual(history.read_bytes(), original_history)
 
     def test_missing_manifest_and_duplicate_keys_never_change_modes(self) -> None:
         self.cli("init", "--agent", "opencode")
@@ -117,7 +116,7 @@ class ExplicitTests(unittest.TestCase):
             if corrupt is not None:
                 manifest.write_bytes(corrupt)
             before = snapshot(self.root)
-            for command in (("integrate", "--refresh"), ("integrate", "opencode"),
+            for command in (("integrate", "--refresh"),
                             ("integrate", "opencode", "--remove"), ("init", "--agent", "opencode")):
                 self.cli(*command, code=2)
             self.assertEqual(snapshot(self.root), before)

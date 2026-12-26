@@ -65,7 +65,7 @@ class ExplicitProvider:
     def manifest(self) -> str:
         return EXPLICIT[self.agent]
 
-    def discover_legacy(self, root: Path) -> bool:
+    def has_manifest(self, root: Path) -> bool:
         return os.path.lexists(root / self.manifest)
 
     def inspect(self, root: Path) -> IntegrationInspection:

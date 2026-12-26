@@ -8,245 +8,138 @@
 
 🌐 **[English](README.md) · Español**
 
-[![Última versión](https://img.shields.io/github/v/release/Edulynch/OpenCode-EvoSpec?style=flat-square)](https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest) [![Windows validado](https://img.shields.io/badge/Windows-validado-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![Linux (WSL 2)](https://img.shields.io/badge/Linux-WSL%202-2563eb?style=flat-square)](docs/release-readiness.md#platform-checks) [![OpenCode v2.6.7](https://img.shields.io/badge/OpenCode-v2.6.7-2563eb?style=flat-square)](https://github.com/anomalyco/opencode/releases/tag/v2.6.7) [![Licencia MIT](https://img.shields.io/badge/Licencia-MIT-f59e0b?style=flat-square)](LICENSE)
-
-**[⚡ Instala](#fast-install) · [🎯 Primera funcionalidad](#your-first-task) · [🔄 Retoma](#resume) ·
-[🧭 OpenCode](#opencode-commands) · [🧩 Codex CLI](#codex) · [🛠️ CLI](#evospec-cli) ·
-[🩺 Ayuda](#help) · [📚 Guías](#guides)**
+**[⚡ Instalación](#fast-install) · [🎯 Primera funcionalidad](#your-first-task) ·
+[🔄 Retomar](#resume) · [🧭 Acciones](#actions) · [🩺 Ayuda](#help) · [📚 Guías](#guides)**
 
 </div>
 
-EvoSpec guarda los requisitos, las decisiones y el progreso en tu proyecto. Al volver, puedes ver
-qué cambió, qué pruebas pasaron y qué falta por aprobar.
+EvoSpec guarda requisitos, decisiones y avances en tu proyecto. Abre la misma carpeta en
+OpenCode o Codex para ver qué pruebas pasaron y qué decisiones tienes pendientes.
+
+**¿Solo quieres corregir una errata?** Pídelo en el chat habitual. Con las integraciones explícitas,
+EvoSpec deja ese cambio sin seguimiento. Invoca una acción cuando quieras definir una funcionalidad,
+preparar un plan o registrar el trabajo.
 
 <a id="fast-install"></a>
 
-## ⚡ Instala o actualiza
+## ⚡ Instalación
 
-📦 **Necesitas** [uv](https://docs.astral.sh/uv/getting-started/installation/), Git, Python 3.11+
-y el cliente que uses, OpenCode V2 o Codex CLI.
+Elige la guía que corresponde a tu versión. Necesitas [uv][uv], Git y Python 3.11 o posterior.
 
-**1. Instala la CLI** en tu terminal. Para instalar otra versión, cambia `v0.20.0` por la
-[etiqueta publicada][releases] que prefieras (`vX.Y.Z`).
+- 📦 **Versión publicada v0.20.0.** Sigue la [guía de la versión][stable] para el plugin de OpenCode
+  o Codex con MCP o Direct experimental. Esta versión carece de `init` y de las skills individuales.
+- 🧰 **Código de master.** Sigue la [instalación desde el código fuente][source] para usar las
+  acciones de esta página. Comprueba `evospec init --help`. Una compilación de desarrollo también
+  puede mostrar `0.20.0`.
+- 🔁 **¿Ya conectaste el proyecto?** Lee la [guía de migración](docs/migration.ES.md) antes de cambiar.
 
-```sh
-uv tool install git+https://github.com/Edulynch/OpenCode-EvoSpec.git@v0.20.0
-```
-
-**2. Conecta tu proyecto.** Para [Codex CLI](#codex), elige Direct o MCP. Para OpenCode,
-ejecuta estos comandos en la raíz del proyecto.
+En una carpeta vacía o en la raíz de un proyecto existente, elige OpenCode, Codex o ambos.
 
 ```sh
-evospec version
-evospec integrate opencode
+evospec init
 evospec doctor
 ```
 
-✅ Busca `Readiness: READY` y abre o reinicia OpenCode en esa carpeta.
-
-> 🔄 **¿Ya usas EvoSpec?** Ejecuta `evospec update` para consultar si hay una versión nueva.
-> Si instalaste desde Git, cierra los procesos de EvoSpec y ejecuta el comando `uv tool install`
-> que te muestra la CLI. Verifica con `evospec version` y ejecuta `evospec integrate update` para
-> actualizar las integraciones de todos los proyectos del índice.
-> [Actualizar desde un paquete wheel o en un solo proyecto →](docs/standalone-cli.md#update-or-uninstall)
+Busca `Readiness: READY` y vuelve a abrir el cliente en esa raíz. La instalación añade solo las
+acciones elegidas. Conserva el historial sin crear funcionalidades. Para incorporar trabajo previo,
+pide a `/evospec.adopt` o `$evospec-adopt` que examine archivos concretos. Revisa la propuesta
+y deja pendiente la adopción. Esta versión solo permite previsualizarla.
 
 <a id="your-first-task"></a>
 
-## 🎯 Tu primera funcionalidad
+## 🎯 Primera funcionalidad
 
-Una **Feature** es un cambio que quieres hacer con criterios que puedes comprobar. Prueba esto en OpenCode.
+Una funcionalidad (Feature) describe un cambio y cómo comprobarlo. Prueba una de estas solicitudes.
 
-```text
-/evospec.specify Crea un registro de hábitos. Al reabrir la app sin conexión, quiero ver la marca de hoy.
-```
+- 🖥️ **OpenCode** · `/evospec.specify Conserva el registro de hoy al reabrir la app sin conexión.`
+- 🧩 **Codex** · `$evospec-specify Conserva el registro de hoy al reabrir la app sin conexión.`
 
-| Paso | En OpenCode | Qué esperar |
-| --- | --- | --- |
-| 🛠️ Construye | `/evospec.implement` | El agente implementa el cambio acordado y ejecuta pruebas. |
-| 🔎 Revisa | `/evospec.review` | ¿Se conserva la marca de hoy al reabrir la app sin conexión? |
-| ✅ Acepta | `/evospec.complete` | Ejecútalo tú, sin argumentos, cuando aceptes el resultado. |
+Acuerda el resultado. Pide `plan` si necesitas dividir el trabajo y luego solicita `implement`.
+Vuelve a abrir la aplicación sin conexión. Usa `review` para comparar lo ocurrido con los criterios.
+Un informe puede estar listo para revisión mientras la funcionalidad sigue abierta.
 
-💬 Si hace falta tomar una decisión, responde en el chat. Puedes revisar varias opciones juntas.
-Solo tú cierras la Feature seleccionada, cuando las pruebas y los permisos de OpenCode lo permiten.
-
-📂 **¿Ya tienes un proyecto?** Empieza con `/evospec.adopt` para revisar lo que ya existe y acordar
-qué conservar. Puedes definir la visión del producto y elegir las tecnologías por separado.
-Ambos pasos son opcionales.
+**Tú decides.** Las respuestas del chat pueden guardarse como notas de trabajo. Las decisiones
+protegidas requieren un canal de confirmación compatible. La acción explícita `complete` comprueba
+si puedes cerrar. La [revisión en terminal](docs/standalone-cli.md#terminal-review) pide por separado
+aprobar los informes y aceptar la funcionalidad para cerrarla. Cancelar el cierre conserva lo aprobado.
 
 <a id="resume"></a>
 
-## 🔄 Retoma el trabajo en otra sesión
+## 🔄 Retomar
 
-Abre el mismo proyecto. Ejecuta `/evospec.list` para ver los códigos de las Features.
-Sustituye `001` por el código que te interesa y consulta el progreso.
+- 📋 Busca el código con `/evospec.list` o `$evospec-list`.
+- 📍 Selecciona la funcionalidad con `/evospec.use 001` o `$evospec-use 001`. Sustituye `001` por tu código.
+- 📊 Consulta `/evospec.status` o `$evospec-status`. Si el resumen omite detalles, pide una tarea
+  concreta o una página de la revisión. La documentación se consulta cuando hace falta.
 
-```text
-/evospec.use 001
-/evospec.status
-```
-
-💡 Si la pantalla funciona y falta la prueba sin conexión, continúa con `/evospec.implement`.
-EvoSpec puede reutilizar las comprobaciones anteriores que aún sean válidas para el trabajo acordado.
+Antes de cambiar de cliente, informa el resultado de la tarea en la sesión que la inició.
+Si hubo una interrupción, consulta el estado y aclara qué se guardó antes de repetir la operación.
+Si se denegó el permiso, detente y solicita acceso al mismo proyecto.
 
 <a id="how-it-works"></a>
 
-## 🧠 ¿Dónde guarda EvoSpec mi trabajo?
-
-| Abre este archivo | Para consultar |
-| --- | --- |
-| 🗂️ `specs/README.md` | El índice de Features y sus carpetas. |
-| 🎯 `spec.md` | El resultado esperado y los criterios de aceptación. |
-| 🗺️ `plan.md` | La estrategia de entrega, si creaste un plan. |
-| 📋 `tasks.md` | Las tareas completadas y las pendientes. |
-
-Los últimos tres archivos están en la carpeta de cada Feature. Usa `/evospec.status` para consultar
-las comprobaciones vigentes. [Actualizar el Markdown existente →](docs/opencode.md#refreshing-composed-markdown)
+El índice está en `specs/README.md`. Cada carpeta contiene `spec.md`, `tasks.md` y, si hay un plan,
+`plan.md`. Conserva `.evospec/` junto con esos documentos. Nunca edites el registro a mano.
 
 <a id="opencode-commands"></a>
-
-## 🧭 Comandos de OpenCode
-
-Empieza con `specify`, `implement` y `complete`. Usa los demás cuando necesites más detalle.
-
-### 🏗️ Proyecto
-
-| Comando | Cuándo usarlo |
-| --- | --- |
-| `/evospec.constitution` | Define o revisa la visión y los principios del producto. |
-| `/evospec.stack` | Elige o cambia las tecnologías del proyecto. |
-| `/evospec.adopt` | Parte del código y los documentos que ya tienes. |
-
-### 🎯 Desarrollo de funcionalidades
-
-| Comando | Cuándo usarlo |
-| --- | --- |
-| `/evospec.specify` | Describe el resultado y los criterios de aceptación. |
-| `/evospec.clarify` | Resuelve una duda y registra la decisión. |
-| `/evospec.plan` | Organiza las tareas y las pruebas pendientes. |
-| `/evospec.implement` | Implementa o retoma el trabajo acordado y verifícalo. |
-| `/evospec.review` | Revisa los requisitos, avances y pruebas sin hacer cambios. |
-| `/evospec.test` | Prueba el comportamiento sin modificar el producto ni el flujo. |
-| `/evospec.converge` | Corrige fallos comprobados dentro del alcance y vuelve a probar. |
-| `/evospec.complete` | Acepta y cierra personalmente la Feature seleccionada. |
-| `/evospec.policy` | Elige cómo registrar las respuestas habituales del proyecto. |
-| `/evospec.discontinue` | Registra una cancelación o un NO-GO sin entrega. |
-
-### 🔄 Continuidad
-
-| Comando | Cuándo usarlo |
-| --- | --- |
-| `/evospec.list` | Consulta las Features y sus estados. |
-| `/evospec.use` | Consulta o cambia la Feature seleccionada. |
-| `/evospec.status` | Consulta avances, pruebas y bloqueos. |
-| `/evospec.change` | Ajusta el alcance acordado y conserva el historial. |
-
-[📖 Los 17 comandos →](docs/opencode.md#current-composed-integration)
-
 <a id="codex"></a>
+<a id="actions"></a>
 
-## 🧩 Codex CLI · experimental
+## 🧭 Acciones
 
-🔄 Retoma en Codex la funcionalidad que empezaste en OpenCode. Ambos leen las mismas decisiones
-y tareas. Informa el resultado de la tarea en curso antes de cambiar de cliente.
+Elige la columna de tu cliente. Las guías de [OpenCode](docs/opencode.ES.md) y
+[Codex](docs/codex.ES.md) explican la instalación y los límites de cada modalidad.
 
-🧭 **Elige un modo** y ejecuta solo su comando en la raíz del proyecto.
-
-| Modo | Comando | Uso |
+| OpenCode | Codex | Para qué sirve |
 | --- | --- | --- |
-| 🧪 [Direct](docs/codex.ES.md#direct) | `evospec integrate codex --direct` | Lee y edita sin MCP. |
-| 🧩 MCP (predeterminado) | `evospec integrate codex` | Permite confirmar decisiones con formularios compatibles. |
+| 🏛️ `/evospec.constitution` | `$evospec-constitution` | Consulta las reglas o propone una revisión. |
+| 🧱 `/evospec.stack` | `$evospec-stack` | Consulta o propone tecnologías. |
+| 📥 `/evospec.adopt` | `$evospec-adopt` | Revisa fuentes y prepara la adopción. |
+| 🎯 `/evospec.specify` | `$evospec-specify` | Define el resultado y cómo comprobarlo. |
+| 💬 `/evospec.clarify` | `$evospec-clarify` | Aclara dudas y prepara decisiones. |
+| 🗺️ `/evospec.plan` | `$evospec-plan` | Organiza las tareas y las pruebas. |
+| 🔎 `/evospec.review` | `$evospec-review` | Revisa requisitos, informes y bloqueos. |
+| 🛠️ `/evospec.implement` | `$evospec-implement` | Implementa y verifica lo acordado. |
+| 🧪 `/evospec.test` | `$evospec-test` | Prueba el comportamiento sin guardar evidencia. |
+| 🔧 `/evospec.converge` | `$evospec-converge` | Corrige una falla comprobada y vuelve a probar. |
+| ⚙️ `/evospec.policy` | `$evospec-policy` | Solicita un cambio de política de notas. |
+| 🛑 `/evospec.discontinue` | `$evospec-discontinue` | Solicita cancelar o registrar NO_GO sin entrega. |
+| ✅ `/evospec.complete` | `$evospec-complete` | Comprueba si el dueño puede aceptar y cerrar. |
+| 📋 `/evospec.list` | `$evospec-list` | Consulta las funcionalidades y sus códigos. |
+| 📊 `/evospec.status` | `$evospec-status` | Consulta avance, evidencia y bloqueos. |
+| 📍 `/evospec.use` | `$evospec-use` | Consulta o elige una funcionalidad en esta sesión. |
+| ✏️ `/evospec.change` | `$evospec-change` | Ajusta el alcance y conserva el historial. |
 
-✅ Ejecuta `evospec doctor` y abre una sesión nueva con `codex`. Prueba con
-`$evospec ¿Qué falta para terminar la funcionalidad actual?`
-
-💬 [Aclaraciones en el chat](docs/codex.ES.md#routine-answers) · Guarda notas sin abrir otra ventana.
-Las pruebas registradas y la aceptación humana se muestran por separado.
-
-📌 Actualiza ambos clientes con la misma versión de EvoSpec antes de registrar decisiones en Codex.
-[Guía de instalación y actualización →](docs/codex.ES.md)
-
-🖐️ Direct deja las decisiones protegidas pendientes por defecto. En Windows, puedes probar la
-[confirmación con un clic](docs/codex.ES.md#private-review) para una aclaración nueva de una funcionalidad.
-[Qué funciona y qué falta por validar →](docs/codex.ES.md#coverage)
+Las acciones explícitas permiten previsualizar cambios de reglas y tecnologías, la adopción y
+las aclaraciones de requisitos. Aplicar esas decisiones, cambiar la política o detener la entrega
+queda pendiente. La CLI actual carece de ese canal. La [matriz de compatibilidad][matrix]
+distingue la detección de acciones, las pruebas por CLI y la validación en sesiones reales.
 
 <a id="evospec-cli"></a>
-
-## 🛠️ Comandos CLI
-
-Usa estos comandos en la terminal. Los comandos con barra se ejecutan dentro de OpenCode.
-
-| Comando | Para qué sirve |
-| --- | --- |
-| `evospec --help` | Muestra los comandos disponibles. |
-| `evospec version` | Muestra la versión instalada. |
-| `evospec doctor` | Comprueba la instalación y el proyecto sin hacer cambios. |
-| `evospec review 005` | [Revisa informes y confirma el cierre local](docs/standalone-cli.md#terminal-review) (master). |
-| `evospec status` | Consulta el estado del proyecto. |
-| `evospec integrate opencode` | Conecta el proyecto con OpenCode. |
-| `evospec integrate codex` | Conecta Codex por MCP. Añade `--direct` para probar el modo CLI. |
-| `evospec integrate --refresh` | Actualiza las integraciones del proyecto actual. |
-| `evospec integrate list` | Lista los proyectos del índice. |
-| `evospec integrate update` | Actualiza las integraciones de los proyectos del índice. |
-| `evospec update` | Consulta si hay una versión nueva y muestra cómo instalarla. |
-
-## 🔌 Compatibilidad con otros proyectos
-
-| Proyecto | Cómo funciona con EvoSpec |
-| --- | --- |
-| [🖥️ OpenCode V2][oc] | Ejecuta los comandos y gestiona permisos, modelos y proveedores. |
-| [🧩 Codex][cx] | Usa la skill del proyecto y accede al mismo Core por MCP o Direct. |
-| [🏛️ Olympus Agents][oa] | Un cliente compatible puede omitir consultas a EvoSpec al explorar código. |
-
-💡 **¿Usas Kael y Veyra?** El cliente debe enviar metadatos si la tarea delegada puede hacerse sin
-leer ni modificar el flujo de trabajo. La delegación nativa de OpenCode 2.5.1 solo envía texto.
-[Detalles de la integración →][delegation]
-
 <a id="help"></a>
 
-## 🩺 Ayuda y solución de problemas
+## 🩺 Ayuda
 
-| ¿Qué ocurre? | Prueba esto |
-| --- | --- |
-| La terminal no reconoce `evospec` | Añade al PATH la carpeta que indica `uv tool dir --bin` y abre otra terminal. |
-| Faltan comandos | Ejecuta `evospec doctor` en la raíz del proyecto y reinicia OpenCode. |
-| Hay un conflicto | Ejecuta `evospec integrate opencode --dry-run` y revisa los archivos antes de reintentar. |
-| No hay una Feature seleccionada | Usa `/evospec.list` y elige un código con `/evospec.use`. |
-
-[🩺 Más ayuda con OpenCode →](docs/opencode.md#troubleshooting)
-
-## 🗑️ Desinstala
-
-Ejecuta `evospec integrate opencode --remove` o `evospec integrate codex --remove` según corresponda.
-Tus especificaciones se conservan.
-Cuando todos los proyectos estén desconectados o usen otra instalación operativa, ejecuta
-`uv tool uninstall evospec`.
+- 🔍 **Faltan acciones** · Ejecuta `evospec doctor` en la raíz y vuelve a abrir el cliente.
+- 📖 **Sintaxis** · Usa `evospec help implement` para ver el alcance o `evospec implement --help` para las opciones.
+- 🔄 **Actualización** · Prueba `evospec integrate --refresh --dry-run`. Conserva tus cambios si hay conflictos.
+- 🧹 **Desconectar** · Sigue la [guía de reversión](docs/migration.ES.md#rollback) para conservar el historial.
 
 <a id="guides"></a>
 
 ## 📚 Guías
 
-La documentación técnica está en inglés.
-
-- ⚡ [Instalación con wheel](docs/standalone-cli.md#uv-distribution) · [CLI](docs/standalone-cli.md)
-- 🎯 [OpenCode](docs/opencode.md) · [Metodología](docs/methodology.md) · [Decisiones técnicas][decisions]
-- 🧭 [Constitución](docs/opencode.md#project-constitution) · [Tecnologías](docs/opencode.md#technology-stack)
-- 🧩 [Arquitectura](docs/architecture.md) · [Protocolo del agente](docs/agent-protocol.md)
+- 🧭 [OpenCode](docs/opencode.ES.md) · [Codex](docs/codex.ES.md) · [Migración](docs/migration.ES.md)
+- 🛠️ [Referencia CLI](docs/standalone-cli.md) · [Actualizaciones](docs/standalone-cli.md#update-or-uninstall)
+- 📐 [Metodología](docs/methodology.md) · [Arquitectura](docs/architecture.md) · [Protocolo](docs/agent-protocol.md)
 - 🛡️ [Seguridad](SECURITY.md) · [Contribuye](AGENTS.md) · [Hoja de ruta](ROADMAP.md)
 - 📦 [Última versión][latest] · [Cambios](CHANGELOG.md) · [Validación](docs/release-readiness.md)
 
-## ⚖️ Uso y responsabilidad
+Revisa los permisos que concedes y la evidencia antes de aceptar el trabajo. EvoSpec se distribuye
+bajo la [licencia MIT](LICENSE), sin garantía.
 
-Revisa los permisos que concedes y las pruebas antes de aceptar el trabajo.
-Si instalas un paquete wheel, consulta los resultados de Windows y Linux de esa versión.
-Los flujos nativos y la instalación desde Git tienen [validaciones independientes][checks].
-
-EvoSpec se distribuye bajo la [licencia MIT](LICENSE), sin garantía.
-
-[cx]: https://developers.openai.com/codex/
-[oc]: https://github.com/anomalyco/opencode
-[oa]: https://github.com/Edulynch/OpenCode-OlympusAgents
-[delegation]: docs/opencode.md#continuity-in-delegated-turns
-[decisions]: docs/opencode.md#transparent-technical-decisions
-[checks]: docs/release-readiness.md#product-and-platform-qualification-boundaries
+[uv]: https://docs.astral.sh/uv/getting-started/installation/
+[stable]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/README.ES.md
+[source]: docs/standalone-cli.md#install-from-source
+[matrix]: docs/migration.ES.md#matrix
 [latest]: https://github.com/Edulynch/OpenCode-EvoSpec/releases/latest
-[releases]: https://github.com/Edulynch/OpenCode-EvoSpec/releases

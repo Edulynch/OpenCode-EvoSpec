@@ -17,10 +17,6 @@ class ExecutionEfficiencyReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="evospec-efficiency-") as temp_root:
             original_run_test = measurement._run_test
             calls: list[tuple[str, dict[str, str], str | None]] = []
-            composed_method = (
-                "test_composed_all_plugin_executes_one_mandate_through_protocol_and_core"
-            )
-
             def run_test(
                 test_class: type[unittest.TestCase],
                 method: str,
@@ -29,19 +25,6 @@ class ExecutionEfficiencyReportTests(unittest.TestCase):
                 expected_h7_flow: str | None = None,
             ) -> dict[str, Any]:
                 calls.append((method, environment, expected_h7_flow))
-                if method == composed_method:
-                    return {
-                        "test": method,
-                        "result": "PASS",
-                        "fixture_metrics": {
-                            "composed_fixture": {
-                                "profile_rows": 0,
-                                "raw_protocol_stdin_bytes": 0,
-                                "raw_protocol_stdout_bytes": 0,
-                                "derived_call_counts": {},
-                            },
-                        },
-                    }
                 return original_run_test(
                     test_class,
                     method,

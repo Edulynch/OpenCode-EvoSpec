@@ -130,11 +130,11 @@ class CIWorkflowTests(unittest.TestCase):
             command,
             (
                 "uv run --no-project --python ${{ matrix.python }} python -B -m unittest -v "
-                "tests.test_domain tests.test_action_catalog tests.test_explicit_integration tests.test_explicit_workflow "
+                "tests.test_domain tests.test_action_catalog tests.test_guides tests.test_explicit_integration tests.test_explicit_workflow "
                 "tests.test_continuity.ContinuityTests.test_terminal_review_batch_and_completion "
                 "tests.test_continuity.ContinuityTests.test_grouped_review_rolls_back_if_any_report_is_stale_and_rejects_replay "
                 "tests.test_acceptance tests.test_authority_surface "
-                "tests.test_agent_protocol tests.test_codex_direct tests.test_private_desktop tests.test_codex_integration tests.test_codex_mcp "
+                "tests.test_agent_protocol "
                 "tests.test_release_assets tests.test_ci_workflow tests.test_release_promotion"
             ).split(),
         )
@@ -186,7 +186,7 @@ class CIWorkflowTests(unittest.TestCase):
             shards[shard] = tokens[len(prefix):]
 
         a = [f"tests.test_cli.CliTests.{name}" for name in (
-            "test_explicit_refresh_replaces_manifest_owned_portable_binding_only",
+            "test_doctor_reports_stale_opencode_as_refresh_required_without_mutation",
             "test_worktrees_enroll_separately_and_switching_branch_keeps_the_locator",
         )]
         b = [f"tests.test_cli.CliTests.{name}" for name in (
@@ -204,14 +204,6 @@ class CIWorkflowTests(unittest.TestCase):
             "tests.test_platform_contracts",
             "tests.test_tempdir",
             "tests.test_persistence_atomic",
-            *(f"tests.test_opencode_integration.OpenCodeIntegrationTests.{name}" for name in (
-                "test_context_hook_registers_only_composed_protocol_and_routes_continuity",
-                "test_refresh_and_remove_preserve_unregistered_dangling_manifest_symlink",
-                "test_unmanifested_v2_target_collision_and_unsafe_hardlink_are_preserved",
-                "test_remove_deletes_only_manifest_owned_resources_and_preserves_foreign_material",
-                "test_create_is_exclusive_even_if_destination_appears_after_recheck",
-                "test_writers_hold_the_shared_lock_once_per_root_including_indexed_refresh",
-            )),
             *(f"tests.test_continuity.ContinuityTests.{name}" for name in (
                 "test_existing_unusable_lock_fails_closed",
                 "test_unlocked_status_discards_stale_projection_after_writer_appears",
@@ -239,9 +231,7 @@ class CIWorkflowTests(unittest.TestCase):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         source = job_block(WORKFLOW, "full-validation")
         self.assertIn("uv python install ${{ matrix.python }}", source)
-        bun = source.split("      - uses: oven-sh/setup-bun@", 1)[1].split("      - uses:", 1)[0]
-        self.assertIn("if: ${{ runner.os == 'Linux' || matrix.shard == 'windows-c' }}", bun)
-        self.assertIn('bun-version: "1.3.11"', bun)
+        self.assertNotIn("setup-bun", source)
         smoke = job_block(WORKFLOW, "installed-smoke")
         before_download, after_download = smoke.split("      - name: Download exact distribution input\n", 1)
         download, lifecycle = after_download.split("      - name: Isolated uv tool lifecycle and installed artifact smoke\n", 1)

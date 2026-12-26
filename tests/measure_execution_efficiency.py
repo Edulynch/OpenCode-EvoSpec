@@ -210,7 +210,6 @@ def main() -> int:
     os.environ["EVOSPEC_EXECUTION_EFFICIENCY_METRICS"] = "1"
 
     from tests.test_continuity import ContinuityTests
-    from tests.test_opencode_integration import OpenCodeIntegrationTests
 
     h7 = _run_test(
         ContinuityTests,
@@ -227,18 +226,6 @@ def main() -> int:
     if not isinstance(c4_metric, dict):
         raise RuntimeError("C4 matched control did not emit its measurement record")
     c4_metric["current_check_measurement_scope"] = C4_MEASUREMENT_SCOPE
-    composed = _run_test(
-        OpenCodeIntegrationTests,
-        "test_composed_all_plugin_executes_one_mandate_through_protocol_and_core",
-        {},
-    )
-    composed_metric = composed["fixture_metrics"].get("composed_fixture", {})
-    composed["core_profile"] = {
-        "core_processes": composed_metric.get("profile_rows"),
-        "raw_protocol_stdin_bytes": composed_metric.get("raw_protocol_stdin_bytes"),
-        "raw_protocol_stdout_bytes": composed_metric.get("raw_protocol_stdout_bytes"),
-        "derived_call_counts": composed_metric.get("derived_call_counts", {}),
-    }
     h7_metric = _validate_h7_metric(
         h7["fixture_metrics"].get("h7_paired_flow"),
         "sequential",
@@ -254,12 +241,9 @@ def main() -> int:
         },
         f"h7_{h7_metric['flow']}_fixture": h7,
         "c4_same_flow_control": c4,
-        "composed_core_plugin_fixture": composed,
         "limits": [
-            "fixture permission.assert counts are simulated, not native dialogs",
             "no model tokens, host turns, or native OpenCode behavior are measured",
             "H7 direct Core fixture has no adapter wire bytes, Node process, or permission boundary",
-            "composed-fixture profile is current candidate evidence, not a matched C1 rerun",
             "the standalone driver emits one requested H7 flow; the paired H7 comparison is a separate focused fixture run",
         ],
     }

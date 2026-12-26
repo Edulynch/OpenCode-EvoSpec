@@ -29,9 +29,9 @@ class BootstrapTests(unittest.TestCase):
             [
                 "AGENTS.md",
                 "resources/AGENTS.md",
-                "resources/opencode/**/*",
-                "resources/codex/SKILL.md",
-                "resources/codex/DIRECT.md",
+                "resources/opencode/AGENTS.md",
+                "resources/opencode/commands/*.md",
+                "resources/codex/skills/**/*",
             ],
         )
         self.assertFalse(metadata["tool"]["setuptools"]["include-package-data"])

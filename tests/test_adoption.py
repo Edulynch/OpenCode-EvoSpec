@@ -618,13 +618,13 @@ class AdoptionTests(unittest.TestCase):
             rejected = json.loads(protocol(root, json.dumps(request)))
             self.assertEqual(rejected["error"]["code"], "DECISION_AGREEMENT_REQUIRED")
             self.assertFalse((root / ".evospec").exists())
-            approved = json.loads(protocol(root, json.dumps(request), opencode_observed=True))["continuity"]
+            approved = execute(root, "adopt", 0, "session", approval_data, opencode_observed=True)
             original = _tree_snapshot(root)
             request.update(expected_revision=1, data={"decision_phase": "history"})
             with patch("evospec.persistence.ContinuityPersistence.transaction", side_effect=AssertionError("wrote during recovery")):
                 recovered = json.loads(protocol(root, json.dumps(request)))["continuity"]["adoption_history"]
                 self.assertEqual(recovered["adoption_decision_id"], approved["recorded_decision_id"])
-                unrelated = json.loads(protocol(root, json.dumps({**request, "session_id": "another-session"}), opencode_observed=True))
+                unrelated = json.loads(protocol(root, json.dumps({**request, "session_id": "another-session", "opencode_observed": True})))
                 self.assertEqual(unrelated["error"]["code"], "INVALID_REQUEST")
             self.assertEqual(_tree_snapshot(root), original)
             execute(root, "specify", 1, "session", {

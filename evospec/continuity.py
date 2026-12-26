@@ -96,7 +96,6 @@ from .domain import (
     PYTHON_OBSERVERS,
     TOOL_DECISION_SOURCES,
     ToolDecisionSource,
-    codex_elicitation_identity,
     terminal_identity,
     CONTINUITY_CHECK_METHODS,
     UNBOUND_CHECK,
@@ -302,8 +301,6 @@ def execute(
     *,
     opencode_observed: bool = False,
     terminal_receipt: str | None = None,
-    codex_elicitation: str | None = None,
-    direct_confirmation: object | None = None,
     compact: bool = False,
 ) -> dict[str, object]:
     """Run a read or revision-bound write; compact only the outward reply if requested."""
@@ -316,25 +313,8 @@ def execute(
     if type(data) is not dict:
         raise ContinuityError("INVALID_REQUEST", "continuity data must be an object")
     source: ToolDecisionSource | None = "OPENCODE_TOOL_PERMISSION" if opencode_observed else None
-    direct_guard = None
-    if direct_confirmation is not None:
-        from .direct_confirmation import consume
-
-        direct_guard = consume(direct_confirmation, root, session_id, operation, expected_revision, data)
-        if opencode_observed or codex_elicitation is not None:
-            raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "cannot mix confirmation channels")
-    if codex_elicitation is not None:
-        observation = data.get("decision_observation")
-        direct = (operation in ("complete", "review_decision", "discontinue", "approval_policy")
-                  and isinstance(data.get("feature_id"), str) and bool(data["feature_id"]))
-        bound = (operation in ("constitution", "stack", "clarify", "adopt")
-                 and data.get("decision_phase") == "apply" and isinstance(observation, dict)
-                 and observation.get("message_id") == codex_elicitation)
-        if opencode_observed or not codex_elicitation_identity(session_id, codex_elicitation) or not (direct or bound):
-            raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "invalid Codex decision observation")
-        source = "CODEX_MCP_ELICITATION"
     if terminal_receipt is not None and (
-        source or direct_confirmation is not None or operation not in ("review_decision", "complete")
+        source or operation not in ("review_decision", "complete")
         or not terminal_identity(session_id, terminal_receipt, operation) or not data.get("feature_id")
     ):
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "invalid terminal confirmation")
@@ -344,7 +324,7 @@ def execute(
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "review requires a host-observed human verdict")
     if operation == "verify" and "shell_observation" in data and not opencode_observed:
         raise ContinuityError("OBSERVATION_REQUIRED", "only the host observation route can record a shell result")
-    observed_message_id = (terminal_receipt or codex_elicitation) if operation in ("complete", "review_decision", "discontinue", "approval_policy") else None
+    observed_message_id = terminal_receipt
     if operation in ("review_decision", "accept", "close"):
         provenance_key = "verdict_message_id" if operation == "review_decision" else "observed_message_id"
         if opencode_observed:
@@ -387,7 +367,7 @@ def execute(
         with store.transaction():
             result = _execute_operation(
                 store, operation, expected_revision, session_id, data, source,
-                observed_message_id=observed_message_id, direct_guard=direct_guard,
+                observed_message_id=observed_message_id,
             )
     if operation == "status" and data.get("summary") is True and "status" not in result:
         reply = compact_continuity_result(result, status_only=True)
@@ -422,7 +402,7 @@ def execute(
 def _execute_operation(
     store: ContinuityPersistence, operation: str, expected_revision: int | None,
     session_id: str, data: dict[str, object], observation_source: ToolDecisionSource | None = None,
-    *, observed_message_id: str | None = None, direct_guard: Callable[[], None] | None = None,
+    *, observed_message_id: str | None = None,
 ) -> dict[str, object]:
     """Preserve existing semantics after the caller selects synchronization."""
     root = store.root
@@ -605,14 +585,14 @@ def _execute_operation(
         return _project(store, state, session_id, decision_view=view, decision_offset=offset)
     _expect_revision(expected_revision, state["revision"])
     if operation == "approval_policy":
-        return _set_policy(store, state, session_id, data, observation_source, observed_message_id)
+        return _set_policy(store, state, session_id, data, observation_source)
     if operation == "discontinue":
-        return _discontinue(store, state, session_id, data, observation_source, observed_message_id)
+        return _discontinue(store, state, session_id, data, observation_source)
     if operation == "working_note":
         return _append_working_note(store, state, session_id, data)
     if (operation == "clarify" and data.get("decision_phase") != "preview"
             and "approval_policies" in state and state["approval_policies"][-1]["mode"] == "EXPLICIT"
-            and not observation_source and direct_guard is None):
+            and not observation_source):
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "project policy requires protected clarification")
     gap_decision = operation == "clarify" and _is_gap_decision(data)
     if gap_decision and data.get("decision_phase") != "preview" and not observation_source:
@@ -627,7 +607,6 @@ def _execute_operation(
     if operation == "clarify":
         return _scoped_clarify(
             store, state, session_id, data, observation_source, constitution_assessed=constitution_assessed,
-            direct_guard=direct_guard,
         )
     return _mutate(store, state, operation, session_id, data, observed_message_id=observed_message_id,
                    constitution_assessed=constitution_assessed)
@@ -1083,9 +1062,9 @@ def _decision_observation_message(observation: object, binding: str) -> str:
 
 def _set_policy(
     store: ContinuityPersistence, state: ContinuityStateData, session: str, data: dict[str, object],
-    source: ToolDecisionSource | None, message: str | None,
+    source: ToolDecisionSource | None,
 ) -> dict[str, object]:
-    if source not in ("OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION"):
+    if source != "OPENCODE_TOOL_PERMISSION":
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "project policy requires owner confirmation")
     _keys(data, {"feature_id", "basis_digest", "version", "mode"})
     fid = _selected_feature(state, session, data.get("feature_id"))
@@ -1106,8 +1085,8 @@ def _set_policy(
     reads.update(_governance_read_digests(state))
     record: ApprovalPolicy = {
         "version": 1, "mode": mode, "revision": state["revision"] + 1, "feature_id": fid,
-        "source": "OPENCODE_NATIVE_COMMAND" if message is None else "CODEX_MCP_ELICITATION",
-        "message_id": message or f"policy:{fid}:{state['revision']}", "session_id": session,
+        "source": "OPENCODE_NATIVE_COMMAND",
+        "message_id": f"policy:{fid}:{state['revision']}", "session_id": session,
     }
     if any(p["message_id"] == record["message_id"] for p in history):
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "policy confirmation already used")
@@ -1120,10 +1099,10 @@ def _set_policy(
 
 def _discontinue(
     store: ContinuityPersistence, state: ContinuityStateData, session: str, data: dict[str, object],
-    source: ToolDecisionSource | None, message: str | None,
+    source: ToolDecisionSource | None,
 ) -> dict[str, object]:
     """Record a terminal non-delivery outcome without running the acceptance or closure workflow."""
-    if source not in ("OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION"):
+    if source != "OPENCODE_TOOL_PERMISSION":
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "a protected discontinuation decision is required")
     _keys(data, {"feature_id", "basis_digest", "outcome", "reason"})
     fid = _selected_feature(state, session, data.get("feature_id"))
@@ -1147,7 +1126,7 @@ def _discontinue(
         raise ContinuityError("STALE_REVISION", "review the current admitted Feature documents")
     reads.update(_governance_read_digests(state))
     revision = state["revision"] + 1
-    message_id = message or f"discontinue:{fid}:{state['revision']}"
+    message_id = f"discontinue:{fid}:{state['revision']}"
     if any(item.get("discontinuation", {}).get("message_id") == message_id for item in state["features"].values()):
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "discontinuation decision already used")
     candidate = _copy_state(state)
@@ -1157,7 +1136,7 @@ def _discontinue(
     target["discontinuation"] = {
         "feature_id": fid, "cycle": entry["cycle"], "revision": revision, "outcome": target["status"],
         "reason": reason, "session_id": session, "basis_digest": basis, "message_id": message_id,
-        "source": "OPENCODE_NATIVE_COMMAND" if message is None else "CODEX_MCP_ELICITATION",
+        "source": "OPENCODE_NATIVE_COMMAND",
     }
     title = cast(ContinuityFeatureDocument, parsed["spec"])["title"]
     writes = _index_write_selected(store.root, candidate, fid, title)
@@ -1277,7 +1256,6 @@ def _scoped_clarify(
     store: ContinuityPersistence, state: ContinuityStateData, session_id: str,
     data: dict[str, object], observation_source: ToolDecisionSource | None,
     *, constitution: tuple[str, str | None] | None = None,
-    direct_guard: Callable[[], None] | None = None,
     adoption_publication: tuple[dict[str, object], bytes] | None = None,
     adoption_stack: tuple[bytes, str] | None = None,
     constitution_tool: bool = False,
@@ -1291,7 +1269,7 @@ def _scoped_clarify(
     fields = {"decision_phase", "decision_scope", "feature_id", "question", "decision", "supersedes"}
     if _is_gap_decision(data):
         fields.add("adoption_paths")
-    observed = observation_source is not None or direct_guard is not None
+    observed = observation_source is not None
     _keys(data, fields | {"decision_observation"} if phase == "apply" and observed else fields)
     scope = data.get("decision_scope", "FEATURE")
     feature: ContinuityFeatureDocument | None = None
@@ -1461,7 +1439,7 @@ def _scoped_clarify(
             "decision_proposal": {**proposal, "binding": binding},
         }
     message_id = _decision_observation_message(data.get("decision_observation"), binding) if observed else None
-    source = "CODEX_DIRECT_LOCAL_CONFIRMATION" if direct_guard is not None else observation_source or "CALLER_SUPPLIED"
+    source = observation_source or "CALLER_SUPPLIED"
     if message_id is not None and any(
         (item["source"], item["session_id"], item["message_id"]) == (source, session_id, message_id)
         for item in history
@@ -1519,7 +1497,7 @@ def _scoped_clarify(
         )
     return _publish_mutation(
         store, state, candidate, writes, session_id, decision_id=record["id"], read_set=read_set,
-        stage_governance=False, commit_guard=direct_guard,
+        stage_governance=False,
         approved_paths=set(cast(list[str], proposal["target_paths"])) - {".evospec/continuity.json"},
     )
 
@@ -2137,7 +2115,7 @@ def _mutate(
         artifact_sha256: str | None = None
         report: str | None = None
         shell_observation = None
-        observation_key = "bounded_observation" if "bounded_observation" in data else "direct_observation"
+        observation_key = "bounded_observation"
         python_observation = data.get(observation_key)
         if method in ("python-unittest", "node-test", "observed-shell"):
             _keys(data, {
@@ -2168,7 +2146,7 @@ def _mutate(
                     or data.get("verification_basis") != basis
                 ):
                     raise ContinuityError("OBSERVATION_REQUIRED", "expected a current bounded Python observation")
-                source = "CLI_PYTHON_OBSERVED" if observation_key == "bounded_observation" else "CODEX_DIRECT_OBSERVED"
+                source = "CLI_PYTHON_OBSERVED"
 
                 def assert_python_inputs() -> None:
                     if snapshot(store.root) != python_observation.inputs:
@@ -2449,7 +2427,6 @@ def _mutate(
                 "basis_revision": state["revision"], "revision": state["revision"] + 1,
                 "session_id": session_id,
                 "reason": "Confirmed in the EvoSpec terminal." if terminal_identity(session_id, observed_message_id, "complete")
-                else "Confirmed through the Codex MCP form." if codex_elicitation_identity(session_id, observed_message_id)
                 else "Requested through /evospec.complete." if record_acceptance
                 else _text(data.get("reason"), "reason", maximum=2048),
                 "mandate_id": mandate_id, "outcome_digest": _acceptance_definition_digest(feature, tasks),

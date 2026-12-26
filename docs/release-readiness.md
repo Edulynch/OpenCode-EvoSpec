@@ -1,5 +1,13 @@
 # Release Readiness
 
+## Explicit source integrations
+
+The [current matrix](migration.md#matrix) separates binary discovery from model execution.
+Run `python -I -B tests/explicit_native_smoke.py` with both hosts on PATH for isolated discovery.
+The source distribution omits MCP, Direct, private confirmation and the OpenCode plugin.
+Earlier adapter observations below describe their recorded builds only. They do not qualify
+this source. [#266](https://github.com/Edulynch/OpenCode-EvoSpec/issues/266) tracks qualification.
+
 ## v0.20.0 candidate checks
 
 The eight changes in [#236](https://github.com/Edulynch/OpenCode-EvoSpec/issues/236)
@@ -38,7 +46,7 @@ The four interactive form responses were scripted. No model turn was started.
 
 [Issue #223](https://github.com/Edulynch/OpenCode-EvoSpec/issues/223) adds experimental Direct.
 On Windows, CLI 0.179.0 and the Desktop engine 0.179.0-alpha.5.1 discovered both skills in
-separate sessions. The optional smoke below delivers a new thread ID to Direct in a test harness
+separate sessions. The original smoke delivered a new thread ID to Direct in a test harness
 and checks the closed Feature by ID at revision 8 with no EvoSpec MCP server connected.
 
 A separate offline check drove each engine with fixed responses on loopback and a temporary wheel.
@@ -57,7 +65,7 @@ The [test](../tests/codex_windows_sandbox.py) uses temporary profiles, a synthet
 zero model turns. It does not test the graphical permission prompt.
 
 [Issue #231](https://github.com/Edulynch/OpenCode-EvoSpec/issues/231) adds the opt-in Windows
-[private review](codex.md#private-review) for one new Feature clarification. CI checks synthetic
+[private review](https://github.com/Edulynch/OpenCode-EvoSpec/blob/f910b34/docs/codex.md#private-review) for one new Feature clarification. CI checks synthetic
 input, cancellation, recovery, binding, replay and the installed CLI's rejection of supplied receipts.
 It never activates a desktop.
 
@@ -68,37 +76,13 @@ MXC engines above read one active decision. Neither restricted engine had the or
 rights. Leave the decision pending there. A click does not qualify identity verification, automated
 agent behavior, other protected decisions or a release.
 
-From a trusted source checkout with Codex on PATH, run the optional check with
-`python -I -B tests/codex_native_smoke.py`. The test uses a temporary profile and trusted fixture.
-It never inherits the user's Codex home or starts a model turn. It requires no signed-in account.
-Host discovery and RPC behavior are separate from model quality, client UI confirmation and release
-qualification. Those checks remain open.
+See the [historical validation notes][archive] for the original adapter checks and limitations.
 
-### 🔎 OpenCode skill discovery
-
-From a trusted checkout with OpenCode V2 on PATH, run the optional
-[native check](../tests/opencode_native_smoke.py) with Python 3.11 or newer.
-
-```sh
-python -I -B tests/opencode_native_smoke.py
-```
-
-Use `--opencode <executable>` to select a native binary and `--temp-parent <directory>` to pick
-an existing temporary location outside any inherited OpenCode configuration or skill folders.
-The check uses a disposable home and one private loopback server per scenario. It waits for
-the exact project, skill path, body and invocation setting, then checks for project changes.
-
-On Windows, [OpenCode 2.6.4][oc264] and [2.6.5][oc265] selected the OpenCode copy in shared
-projects. The Codex-only skill stayed registered with `autoinvoke: false` in Direct and MCP modes.
-Each version passed the five scenarios, including refresh and removal, without a model turn.
-See [how to check a running server](opencode.md#skill-discovery) for the cold-start behavior.
-
-[oc264]: https://github.com/anomalyco/opencode/commit/a448ad5c1c124f63b3395a2099a9f19269282247
-[oc265]: https://github.com/anomalyco/opencode/commit/224ee6e2b793f63aec5e52a31f3a96ae7349a738
+[archive]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/f910b34/docs/release-readiness.md
 
 ## Current distribution and decision
 
-**v0.18.0 release preparation.** The [delegated turn contract](opencode.md#continuity-in-delegated-turns)
+**v0.18.0 release preparation.** The [delegated turn contract](https://github.com/Edulynch/OpenCode-EvoSpec/blob/f910b34/docs/opencode.md#continuity-in-delegated-turns)
 adds opt-in continuity filtering for compatible prompt API clients (#207).
 Full Linux discovery runs across three groups (#209). The distribution checks
 cover installed packages and adapter fixtures. Live model behavior and native
@@ -214,8 +198,8 @@ tagged release, not every subsequent master commit.
 ### Workflow coverage
 
 - **Ordinary validation:** Pull requests and pushes to `master`, including docs/specs-only changes,
-  run only the deterministic Python 3.11 unittest subset on both platforms, including Codex integration
-  and MCP tests with simulated clients. The aggregate
+  run only the deterministic Python 3.11 unittest subset on both platforms, including guide checks
+  and explicit actions with simulated clients. The aggregate
   checks the matrix result. Ordinary validation does not build or upload artifacts.
 - **Targeted qualification:** Distribution qualification runs on manual dispatch with no inputs or during automatic release.
   A build job audits the wheel and sdist and checksums both in the `distribution-input` artifact.

@@ -90,7 +90,7 @@ class StackTests(unittest.TestCase):
                     "session_id": "author", "data": approved,
                 })
                 self.assertEqual(json.loads(protocol(root, payload))["error"]["code"], "DECISION_AGREEMENT_REQUIRED")
-                result = json.loads(protocol(root, payload, opencode_observed=True))["continuity"]
+                result = execute(root, "stack", 0, "author", approved, opencode_observed=True)
                 self.assertTrue(result["stack_changed"])
                 self.assertEqual((root / PROJECT_STACK_PATH).read_bytes(), markdown.encode())
                 self.assertIn("](stack.md)", (root / "specs/README.md").read_text(encoding="utf-8"))
