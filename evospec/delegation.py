@@ -1,4 +1,4 @@
-"""Project-scoped delegation. Sessions locate work, detached proofs authorize it."""
+"""Project-scoped delegation with signed grants or explicit chat confirmation."""
 
 from __future__ import annotations
 
@@ -17,6 +17,11 @@ ATTESTATION = (
     "examined the current evidence and recommends this action. No unresolved human, participant or product "
     "decision is delegated."
 )
+CHAT_ATTESTATION = (
+    "I independently reviewed this evidence without implementing or reporting the work. "
+    "I recommend this action and found no unresolved human, participant or product decision."
+)
+_CHAT_SCOPE = {"actor": "IMPLEMENTING_SESSIONS", "reviewer": "INDEPENDENT_SESSION", "features": "*", "expires_at": None}
 ACTIONS = ("review", "accept", "close")
 OWNER_ACTIONS = ("grant", "revoke")
 _COMMON = {"schema", "project", "repository_id", "directory_id", "session_id", "basis_revision", "action", "reason"}
@@ -59,8 +64,11 @@ def _distinct(items: object, limit: int) -> list[str]:
 
 
 def _scope(state: ContinuityStateData, statement: dict[str, object]) -> None:
-    _require(len({public_key(statement[k]) for k in ("owner", "actor", "reviewer")}) == 3,
-             "the owner, implementing actor and independent reviewer need distinct keys")
+    if statement["schema"] == 2:
+        _require(all(statement[k] == v for k, v in _CHAT_SCOPE.items()), "invalid chat delegation scope")
+    else:
+        _require(len({public_key(statement[k]) for k in ("owner", "actor", "reviewer")}) == 3,
+                 "the owner, implementing actor and independent reviewer need distinct keys")
     _require(set(_distinct(statement["permissions"], 3)) <= set(ACTIONS), "grant only review, accept or close")
     features = statement["features"]
     if features != "*":
@@ -74,13 +82,26 @@ def _directory(root: Path) -> str:
 
 def _head(state: ContinuityStateData) -> DelegationEvent | None:
     return next((event for event in reversed(state.get("delegation_history", []))
-                 if event["source"] == "OWNER_SIGNED"), None)
+                 if event["source"] in ("OWNER_SIGNED", "AGENT_RELAYED")), None)
+
+
+def _allow_chat(repository_id: str) -> None:
+    # Never silently downgrade a provisioned project, even if the anchor is malformed.
+    try:
+        owner_path(repository_id).lstat()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise ContinuityError("OWNER_KEY_REQUIRED", "cannot determine project signing policy") from error
+    raise ContinuityError("OWNER_KEY_REQUIRED", "this project requires signed delegation")
 
 
 def _check_anchor(root: Path, statement: dict[str, object]) -> None:
     if statement["project"] != str(root) or statement["directory_id"] != _directory(root):
         raise ContinuityError("DELEGATION_PROJECT_CHANGED", "the physical project directory changed")
-    if statement["owner"] != owner_key(root, str(statement["repository_id"])):
+    if statement["schema"] == 2:
+        _allow_chat(str(statement["repository_id"]))
+    elif statement["owner"] != owner_key(root, str(statement["repository_id"])):
         raise ContinuityError("OWNER_KEY_CHANGED", "the project owner key changed")
 
 
@@ -90,7 +111,7 @@ def grant_status(root: Path, state: ContinuityStateData, feature_id: object = No
     if head is None:
         return summary
     statement = head["statement"]
-    summary.update(grant_version=statement["grant_version"], event_id=head["id"])
+    summary.update(grant_version=statement["grant_version"], event_id=head["id"], authorization=head["source"])
     if statement["action"] == "revoke":
         return {**summary, "state": "REVOKED"}
     summary.update({k: statement[k] for k in _GRANT})
@@ -132,6 +153,31 @@ def common(root: Path, state: ContinuityStateData, session: str, data: dict[str,
     }
 
 
+def chat_statement(
+    root: Path, state: ContinuityStateData, session: str, data: dict[str, object],
+) -> dict[str, object]:
+    """One explicit relay changes the project policy. No owner proof comes from --data."""
+    scope = data.get("scope")
+    if set(data) != {"phase", "scope"} or not isinstance(scope, str):
+        raise ContinuityError("INVALID_REQUEST", "supply a single chat delegation scope")
+    head = _head(state)
+    if head and head["source"] == "OWNER_SIGNED":
+        raise ContinuityError("OWNER_KEY_REQUIRED", "signed project history requires owner signatures")
+    _allow_chat(state["repository_id"])
+    revoke = scope == "revoke"
+    if revoke and (not head or head["statement"]["action"] != "grant"):
+        raise ContinuityError("DELEGATION_REQUIRED", "there is no grant to revoke")
+    fields = {"action": "revoke" if revoke else "grant", "reason": "Explicit project delegation decision in chat."}
+    statement: dict[str, object] = {
+        **common(root, state, session, dict(fields)), "schema": 2, "owner": "AGENT_RELAYED",
+        "previous": head["id"] if head else None, "grant_version": state["revision"] + 1,
+    }
+    if not revoke:
+        statement.update(**_CHAT_SCOPE, permissions=scope.split(","))
+        _scope(state, statement)
+    return statement
+
+
 def owner_statement(
     root: Path, state: ContinuityStateData, session: str, data: dict[str, object],
 ) -> dict[str, object]:
@@ -170,10 +216,27 @@ def _roles(statement: dict[str, object]) -> tuple[str, ...]:
 
 
 def preview(statement: dict[str, object]) -> dict[str, object]:
+    if statement["schema"] == 2:
+        return {
+            "mode": "COMPOSED", "revision": statement["basis_revision"], "statement": statement,
+            "proposal_id": _identifier(statement),
+            "trust": "The client relays owner consent and assigns an independent reviewer. "
+                     "Core checks distinct sessions but cannot authenticate people.",
+        }
     return {
         "mode": "COMPOSED", "revision": statement["basis_revision"], "statement": statement,
         "signing_text": signing_text(statement), "proposal_id": _identifier(statement),
         "namespaces": {role: f"evospec-{role}-v1" for role in _roles(statement)},
+    }
+
+
+def chat_event(statement: dict[str, object], proposal_id: object) -> DelegationEvent:
+    if statement["schema"] != 2 or not isinstance(proposal_id, str) or proposal_id != _identifier(statement):
+        raise ContinuityError("STALE_PROPOSAL", "require the exact current chat proposal")
+    return {
+        "id": proposal_id, "revision": cast(int, statement["basis_revision"]) + 1,
+        "source": "AGENT_RELAYED" if statement["action"] in OWNER_ACTIONS else "DELEGATED",
+        "statement": statement, "signatures": {},
     }
 
 
@@ -191,7 +254,7 @@ def signed_event(statement: dict[str, object], signatures: object) -> Delegation
 
 
 def validate_history(state: ContinuityStateData) -> None:
-    """Structural validation is offline. A live grant also needs a verified owner proof on use."""
+    """Validate the append-only history offline. Live requests also check project trust."""
     history = state.get("delegation_history", [])
     _require(type(history) is list and ("delegation_history" not in state or bool(history)), "invalid delegation history")
     head: DelegationEvent | None = None
@@ -207,7 +270,7 @@ def validate_history(state: ContinuityStateData) -> None:
         _require(type(event) is dict and set(event) == set(DelegationEvent.__annotations__), "invalid delegation event")
         s = event["statement"]
         revision = event["revision"]
-        _require(type(s) is dict and _COMMON <= s.keys() and type(s["schema"]) is int and s["schema"] == 1
+        _require(type(s) is dict and _COMMON <= s.keys() and type(s["schema"]) is int and s["schema"] in (1, 2)
                  and type(revision) is int and last < revision <= state["revision"]
                  and type(s["basis_revision"]) is int and s["basis_revision"] == revision - 1
                  and relay_client(s["session_id"]) is not None and s["repository_id"] == state["repository_id"]
@@ -215,12 +278,17 @@ def validate_history(state: ContinuityStateData) -> None:
                  and isinstance(s["directory_id"], str) and bool(re.fullmatch("[a-f0-9]{64}", s["directory_id"])),
                  "invalid delegation project, client or revision")
         _ = _reason(s["reason"])
+        chat = s["schema"] == 2
         if s["action"] in OWNER_ACTIONS:
             fields = _COMMON | _OWNER | (_GRANT if s["action"] == "grant" else set())
-            _require(event["source"] == "OWNER_SIGNED" and set(s) == fields
+            _require(event["source"] == ("AGENT_RELAYED" if chat else "OWNER_SIGNED") and set(s) == fields
                      and type(s["grant_version"]) is int and s["grant_version"] == revision
                      and s["previous"] == (head["id"] if head else None), "invalid grant succession")
-            _ = public_key(s["owner"])
+            if chat:
+                _require(s["owner"] == "AGENT_RELAYED" and (head is None or head["source"] == "AGENT_RELAYED"),
+                         "invalid chat owner or signed project downgrade")
+            else:
+                _ = public_key(s["owner"])
             if s["action"] == "grant":
                 _scope(state, s)
             else:
@@ -228,9 +296,9 @@ def validate_history(state: ContinuityStateData) -> None:
             head = event
         else:
             _validate_decision(state, head, event, links.pop("delegated:" + event["id"], []))
-        _require(event["id"] == _identifier({"statement": s, "signatures": event["signatures"]})
-                 and type(event["signatures"]) is dict
-                 and set(event["signatures"]) == set(_roles(s)), "invalid delegation proof")
+        payload: dict[str, object] = s if chat else {"statement": s, "signatures": event["signatures"]}
+        _require(event["id"] == _identifier(payload) and type(event["signatures"]) is dict
+                 and set(event["signatures"]) == (set() if chat else set(_roles(s))), "invalid delegation proof")
         for signature in event["signatures"].values():
             _require(signature_text(signature) == signature, "invalid signature encoding")
         last = revision
@@ -245,7 +313,8 @@ def active_grant(root: Path, state: ContinuityStateData, action: object, fid: ob
     grant = head["statement"]
     if action not in cast(list[str], grant["permissions"]):
         raise ContinuityError("DELEGATION_FORBIDDEN", "the grant does not authorize this action")
-    _ = verify_signature("owner", public_key(grant["owner"]), grant, head["signatures"]["owner"])
+    if head["source"] == "OWNER_SIGNED":
+        _ = verify_signature("owner", public_key(grant["owner"]), grant, head["signatures"]["owner"])
     return head
 
 
@@ -284,6 +353,27 @@ def _digest_text(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
+def chat_actors(
+    state: ContinuityStateData, fid: str, cycle: int, revision: int, reviewer: str,
+) -> list[str]:
+    """Use actual work records, including replaced attempts and reports before this decision."""
+    actors: set[str] = set()
+    for attempt in state["attempts"]:
+        if (attempt.get("feature_id") == fid and attempt.get("feature_cycle") == cycle
+                and attempt.get("started_revision", 0) <= revision):
+            actors.add(attempt["session_id"])
+            if attempt.get("reported_revision", revision + 1) <= revision:
+                actors.add(attempt.get("reported_by_session_id", ""))
+    actors.update(check["reported_by_session_id"] for check in state["checks"]
+                  if check.get("feature_id") == fid and check.get("feature_cycle") == cycle
+                  and check["recorded_revision"] <= revision)
+    if not actors or any(relay_client(actor) is None for actor in actors):
+        raise ContinuityError("HUMAN_REQUIRED", "cannot attribute the work to registered client sessions")
+    if reviewer in actors:
+        raise ContinuityError("SELF_REVIEW", "an independent reviewer must use their own session")
+    return sorted(actors)
+
+
 def _validate_decision(
     state: ContinuityStateData, head: DelegationEvent | None, event: DelegationEvent,
     records: list[dict[str, object]],
@@ -295,14 +385,21 @@ def _validate_decision(
     _require(event["source"] == "DELEGATED" and set(s) == _COMMON | _DECISION
              and s["action"] in cast(list[str], grant["permissions"]) and s["grant_id"] == head["id"]
              and type(s["grant_version"]) is int and s["grant_version"] == grant["grant_version"]
-             and all(s[k] == grant[k] for k in ("directory_id", "project", "actor", "reviewer"))
-             and s["assessment"] == "FAVORABLE" and s["attestation"] == ATTESTATION
+             and all(s[k] == grant[k] for k in ("schema", "directory_id", "project"))
+             and s["assessment"] == "FAVORABLE"
              and _digest_text(s["basis_digest"]) and _digest_text(s["evidence_digest"]), "invalid delegated scope")
     fid = s["feature_id"]
     cycle = s["cycle"]
     _require(isinstance(fid, str) and fid in state["features"] and type(cycle) is int
              and 1 <= cycle <= state["features"][fid]["cycle"]
              and (grant["features"] == "*" or fid in cast(list[str], grant["features"])), "wrong Feature or cycle")
+    if grant["schema"] == 2:
+        actors = chat_actors(state, cast(str, fid), cast(int, cycle), event["revision"] - 1, cast(str, s["session_id"]))
+        _require(s["actor"] == actors and s["reviewer"] == s["session_id"] and s["attestation"] == CHAT_ATTESTATION,
+                 "invalid independent session review")
+    else:
+        _require(s["actor"] == grant["actor"] and s["reviewer"] == grant["reviewer"]
+                 and s["attestation"] == ATTESTATION, "invalid signed identities")
     refs = set(_distinct(s["evidence_refs"], 200000))
     implementations = set(_distinct(s["implementation_refs"], 1000))
     checks = {c["evidence_ref"]: c for c in state["checks"] if "evidence_ref" in c and c["evidence_ref"] in refs}

@@ -70,6 +70,11 @@ def _parser() -> _ArgumentParser:
                                help="Preview all, comma-separated criterion IDs or evidence references, close or cancel. "
                                     "Requires a registered --client and --json.")
             query.add_argument("--reason", action="append", help="Required only for --propose cancel.")
+        if name == "delegation":
+            query.add_argument("--propose", action="append", metavar="SCOPE",
+                               help="Preview project permissions (review,accept,close or a subset) until revoked, "
+                                    "or use revoke. Requires a registered --client and --json.")
+        if name in ("review", "delegation"):
             query.add_argument("--relay", action="append", metavar="PROPOSAL_ID",
                                help="Record an explicit reply to the same --propose scope at --revision N. "
                                     "The agent reports consent. Core cannot authenticate the user.")

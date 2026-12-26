@@ -99,7 +99,7 @@ Elige la columna de tu cliente. Las guías de [OpenCode](docs/opencode.ES.md) y
 | 🎯 `/evospec.specify` | `$evospec-specify` | Define el resultado y cómo comprobarlo. |
 | 💬 `/evospec.clarify` | `$evospec-clarify` | Aclara dudas y prepara decisiones. |
 | 🗺️ `/evospec.plan` | `$evospec-plan` | Organiza las tareas y las pruebas. |
-| 🔐 `/evospec.delegation` | `$evospec-delegation` | Usa la [delegación firmada](docs/standalone-cli.md#delegation). |
+| 🔐 `/evospec.delegation` | `$evospec-delegation` | Gestiona la [delegación](docs/standalone-cli.md#delegation). |
 | 🔎 `/evospec.review` | `$evospec-review` | Revisa la evidencia y aprueba los informes elegidos. |
 | 🛠️ `/evospec.implement` | `$evospec-implement` | Implementa y verifica lo acordado. |
 | 🧪 `/evospec.test` | `$evospec-test` | Prueba el comportamiento sin guardar evidencia. |

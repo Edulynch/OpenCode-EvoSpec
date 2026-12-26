@@ -35,7 +35,7 @@ def execute(root: Path, payload: str, *, compact: bool = False) -> str:
         request = decode_request(payload)
         operation, expected_revision, session_id, data = parse_continuity_request(request, wire=True)
         if operation == "delegation" and data.get("phase") != "inspect":
-            raise ProtocolError("use a registered client for signed delegation requests")
+            raise ProtocolError("use a registered client for delegation requests")
         if operation in ("accept", "close", "complete"):
             raise ProtocolError("acceptance and closure require terminal review")
         result = WorkflowService.open(root).continuity(

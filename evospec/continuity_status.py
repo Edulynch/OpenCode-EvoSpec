@@ -1973,7 +1973,10 @@ def compact_continuity_result(
     if (authority.get("state") == "ACTIVE" and feature["id"] == result.get("selected_feature_id")
             and readiness["status"] == "COMPLETE" and action in cast(list[str], authority["permissions"])
             and not pending_detour and not cast(dict[str, object], feature["close_readiness"]).get("reconfirm")):
-        next_action = f"Inspect the signed delegation preview for {action}. Require current independent proofs."
+        if authority.get("authorization") == "AGENT_RELAYED":
+            next_action = f"Have an independent reviewer preview {action} in their own session or request human review."
+        else:
+            next_action = f"Inspect the signed delegation preview for {action}. Require current independent proofs."
     if historical_outcome_unknown:
         current["historical_outcome_unknown"] = True
         next_action += " Historical Outcome is unknown; the current Outcome is not confirmed as accepted."

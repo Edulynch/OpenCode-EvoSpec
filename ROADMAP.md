@@ -9,7 +9,7 @@ change. See [repository instructions](AGENTS.md) for maintenance rules.
 
 | Work | State |
 | --- | --- |
-| [Signed project delegation · #286](docs/standalone-cli.md#delegation) | Source after v0.22.0 supports owner grants, independent signed review and separate acceptance and closure in both CLI clients. Human decisions remain the default. |
+| [Project delegation · #286](docs/standalone-cli.md#delegation) | Source after v0.22.0 supports one-time chat confirmation or signed grants. Both clients require independent review and separate permissions for review, acceptance and closure. Human decisions remain the default. |
 | [Cancel an unused correction · Feature 008](docs/standalone-cli.md#cancel-an-unused-correction) | The v0.22.0 candidate supports permanent cancellation by explicit chat confirmation. v0.21.0 cannot read these new receipts. |
 | [Chat review · Feature 007](docs/standalone-cli.md#chat-review) | Registered clients can relay approvals of selected reports and a separate acceptance and closure. Core checks scope and records the agent as intermediary. The [OpenCode Build trial](docs/release-readiness.md#live-chat) verified session continuity and separate decisions. Core cannot authenticate the speaker. Kael remains pending. |
 | [Explicit actions #262](https://github.com/Edulynch/OpenCode-EvoSpec/issues/262) | One catalog generates the packaged OpenCode commands and explicit Codex skills. [Project setup #263](https://github.com/Edulynch/OpenCode-EvoSpec/issues/263) installs selected actions with `evospec init --agent opencode --agent codex`. [Shared CLI #264](https://github.com/Edulynch/OpenCode-EvoSpec/issues/264) supports session-bound work and bounded Python evidence. Terminal review supports grouped approval and separate closure. |

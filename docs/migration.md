@@ -13,10 +13,10 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
 
-**Source after v0.22.0** adds [signed delegation](standalone-cli.md#delegation) as the eighteenth action.
+**Source after v0.22.0** adds [chat and signed delegation](standalone-cli.md#delegation) as the eighteenth action.
 Refresh the owned catalog on both clients. Before the first grant, upgrade every reader.
-Older builds reject the new history even after revocation. Return to human decisions by revoking
-the grant in the current build. Keep the audit history intact.
+Older builds reject the new history even after revocation. Signed-only readers cannot read chat grants.
+Revoke the grant in the current build to return to human decisions. Keep the audit history intact.
 
 v0.21.0 removed the plugin, MCP, Direct, private confirmation and `direct --ordinary`.
 The [v0.20.0 package][release] still uses the earlier adapters. It lacks `init`, individual

@@ -1,4 +1,4 @@
-"""Construct a signed decision from current Core projections, never from caller-supplied evidence."""
+"""Construct a delegated decision from current Core projections, never from caller-supplied evidence."""
 
 from __future__ import annotations
 
@@ -91,10 +91,8 @@ def decision_statement(
     fields = {"phase", "action", "feature_id", "reason", "assessment"}
     if action == "review":
         fields.add("evidence_refs")
-    if data["phase"] == "apply":
-        fields.add("signatures")
-    if not isinstance(action, str) or action not in delegation.ACTIONS or set(data) != fields:
-        raise ContinuityError("INVALID_REQUEST", "supply the exact signed decision fields")
+    if not isinstance(action, str) or action not in delegation.ACTIONS or not fields <= data.keys():
+        raise ContinuityError("INVALID_REQUEST", "supply the required delegated decision fields")
     if data["assessment"] != "FAVORABLE":
         raise ContinuityError("DELEGATION_BLOCKED", "a favorable independent assessment is required")
     fid = data["feature_id"]
@@ -104,6 +102,11 @@ def decision_statement(
     common = delegation.common(root, state, session, data)
     head = delegation.active_grant(root, state, action, fid)
     grant = head["statement"]
+    chat = head["source"] == "AGENT_RELAYED"
+    if data["phase"] == "apply":
+        fields.add("proposal_id" if chat else "signatures")
+    if set(data) != fields:
+        raise ContinuityError("INVALID_REQUEST", "supply the exact decision fields for the current grant")
     current = _project_status(root, state, session)
     feature = cast(dict[str, object] | None, current.get("selected_feature"))
     if ("status" in current or not feature or feature["id"] != fid or feature["status"] != "OPEN"
@@ -129,12 +132,16 @@ def decision_statement(
     if action == "close" and (readiness["status"] != "READY" or acceptance.get("status") != "CURRENT"):
         raise ContinuityError("ACCEPTANCE_REQUIRED", "closure requires the exact current acceptance")
     refs = [str(row["evidence_ref"]) for row in selected]
+    actor, reviewer = grant["actor"], grant["reviewer"]
+    if chat:
+        reviewer = session
+        actor = delegation.chat_actors(state, fid, state["features"][fid]["cycle"], state["revision"], session)
     evidence = _evidence(store, state, cast(ContinuityFeatureDocument, parsed["spec"]),
-                         cast(list[ContinuityTaskDocument], parsed["tasks"]), set(refs), action, grant["reviewer"])
+                         cast(list[ContinuityTaskDocument], parsed["tasks"]), set(refs), action, reviewer)
     return {
-        **common, "actor": grant["actor"], "reviewer": grant["reviewer"], "grant_id": head["id"],
+        **common, "schema": grant["schema"], "actor": actor, "reviewer": reviewer, "grant_id": head["id"],
         "grant_version": grant["grant_version"], "feature_id": fid, "cycle": feature["cycle"],
         "mandate_id": mandate["id"], "basis_digest": feature["completion_basis"], "review_refs": refs,
         "acceptance_id": acceptance["id"] if action == "close" else None, "assessment": "FAVORABLE",
-        "attestation": delegation.ATTESTATION, **evidence,
+        "attestation": delegation.CHAT_ATTESTATION if chat else delegation.ATTESTATION, **evidence,
     }

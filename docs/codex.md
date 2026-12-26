@@ -21,7 +21,9 @@ Codex must supply its own thread ID. Never set it manually. Setup leaves MCP set
 untouched.
 
 In source after v0.22.0, `$evospec-delegation` shows the current project grant.
-Without [signed delegation](standalone-cli.md#delegation), decisions stay with you.
+Ask it to delegate review, acceptance and closure for this project. Confirm once.
+The grant lasts until revoked. The client relays your decision and must assign an
+independent reviewer. Without one, you decide. See [chat and signed delegation](standalone-cli.md#delegation).
 
 ## 🎯 Try the workflow
 
