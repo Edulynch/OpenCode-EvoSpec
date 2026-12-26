@@ -9,13 +9,13 @@
 
 | Build and mode | Entry point | Decision channel |
 | --- | --- | --- |
-| v0.21.0 · OpenCode | `/evospec.review 001` | Approve selected reports. Confirm closure in `/evospec.complete`. |
-| v0.21.0 · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
-| v0.21.0 · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
+| v0.22.0 · OpenCode | `/evospec.review 001` | Approve selected reports. Confirm closure in `/evospec.complete`. |
+| v0.22.0 · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
+| v0.22.0 · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
 
-v0.21.0 removes the plugin, MCP, Direct, private confirmation and `direct --ordinary`.
+v0.21.0 removed the plugin, MCP, Direct, private confirmation and `direct --ordinary`.
 The [v0.20.0 package][release] still uses the earlier adapters. It lacks `init`, individual
-skills and terminal review. Adoption, governance decisions, policy changes and discontinuation
+skills and terminal review. Adoption, governance decisions, policy changes and `NO_GO`
 remain outside the [chat review](standalone-cli.md#chat-review) flow.
 
 In chat you trust the agent to relay your reply. Core checks the exact proposal and records
@@ -38,10 +38,11 @@ and closure. Keep one OpenCode session throughout. Kael remains pending.
 
 ### Cancel an unused correction
 
-[Source after v0.21.0](standalone-cli.md#cancel-an-unused-correction) supports permanent
+[v0.22.0](standalone-cli.md#cancel-an-unused-correction) supports permanent
 cancellation in either chat. Before writing a cancellation, update every reader to a build
 that understands agent-relayed cancellation receipts and refresh the installed actions.
-The v0.21.0 reader rejects these records. Preserve a compatible reader for rollback.
+The v0.21.0 reader rejects these records with `CORRUPT_CONTINUITY`.
+Use a compatible reader before attempting repairs and keep it available for rollback.
 
 ### 🔐 Check readers
 
@@ -52,7 +53,8 @@ interpreters. Verify the build commit. A development wheel can display the same 
 | --- | --- |
 | Grouped terminal verdicts | [5237752][review] |
 | `CLI_PYTHON_OBSERVED` evidence | [522a7e6][evidence] |
-| Agent-relayed decisions | [a5dba89][relay] |
+| Chat approval and closure | [a5dba89][relay] |
+| Correction cancellation | [b588aea][cancel-reader] |
 
 The published v0.20.0 cannot read the complete history. Even [a7402f8][prior] rejects
 grouped chat approvals. Keep a reader compatible with the entire history.
@@ -113,4 +115,5 @@ Never split or rewrite receipts.
 [review]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/5237752b7698a4ce884c2a4f49ec7baaac42668a
 [evidence]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/522a7e6e0d346c0a907e3c754c07b13cb1fffce2
 [prior]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/a7402f860941e524c4bfae2a7bb3036e57ea6ee9
+[cancel-reader]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/b588aeaded35cd2767cbaacaed768982d397a4d2
 [relay]: https://github.com/Edulynch/OpenCode-EvoSpec/commit/a5dba89c18773135c271ef2a81595714f078d485

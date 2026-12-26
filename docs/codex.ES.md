@@ -6,7 +6,7 @@
 ## ⚡ Conecta el proyecto
 
 Los archivos de las skills individuales están en el [código fuente](standalone-cli.md#install-from-source)
-de v0.21.0. Si ya usas MCP o Direct, sigue la [migración](migration.ES.md#switch).
+de v0.22.0. Si ya usas MCP o Direct, sigue la [migración](migration.ES.md#switch).
 En una carpeta nueva o existente, comprueba primero los archivos que se instalarán.
 
 ```sh

@@ -5,7 +5,7 @@
 
 ## ⚡ Connect the project
 
-The explicit skills are in [source](standalone-cli.md#install-from-source) for v0.21.0.
+The explicit skills are in [source](standalone-cli.md#install-from-source) for v0.22.0.
 If you use MCP or Direct, follow the [migration steps](migration.md#switch) first.
 In an empty or existing directory, preview the files before installing.
 
