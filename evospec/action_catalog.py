@@ -84,7 +84,6 @@ ACTIONS = (
            "Never infer duplication. NO_GO and started work are unsupported. "
            "Verify CANCELED and the reason after confirmation.", RELAY, NO_RELAY),
     Action("complete", "Accept and close an eligible Feature.", "Active Feature. Never switch selection.",
-           "Read use --json and review FEATURE --json. Stop on a different target, pending reports or blockers. "
            "Use review FEATURE --propose close --json. Summarize outcomes and evidence. "
            "Ask separately to accept and close the entire Feature. Approval of reports never grants closure. "
            "Verify CLOSED before announcing success. Closure does not authorize release.",
@@ -105,11 +104,20 @@ ACTIONS = (
 POLICY = "policy:\n  allow_implicit_invocation: false\n"
 
 
-def instructions(action: Action) -> str:
+def instructions(action: Action, *, opencode: bool = False) -> str:
+    effect = action.effect
+    if action.name == "complete":
+        check = (
+            "Stop on a different target, unobserved reviews, pending reports or technical blockers. "
+            "Only READY, ACCEPTANCE_REQUIRED and ACCEPTANCE_STALE permit a read-only preview. "
+            "Missing or stale acceptance blocks closure until fresh consent. Stop if the CLI refuses. "
+            if opencode else "Stop on a different target, pending reports or blockers. "
+        )
+        effect = f"Read use --json and review FEATURE --json. {check}{effect}"
     return f"""# EvoSpec {action.name}
 
 Inputs: {action.inputs}
-Effect: {action.effect}
+Effect: {effect}
 Authority: {action.authority}
 Unsupported: {action.unsupported}
 
@@ -133,7 +141,7 @@ def resources() -> dict[str, str]:
         body = instructions(action)
         description = f'description: "{action.help}"\n'
         files[f"opencode/commands/evospec.{action.name}.md"] = (
-            f"---\n{description}---\n\n{body}\n"
+            f"---\n{description}---\n\n{instructions(action, opencode=True)}\n"
             "Run session open alone on first use. Keep its oc1. output in the tool history of this conversation. "
             "Reuse that literal in every shell call, including confirmation. Shell variables expire. "
             "Never delegate the handle, save it to disk or display it in replies.\n\n"

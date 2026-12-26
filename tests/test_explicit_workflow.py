@@ -405,6 +405,9 @@ class ExplicitWorkflowTests(unittest.TestCase):
         close = (*args, "close", "--revision", str(revision + 2))
         before = snapshot(self.root)
         proposal = self.call(self.oc, *close)["proposal"]
+        self.assertEqual(proposal["close_readiness"]["status"], "ACCEPTANCE_REQUIRED")
+        self.assertEqual(proposal["pending_count"], 0)
+        self.assertEqual(snapshot(self.root), before)
         self.call(self.oc, *close, "--relay", remaining["proposal_id"], error="STALE_PROPOSAL")
         self.assertEqual(snapshot(self.root), before)
         closed = self.call(self.oc, *close, "--relay", proposal["proposal_id"])
@@ -456,6 +459,37 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.assertNotEqual(changed, before)
         self.call(CODEX, *relay, error="STALE_PROPOSAL")
         self.assertEqual(snapshot(self.root), changed)
+
+    @unittest.skipUnless(os.name == "nt", "Windows open readers prevent replacement")
+    def test_open_reader_during_close_recovers_the_original_publication(self) -> None:
+        fid, revision, _ = self.pending_reports()
+        review = ("review", fid, "--propose", "all", "--revision", str(revision))
+        token = self.call(self.oc, *review)["proposal"]["proposal_id"]
+        self.call(self.oc, *review, "--relay", token)
+        revision += 1
+        close = ("review", fid, "--propose", "close", "--revision", str(revision))
+        proposal = self.call(self.oc, *close)["proposal"]
+        publish = os.replace
+
+        def observe(source: Path, target: Path) -> None:
+            # Hold a real reader only during the final journal replacement.
+            if target == self.ledger and json.loads(target.read_bytes()).get("pending"):
+                with target.open("rb"):
+                    publish(source, target)
+            else:
+                publish(source, target)
+
+        with patch.object(os, "replace", side_effect=observe):
+            self.call(self.oc, *close, "--relay", proposal["proposal_id"], error="PUBLICATION_UNCERTAIN")
+        status = self.call(self.oc, "status")
+        self.assertEqual((status["status"], status["revision"]), ("RECOVERY_REQUIRED", revision))
+        expected = json.loads(self.ledger.read_bytes())["pending"]["next_state"]
+        self.send(self.oc, "resume", revision, {})
+        self.assertEqual(json.loads(self.ledger.read_bytes()), expected)
+        self.assertEqual(expected["revision"], revision + 1)
+        self.assertEqual(expected["features"][fid]["status"], "CLOSED")
+        closure, = expected["closures"]
+        self.assertEqual(closure["observed_message_id"], "agent-relay:opencode:complete:" + proposal["proposal_id"])
 
     def test_chat_relay_recovers_once_and_serializes_competing_writers(self) -> None:
         fid, revision, ids = self.pending_reports()

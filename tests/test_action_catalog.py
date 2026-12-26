@@ -60,7 +60,12 @@ class CatalogTests(unittest.TestCase):
                     self.assertLessEqual(len(entry.encode()), 3072)
                     body = entry.split("\n---\n\n")[1]
                     if entry == command:
-                        self.assertTrue(body.startswith(instructions(a)))
+                        self.assertTrue(body.startswith(instructions(a, opencode=True)))
+                        if a.name == "complete":
+                            for state in ("READY", "ACCEPTANCE_REQUIRED", "ACCEPTANCE_STALE"):
+                                self.assertIn(state, body)
+                            self.assertIn("read-only preview", body)
+                            self.assertNotIn("pending reports or blockers", body)
                         for rule in ("session open alone on first use", "tool history", "Reuse that literal",
                                      "including confirmation", "Shell variables expire", "Never delegate the handle"):
                             self.assertIn(rule, body)
