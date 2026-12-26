@@ -21,4 +21,6 @@ For authorized writes use exact IDs and the current `--revision N`. Never edit a
 On stale revision or uncertain publication, stop and reconcile fresh status before recovery.
 Never replay blindly, advance phases automatically, simulate confirmation or infer human approval.
 
+Run session open alone on first use. Keep its oc1. output in the tool history of this conversation. Reuse that literal in every shell call, including confirmation. Shell variables expire. Never delegate the handle, save it to disk or display it in replies.
+
 User arguments: $ARGUMENTS

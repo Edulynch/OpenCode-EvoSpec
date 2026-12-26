@@ -130,7 +130,11 @@ def resources() -> dict[str, str]:
         body = instructions(action)
         description = f'description: "{action.help}"\n'
         files[f"opencode/commands/evospec.{action.name}.md"] = (
-            f"---\n{description}---\n\n{body}\nUser arguments: $ARGUMENTS\n"
+            f"---\n{description}---\n\n{body}\n"
+            "Run session open alone on first use. Keep its oc1. output in the tool history of this conversation. "
+            "Reuse that literal in every shell call, including confirmation. Shell variables expire. "
+            "Never delegate the handle, save it to disk or display it in replies.\n\n"
+            "User arguments: $ARGUMENTS\n"
         )
         name = f"evospec-{action.name}"
         folder = f"codex/skills/{name}"

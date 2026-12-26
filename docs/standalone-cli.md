@@ -151,7 +151,10 @@ without writing a project file. Pass it before the command as `evospec --session
 See [ordinary writes](#ordinary-writes) to change selection for one session.
 
 For explicit OpenCode commands run `evospec --client opencode session open` once in the project
-root. Keep its handle in that conversation and prefix calls with
+root as a separate tool call. Retain the returned locator in the conversation's tool history.
+Shell variables expire between processes. Pass the literal locator again on each call,
+including the confirmation after the user's reply. Never put it in user-facing messages,
+project files or another agent's context. Prefix calls with
 `evospec --client opencode --session HANDLE`. It correlates CLI work, without attesting a native
 OpenCode identity or granting permissions. Never substitute another session after losing the handle.
 

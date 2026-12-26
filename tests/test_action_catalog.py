@@ -55,8 +55,14 @@ class CatalogTests(unittest.TestCase):
                     self.assertLessEqual(len(entry.splitlines()), 50)
                     self.assertLessEqual(len(entry.split()), 400)
                     self.assertLessEqual(len(entry.encode()), 3072)
-                    body = entry.split("\n---\n\n")[1].removesuffix("\nUser arguments: $ARGUMENTS\n")
-                    self.assertEqual(body, instructions(a))
+                    body = entry.split("\n---\n\n")[1]
+                    if entry == command:
+                        self.assertTrue(body.startswith(instructions(a)))
+                        for rule in ("session open alone on first use", "tool history", "Reuse that literal",
+                                     "including confirmation", "Shell variables expire", "Never delegate the handle"):
+                            self.assertIn(rule, body)
+                    else:
+                        self.assertEqual(body, instructions(a))
                     for field in (a.inputs, a.effect, a.authority, a.unsupported, "authorized project root",
                                   "host permissions", "--revision N", "recovery", "Never replay blindly"):
                         self.assertTrue(field)
