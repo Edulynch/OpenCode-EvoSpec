@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import socket
-from typing import Any
+from typing import Any, cast
 import unittest
 from unittest.mock import patch
 
@@ -288,6 +288,58 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.send(self.oc, "test", 4, ids, "UNSUPPORTED_EVIDENCE_METHOD")
         self.send(CODEX, "verify", 4, {**ids, "shell_observation": {}}, "INVALID_REQUEST")
         self.send(self.local, "verify", 4, ids, "UNSUPPORTED_EVIDENCE_METHOD")
+        self.assertEqual(snapshot(self.root), before)
+
+    def pending_reports(self, tasks: int = 1) -> tuple[str, int, list[str]]:
+        core = WorkflowService.open(self.root)
+        revision = 0
+
+        def write(operation: str, **data: object) -> dict[str, Any]:
+            nonlocal revision
+            result = core.continuity(operation, revision, "fixture", data)
+            revision += 1
+            self.assertEqual(result["revision"], revision)
+            return cast(dict[str, Any], result["selected_feature"])
+
+        feature = write(
+            "specify", title="Revisión compartida", outcome="Inspect the selected reports.",
+            criteria=[{"description": f"Result {i}", "check_kind": "review", "check_target": f"view{i}"}
+                      for i in range(tasks * 3)],
+            tasks=[{"title": f"Task {i}", "criteria": list(range(i * 3, i * 3 + 3))} for i in range(tasks)],
+        )
+        fid = feature["id"]
+        mandate = write("implement", feature_id=fid, phase="start", mode="ALL", close_feature=False)["mandate"]
+        for index, task in enumerate(feature["tasks"]):
+            context = {"feature_id": fid, "task_id": task["id"], "mandate_id": mandate["id"]}
+            write("implement", **context, phase="begin")
+            write("implement", **context, phase="report", result="SUCCEEDED", report="Inspected.")
+            for criterion in feature["criteria"][3 * index:3 * index + 3]:
+                write("verify", **context, criterion_id=criterion["id"], check_kind="review",
+                      check_target=criterion["check_target"], report="Evidence ✓ " * 30)
+        return fid, revision, [c["id"] for c in feature["criteria"]]
+
+    def test_chat_proposal_is_scoped_read_only_and_supports_detail(self) -> None:
+        fid, revision, ids = self.pending_reports()
+        before = snapshot(self.root)
+        args = ("review", fid, "--propose")
+        subset = ",".join(ids[:2])
+        proposal = self.call(CODEX, *args, subset)["proposal"]
+        self.assertEqual((proposal["project"], proposal["revision"]), (str(self.root), revision))
+        self.assertEqual((proposal["feature"]["id"], proposal["feature"]["cycle"]), (fid, 1))
+        self.assertEqual((proposal["selected_count"], proposal["pending_count"]), (2, 3))
+        self.assertEqual([row["criterion_id"] for row in proposal["reports"]], ids[:2])
+        self.assertTrue(proposal["reports"][0]["truncated"])
+        detail = self.call(self.oc, "review", fid, "--view", "reviews", "--revision", str(revision))
+        self.assertEqual(detail["work_items"][0]["report"], "Evidence ✓ " * 30)
+        self.assertEqual(self.call(CODEX, *args, subset)["proposal"], proposal)
+        for client, scope in ((self.oc, subset), (CODEX, "all"), (CODEX, ids[0])):
+            self.assertNotEqual(self.call(client, *args, scope)["proposal"]["proposal_id"], proposal["proposal_id"])
+        for scope in ("", "unknown", ids[0] + ",", subset + "," + ids[0], subset + ",unknown"):
+            self.call(self.oc, *args, scope, error="INVALID_REQUEST")
+        self.call(self.local, *args, "all", error="INVALID_REQUEST")
+        self.call(CODEX, *args, "all", "--propose", "close", error="INVALID_REQUEST")
+        self.call(CODEX, *args, "all", "--view", "reviews", error="INVALID_REQUEST")
+        self.call(CODEX, *args, "close", error="CLOSE_BLOCKED")
         self.assertEqual(snapshot(self.root), before)
 
     def test_chat_claims_cannot_approve_a_current_report_or_close(self) -> None:
