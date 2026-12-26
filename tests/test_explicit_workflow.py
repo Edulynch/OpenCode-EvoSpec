@@ -665,6 +665,9 @@ class ExplicitWorkflowTests(unittest.TestCase):
                 self.assertIn(action.effect, guide)
                 if action.name == "policy":
                     self.assertIn("Blocked in the CLI", guide)
+                elif action.name == "discontinue":
+                    self.assertIn("review FEATURE --propose cancel --reason", guide)
+                    self.assertIn("Verify CANCELED", guide)
                 elif action.name == "complete":
                     self.assertIn("--propose close", guide)
                     self.assertIn("Ask separately", guide)
