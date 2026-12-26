@@ -80,6 +80,73 @@ class ExplicitWorkflowTests(unittest.TestCase):
                     self.assertEqual(view.get(key), views[0].get(key))
         self.assertEqual(json.loads(self.ledger.read_bytes()), state)
 
+    def test_summary_large_utf8_and_lossless_pages(self) -> None:
+        # Same fixture as b24582b, now exercised through the public CLI.
+        size = 72
+        draft = {
+            "title": "Informes y métricas", "outcome": "Publish the selected reports.",
+            "criteria": [{"description": f"Informe {i} " + "área " * 50,
+                          "check_kind": "review", "check_target": f"report-{i}"} for i in range(size)],
+            "increments": [{"title": f"Segment {i}", "outcome": "Entrega " * 60} for i in range(size)],
+            "tasks": [{"title": f"Prepare {i}", "criteria": [i], "increment_index": i,
+                       "description": "📋" * 950 if i == 0 else "Document the result. " * 22}
+                      for i in range(size)],
+        }
+        fid = self.send(CODEX, "specify", 0, draft)["feature"]["id"]
+        before = snapshot(self.root)
+        core = WorkflowService.open(self.root)
+        session = "codex:" + THREAD
+        normal = core.continuity("status", 1, session, compact=True)
+        with patch("evospec.continuity_status._INLINE_WORK_BYTES", 8 * 1024 * 1024):
+            unpaged = core.continuity("status", 1, session, compact=True)
+        full: Any = core.continuity("review", 1, session, {"feature_id": fid})["review_feature"]
+        brief = self.call(CODEX, "status")
+        for key in ("revision", "selection_scope", "next_action", "next_task"):
+            self.assertEqual(brief[key], normal[key])
+        short = brief["feature"]
+        selected: Any = normal["feature"]
+        for key in ("id", "cycle", "progress", "human_readiness"):
+            self.assertEqual(short[key], selected[key])
+        for key in ("technical_readiness", "close_readiness"):
+            self.assertEqual(short[key]["status"], selected[key]["status"])
+            self.assertTrue(short[key]["blockers"])
+            self.assertGreater(short[key]["blocker_count"], 0)
+
+        def size_bytes(body: object) -> int:
+            return len(json.dumps({"continuity": body}, ensure_ascii=False).encode())
+
+        wire = StringIO()
+        with patch.dict(os.environ, CODEX_THREAD_ID=THREAD):
+            self.assertEqual(main((*CODEX, "status", "--json"), wire), 0)
+        self.assertEqual(json.loads(wire.getvalue())["continuity"], brief)
+        sizes = [size_bytes(body) for body in (unpaged, normal, brief)]
+        print("UTF-8 status bytes (unpaged, bounded, summary)", sizes,
+              "CLI v1 without newline", len(wire.getvalue().rstrip("\n").encode()))
+        self.assertLessEqual(sizes[2] * 5, min(sizes[:2]))
+        for view in ("tasks", "criteria", "increments", "reviews", "working_notes"):
+            total = size if view in ("tasks", "criteria", "increments") else 0
+            self.assertNotIn(view, short)
+            self.assertEqual(short["work_omitted"][view], {"total": total, "next_offset": 0 if total else None})
+            rows: list[object] = []
+            pages = 0
+            query = ("review", fid, "--view", view)
+            while True:
+                page = self.call(CODEX, *query, "--revision", "1", "--offset", str(len(rows)))
+                self.assertEqual((page["revision"], page["work_total"], page["feature_id"]), (1, total, fid))
+                rows.extend(page["work_items"])
+                pages += 1
+                if page["work_next_offset"] is None:
+                    break
+                self.assertTrue(page["work_items"])
+                self.assertLess(len(rows), total)
+                self.assertEqual(page["work_next_offset"], len(rows))
+            if total:
+                self.assertGreater(pages, 1)
+            self.assertEqual(rows, full[view] if total else [])
+            self.call(self.oc, *query, "--revision", "0", error="STALE_REVISION")
+            self.call(self.local, *query, "--revision", "1", "--offset", str(total + 1), error="INVALID_REQUEST")
+        self.assertEqual(snapshot(self.root), before)
+
     def test_round_trip_and_partial_ownership(self) -> None:
         first = self.send(self.oc, "specify", 0, spec("First"))["feature"]
         fid = first["id"]

@@ -46,6 +46,10 @@ class TemporaryDirectory(Generic[T]):
         *,
         ignore_cleanup_errors: bool = False,
     ) -> None:
+        # Hosted Windows can supply an 8.3 alias (RUNNER~1) as the default
+        # temp parent. Installers require the exact physical project root.
+        if dir is None and IS_WINDOWS:
+            dir = Path(tempfile.gettempdir()).resolve(strict=True)
         self._temporary: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory(
             suffix=suffix,
             prefix=prefix,

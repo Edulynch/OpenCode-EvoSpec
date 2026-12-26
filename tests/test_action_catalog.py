@@ -51,10 +51,16 @@ class CatalogTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    catalog = resources()
     for provider, prefix in (("opencode", "/evospec."), ("codex", "$evospec-")):
         index = "".join(f"{prefix}{a.name} {a.help}\n" for a in ACTIONS)
-        files = [s for p, s in resources().items() if p.startswith(provider + "/")]
+        files = [s for p, s in catalog.items() if p.startswith(provider + "/")]
         entries = [s for s in files if s.startswith("---")]
+        for action in ACTIONS:
+            entry = next(s for path, s in catalog.items()
+                         if path.startswith(provider + "/") and path.endswith(
+                             (f"evospec.{action.name}.md", f"evospec-{action.name}/SKILL.md")))
+            print(provider, action.name, len(entry.encode()), "bytes")
         bodies = [s.split("\n---\n\n")[1] for s in entries]
         print(provider, "UTF-8 bytes: name/help index", len(index.encode()),
               "largest body", max(len(s.encode()) for s in bodies),

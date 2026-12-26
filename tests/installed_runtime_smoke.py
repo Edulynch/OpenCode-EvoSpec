@@ -256,6 +256,19 @@ def _exercise_composed_protocol(
         raise AssertionError("installed protocol returned a non-Composed status projection")
     if _snapshot_files(root) != before_status:
         raise AssertionError("installed Composed status query changed fixture bytes")
+    for entry in (agent, protocol):
+        for operation in ("complete", "review_decision", "approval_policy", "discontinue"):
+            _assert_protocol_rejected_without_changes(
+                entry, root, workspace, environment,
+                _continuity_request(operation, expected_revision=1, data={"feature_id": feature["id"]}),
+            )
+        for flag in ("--opencode-observed-decision", "--opencode-completion", "--opencode-compact"):
+            result = subprocess.run(
+                (str(entry), "--root", str(root), flag), cwd=workspace, env=environment,
+                input=json.dumps(_continuity_request("status")).encode(), capture_output=True, timeout=30,
+            )
+            if result.returncode == 0 or _snapshot_files(root) != before_status:
+                raise AssertionError(f"{entry.name} accepted a retired host option: {flag}")
     return status
 
 
@@ -290,6 +303,83 @@ def _verify_invalid_protocol_version(
                     raise AssertionError("invalid installed metadata modified consumer files")
     finally:
         backup.replace(metadata)
+
+
+def _exercise_explicit_clients(cli: Path, root: Path, context: RuntimeContext) -> None:
+    """Launch the installed wheel with synthetic sessions and no host process."""
+    env = dict(context.environment)
+    _ = env.pop("CODEX_THREAD_ID", None)
+
+    def run(*args: str, data: dict[str, object] | None = None, rejected: bool = False) -> bytes:
+        child = env.copy()
+        if args[:2] == ("--client", "codex"):
+            child["CODEX_THREAD_ID"] = "01234567-1234-1234-1234-123456789abc"
+        result = subprocess.run(
+            (str(cli), *args), input=json.dumps(data).encode() if data is not None else b"",
+            capture_output=True, cwd=root, env=child, timeout=60,
+        )
+        if result.returncode != (2 if rejected else 0):
+            raise AssertionError((args, result.returncode, result.stdout[:300], result.stderr[:300]))
+        return result.stdout
+
+    def query(*args: str, data: dict[str, object] | None = None) -> dict[str, object]:
+        reply = json.loads(run(*args, "--json", data=data))
+        if reply["schema_version"] != 1 or not isinstance(reply["continuity"], dict):
+            raise AssertionError("expected a CLI v1 workflow response")
+        return reply["continuity"]
+
+    config = root / ".codex/config.toml"
+    config.parent.mkdir()
+    _ = config.write_bytes(b'[mcp_servers.other]\ncommand = "other"\n')
+    note = root / ".opencode/commands/user.md"
+    _ = note.write_bytes(b"preserve this command")
+    handle = run("--client", "opencode", "session", "open").decode().strip()
+    oc = ("--client", "opencode", "--session", handle)
+    cx = ("--client", "codex")
+    draft = _composed_specification_data("Shared wheel fixture")
+    created = query(*oc, "specify", "--revision", "0", "--data", "-", data=draft)
+    feature = created["feature"]
+    if created["revision"] != 1 or not isinstance(feature, dict):
+        raise AssertionError("missing installed Feature")
+    fid = str(feature["id"])
+    changed = query(*cx, "change", "--revision", "1", "--data", "-",
+                 data={"feature_id": fid, "outcome": "Read back the revised scope."})
+    if changed["revision"] != 2:
+        raise AssertionError("Codex did not advance the same project")
+    before = _snapshot_files(root)
+    for client in (oc, cx, ()):
+        review = query(*client, "review", fid, "--revision", "2")
+        target = review["review_feature"]
+        if not isinstance(target, dict) or target["id"] != fid or target["status"] != "OPEN":
+            raise AssertionError("clients disagree about the open Feature")
+        for flag in ("--approve-all", "--close"):
+            reply = json.loads(run(*client, "review", fid, flag, "--json", rejected=True))
+            if reply["error"]["code"] != "INVALID_REQUEST":
+                raise AssertionError("unexpected decision route")
+    _ = run("direct", "read", "status", rejected=True)
+    _ = run("integrate", "codex", "--direct", rejected=True)
+    if before != _snapshot_files(root):
+        raise AssertionError("inspection or refused command changed the project")
+    for agent in ("opencode", "codex"):
+        _ = run("integrate", agent, "--remove")
+        if agent == "opencode" and query(*cx, "status")["revision"] != 2:
+            raise AssertionError("removing OpenCode disrupted Codex")
+    after = _snapshot_files(root)
+    owned = {".evospec/integrations.json", ".evospec/codex-actions.json", ".evospec/opencode-actions.json"}
+    for agent in ("opencode", "codex"):
+        owned.update(json.loads(before[f".evospec/{agent}-actions.json"])["resources"])
+    expected = {path: content for path, content in before.items() if path not in owned}
+    if json.loads(after.pop(".evospec/integrations.json"))["providers"] or after != expected:
+        raise AssertionError("removal changed history or unowned files, or left owned resources")
+    for agent in ("opencode", "codex"):
+        marker = root / f".evospec/{agent}-resources.json"
+        _ = marker.write_bytes(b"preserve original registration")
+        blocked = _snapshot_files(root)
+        for args in (("init", "--agent", agent), ("integrate", "--refresh"), ("integrate", agent, "--remove")):
+            if b"retired integration" not in run(*args, rejected=True) or _snapshot_files(root) != blocked:
+                raise AssertionError("obsolete registration was not preserved")
+        marker.unlink()
+    print("Installed CLI: shared revision 2, protected refusals, selective removal and old registrations passed")
 
 
 def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = None) -> None:
@@ -424,6 +514,8 @@ def _exercise_wheel(wheel: Path, context: RuntimeContext, older: Path | None = N
             or any((explicit_root / name).exists() for name in (".evospec/continuity.json", ".opencode/plugins",
                                                                   ".codex/config.toml"))):
         raise AssertionError("unexpected explicit installation footprint")
+
+    _exercise_explicit_clients(cli, explicit_root, context)
 
     legacy_protocol_root = workspace / "legacy-protocol-root"
     legacy_protocol_root.mkdir()

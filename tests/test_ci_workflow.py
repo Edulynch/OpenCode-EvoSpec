@@ -197,9 +197,10 @@ class CIWorkflowTests(unittest.TestCase):
         self.assertCountEqual(shards["A"], a)
         self.assertCountEqual(shards["B"], b)
         self.assertIn("tests.test_persistence_atomic", shards["C"])
-        # Preserve the pre-shard selection, including selectors that expand to multiple tests.
+        # Keep exact coverage, including selectors that expand to multiple tests.
         prior = [
             *a, *b,
+            "tests.test_text_hygiene",
             "tests.test_input_fingerprint",
             "tests.test_platform_contracts",
             "tests.test_tempdir",

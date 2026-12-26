@@ -189,6 +189,7 @@ jobs:
         if: ${{ matrix.shard == 'windows-c' }}
         run: >-
           uv run --python ${{ matrix.python }} python -m unittest -v
+          tests.test_text_hygiene
           tests.test_input_fingerprint
           tests.test_platform_contracts
           tests.test_tempdir

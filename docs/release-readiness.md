@@ -8,6 +8,72 @@ The source distribution omits MCP, Direct, private confirmation and the OpenCode
 Earlier adapter observations below describe their recorded builds only. They do not qualify
 this source. [#266](https://github.com/Edulynch/OpenCode-EvoSpec/issues/266) tracks qualification.
 
+### Qualification of explicit actions
+
+[Issue #266][qualification] records the exact source commit, hosted runs, package hashes and
+any failures. Run manual **CI** on the candidate ref and compare its head SHA before using
+the results. Download the audited distribution input by artifact ID. Verify `SHA256SUMS`
+and run [installed smoke](../tests/installed_runtime_smoke.py) with the recorded commit and
+manifest digest. A version label alone cannot identify a development wheel.
+
+| Action | OpenCode bytes | Codex bytes | Source capability and limit |
+| --- | ---: | ---: | --- |
+| constitution | 1370 | 1410 | Consult or preview. Apply unavailable. |
+| stack | 1365 | 1398 | Consult or preview at the current basis. Apply unavailable. |
+| adopt | 1402 | 1435 | Discover selected sources and preview. No adoption commit. |
+| specify | 1347 | 1382 | Explicit creation with scoped criteria and revision. |
+| clarify | 1439 | 1474 | Working notes and previews only. No binding decision. |
+| plan | 1365 | 1397 | Initial plan. Amend through change. |
+| review | 1403 | 1437 | Read reports. Only a terminal operator can approve a batch. |
+| implement | 1694 | 1731 | Mandate, begin, report and bounded evidence. No auto-close. |
+| test | 1489 | 1521 | Host observation only. CLI test is a separate Python check. |
+| converge | 1406 | 1442 | Scoped corrections with criterion links. No new dependencies. |
+| policy | 1391 | 1425 | Explain the request. Changes remain pending. |
+| discontinue | 1400 | 1439 | Cancellation and NO_GO remain pending. |
+| complete | 1491 | 1527 | Inspect readiness. Only a terminal operator can confirm closure. |
+| list | 1255 | 1287 | Read available Features without initializing. |
+| status | 1301 | 1335 | Read compact progress. Fetch pages at the same revision. |
+| use | 1363 | 1394 | Inspect or explicitly select in one session. |
+| change | 1329 | 1363 | Revise authorized scope while retaining history. |
+
+This table describes catalog intent and the shared CLI boundary. Run
+`python -B -m tests.test_action_catalog` to measure each UTF-8 Markdown entry including metadata.
+The 17 commands total 23,810 bytes. The 17 skills including their invocation policies total
+25,128 bytes. The synthesized name/help index is 915 bytes per host. These are source sizes.
+Discovery checks the Codex initial prompt for zero EvoSpec action names and bodies using visible
+and hidden controls. OpenCode reports invocation metadata only. Its initial prompt size, actual
+model behavior, billed tokens, native permission UI and personal approval remain unverified.
+
+At [b24582b][baseline], the five adapter resources totalled 138,221 bytes including the
+86,457-byte plugin, the 26,673-byte OpenCode skill and the 7,463-byte Direct skill.
+Compare the five files under `evospec/resources` excluding AGENTS.md with the 51 current
+action files. The distribution changed scope. Neither total measures text sent to a model.
+
+Run `python -B -m unittest tests.test_explicit_workflow.ExplicitWorkflowTests.test_summary_large_utf8_and_lossless_pages`.
+Use the same 72-row UTF-8 fixture and Codex selection as the baseline Direct test of the same
+name. With the same JSON envelope both give 138,058 bytes for the unpaged control, 34,343
+for the bounded projection and 1,854 for the summary. Only the control raises the inline limit.
+CLI v1 status adds 44 bytes for a total of 1,898 before the newline. Subsequent pages cost
+additional bytes. The earlier 45,790/4,330 estimate used a different fixture and is excluded.
+
+### Retirement and release boundaries
+
+- **Removed.** MCP, Direct, private desktop, plugin and hooks have no packaged executors.
+  The Python framework needs no Bun. Consumer project checks can have separate prerequisites.
+- **Retained.** The two neutral JSON entry points support independent Composed reads and writes.
+  Installed tests exercise both aliases and reject protected operations and retired flags.
+  A supplied session identifier is a correlation key, never permission or proof of identity.
+- **History.** Follow [reader minimums and rollback](migration.md). Old registrations block
+  setup and refresh. Disconnect with the original executable. Preserve unrelated files,
+  documents and evidence sources. Older readers can reject new records after disconnection.
+- **Release recommendation: HOLD.** Record the breaking installer change, unsupported decisions,
+  reader minimums and rollback limits in the next version's changelog before proposing a release.
+  The leading 0.20.0 section belongs to the published package. Technical qualification cannot
+  authorize a tag, installation change, human acceptance or publication.
+
+[qualification]: https://github.com/Edulynch/OpenCode-EvoSpec/issues/266
+[baseline]: https://github.com/Edulynch/OpenCode-EvoSpec/tree/b24582b585fe246f685c3b3e50371fe63363daba
+
 ## v0.20.0 candidate checks
 
 The eight changes in [#236](https://github.com/Edulynch/OpenCode-EvoSpec/issues/236)
@@ -204,11 +270,11 @@ tagged release, not every subsequent master commit.
 - **Targeted qualification:** Distribution qualification runs on manual dispatch with no inputs or during automatic release.
   A build job audits the wheel and sdist and checksums both in the `distribution-input` artifact.
   While the build runs, Linux runs full unittest discovery, including the portable permutations.
-  Three parallel groups cover the composed ALL mandate, the remaining OpenCode integration tests,
+  Three parallel groups cover the shared client round trip, the other explicit integration tests,
   and all other discovered cases. Each runner rejects discovery errors, duplicate IDs and empty groups.
   Only the last group fetches full history for the pinned adoption test.
   Windows runs the focused source set in three parallel shards. A covers refresh and worktrees, B covers
-  integration registration, Unicode pipes, and unsafe locators, and C keeps persistence
+  integration registration, Unicode pipes, and unsafe locators, and C checks hygiene and persistence
   together with the remaining platform and integration checks. Independent Linux and Windows jobs
   wait only for the build, typecheck the checkout, then download the same artifact by ID and verify
   the exact checkout commit, manifest digest, and package contents. Both rebuild a wheel from that
