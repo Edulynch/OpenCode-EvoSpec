@@ -18,27 +18,27 @@ manifest digest. A version label alone cannot identify a development wheel.
 
 | Action | OpenCode bytes | Codex bytes | Source capability and limit |
 | --- | ---: | ---: | --- |
-| constitution | 1370 | 1410 | Consult or preview. Apply unavailable. |
-| stack | 1365 | 1398 | Consult or preview at the current basis. Apply unavailable. |
-| adopt | 1402 | 1435 | Discover selected sources and preview. No adoption commit. |
-| specify | 1347 | 1382 | Explicit creation with scoped criteria and revision. |
-| clarify | 1439 | 1474 | Working notes and previews only. No binding decision. |
-| plan | 1365 | 1397 | Initial plan. Amend through change. |
-| review | 2377 | 2411 | Read reports and relay explicit approval of an exact selection. |
-| implement | 1694 | 1731 | Mandate, begin, report and bounded evidence. No auto-close. |
-| test | 1489 | 1521 | Host observation only. CLI test is a separate Python check. |
-| converge | 1406 | 1442 | Scoped corrections with criterion links. No new dependencies. |
-| policy | 1391 | 1425 | Explain the request. Changes remain pending. |
-| discontinue | 1400 | 1439 | Cancellation and NO_GO remain pending. |
-| complete | 2180 | 2216 | Inspect readiness and relay separate acceptance and closure. |
-| list | 1255 | 1287 | Read available Features without initializing. |
-| status | 1301 | 1335 | Read compact progress. Fetch pages at the same revision. |
-| use | 1363 | 1394 | Inspect or explicitly select in one session. |
-| change | 1329 | 1363 | Revise authorized scope while retaining history. |
+| constitution | 1628 | 1410 | Consult or preview. Apply unavailable. |
+| stack | 1623 | 1398 | Consult or preview at the current basis. Apply unavailable. |
+| adopt | 1660 | 1435 | Discover selected sources and preview. No adoption commit. |
+| specify | 1605 | 1382 | Explicit creation with scoped criteria and revision. |
+| clarify | 1697 | 1474 | Working notes and previews only. No binding decision. |
+| plan | 1623 | 1397 | Initial plan. Amend through change. |
+| review | 2635 | 2411 | Read reports and relay explicit approval of an exact selection. |
+| implement | 1952 | 1731 | Mandate, begin, report and bounded evidence. No auto-close. |
+| test | 1747 | 1521 | Host observation only. CLI test is a separate Python check. |
+| converge | 1664 | 1442 | Scoped corrections with criterion links. No new dependencies. |
+| policy | 1649 | 1425 | Explain the request. Changes remain pending. |
+| discontinue | 1658 | 1439 | Cancellation and NO_GO remain pending. |
+| complete | 2438 | 2216 | Inspect readiness and relay separate acceptance and closure. |
+| list | 1513 | 1287 | Read available Features without initializing. |
+| status | 1559 | 1335 | Read compact progress. Fetch pages at the same revision. |
+| use | 1621 | 1394 | Inspect or explicitly select in one session. |
+| change | 1587 | 1363 | Revise authorized scope while retaining history. |
 
 This table describes catalog intent and the shared CLI boundary. Run
 `python -B -m tests.test_action_catalog` to measure each UTF-8 Markdown entry including metadata.
-The 17 commands total 25,473 bytes. The 17 skills including their invocation policies total
+The 17 commands total 29,859 bytes. The 17 skills including their invocation policies total
 26,791 bytes. The synthesized name/help index is 931 bytes per host. These are source sizes.
 Discovery checks the Codex initial prompt for zero EvoSpec action names and bodies using visible
 and hidden controls. OpenCode reports invocation metadata only. Its initial prompt size, actual
