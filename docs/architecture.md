@@ -115,3 +115,37 @@ and the [agent protocol](agent-protocol.md).
 
 [State-era Semantic Locks](https://github.com/Edulynch/OpenCode-EvoSpec/blob/5b84b51aa5889ca54730dc80b5448c0506d66dc1/docs/semantic-locks.md)
 are historical, not Composed authority.
+
+## Chat confirmation boundary
+
+An agent can present reports and ask for a choice. Core can check the project,
+Feature, cycle, revision and evidence references. It also needs an independent
+signal that an operator confirmed the displayed selection. Closure requires a
+second decision after Core checks readiness again. Neither a session identifier
+nor a quoted reply proves who acted.
+
+| Windows surface | Who supplies the prompt | Who returns the answer | CLI context |
+| --- | --- | --- | --- |
+| Codex CLI 0.180.0, skill | Tool | App Server client | Thread ID |
+| OpenCode 2.6.7, command | Prompt template and question tool | Form client | Project session handle |
+
+**Codex.** The stable and experimental schemas from `codex app-server generate-json-schema`
+expose `item/tool/requestUserInput`. Its response contains answers. The
+[resolution event](https://learn.chatgpt.com/docs/app-server) also fires on cleanup.
+[Command approval](https://learn.chatgpt.com/docs/agent-approvals-security) may be automatic.
+Neither event authorizes a review verdict or closure.
+
+**OpenCode.** A [command](https://opencode.ai/docs/commands/) expands into a prompt.
+The [question tool](https://opencode.ai/docs/tools/) needs an interactive client
+and question permission. The installed CLI recognizes both `session.form.reply`
+and `session.permission.reply`. The [API](https://opencode.ai/docs/build/api)
+allows clients to answer. A [shell permission](https://opencode.ai/docs/permissions/)
+can allow execution without a prompt.
+
+**Chat approval remains blocked on both surfaces.** The checks inspected schemas and operation
+dispatch in disposable profiles without a model turn or an operator decision.
+No interactive UI or personal identity was verified. The
+[offline regression](../tests/test_explicit_workflow.py) uses a current report
+and its real evidence reference. A quoted approval, a claimed user role, a
+copied answer or a permission claim cannot change the review or close the Feature.
+Keep both decisions pending when the host cannot supply independent confirmation.
