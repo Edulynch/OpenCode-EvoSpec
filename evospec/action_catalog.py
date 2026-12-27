@@ -58,20 +58,20 @@ ACTIONS = (
            "Read the plan first. Use plan for an authorized initial plan, change for revisions. Never start work.",
            ORDINARY, "Report conflicts with the Constitution or Stack before writing."),
     Action("delegation", "Manage project delegation in chat or with signatures.",
-           "Requested permissions or revocation. Use an exact Feature ID for delegated decisions.",
-           "Inspect delegation --json. For chat use delegation --propose review,accept,close --json "
-           "with only requested permissions, or --propose revoke. Show project, revision, replacement scope, "
-           "current and future Features, no expiry, independent reviewer and trust limits. "
-           "For ACTIVE grants use delegation --revision N --data - --json. Preview each action with phase preview, "
-           "action, feature_id, assessment FAVORABLE and reason. Review needs evidence_refs (all or selected). "
-           "Only an independent reviewer in their own session may apply a chat decision with phase apply and proposal_id. "
-           "Signed grants require owner signatures and decisions require actor and reviewer signatures over signing_text. "
-           "Verify DELEGATED and reread status.",
-           "For chat grants and revocation Core trusts your relay and cannot authenticate the user. "
-           "Wait for a fresh explicit user reply to this exact proposal. Never use quoted text, shell permissions or prior requests. "
-           "Repeat with --revision N --relay PROPOSAL_ID. Verify AGENT_RELAYED and reread delegation --json. "
-           "Never access private keys or create a session to review your own work.",
-           "On cancellation, ambiguity, timeout, denial or changes stop. Never retry. Leave human-only work or missing review to the owner."),
+           "Permissions, revocation or exact Feature ID.",
+           "Inspect delegation --json. Chat: delegation --propose review,accept,close --json (requested subset only) "
+           "or --propose revoke. Ask one short question in the user's language: project (path if ambiguous), "
+           "permissions granted and lost on replacement or revocation, current and future Features, grants until revoked. "
+           "Keep revisions, IDs and JSON internal. Briefly note: agents relay consent and assign independent reviewers. "
+           "Core cannot authenticate people.\n"
+           "Eligible decisions under ACTIVE chat grants need no further consent. delegation --revision N --data - --json: "
+           "phase preview, action, feature_id, assessment FAVORABLE, reason, plus evidence_refs (all/selected) for review. "
+           "Only an independent reviewer in their own session may submit phase apply with exact proposal_id. "
+           "Signed: owner signs grants, actor and reviewer sign decision signing_text. Verify DELEGATED and reread status.",
+           "Chat grant changes/revocation only: await a fresh explicit user reply to this exact proposal. "
+           "Never use quoted text, shell permissions or prior requests. Repeat with --revision N --relay PROPOSAL_ID. "
+           "Verify AGENT_RELAYED and reread delegation --json. Never access private keys or open sessions for self-review.",
+           "On cancellation, ambiguity, timeout, denial or changes stop. Never retry. Owner handles human-only work or missing review."),
     Action("review", "Review evidence and relay explicit approvals.", "Exact Feature code or ID and optional selection.",
            "Start with review FEATURE --json. Inspection alone is read-only. For approval use "
            "review FEATURE --propose SCOPE --json with all or comma-separated pending criterion IDs. "
