@@ -28,8 +28,8 @@ security fixes and compatibility with Codex and OpenCode. We add features when r
 
 Choose the instructions that match your build. You need [uv][uv], Git and Python 3.11 or newer.
 
-- 📦 **v0.23.1.**
-  Mentioning real participants in a title alone no longer blocks delegated review of preparation materials.
+- 📦 **v0.23.2.**
+  Codex and OpenCode now ask for a short delegation preview with a question and a trust note.
   Follow the [installation guide][source] for the explicit actions below.
   Check `evospec init --help` before connecting a project.
 - **Previous v0.20.0 installations.** The [previous guide][stable] covers the retired

@@ -5,7 +5,7 @@
 
 ## ⚡ Connect the project
 
-The explicit skills are in [source](standalone-cli.md#install-from-source) for v0.23.1.
+The explicit skills are in [source](standalone-cli.md#install-from-source) for v0.23.2.
 If you use MCP or Direct, follow the [migration steps](migration.md#switch) first.
 In an empty or existing directory, preview the files before installing.
 
@@ -20,7 +20,7 @@ The skills in `.agents/skills/` require explicit invocation. Start a fresh threa
 Codex must supply its own thread ID. Never set it manually. Setup leaves MCP settings and hooks
 untouched.
 
-In v0.23.1, `$evospec-delegation` shows the current project grant.
+In v0.23.2, `$evospec-delegation` shows the current project grant.
 Ask it to delegate review, acceptance and closure for this project. Confirm once.
 The grant lasts until revoked. The client relays your decision and must assign an
 independent reviewer. Without one, you decide. See [chat and signed delegation](standalone-cli.md#delegation).

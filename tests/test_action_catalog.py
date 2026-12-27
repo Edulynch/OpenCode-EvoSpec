@@ -25,7 +25,8 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn("evidence_ref", body)
             elif action.name == "delegation":
                 for phrase in ("one short question in the user's language", "Keep revisions, IDs and JSON internal",
-                               "lost on replacement or revocation", "current and future Features", "until revoked",
+                               "permissions granted/lost", "two lines, no headings/tables/lists",
+                               "standalone commands without shell suffixes", "current and future Features", "until revoked",
                                "ACTIVE chat grants need no further consent", "Chat grant changes/revocation only"):
                     self.assertIn(phrase, body)
                 self.assertIn("--propose review,accept,close", body)

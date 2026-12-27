@@ -30,8 +30,8 @@ cuando el uso en proyectos reales demuestra una necesidad concreta.
 
 Elige la guía que corresponde a tu versión. Necesitas [uv][uv], Git y Python 3.11 o posterior.
 
-- 📦 **v0.23.1.**
-  La mención de participantes reales en el título por sí sola ya no bloquea la revisión delegada de materiales.
+- 📦 **v0.23.2.**
+  Codex y OpenCode piden una propuesta de delegación breve con una pregunta y una nota de confianza.
   Sigue la [guía de instalación][source] para usar las acciones de esta página.
   Comprueba `evospec init --help` antes de conectar el proyecto.
 - **Instalaciones de v0.20.0.** La [guía anterior][stable] cubre el plugin de OpenCode,

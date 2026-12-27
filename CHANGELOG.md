@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.23.2 - Shorter project delegation prompts
+
+- Codex and OpenCode now request a two-line preview for chat grants and revocations. The question covers the project, permissions gained or lost, scope and duration. A short note explains who relays consent and the limits of identity verification.
+- Clients keep the proposal ID and revision for the exact CLI operation. Host instructions can still require a visible revision. The OpenCode guidance also calls for standalone CLI commands without shell suffixes.
+- Refresh the managed actions in existing projects. Existing grants and history remain valid. No migration or new consent is needed to retain them.
+
 ## 0.23.1 - Review preparation materials under delegation
 
 - A Feature title mentioning real participants no longer blocks delegated review
