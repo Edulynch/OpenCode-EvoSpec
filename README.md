@@ -68,6 +68,11 @@ In [chat review](docs/standalone-cli.md#chat-review), you trust the agent to rel
 Core cannot verify who replied. [Terminal review](docs/standalone-cli.md#terminal-review)
 remains available for direct confirmation.
 
+**Delegate decisions.** Use `/evospec.delegation` or `$evospec-delegation` to grant project
+permissions once. An independent reviewer can then approve eligible reports, accept the Feature
+and close it within that scope. See the [Kael example](docs/opencode.md#delegation)
+and [delegation limits](docs/standalone-cli.md#delegation).
+
 <a id="resume"></a>
 
 ## 🔄 Resume

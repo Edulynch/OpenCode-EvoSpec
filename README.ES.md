@@ -70,6 +70,11 @@ En la [revisión por chat](docs/standalone-cli.md#chat-review) confías en que e
 tu respuesta. Core no puede comprobar quién respondió. Para confirmar directamente sigue disponible
 la [revisión en terminal](docs/standalone-cli.md#terminal-review).
 
+**Delega decisiones.** Con `/evospec.delegation` o `$evospec-delegation` puedes conceder permisos
+una sola vez por proyecto. Dentro de ese alcance, un revisor independiente puede aprobar los
+informes que cumplan los requisitos, aceptar la funcionalidad y cerrarla. Consulta el
+[ejemplo con Kael](docs/opencode.ES.md#delegation) y los [límites de la delegación](docs/standalone-cli.md#delegation).
+
 <a id="resume"></a>
 
 ## 🔄 Retomar

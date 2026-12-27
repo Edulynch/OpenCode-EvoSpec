@@ -20,11 +20,6 @@ The commands live in `.opencode/commands/` and need no plugin. If the first list
 empty, check the same server again after startup. Shared Codex skills have automatic invocation
 disabled.
 
-In v0.23.1, `/evospec.delegation` shows the current project grant.
-Ask it to delegate review, acceptance and closure for this project. Confirm once.
-The grant lasts until revoked. The client relays your decision and must assign an
-independent reviewer. Without one, you decide. See [chat and signed delegation](standalone-cli.md#delegation).
-
 ## 🎯 Try the workflow
 
 - 📋 `/evospec.list` · Check existing Features before creating another.
@@ -32,6 +27,30 @@ independent reviewer. Without one, you decide. See [chat and signed delegation](
 - 🛠️ `/evospec.implement` · Request the agreed work once scope is clear.
 - 🧪 `/evospec.test` · Check the CSV without editing the product or recording evidence.
 - 🔎 `/evospec.review 001` · Substitute your Feature code and inspect the reports.
+
+<a id="delegation"></a>
+
+## Delegate review, acceptance and closure
+
+Check `/evospec.delegation` first. If the grant is already `ACTIVE` and covers `review`,
+`accept` and `close`, skip setup. Otherwise, ask to delegate those permissions and check
+the project and scope before confirming once. The chat grant covers current and future
+Features until you revoke or replace it.
+
+With Kael in OpenCode, replace `001` with your Feature code and ask in chat:
+
+> Kael, use the active grant via `/evospec.delegation` for Feature 001. Have an independent
+> reviewer check the evidence. If it supports approval, approve the reports, accept the
+> Feature and close it. Show me the receipts and final status.
+
+All three delegated decisions can proceed without further confirmation from you.
+Expect a `DELEGATED` receipt for each action, zero pending reports and `CLOSED`. If the agent
+asks for confirmation after a preview, check the active permissions and which workflow it
+selected before proceeding. A preview alone leaves the decision pending. If the work requires
+human judgment or no independent reviewer is available, decide in chat.
+
+See the [Kael CLI trial](release-readiness.md#global-validation) and
+[delegation limits](standalone-cli.md#delegation).
 
 ## 💬 Decide in the conversation
 
