@@ -24,6 +24,10 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn("pending criterion IDs", body)
                 self.assertIn("evidence_ref", body)
             elif action.name == "delegation":
+                for phrase in ("one short question in the user's language", "Keep revisions, IDs and JSON internal",
+                               "lost on replacement or revocation", "current and future Features", "until revoked",
+                               "ACTIVE chat grants need no further consent", "Chat grant changes/revocation only"):
+                    self.assertIn(phrase, body)
                 self.assertIn("--propose review,accept,close", body)
                 self.assertIn("--propose revoke", body)
                 self.assertIn("independent reviewer in their own session", body)
