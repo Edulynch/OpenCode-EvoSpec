@@ -674,6 +674,58 @@ class ChatDelegationTests(unittest.TestCase):
         self.assertEqual(event, self.cli(self.cx, "delegation")["event"])
         return result
 
+    def prepare_kit(self, title: str, *, mixed: bool = False) -> None:
+        descriptions = ["Check the 60-second timer and five blank sheets"]
+        if mixed:
+            descriptions.append("Score results from five real participants")
+        self.feature = self.write(self.cx, "specify", {
+            "title": title, "outcome": "Prepare the evaluation materials.",
+            "criteria": [{"description": text, "check_kind": "review", "check_target": "kit.md"}
+                         for text in descriptions],
+            "tasks": [{"title": "Check kit", "criteria": list(range(len(descriptions)))}],
+        })["feature"]
+        self.fid = self.feature["id"]
+        start = self.write(self.cx, "implement", {"feature_id": self.fid, "phase": "start", "mode": "ALL"})
+        scope = {"feature_id": self.fid, "mandate_id": start["feature"]["mandate"]["id"],
+                 "task_id": self.feature["tasks"][0]["id"]}
+        self.write(self.cx, "implement", {**scope, "phase": "begin"})
+        (self.root / "kit.md").write_bytes(b"Timer: 60 seconds. Blank sheets: 5. Attempts: 0.")
+        self.write(self.cx, "implement", {**scope, "phase": "report", "result": "SUCCEEDED", "report": "Kit ready."})
+        for criterion in self.feature["criteria"]:
+            self.write(self.cx, "verify", {**scope, "criterion_id": criterion["id"], "report": "Kit ready. No scores."})
+
+    def test_kit_title_does_not_reserve_materials_for_a_human(self) -> None:
+        self.grant(self.all)
+        for title in ("Prepare a kit for five real participants", "Prepare an evaluation kit"):
+            with self.subTest(title=title):
+                self.prepare_kit(title)
+                self.apply_decision("review")
+                self.apply_decision("accept")
+                self.assertEqual(self.apply_decision("close")["status"], "CLOSED")
+
+    def test_mixed_kit_keeps_participant_results_protected(self) -> None:
+        self.grant(self.all)
+        self.prepare_kit("Prepare a kit for five real participants", mixed=True)
+        view = self.cli(self.oc, "review", self.fid)["review_feature"]
+        ref = view["pending_review_decisions"][0]["evidence_ref"]
+        request = {**self.decision("review"), "evidence_refs": [ref]}
+        preview = self.write(self.oc, "delegation", request)
+        self.write(self.oc, "delegation", {**request, "phase": "apply", "proposal_id": preview["proposal_id"]})
+        detail = self.write(self.oc, "delegation", self.decision("review"), "HUMAN_REQUIRED")["detail"]
+        self.assertIn("criterion.description", detail)
+        self.assertIn("real_participant", detail)
+        self.assertNotIn("Score results", detail)
+        self.write(self.oc, "delegation", self.decision("accept"), "DELEGATION_BLOCKED")
+        self.write(self.oc, "delegation", self.decision("close"), "DELEGATION_BLOCKED")
+
+    def test_owner_marker_after_participant_title_still_applies(self) -> None:
+        self.grant(self.all)
+        self.prepare_kit("Prepare a kit for real participants [owner-only]")
+        detail = self.write(self.oc, "delegation", self.decision("review"), "HUMAN_REQUIRED")["detail"]
+        self.assertIn("feature.title", detail)
+        self.assertIn("owner_only", detail)
+        self.assertNotIn("Prepare a kit", detail)
+
     def test_chat_grant_review_accept_close_and_revoke_without_keys(self) -> None:
         self.assertEqual(self.cli(self.cx, "delegation")["delegation"]["state"], "HUMAN_ONLY")
         first = self.grant(self.all)

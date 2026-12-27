@@ -1242,14 +1242,24 @@ def _mandate_task_scope_matches(mandate: ContinuityMandate, tasks: Sequence[Cont
 
 # Visible markers travel with the criterion digest and survive Markdown round trips.
 _HUMAN_BOUNDARY = re.compile(
-    r"\b(?:human[- ]only|owner[- ]only|real[- ]participant(?:s)?|unresolved product decision)\b"
-    r"|\[(?:participant|product-decision)\]", re.IGNORECASE,
+    r"\b(?:(?P<human_only>human[- ]only)|(?P<owner_only>owner[- ]only)|"
+    r"(?P<real_participant>real[- ]participants?)|(?P<unresolved_product_decision>unresolved product decision))\b"
+    r"|(?P<participant>\[participant\])|(?P<product_decision>\[product-decision\])", re.IGNORECASE,
 )
 
 
-def delegation_boundary(feature: ContinuityFeatureDocument, task: ContinuityTaskDocument, criterion_id: str) -> bool:
+def delegation_boundary(
+    feature: ContinuityFeatureDocument, task: ContinuityTaskDocument, criterion_id: str,
+) -> str | None:
     criterion = next(c for c in feature["criteria"] if c["id"] == criterion_id)
-    return any(_HUMAN_BOUNDARY.search(text) for text in (
-        feature["title"], feature["outcome"], task["title"], task["description"],
-        criterion["description"], criterion["check_target"],
-    ))
+    for field, text in (
+        ("feature.title", feature["title"]), ("feature.outcome", feature["outcome"]),
+        ("task.title", task["title"]), ("task.description", task["description"]),
+        ("criterion.description", criterion["description"]), ("criterion.check_target", criterion["check_target"]),
+    ):
+        for match in _HUMAN_BOUNDARY.finditer(text):
+            # A title can name the audience of a kit without requiring participant results.
+            if field == "feature.title" and match.lastgroup == "real_participant":
+                continue
+            return f"{field} ({match.lastgroup})"
+    return None
