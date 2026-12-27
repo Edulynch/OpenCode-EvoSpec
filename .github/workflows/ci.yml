@@ -28,10 +28,10 @@ jobs:
         os: [ubuntu-22.04, windows-2022]
         python: ["3.11"]
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.12.18"
       - name: Deterministic source checks
@@ -71,7 +71,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -92,7 +92,7 @@ jobs:
           unset GITHUB_TOKEN auth_header
           git fetch --no-tags origin "+${TRIGGERING_REF}:${TRIGGERING_REF}"
           unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.12.18"
       - name: Validate release identity
@@ -114,10 +114,10 @@ jobs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       manifest-sha256: ${{ steps.assemble.outputs.manifest-sha256 }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.12.18"
       - name: Assemble audited wheel and sdist
@@ -130,7 +130,7 @@ jobs:
             --artifacts "$RUNNER_TEMP/evospec-dist" --output "$RUNNER_TEMP/distribution-input"
           checksum="$(sha256sum "$RUNNER_TEMP/distribution-input/SHA256SUMS")"
           printf 'manifest-sha256=%s\n' "${checksum%% *}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: upload
         with:
           name: distribution-input
@@ -159,11 +159,11 @@ jobs:
           - { os: windows-2022, python: "3.11", shard: windows-b }
           - { os: windows-2022, python: "3.11", shard: windows-c }
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: ${{ matrix.shard == 'linux' && '0' || '1' }}
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.12.18"
           enable-cache: true
@@ -211,10 +211,10 @@ jobs:
         os: [ubuntu-22.04, windows-2022]
         python: ["3.11"]
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.12.18"
           enable-cache: true
@@ -234,7 +234,7 @@ jobs:
           '
           uvx --from basedpyright==1.39.10 basedpyright
       - name: Download exact distribution input
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.build-distribution.outputs.artifact-id }}
           path: ${{ runner.temp }}/distribution-input
@@ -258,15 +258,15 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           version: "0.12.18"
           enable-cache: true
           cache-dependency-glob: "**/pyproject.toml"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           artifact-ids: ${{ needs.build-distribution.outputs.artifact-id }}
           path: ${{ runner.temp }}/qualified-distribution
@@ -284,7 +284,7 @@ jobs:
           test "$commit" = "$(git rev-parse --verify "${GITHUB_SHA}^{commit}")"
           printf 'release-candidate commit=%s\n' "$commit"
           (cd "$qualified" && LC_ALL=C sha256sum -- *) | tee "$RUNNER_TEMP/release-candidate.sha256"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: upload-candidate
         with:
           name: release-candidate
@@ -312,7 +312,7 @@ jobs:
           echo "Candidate not visible in this run" >&2
           exit 1
       - name: Download uploaded release candidate
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
           artifact-ids: ${{ steps.upload-candidate.outputs.artifact-id }}
