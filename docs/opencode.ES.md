@@ -20,12 +20,6 @@ Los comandos están en `.opencode/commands/`. No necesitas el plugin.
 Si la primera lista parece vacía, vuelve a consultarla en el mismo servidor después del arranque.
 Las skills compartidas de Codex tienen la invocación automática desactivada.
 
-En v0.23.1, `/evospec.delegation` muestra los permisos vigentes.
-Puedes pedir «Delega la revisión, aceptación y cierre de las Features de este proyecto».
-Confirma el alcance una vez. Se mantiene hasta que pidas revocarlo. El cliente transmite
-tu decisión y debe asignar un revisor independiente. Sin revisor, decides tú.
-Consulta los [límites de la delegación por chat y la opción con firmas](standalone-cli.md#delegation).
-
 ## 🎯 Prueba el recorrido
 
 - 📋 `/evospec.list` · Revisa las funcionalidades antes de crear otra.
@@ -33,6 +27,30 @@ Consulta los [límites de la delegación por chat y la opción con firmas](stand
 - 🛠️ `/evospec.implement` · Solicita el trabajo acordado cuando el alcance esté claro.
 - 🧪 `/evospec.test` · Comprueba el CSV sin modificar el producto ni registrar evidencia.
 - 🔎 `/evospec.review 001` · Sustituye `001` por tu código y revisa los informes.
+
+<a id="delegation"></a>
+
+## Delega la revisión, la aceptación y el cierre
+
+Consulta primero `/evospec.delegation`. Si la delegación figura como `ACTIVE` e incluye
+`review`, `accept` y `close`, ya puedes usarla. Si faltan permisos, pide que se deleguen
+los tres y comprueba el proyecto y el alcance antes de confirmar una sola vez. La delegación
+por chat cubre las funcionalidades actuales y futuras hasta que la revoques o la sustituyas.
+
+Si usas Kael en OpenCode, sustituye `001` por el código de tu funcionalidad y escribe en el chat:
+
+> Kael, usa la delegación activa de `/evospec.delegation` para la Feature 001. Encarga a un
+> revisor independiente que compruebe la evidencia. Si justifica la aprobación, aprueba los
+> informes, acepta la funcionalidad y ciérrala. Muéstrame los recibos y el estado final.
+
+Las tres decisiones delegadas se pueden completar sin pedirte otra confirmación.
+Comprueba que haya un recibo `DELEGATED` por cada acción, cero informes pendientes y estado
+`CLOSED`. Si el agente pide confirmación tras mostrar una propuesta, comprueba los permisos
+activos y qué flujo eligió antes de continuar. La propuesta por sí sola deja la decisión
+pendiente. Si el trabajo exige una decisión humana o falta un revisor independiente, decides tú.
+
+Consulta la [prueba de Kael en la CLI](release-readiness.md#global-validation) y los
+[límites de la delegación](standalone-cli.md#delegation).
 
 ## 💬 Decide en la conversación
 
