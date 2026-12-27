@@ -20,6 +20,10 @@ OpenCode o Codex para ver qué pruebas pasaron y qué decisiones tienes pendient
 EvoSpec deja ese cambio sin seguimiento. Invoca una acción cuando quieras definir una funcionalidad,
 preparar un plan o registrar el trabajo.
 
+**[Mantenimiento estable y evolución bajo demanda](ROADMAP.md#current-focus).** Priorizamos los errores
+reproducibles, las correcciones de seguridad y la compatibilidad con Codex y OpenCode. Añadimos funciones
+cuando el uso en proyectos reales demuestra una necesidad concreta.
+
 <a id="fast-install"></a>
 
 ## ⚡ Instalación

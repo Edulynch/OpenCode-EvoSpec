@@ -19,6 +19,9 @@ OpenCode or Codex to see which checks passed and which decisions still need you.
 **Just fixing a typo?** Ask in ordinary chat. The explicit integrations leave the change untracked
 by EvoSpec. Invoke an action when you want a Feature, a plan or a record of the work.
 
+**[Stable maintenance and on-demand evolution](ROADMAP.md#current-focus).** We prioritize reproducible bugs,
+security fixes and compatibility with Codex and OpenCode. We add features when real projects reveal a concrete need.
+
 <a id="fast-install"></a>
 
 ## ⚡ Setup
