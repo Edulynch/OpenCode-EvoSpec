@@ -63,8 +63,9 @@ def _evidence(
             verdict = _current_review_decision(state, fid, cycle, criteria[cid], check, view.get("mandate_id"))
             prior = decisions.get(verdict.get("verdict_message_id", "")) if verdict else None
             if action != "review" or ref in selected:
-                if delegation_boundary(feature, task, cid) and not (_review_is_observed(verdict) and not prior):
-                    raise ContinuityError("HUMAN_REQUIRED", "resolve the human-only requirement for " + cid)
+                boundary = delegation_boundary(feature, task, cid)
+                if boundary and not (_review_is_observed(verdict) and not prior):
+                    raise ContinuityError("HUMAN_REQUIRED", f"resolve the human-only requirement for {cid}: {boundary}")
                 if check["check_kind"] == "review" and ref not in selected and not _review_is_observed(verdict):
                     raise ContinuityError("DELEGATION_BLOCKED", "a current review is required for " + cid)
             if ref in selected and check.get("mandate_id") != view.get("mandate_id"):
