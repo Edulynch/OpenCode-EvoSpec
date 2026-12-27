@@ -13,6 +13,9 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Aprueba la selección. Confirma el cierre en `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Confirmaciones separadas para revisión y cierre. |
 
+**v0.23.1** corrige la revisión delegada de materiales cuando el título menciona participantes reales.
+Desde v0.23.0 se conservan el historial y los permisos vigentes sin migración.
+
 **v0.23.0** agrega la [delegación por chat o con firmas](standalone-cli.md#delegation).
 Actualiza los dos clientes y todos los lectores antes de conceder el primer permiso.
 Las versiones anteriores rechazan el historial nuevo incluso después de revocar el permiso.
@@ -32,7 +35,7 @@ quieres aprobar. Cancelar el cierre conserva las aprobaciones. Tras una
 interrupción, comprueba las decisiones registradas antes de repetir la consulta.
 El permiso para ejecutar un comando nunca equivale a una aprobación.
 
-- 🔎 **Detección** · Las [pruebas aisladas](../tests/explicit_native_smoke.py) encontraron las
+- 🔎 **Detección en v0.22.0** · Las [pruebas aisladas](../tests/explicit_native_smoke.py) encontraron las
   17 acciones de cada cliente en Windows con OpenCode 2.6.7 y Codex CLI 0.180.0, solos y juntos.
 - 🧪 **Ejecución por CLI** · Las [pruebas con sesiones simuladas](../tests/test_explicit_workflow.py)
   comprueban selección, evidencia, permisos y recuperación entre los tres clientes.
@@ -40,7 +43,8 @@ El permiso para ejecutar un comando nunca equivale a una aprobación.
   la aparición del diálogo de permisos y la aprobación personal.
 
 La [prueba real con Build](release-readiness.md#live-chat) usó respuestas distintas para
-aprobar y cerrar. Conserva la misma sesión de OpenCode. Kael queda pendiente.
+aprobar y cerrar. Conserva la misma sesión de OpenCode.
+[Pruebas con Kael global](release-readiness.md#global-validation).
 
 <a id="cancel"></a>
 

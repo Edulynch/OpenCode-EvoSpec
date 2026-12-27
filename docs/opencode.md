@@ -5,7 +5,7 @@
 
 ## ⚡ Connect the project
 
-The explicit commands are in [source](standalone-cli.md#install-from-source) for v0.23.0.
+The explicit commands are in [source](standalone-cli.md#install-from-source) for v0.23.1.
 If you use the plugin, follow the [migration steps](migration.md#switch) first.
 In an empty or existing directory, preview the files before installing.
 
@@ -20,7 +20,7 @@ The commands live in `.opencode/commands/` and need no plugin. If the first list
 empty, check the same server again after startup. Shared Codex skills have automatic invocation
 disabled.
 
-In v0.23.0, `/evospec.delegation` shows the current project grant.
+In v0.23.1, `/evospec.delegation` shows the current project grant.
 Ask it to delegate review, acceptance and closure for this project. Confirm once.
 The grant lasts until revoked. The client relays your decision and must assign an
 independent reviewer. Without one, you decide. See [chat and signed delegation](standalone-cli.md#delegation).
