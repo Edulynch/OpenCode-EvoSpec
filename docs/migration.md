@@ -13,6 +13,8 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
 
+**v0.23.2** Refresh the managed actions for shorter delegation prompts. Existing grants remain valid.
+
 **v0.23.1** fixes delegated review of preparation materials when the title mentions real participants.
 Existing v0.23.0 history and grants need no migration.
 

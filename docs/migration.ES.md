@@ -13,6 +13,9 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Aprueba la selección. Confirma el cierre en `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Confirmaciones separadas para revisión y cierre. |
 
+**v0.23.2** Actualiza las acciones del proyecto para ver propuestas de delegación más breves.
+Los permisos vigentes se conservan.
+
 **v0.23.1** corrige la revisión delegada de materiales cuando el título menciona participantes reales.
 Desde v0.23.0 se conservan el historial y los permisos vigentes sin migración.
 
