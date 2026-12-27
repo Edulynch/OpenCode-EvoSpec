@@ -2,6 +2,14 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.23.1 - Review preparation materials under delegation
+
+- A Feature title mentioning real participants no longer blocks delegated review
+  of preparation materials by itself. Actual participant work and explicit human
+  decisions remain protected. When Core requires a person, it identifies the
+  field and rule without copying the field contents ([#290](https://github.com/Edulynch/OpenCode-EvoSpec/issues/290)).
+- Upgrading from v0.23.0 requires no history migration or new grant.
+
 ## 0.23.0 - Delegate Feature decisions in chat
 
 - Use `$evospec-delegation` in Codex or `/evospec.delegation` in OpenCode to

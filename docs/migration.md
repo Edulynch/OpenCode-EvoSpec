@@ -13,6 +13,9 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
 
+**v0.23.1** fixes delegated review of preparation materials when the title mentions real participants.
+Existing v0.23.0 history and grants need no migration.
+
 **v0.23.0** adds [chat and signed delegation](standalone-cli.md#delegation) as the eighteenth action.
 Refresh the owned catalog on both clients. Before the first grant, upgrade every reader.
 Older builds reject the new history even after revocation. Signed-only readers cannot read chat grants.
@@ -29,7 +32,7 @@ If several tasks share a criterion, name the specific reports you want to approv
 Cancelling closure keeps the approvals. After an interruption check the recorded decisions
 before asking again. Permission to run a command never counts as approval.
 
-- 🔎 **Discovery** · [Isolated probes](../tests/explicit_native_smoke.py) found all 17 actions per
+- 🔎 **v0.22.0 discovery** · [Isolated probes](../tests/explicit_native_smoke.py) found all 17 actions per
   host on Windows with OpenCode 2.6.7 and Codex CLI 0.180.0, separately and together.
 - 🧪 **Scripted execution** · [CLI fixtures](../tests/test_explicit_workflow.py) use synthetic
   sessions. They check selection, evidence, permissions and recovery across three clients.
@@ -37,7 +40,8 @@ before asking again. Permission to run a command never counts as approval.
   the appearance of a permission dialog or personal approval.
 
 The [live Build trial](release-readiness.md#live-chat) used separate replies for approval
-and closure. Keep one OpenCode session throughout. Kael remains pending.
+and closure. Keep one OpenCode session throughout.
+See [global Kael trials](release-readiness.md#global-validation).
 
 <a id="cancel"></a>
 

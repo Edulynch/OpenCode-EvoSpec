@@ -76,6 +76,32 @@ A separate reply authorized closure, verified at revision 8. The replies were re
 from Codex into the OpenCode CLI conversation. This trial did not exercise Desktop V1,
 authenticate the speaker or qualify [Kael](https://github.com/Edulynch/OpenCode-OlympusAgents/issues/486).
 
+<a id="global-validation"></a>
+
+### Global installations and live decisions
+
+- [OlympusGate with Codex](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-8085060885)
+  used v0.22.0 to cancel unused correction 019 at revision 442. Core preserved 015
+  and the project history. Cancellation granted neither acceptance nor closure.
+- [OpenCode Build](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-8085218915)
+  blocked an ordinary Feature and canceled an unused correction.
+  [Follow-up](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-8085727202)
+  checked the authorization instructions. [Isolated Kael](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-8085999948)
+  exercised approval, closure and cancellation. A [separate global trial](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-8088806827)
+  confirmed cancellation but exposed a proposal ID mismatch at closure. Core rejected that write.
+- [Global retests](https://github.com/Edulynch/OpenCode-EvoSpec/issues/68#issuecomment-8116684393)
+  used Windows, OpenCode CLI 2.6.7 and OlympusAgents 0.23.0 with Kael and one resumed
+  Kovan per project, without local agents. With EvoSpec v0.23.0 and an explicit reminder
+  to preserve the proposal ID, [two reports passed at revision 7](https://github.com/Edulynch/OpenCode-OlympusAgents/issues/491#issuecomment-8116679971).
+  A separate human reply authorized acceptance and closure at revision 8.
+  In another project, [the build at 8f05347](https://github.com/Edulynch/OpenCode-OlympusAgents/issues/495#issuecomment-8116680189)
+  recorded one grant at revision 6 and independent review, acceptance and closure
+  with `DELEGATED` receipts at revisions 7, 8 and 9. The kit had no participant attempts.
+  [#290](https://github.com/Edulynch/OpenCode-EvoSpec/issues/290) covers title matching.
+
+These CLI observations cover specific conversations. They do not establish speaker identity,
+desktop behavior, comparative performance or qualification of a new release artifact.
+
 ### Retirement and release boundaries
 
 - **Removed.** MCP, Direct, private desktop, plugin and hooks have no packaged executors.
@@ -90,7 +116,7 @@ authenticate the speaker or qualify [Kael](https://github.com/Edulynch/OpenCode-
   Native model execution remains outside this qualification.
 - **v0.22.0.** [Release notes](../CHANGELOG.md) cover cancellation and reader compatibility.
   [Scripted clients](../tests/test_explicit_workflow.py) exercise cancellation with synthetic
-  replies. The live Build trial above covered approval and closure only. Kael remains pending.
+  replies. See [live cancellation trials](#global-validation) for separate client evidence.
   Follow the [release checklist](#future-release-checklist) for each candidate.
   Technical qualification cannot authorize publication.
 

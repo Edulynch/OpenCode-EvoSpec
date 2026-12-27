@@ -1,6 +1,6 @@
 # Standalone CLI
 
-This guide covers v0.23.0. The [release guide][published] covers v0.20.0.
+This guide covers v0.23.1. The [release guide][published] covers v0.20.0.
 Read [migration](migration.md) before switching versions.
 
 [published]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/standalone-cli.md
@@ -28,7 +28,7 @@ Retired registrations require removal with their original executable.
 
 ## Delegation
 
-**v0.23.0.** Human review is the default. The owner can delegate review,
+**v0.23.1.** Human review is the default. The owner can delegate review,
 acceptance and closure separately. A grant never authorizes release, deployment, cancellation,
 destructive operations or governance changes. Upgrade all readers and refresh both clients
 before the first grant. Older readers reject unfamiliar history even after revocation.
@@ -141,6 +141,10 @@ For each authorized action, send a **fresh** request to `delegation --revision N
   reviewer, failed or ambiguous evidence, a changed grant or a stale preview. Never replay signatures.
   Mark protected criteria with `[human-only]`, `[participant]` or `[product-decision]` in their description.
   Keep real participant tests and open product decisions with the owner even when text lacks markers.
+  A Feature title mentioning real participants alone does not establish participant work.
+  Core still checks the outcome, task titles and descriptions, criterion descriptions and targets.
+  Explicit protection markers still apply in titles. `HUMAN_REQUIRED` names the field and rule
+  without quoting its contents.
   A reviewer must decline to sign unresolved work. A new cycle needs current work and new evidence.
 
 ### Return to human decisions
@@ -374,8 +378,8 @@ For a published build, download the wheel and `SHA256SUMS` from the same
 [GitHub release](https://github.com/Edulynch/OpenCode-EvoSpec/releases).
 Compare the wheel digest with the manifest using `Get-FileHash -Algorithm SHA256`
 or `sha256sum`. Stop on a mismatch. Install the verified local wheel with
-`uv tool install ./evospec-0.23.0-py3-none-any.whl` and check `evospec --version`.
-If v0.23.0 is unavailable, use the reviewed candidate revision below for testing.
+`uv tool install ./evospec-0.23.1-py3-none-any.whl` and check `evospec --version`.
+If v0.23.1 is unavailable, use the reviewed candidate revision below for testing.
 
 For a source build, start outside the target project with Git, uv and Python 3.11 or newer.
 Replace `REVIEWED_COMMIT` with the exact commit you inspected.
