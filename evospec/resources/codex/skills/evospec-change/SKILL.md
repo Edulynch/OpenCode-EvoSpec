@@ -8,7 +8,7 @@ metadata:
 # EvoSpec change
 
 Inputs: Feature, requested delta and affected criteria.
-Effect: Inspect the current agreement and impact before change. Preserve history.
+Effect: Inspect impact before change. Preserve history. For a new correction only, omit feature_id and supply title, outcome, task_title and criteria.
 Authority: Require explicit scope and Core admission. Leave approvals pending.
 Unsupported: Stop on missing scope or a protected decision.
 

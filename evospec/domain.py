@@ -184,8 +184,8 @@ class ContinuityDecisionDocument(TypedDict):
     decision: str
 
 
-ToolDecisionSource = Literal["OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION"]
-TOOL_DECISION_SOURCES = ("OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION")
+ToolDecisionSource = Literal["OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION", "AGENT_RELAYED", "INTEGRATION_AUTO"]
+TOOL_DECISION_SOURCES = ("OPENCODE_TOOL_PERMISSION", "CODEX_MCP_ELICITATION", "AGENT_RELAYED", "INTEGRATION_AUTO")
 
 
 # Read compatibility only. Direct history must never become a tool authorization source.
@@ -214,6 +214,13 @@ def relay_client(session: object) -> str | None:
         if re.fullmatch(r"cli:opencode:[0-9a-f]{32}", session):
             return "opencode"
     return None
+
+
+def _chat_identity(source: object, session: object, message: object, action: str) -> bool:
+    client = relay_client(session)
+    return (client is not None and source in ("AGENT_RELAYED", "INTEGRATION_AUTO")
+            and isinstance(message, str)
+            and re.fullmatch(f"chat:{source}:{client}:{action}:[0-9a-f]{{64}}", message) is not None)
 
 
 def _valid_relay(session: object, message: object, action: str) -> bool:
@@ -749,7 +756,8 @@ def _validate_working_notes(
             or policy["feature_id"] not in cast(dict[str, object], state["features"])
             or not valid_text(policy["session_id"], 256) or not valid_text(policy["message_id"], 256)
             or policy["message_id"] in messages or not (
-                policy["source"] == "OPENCODE_NATIVE_COMMAND"
+                _chat_identity(policy["source"], policy["session_id"], policy["message_id"], "policy")
+                or policy["source"] == "OPENCODE_NATIVE_COMMAND"
                 and policy["message_id"] == f"policy:{policy['feature_id']}:{policy['revision'] - 1}"
                 or policy["source"] == "CODEX_MCP_ELICITATION"
                 and codex_elicitation_identity(policy["session_id"], policy["message_id"])
@@ -859,6 +867,10 @@ def _validate_decision_admissions(
         ):
             invalid("decision admission identity or provenance is invalid")
         message, session = entry["message_id"], entry["session_id"]
+        if entry["source"] in ("AGENT_RELAYED", "INTEGRATION_AUTO"):
+            action = "adopt" if "adoption_digest" in entry else "constitution" if "kind" in entry else "clarify"
+            if not _chat_identity(entry["source"], session, message, action):
+                invalid("invalid chat decision identity")
         if prefix := _DIRECT_REQUEST_PREFIXES.get(entry["source"]):
             if (
                 owner is None or target is not None or entry["revision"] < 2
@@ -1006,7 +1018,9 @@ def _validate_feature_outcomes(
                 or not valid_text(stop["message_id"], 256)
                 or not isinstance(stop["basis_digest"], str) or not re.fullmatch(r"[0-9a-f]{64}", stop["basis_digest"])
                 or not (
-                    stop["source"] == "AGENT_RELAYED" and stop["outcome"] == "CANCELED"
+                    stop["outcome"] == "CANCELED"
+                    and _chat_identity(stop["source"], stop["session_id"], stop["message_id"], "discontinue")
+                    or stop["source"] == "AGENT_RELAYED" and stop["outcome"] == "CANCELED"
                     and _valid_relay(stop["session_id"], stop["message_id"], "discontinue")
                     or stop["source"] == "OPENCODE_NATIVE_COMMAND"
                     and stop["message_id"] == f"discontinue:{feature_id}:{stop['revision'] - 1}"

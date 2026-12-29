@@ -412,6 +412,100 @@ def execute(
     return reply
 
 
+def chat_decision(
+    root: Path, operations: FileOperations | None, action: str, revision: int, session: str,
+    data: dict[str, object], approval: str | None, proposal_id: str | None,
+) -> dict[str, object]:
+    """Rebuild the exact registered chat proposal under the writer lock before publication."""
+    from .chat_review import proposal
+    from .domain import relay_client
+    from .integrations import approval_mode, project_directory_id
+
+    client = relay_client(session)
+    if client is None or action not in ("constitution", "stack", "adopt", "clarify", "policy", "discontinue"):
+        raise ContinuityError("INVALID_REQUEST", "use a registered chat decision")
+    if (approval not in (None, "manual", "auto") or (approval is None) != (proposal_id is None)
+            or data.keys() & {"decision_phase", "decision_observation", "terminal_receipt"}):
+        raise ContinuityError("INVALID_REQUEST", "use the exact proposal without host metadata")
+    store = ContinuityPersistence(root, operations)
+    store.assert_legacy_absent()
+    if action == "constitution":
+        store.check_constitution_paths()
+    if action == "adopt":
+        store.check_adoption_paths()
+
+    def decide() -> dict[str, object]:
+        state = store.load() or _empty_state(root)
+        _expect_revision(revision, state["revision"])
+        if state["pending"] is not None:
+            raise ContinuityError("RECOVERY_REQUIRED", "reconcile publication before deciding")
+        mode, origin = approval_mode(root)
+        if origin in ("unregistered", "unverified"):
+            raise ContinuityError("INVALID_PROJECT", "verify the integration registration")
+        identity = project_directory_id(root)
+        status = delegation.grant_status(root, state, data.get("feature_id"))
+        policies = state.get("approval_policies", [])
+        protected = policies and policies[-1]["mode"] == "EXPLICIT" and action in ("policy", "clarify")
+        if mode == "auto":
+            delegation.check_chat_owner(state["repository_id"])
+        automatic = (mode == "auto" and not protected and status["state"] in ("ACTIVE", "AUTO_AVAILABLE")
+                     and status.get("features", "*") == "*" and status.get("permissions") == list(delegation.ACTIONS))
+        required = "auto" if automatic else "manual"
+        fields = dict(data)
+        preview: dict[str, object]
+        if action in ("policy", "discontinue"):
+            _keys(data, {"feature_id", "mode"} if action == "policy" else {"feature_id", "reason"})
+            fid = _selected_feature(state, session, data.get("feature_id"))
+            if fid != data.get("feature_id") or fid != _active_feature_id(state, session):
+                raise ContinuityError("FEATURE_REQUIRED", "select the exact active Feature")
+            current = _project(store, state, session)
+            feature = next((f for f in cast(list[dict[str, object]], current.get("features", []))
+                            if f["id"] == fid), None)
+            if not feature or "status" in current:
+                raise ContinuityError("FEATURE_REQUIRED", "inspect the active Feature")
+            fields["basis_digest"] = feature["completion_basis"]
+            if action == "policy":
+                fields["version"] = 1
+                preview = _set_policy(store, state, session, fields, None, preview=True)
+            else:
+                cancel = proposal(root, identity, session, revision, feature, "cancel", data.get("reason"))
+                preview = {"revision": revision, "decision_proposal": {**cancel, "binding": cancel["proposal_id"]}}
+        else:
+            preview = _execute_operation(store, action, revision, session, {**data, "decision_phase": "preview"})
+        if "decision_proposal" not in preview:
+            if approval is not None:
+                raise ContinuityError("STALE_PROPOSAL", "no pending change")
+            return preview
+        decision = cast(dict[str, object], preview["decision_proposal"])
+        digest = _digest([str(root), identity, session, action, revision, mode, origin, required, data, decision])
+        if approval is None:
+            return {**preview, "approval": required, "proposal_id": digest, "action": action, "project": str(root)}
+        if required != approval:
+            raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "use the approval route from a fresh preview")
+        if proposal_id != digest or approval_mode(root) != (mode, origin) or project_directory_id(root) != identity:
+            raise ContinuityError("STALE_PROPOSAL", "preview changed; inspect and decide again")
+        source: ToolDecisionSource = "INTEGRATION_AUTO" if automatic else "AGENT_RELAYED"
+        message = f"chat:{source}:{client}:{action}:{digest}"
+        if action == "policy":
+            result = _set_policy(store, state, session, fields, source, chat_id=message)
+        elif action == "discontinue":
+            result = _discontinue(store, state, session, fields, message, source=source)
+        else:
+            fields.update(decision_phase="apply", decision_observation={"binding": decision["binding"], "message_id": message})
+            result = _execute_operation(store, action, revision, session, fields, source)
+        if result.get("revision") != revision + 1:
+            raise ContinuityError("RECOVERY_REQUIRED", "inspect publication before continuing")
+        return {**{k: v for k, v in result.items() if k in (
+            "revision", "recorded_decision_id", "constitution_id", "constitution_version", "stack_sha256",
+            "discontinuation", "approval_policy",
+        )}, "receipt": {"source": source, "client": client, "action": action, "proposal_id": digest}}
+
+    if approval is None:
+        return store.read_consistent(decide)
+    with store.transaction():
+        return decide()
+
+
 def _execute_operation(
     store: ContinuityPersistence, operation: str, expected_revision: int | None,
     session_id: str, data: dict[str, object], observation_source: ToolDecisionSource | None = None,
@@ -1135,9 +1229,9 @@ def _decision_observation_message(observation: object, binding: str) -> str:
 
 def _set_policy(
     store: ContinuityPersistence, state: ContinuityStateData, session: str, data: dict[str, object],
-    source: ToolDecisionSource | None,
+    source: ToolDecisionSource | None, *, chat_id: str | None = None, preview: bool = False,
 ) -> dict[str, object]:
-    if source != "OPENCODE_TOOL_PERMISSION":
+    if not preview and source != "OPENCODE_TOOL_PERMISSION" and not chat_id:
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "project policy requires owner confirmation")
     _keys(data, {"feature_id", "basis_digest", "version", "mode"})
     fid = _selected_feature(state, session, data.get("feature_id"))
@@ -1158,9 +1252,13 @@ def _set_policy(
     reads.update(_governance_read_digests(state))
     record: ApprovalPolicy = {
         "version": 1, "mode": mode, "revision": state["revision"] + 1, "feature_id": fid,
-        "source": "OPENCODE_NATIVE_COMMAND",
-        "message_id": f"policy:{fid}:{state['revision']}", "session_id": session,
+        "source": str(source) if chat_id else "OPENCODE_NATIVE_COMMAND",
+        "message_id": chat_id or f"policy:{fid}:{state['revision']}", "session_id": session,
     }
+    if preview:
+        return {"revision": state["revision"], "decision_proposal": {
+            **data, "previous": history[-1]["mode"] if history else "STANDARD", "binding": _digest(reads),
+        }}
     if any(p["message_id"] == record["message_id"] for p in history):
         raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "policy confirmation already used")
     candidate = _copy_state(state)
@@ -1172,7 +1270,7 @@ def _set_policy(
 
 def _discontinue(
     store: ContinuityPersistence, state: ContinuityStateData, session: str, data: dict[str, object],
-    message_id: str | None,
+    message_id: str | None, *, source: str = "AGENT_RELAYED",
 ) -> dict[str, object]:
     """Record a terminal non-delivery outcome without running the acceptance or closure workflow."""
     if message_id is None:
@@ -1205,7 +1303,7 @@ def _discontinue(
     target["discontinuation"] = {
         "feature_id": fid, "cycle": entry["cycle"], "revision": revision, "outcome": target["status"],
         "reason": reason, "session_id": session, "basis_digest": basis, "message_id": message_id,
-        "source": "AGENT_RELAYED",
+        "source": source,
     }
     title = cast(ContinuityFeatureDocument, parsed["spec"])["title"]
     writes = _index_write_selected(store.root, candidate, fid, title)

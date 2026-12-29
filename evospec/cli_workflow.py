@@ -22,7 +22,10 @@ from .persistence import IntegrationRegistryError, JsonValue, RecoveryError
 from .terminal_review import _show
 from .workflow import WorkflowService
 
+CHAT_DECISIONS = ("constitution", "stack", "adopt", "clarify", "policy", "discontinue")
 COMMANDS = {
+    "policy": "Preview or apply the working notes policy for the selected Feature",
+    "discontinue": "Preview or cancel the selected unused correction",
     "status": "Show status (compact with --json)",
     "list": "List Features and their selection",
     "review": "Inspect a Feature, relay a chat decision or confirm in the local terminal",
@@ -38,10 +41,10 @@ COMMANDS = {
     "resume": "Reconcile interrupted work explicitly",
     "converge": "Add corrective work",
     "upgrade-docs": "Upgrade clean project documents explicitly",
-    "adopt": "Discover selected local sources or preview adoption without importing history",
-    "clarify": "Preview a material clarification without adopting a decision",
-    "constitution": "Consult the Constitution or preview an amendment",
-    "stack": "Consult the Stack or preview a proposal",
+    "adopt": "Discover sources, preview or apply adoption, or inspect history",
+    "clarify": "Preview or apply a material clarification",
+    "constitution": "Consult the Constitution or preview and apply an amendment",
+    "stack": "Consult the Stack or preview and apply a proposal",
     "verify": "Preflight a check, inspect an artifact or submit a review report",
     "session": "Open a local project-bound session without modifying the project",
 }
@@ -257,7 +260,8 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
         if len(args.data) != 1 or getattr(args, "feature", None) is not None:
             raise ProtocolError("supply one --data object without a positional Feature")
         fields = read_data(args.data[0])
-        if operation != "specify" and not (operation == "resume" and not fields):
+        new_correction = operation == "change" and "feature_id" not in fields and "task_title" in fields
+        if operation != "specify" and not new_correction and not (operation == "resume" and not fields):
             if not isinstance(fields.get("feature_id"), str) or not fields["feature_id"]:
                 raise ProtocolError("supply an exact feature_id")
         if operation == "tasks" and "task_title" not in fields:
@@ -286,7 +290,17 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
     payload: dict[str, JsonValue] = {}
     if operation == "status":
         payload["summary"] = True
-    elif operation in ("constitution", "stack", "adopt", "clarify"):
+    elif operation in CHAT_DECISIONS:
+        confirm = args.auto or args.relay
+        history = getattr(args, "history", False)
+        if confirm and (not args.preview or not args.client or not args.json or len(confirm) != 1):
+            raise ProtocolError("repeat one registered --preview with --json and the exact proposal ID")
+        if history:
+            if revision is None or args.preview or getattr(args, "discover", None):
+                raise ProtocolError("use --history alone with --revision")
+            return {"continuity": dispatch(operation, {"decision_phase": "history"})}
+        if operation == "adopt" and not args.preview and not args.discover:
+            raise ProtocolError("use --discover, --preview or --history")
         payload["decision_phase"] = "consult"
         if operation == "adopt" and args.discover:
             if len(args.discover) != 1:
@@ -301,6 +315,14 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
             payload = read_data(args.preview[0])
             if "decision_phase" in payload or "decision_observation" in payload:
                 raise ProtocolError("preview cannot supply a phase or confirmation")
+            if args.client and args.json:
+                check_binding()
+                return {"continuity": core.chat_decision(
+                    operation, revision, session, dict(payload),
+                    "auto" if args.auto else "manual" if args.relay else None, confirm[0] if confirm else None,
+                )}
+            if operation in ("policy", "discontinue"):
+                raise ProtocolError("use a registered --client with --json")
             payload["decision_phase"] = "preview"
     elif operation in ("review", "tasks", "verify_preflight", "use"):
         if operation == "review":

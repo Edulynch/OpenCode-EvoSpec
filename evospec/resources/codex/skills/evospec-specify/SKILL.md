@@ -8,7 +8,7 @@ metadata:
 # EvoSpec specify
 
 Inputs: Title, outcome, criteria and linked tasks.
-Effect: Agree on scope first. Create with specify only on explicit request.
+Effect: Agree on scope first. Create with specify only on explicit request. At revision zero warn that creating a Feature precludes later adoption. Finish any pending adoption first.
 Authority: Require explicit scope and Core admission. Leave approvals pending.
 Unsupported: Ask for missing outcomes. Never create a placeholder Feature.
 

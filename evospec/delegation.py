@@ -85,7 +85,7 @@ def _head(state: ContinuityStateData) -> DelegationEvent | None:
                  if event["source"] != "DELEGATED"), None)
 
 
-def _allow_chat(repository_id: str) -> None:
+def check_chat_owner(repository_id: str) -> None:
     # Never silently downgrade a provisioned project, even if the anchor is malformed.
     try:
         owner_path(repository_id).lstat()
@@ -100,7 +100,7 @@ def _check_anchor(root: Path, statement: dict[str, object]) -> None:
     if statement["project"] != str(root) or statement["directory_id"] != _directory(root):
         raise ContinuityError("DELEGATION_PROJECT_CHANGED", "the physical project directory changed")
     if statement["schema"] == 2:
-        _allow_chat(str(statement["repository_id"]))
+        check_chat_owner(str(statement["repository_id"]))
     elif statement["owner"] != owner_key(root, str(statement["repository_id"])):
         raise ContinuityError("OWNER_KEY_CHANGED", "the project owner key changed")
 
@@ -114,7 +114,7 @@ def grant_status(root: Path, state: ContinuityStateData, feature_id: object = No
     if head is None:
         if mode == "auto":
             try:
-                _allow_chat(state["repository_id"])
+                check_chat_owner(state["repository_id"])
             except ContinuityError as error:
                 return {**summary, "state": "BLOCKED", "reason": error.code}
             return {**summary, "state": "AUTO_AVAILABLE", "permissions": list(ACTIONS)}
@@ -169,7 +169,7 @@ def automatic_grant(root: Path, state: ContinuityStateData, session: str) -> Del
     """Record policy enrollment independently of chat confirmation, once per project."""
     if _head(state) or approval_mode(root)[0] != "auto":
         raise ContinuityError("DELEGATION_REQUIRED", "automatic enrollment requires auto mode and no previous grant")
-    _allow_chat(state["repository_id"])
+    check_chat_owner(state["repository_id"])
     fields: dict[str, object] = {"action": "grant", "reason": "Automatic delegation from the integration policy."}
     statement: dict[str, object] = {
         **common(root, state, session, fields), "schema": 2, "owner": "INTEGRATION_AUTO",
@@ -189,7 +189,7 @@ def chat_statement(
     head = _head(state)
     if head and head["source"] == "OWNER_SIGNED":
         raise ContinuityError("OWNER_KEY_REQUIRED", "signed project history requires owner signatures")
-    _allow_chat(state["repository_id"])
+    check_chat_owner(state["repository_id"])
     revoke = scope == "revoke"
     if revoke and (not head or head["statement"]["action"] != "grant"):
         raise ContinuityError("DELEGATION_REQUIRED", "there is no grant to revoke")

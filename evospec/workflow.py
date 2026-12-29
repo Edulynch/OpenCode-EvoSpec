@@ -34,6 +34,14 @@ class WorkflowService:
     ) -> WorkflowService:
         return cls(root, operations)
 
+    def chat_decision(
+        self, action: str, revision: int, session: str, data: dict[str, object],
+        approval: str | None, proposal_id: str | None,
+    ) -> dict[str, object]:
+        from .continuity import chat_decision
+
+        return chat_decision(self.__root, self.__operations, action, revision, session, data, approval, proposal_id)
+
     def continuity(
         self, operation: str, expected_revision: int | None,
         session_id: str, data: dict[str, object] | None = None,
