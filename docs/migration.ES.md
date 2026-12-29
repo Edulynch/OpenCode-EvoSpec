@@ -13,6 +13,9 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Aprueba la selección. Confirma el cierre en `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Confirmaciones separadas para revisión y cierre. |
 
+**v0.24.0** Los proyectos nuevos heredan `auto`. Los existentes conservan los permisos vigentes.
+Actualiza ambos clientes antes de [elegir el modo de aprobación](standalone-cli.md#delegation).
+
 **v0.23.2** Actualiza las acciones del proyecto para ver propuestas de delegación más breves.
 Los permisos vigentes se conservan.
 

@@ -13,6 +13,9 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
 
+**v0.24.0** New projects inherit `auto`. Existing integrations keep their grants.
+Update both hosts before [choosing an approval mode](standalone-cli.md#delegation).
+
 **v0.23.2** Refresh the managed actions for shorter delegation prompts. Existing grants remain valid.
 
 **v0.23.1** fixes delegated review of preparation materials when the title mentions real participants.

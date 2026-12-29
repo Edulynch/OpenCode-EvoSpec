@@ -2,7 +2,7 @@
 
 ## Current focus
 
-**Stable maintenance and on-demand evolution.** [v0.23.2](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.23.2)
+**Stable maintenance and on-demand evolution.** [v0.24.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.24.0)
 is the stable baseline. We prioritize reproducible defects, security fixes and compatibility with Codex and OpenCode.
 No new Feature or release is scheduled.
 

@@ -2,6 +2,13 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.24.0 - Automatic approval with an independent reviewer
+
+- New projects inherit automatic delegation in Codex and OpenCode. A separate reviewer can review eligible evidence, accept the Feature and close it. Self-review and human-only decisions remain blocked.
+- Use `evospec integrate --global --approval manual` to require human decisions by default. Override one project with `evospec integrate --approval auto` or `--approval manual`. Use `--approval inherit` to remove the override. Check `evospec integrate list` and `evospec delegation --json`.
+- Upgrade all clients before refreshing managed actions with `evospec integrate update`. Older projects retain their explicit grants and human review settings. The new user index uses schema 2. Earlier versions cannot read it.
+- Automatic enrollment records INTEGRATION_AUTO. Revocation, signed authority and scoped grants retain their limits. No publication or deployment permission is included.
+
 ## 0.23.2 - Shorter project delegation prompts
 
 - Codex and OpenCode now request a two-line preview for chat grants and revocations. The question covers the project, permissions gained or lost, scope and duration. A short note explains who relays consent and the limits of identity verification.
