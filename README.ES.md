@@ -30,8 +30,8 @@ cuando el uso en proyectos reales demuestra una necesidad concreta.
 
 Elige la guía que corresponde a tu versión. Necesitas [uv][uv], Git y Python 3.11 o posterior.
 
-- 📦 **v0.23.2.**
-  Codex y OpenCode piden una propuesta de delegación breve con una pregunta y una nota de confianza.
+- 📦 **v0.24.0.**
+  Los proyectos nuevos heredan `auto`. Usa `evospec integrate --approval manual` para decidir personalmente.
   Sigue la [guía de instalación][source] para usar las acciones de esta página.
   Comprueba `evospec init --help` antes de conectar el proyecto.
 - **Instalaciones de v0.20.0.** La [guía anterior][stable] cubre el plugin de OpenCode,
