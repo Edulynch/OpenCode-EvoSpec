@@ -126,7 +126,7 @@ desktop behavior, comparative performance or qualification of a new release arti
 ## v0.20.0 candidate checks
 
 The eight changes in [#236](https://github.com/Edulynch/OpenCode-EvoSpec/issues/236)
-landed in PRs #245â€“#252. The Windows checks below used disposable profiles and the candidate
+landed in PRs #245–#252. The Windows checks below used disposable profiles and the candidate
 source based on `9ece846`. No model turn or real approval was used.
 
 - [Codex CLI 0.180.0](https://github.com/openai/codex/commit/cc8ab2ea5654c15673ca3095fee461c88429a0c3)
@@ -366,7 +366,7 @@ is historical candidate-input evidence only. Neither that run nor the
 reference below qualifies v0.7.0; its exact-release qualification is recorded above.
 
 The frozen [#93](https://github.com/Edulynch/OpenCode-EvoSpec/pull/93)
-snapshot `dbeea3dfÃ¢â‚¬Â¦` had G1Ã¢â‚¬â€œG3 PASS and a controlled G4 pass. Those historical
+snapshot `dbeea3dfâ€¦` had G1â€“G3 PASS and a controlled G4 pass. Those historical
 results do not transfer to the #69 candidate.
 
 Reference snapshot: master [`00875503b881b1d7c5f834e44d2406b809546ec7`](https://github.com/Edulynch/OpenCode-EvoSpec/commit/00875503b881b1d7c5f834e44d2406b809546ec7),

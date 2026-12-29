@@ -46,7 +46,8 @@ evospec doctor
 Look for `Readiness: READY`. Reload the host at the same root. Setup installs only the chosen
 actions. It leaves project history alone and creates no Feature. To bring in existing work, ask
 `/evospec.adopt` or `$evospec-adopt` to inspect specific files. Review the proposal.
-On the development branch, finish adoption before creating the first Feature. See [chat decisions](docs/standalone-cli.md#chat-decisions).
+On the development branch, finish adoption before creating the first Feature. See [chat
+decisions](docs/standalone-cli.md#chat-decisions).
 
 <a id="your-first-task"></a>
 
@@ -123,7 +124,8 @@ Choose the column for your host. The [OpenCode guide](docs/opencode.md) and
 
 Both chats can apply project rules, technology choices, adoption, material clarifications,
 notes policy and eligible cancellations. The development CLI follows the effective approval mode.
-Update all readers and refresh both integrations before writing new history. The [compatibility matrix][matrix] separates
+Update all readers and refresh both integrations before writing new history. The [compatibility
+matrix][matrix] separates
 discovery, scripted CLI checks and live validation.
 
 <a id="evospec-cli"></a>

@@ -72,7 +72,9 @@ and closure of current and future Features. It advances the revision. Refresh st
 An independent reviewer checks the evidence in their own registered session. For each eligible
 action they preview and apply the exact proposal, then check the `DELEGATED` receipt. The actor
 cannot review their own changes. If review is unavailable or human judgment is required, leave
-the decision pending for the owner. A Feature grant covers only those actions. [Chat decisions](#chat-decisions) use the integration mode separately. No grant authorizes deployment or release.
+the decision pending for the owner. A Feature grant covers only those actions. [Chat
+decisions](#chat-decisions) use the integration mode separately. No grant authorizes deployment or
+release.
 
 Use `manual` to suspend decisions while retaining the grant. To end authority permanently,
 revoke it. A revoked grant requires an explicit replacement, even after switching back to `auto`.
@@ -259,7 +261,8 @@ Available in v0.22.0. Upgrade all readers and refresh both clients before
 recording a cancellation. The v0.21.0 reader rejects the new receipt.
 
 Invoke `$evospec-discontinue` or `/evospec.discontinue` with the exact active correction and
-a reason. Development builds use [chat decisions](#chat-decisions). For the older manual path, check `use --json` and preview
+a reason. Development builds use [chat decisions](#chat-decisions). For the older manual path, check `use
+--json` and preview
 `review FEATURE --propose cancel --reason "Duplicate of 001" --json` with the same client
 and session. Use a single printable line of up to 1024 UTF-8 bytes. Do not include secrets.
 Inspect the project, ID, cycle, revision and exact reason. Only a fresh explicit reply to
@@ -327,14 +330,36 @@ a client prefix. Other workflow commands use the [operation map](#operation-map)
    document basis requires a new preview. After an interruption inspect status and reconcile
    the publication journal before checking history. Never replay a write blindly.
 
-| Action | Preview input and checks |
-| --- | --- |
-| `adopt` | First use `adopt --discover - --json` with `{"sources":["history.md"]}`. Pass `{"adoption":{"sources":["history.md"],"snapshot_id":"SNAP-…","limitations":["Only local notes."]},"constitution_markdown":"# Rules","rationale":"Preserve history."}`. Optionally include both Stack fields below. Inspect `adopt --history --revision N --json`. No prior Feature is accepted. |
-| `constitution` | Supply `constitution_markdown` and, for an amendment, `supersedes` with the current ID. Inspect `constitution --history --revision N --json`. |
-| `stack` | Read `stack --json` for the session-specific `stack_basis`. Include it with `stack_markdown`. Read Stack again after publication. File history stays in version control. |
-| `clarify` | Supply `feature_id`, `question` and `decision` for a Feature, or `decision_scope: "PROJECT"` instead of the ID for a project decision. |
-| `policy` | Supply the active `feature_id` and a different notes `mode` (STANDARD, GROUPED or EXPLICIT). Check `status`. This cannot change permissions. |
-| `discontinue` | Supply the active unused correction's `feature_id` and exact `reason`. Verify CANCELED and its reason. Cancellation is permanent. |
+- `adopt` First use `adopt --discover - --json` with `{"sources":["history.md"]}`. Replace the sample
+  snapshot ID below with the returned ID. Optionally include both Stack fields at the top level.
+  Inspect `adopt --history --revision N --json`. No prior Feature is accepted.
+
+  ```json
+  {
+    "adoption": {
+      "sources": ["history.md"],
+      "snapshot_id": "SNAP-...",
+      "limitations": ["Only local notes."]
+    },
+    "constitution_markdown": "# Rules",
+    "rationale": "Preserve history."
+  }
+  ```
+
+- `constitution` Supply `constitution_markdown` and, for an amendment, `supersedes` with the current ID.
+  Inspect `constitution --history --revision N --json`.
+
+- `stack` Read `stack --json` for the session-specific `stack_basis`. Include it with `stack_markdown`.
+  Read Stack again after publication. File history stays in version control.
+
+- `clarify` Supply `feature_id`, `question` and `decision` for a Feature, or `decision_scope: "PROJECT"`
+  instead of the ID for a project decision.
+
+- `policy` Supply the active `feature_id` and a different notes `mode` (STANDARD, GROUPED or EXPLICIT).
+  Check `status`. This cannot change permissions.
+
+- `discontinue` Supply the active unused correction's `feature_id` and exact `reason`. Verify CANCELED
+  and its reason. Cancellation is permanent.
 
 The integration policy is independent of Feature grants. Revoked, partial, expired and scoped
 grants prevent automatic decisions here. A provisioned owner key blocks the automatic route.
@@ -592,7 +617,7 @@ interaction. Every row uses the result and failure rules below.
 | `converge` | W converge | Exact correction criteria and task fields, no dependencies |
 | `upgrade-docs` | W upgrade_markdown | Explicit clean-document upgrade only. No implicit migration |
 | `constitution`, `stack` | R consult or preview | Consult current terms. Apply remains protected |
-| `clarify`, `adopt`, `policy`, `discontinue` | R preview or protected write | Use [chat decisions](#chat-decisions) for these and Constitution or Stack writes |
+| `clarify`, `adopt`, `policy`, `discontinue` | R or W | See [chat decisions](#chat-decisions) |
 | `adopt --discover -` | R adopt | Supply a JSON object with a nonempty `sources` array of authorized local paths |
 | `review FEATURE --approve-all` | P review_decision | Displayed reports and document basis, up to 200 per batch |
 | `review FEATURE --close` | P complete | Fresh basis, checks and separate interactive whole-Feature confirmation |
