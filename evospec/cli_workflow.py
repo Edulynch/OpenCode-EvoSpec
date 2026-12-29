@@ -248,11 +248,11 @@ def _query(args: argparse.Namespace, operation: str) -> dict[str, object]:
         phase = request.get("phase")
         if "scope" in request:
             raise ProtocolError("use --propose for chat grants")
-        if phase not in ("inspect", "preview", "apply"):
-            raise ProtocolError("use inspect, preview or apply")
+        if phase not in ("inspect", "preview", "apply", "activate"):
+            raise ProtocolError("use inspect, preview, apply or activate")
         if phase != "inspect" and (not args.client or not args.json or revision is None):
             raise ProtocolError("delegation requests require a registered --client, --json and --revision")
-        return {"continuity": dispatch(operation, request, write=phase == "apply")}
+        return {"continuity": dispatch(operation, request, write=phase in ("apply", "activate"))}
     if args.command in DATA_COMMANDS and args.data:
         if len(args.data) != 1 or getattr(args, "feature", None) is not None:
             raise ProtocolError("supply one --data object without a positional Feature")

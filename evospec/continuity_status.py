@@ -988,12 +988,12 @@ def _readiness(
 
 
 def delegation_summary(root: Path, state: ContinuityStateData, feature_id: object) -> dict[str, object]:
-    if "delegation_history" not in state:
-        return {}
     from .delegation import grant_status
 
     summary = grant_status(root, state, feature_id)
-    last = next((e for e in reversed(state["delegation_history"]) if e["source"] == "DELEGATED"
+    if "delegation_history" not in state and summary["state"] == "HUMAN_ONLY":
+        return {}
+    last = next((e for e in reversed(state.get("delegation_history", [])) if e["source"] == "DELEGATED"
                  and e["statement"]["feature_id"] == feature_id), None)
     if last:
         summary["last_decision"] = {
@@ -1970,10 +1970,12 @@ def compact_continuity_result(
         next_action = "Review the current blockers and remaining criteria before continuing."
     authority = cast(dict[str, object], result.get("delegation", {}))
     action = str(readiness["next_action"]).lower()
+    if authority.get("state") == "AUTO_AVAILABLE":
+        next_action = "Activate automatic delegation before implementation and arrange independent review."
     if (authority.get("state") == "ACTIVE" and feature["id"] == result.get("selected_feature_id")
             and readiness["status"] == "COMPLETE" and action in cast(list[str], authority["permissions"])
             and not pending_detour and not cast(dict[str, object], feature["close_readiness"]).get("reconfirm")):
-        if authority.get("authorization") == "AGENT_RELAYED":
+        if authority.get("authorization") in ("AGENT_RELAYED", "INTEGRATION_AUTO"):
             next_action = f"Have an independent reviewer preview {action} in their own session or request human review."
         else:
             next_action = f"Inspect the signed delegation preview for {action}. Require current independent proofs."

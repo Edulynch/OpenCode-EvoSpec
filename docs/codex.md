@@ -20,10 +20,13 @@ The skills in `.agents/skills/` require explicit invocation. Start a fresh threa
 Codex must supply its own thread ID. Never set it manually. Setup leaves MCP settings and hooks
 untouched.
 
-In v0.23.2, `$evospec-delegation` shows the current project grant.
-Ask it to delegate review, acceptance and closure for this project. Confirm once.
-The grant lasts until revoked. The client relays your decision and must assign an
-independent reviewer. Without one, you decide. See [chat and signed delegation](standalone-cli.md#delegation).
+New projects inherit `auto`. Inspect `$evospec-delegation` for the effective policy.
+On `AUTO_AVAILABLE` the host activates delegation before implementation. An independent reviewer can
+approve eligible evidence, accept the Feature and close it. Without a reviewer the owner decides.
+For human confirmation use `evospec integrate --approval manual` at the root or
+`evospec integrate --global --approval manual` for all inheriting projects.
+Run `evospec integrate --approval inherit` to return to the user default.
+See [precedence and migration](standalone-cli.md#delegation).
 
 ## 🎯 Try the workflow
 

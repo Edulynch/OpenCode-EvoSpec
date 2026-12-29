@@ -32,10 +32,13 @@ disabled.
 
 ## Delegate review, acceptance and closure
 
-Check `/evospec.delegation` first. If the grant is already `ACTIVE` and covers `review`,
-`accept` and `close`, skip setup. Otherwise, ask to delegate those permissions and check
-the project and scope before confirming once. The chat grant covers current and future
-Features until you revoke or replace it.
+New projects inherit `auto`. Inspect `/evospec.delegation` for the effective policy.
+On `AUTO_AVAILABLE` the host activates delegation before implementation. An independent reviewer can
+approve eligible evidence, accept the Feature and close it. Without a reviewer the owner decides.
+For human confirmation use `evospec integrate --approval manual` at the root or
+`evospec integrate --global --approval manual` for all inheriting projects.
+Run `evospec integrate --approval inherit` to return to the user default.
+See [precedence and migration](standalone-cli.md#delegation).
 
 With Kael in OpenCode, replace `001` with your Feature code and ask in chat:
 

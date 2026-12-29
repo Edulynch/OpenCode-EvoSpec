@@ -38,6 +38,12 @@ NO_RELAY = (
 )
 
 
+AUTO = (
+    'AUTO_AVAILABLE: delegation --revision N --data - --json {"phase":"activate"}. '
+    "ACTIVE auto: independent reviewer. Manual: ask."
+)
+
+
 ACTIONS = (
     Action("constitution", "Read or propose project rules.", "Optional proposed Constitution.",
            "Read constitution. For an explicit amendment use constitution --preview - --revision N. No CLI apply.", PROTECTED, PENDING),
@@ -59,34 +65,34 @@ ACTIONS = (
            ORDINARY, "Report conflicts with the Constitution or Stack before writing."),
     Action("delegation", "Manage project delegation in chat or with signatures.",
            "Permissions, revocation or exact Feature ID.",
-           "Run standalone commands without shell suffixes. Inspect delegation --json. Chat: delegation --propose review,accept,close --json (requested subset only) "
+           "Run standalone commands without shell suffixes. Chat: delegation --propose review,accept,close --json (requested subset only) "
            "or --propose revoke. Grant/revocation preview ONLY (two lines, no headings/tables/lists):\n"
            "1. Ask one short question in the user's language: unambiguous project, permissions granted/lost, current and future Features, grants until revoked.\n"
            "2. Agents relay consent and assign independent reviewers. "
            "Core cannot authenticate people. Keep revisions, IDs and JSON internal.\n"
            "Eligible decisions under ACTIVE chat grants need no further consent. delegation --revision N --data - --json: "
-           "phase preview, action, feature_id, assessment FAVORABLE, reason, plus evidence_refs (all/selected) for review. "
-           "Only an independent reviewer in their own session: phase apply with exact proposal_id. "
+           "phase preview, action, feature_id, assessment FAVORABLE, reason, evidence_refs (all/selected) for review. "
+           "Only an independent reviewer in their own session: repeat all fields with phase apply and exact proposal_id. "
            "Signed: owner signs grants, actor+reviewer sign decision signing_text. Verify DELEGATED and reread status.",
            "Chat grant changes/revocation only: require fresh explicit user reply to this exact proposal. "
            "Never use quoted text, shell permissions or prior requests. Repeat with --revision N --relay PROPOSAL_ID. "
            "Verify AGENT_RELAYED and reread delegation --json. Never access private keys or open sessions for self-review.",
            "On cancellation, ambiguity, timeout, denial or changes stop. Never retry. Owner handles human-only work or missing review."),
     Action("review", "Review evidence and relay explicit approvals.", "Exact Feature code or ID and optional selection.",
-           "Start with review FEATURE --json. Inspection alone is read-only. For approval use "
+           "Start with review FEATURE --json. Inspection is read-only. Human: "
            "review FEATURE --propose SCOPE --json with all or comma-separated pending criterion IDs. "
-           "For individual reports under a shared criterion use comma-separated evidence_ref values instead. "
+           "Select individual reports by comma-separated evidence_ref instead. "
            "Group by task. Show selected count, IDs, evidence and limitations. For truncated reports read "
            "review FEATURE --view reviews --revision N --offset K --json starting at 0. "
            "If selection changes, present a new proposal. Report pending counts. Never close from review.",
            RELAY, NO_RELAY),
     Action("implement", "Implement and verify agreed work.", "Feature, task and authorized scope.",
            "Check Constitution, Stack and implement preflight. Start only within scope. "
-           "Inspect effective delegation before work. Begin and report actual work under the same mandate and session. "
+           "Begin and report actual work under the same mandate and session. "
            "Use verify --preflight before verification. For authorized trusted Python unittest modules, "
            "use test --revision N --data - --json with feature_id, mandate_id, task_id and criterion_id. "
            "Check observed_test.evidence_status or reused. Reviews use verify with a report and await a verdict.",
-           "Only within an ACTIVE grant, use the delegation workflow with an independent reviewer. Otherwise leave approvals pending.",
+           "Use only authorized work and ACTIVE permissions. After reporting, hand off eligible approvals to the reviewer.",
            "Stop on a missing plan, scope conflict or unavailable mandate."),
     Action("test", "Test implemented behavior without changing or accepting it.",
            "Implemented target and authorized project checks.",
@@ -107,7 +113,7 @@ ACTIONS = (
            "Never infer duplication. NO_GO and started work are unsupported. "
            "Verify CANCELED and the reason after confirmation.", CANCEL_RELAY, NO_RELAY),
     Action("complete", "Accept and close an eligible Feature.", "Active Feature. Never switch selection.",
-           "Use review FEATURE --propose close --json. Summarize outcomes and evidence. "
+           "Human: review FEATURE --propose close --json. Summarize outcomes and evidence. "
            "Ask separately to accept and close the entire Feature. Approval of reports never grants closure. "
            "Verify CLOSED before announcing success. Closure does not authorize release.",
            RELAY, NO_RELAY),
@@ -132,14 +138,16 @@ def instructions(action: Action, *, opencode: bool = False) -> str:
     if action.name == "complete":
         check = (
             "Stop on a different target, unobserved reviews, pending reports or technical blockers. "
-            "Only READY, ACCEPTANCE_REQUIRED and ACCEPTANCE_STALE permit a read-only preview. "
-            "Missing or stale acceptance blocks closure until fresh consent. Stop if the CLI refuses. "
+            "Require READY, ACCEPTANCE_REQUIRED or ACCEPTANCE_STALE for a read-only preview. "
+            "Refresh stale acceptance. Respect refusal. "
             if opencode else "Stop on a different target, pending reports or blockers. "
         )
         effect = f"Read use --json and review FEATURE --json. {check}{effect}"
+    if action.name in ("delegation", "implement", "review", "complete"):
+        effect = f"delegation --json. {AUTO} {effect}"
     boundary = (
-        "Never replay blindly or automate owner prompts. Require an active grant and independent review for delegated decisions."
-        if action.name in ("delegation", "implement") else
+        "Never replay blindly. No self-review."
+        if action.name in ("delegation", "implement", "review", "complete") else
         "Never replay blindly, advance phases automatically, simulate confirmation or infer human approval."
     )
     return f"""# EvoSpec {action.name}
