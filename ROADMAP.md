@@ -2,7 +2,7 @@
 
 ## Current focus
 
-**Stable maintenance and on-demand evolution.** [v0.24.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.24.0)
+**Stable maintenance and on-demand evolution.** [v0.25.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.25.0)
 is the stable baseline. We prioritize reproducible defects, security fixes and compatibility with Codex and OpenCode.
 No new Feature or release is scheduled.
 
@@ -19,7 +19,7 @@ See the [repository instructions](AGENTS.md) for maintenance rules.
 | --- | --- |
 | [Project delegation · #286](docs/standalone-cli.md#delegation) | v0.23.0 supports one-time chat confirmation or signed grants. Both clients require independent review and separate permissions for review, acceptance and closure. Human decisions remain the default. v0.23.1 corrects title-only participant matches (#290). |
 | [Cancel an unused correction · Feature 008](docs/standalone-cli.md#cancel-an-unused-correction) | v0.22.0 supports permanent cancellation by explicit chat confirmation. v0.21.0 cannot read these new receipts. |
-| [Chat decisions #300](https://github.com/Edulynch/OpenCode-EvoSpec/issues/300) | The [development CLI](docs/standalone-cli.md#chat-decisions) applies adoption, Constitution, Stack, clarification, notes policy and eligible cancellation in registered chats. |
+| [Chat decisions #300](https://github.com/Edulynch/OpenCode-EvoSpec/issues/300) | The [CLI](docs/standalone-cli.md#chat-decisions) applies adoption, Constitution, Stack, clarification, notes policy and eligible cancellation in registered chats. |
 | [Chat review · Feature 007](docs/standalone-cli.md#chat-review) | Registered clients can relay approvals of selected reports and a separate acceptance and closure. Core checks scope and records the agent as intermediary. The [OpenCode Build trial](docs/release-readiness.md#live-chat) verified session continuity and separate decisions. Core cannot authenticate the speaker. [Global Kael trials](docs/release-readiness.md#global-validation) covered human and delegated decisions. |
 | [Explicit actions #262](https://github.com/Edulynch/OpenCode-EvoSpec/issues/262) | One catalog generates the packaged OpenCode commands and explicit Codex skills. [Project setup #263](https://github.com/Edulynch/OpenCode-EvoSpec/issues/263) installs selected actions with `evospec init --agent opencode --agent codex`. [Shared CLI #264](https://github.com/Edulynch/OpenCode-EvoSpec/issues/264) supports session-bound work and bounded Python evidence. Terminal review supports grouped approval and separate closure. |
 | [Explicit clients #265](docs/migration.md) | Source removes MCP, Direct, private confirmation and the OpenCode plugin. Retain Core readers. [Qualification #266](docs/release-readiness.md#explicit-source-integrations) checks installed clients, historical readers and protected decisions. Publication remains separate. |

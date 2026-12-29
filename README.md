@@ -28,7 +28,7 @@ security fixes and compatibility with Codex and OpenCode. We add features when r
 
 Choose the instructions that match your build. You need [uv][uv], Git and Python 3.11 or newer.
 
-- 📦 **v0.24.0.**
+- 📦 **v0.25.0.**
   New projects inherit `auto`. Run `evospec integrate --approval manual` to decide in person.
   Follow the [installation guide][source] for the explicit actions below.
   Check `evospec init --help` before connecting a project.
@@ -46,7 +46,7 @@ evospec doctor
 Look for `Readiness: READY`. Reload the host at the same root. Setup installs only the chosen
 actions. It leaves project history alone and creates no Feature. To bring in existing work, ask
 `/evospec.adopt` or `$evospec-adopt` to inspect specific files. Review the proposal.
-On the development branch, finish adoption before creating the first Feature. See [chat
+Finish adoption before creating the first Feature. See [chat
 decisions](docs/standalone-cli.md#chat-decisions).
 
 <a id="your-first-task"></a>
@@ -123,7 +123,7 @@ Choose the column for your host. The [OpenCode guide](docs/opencode.md) and
 | ✏️ `/evospec.change` | `$evospec-change` | Revise scope while preserving history. |
 
 Both chats can apply project rules, technology choices, adoption, material clarifications,
-notes policy and eligible cancellations. The development CLI follows the effective approval mode.
+notes policy and eligible cancellations. The CLI follows the effective approval mode.
 Update all readers and refresh both integrations before writing new history. The [compatibility
 matrix][matrix] separates
 discovery, scripted CLI checks and live validation.

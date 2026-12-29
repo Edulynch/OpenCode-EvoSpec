@@ -2,6 +2,13 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.25.0 - Automatic and manual project decisions in chat
+
+- Codex and OpenCode can now apply adoption, Constitution and Stack changes, material clarifications, working notes policy and cancellation of eligible unused corrections. Finish adoption before creating the first Feature. Original files and history are preserved.
+- The effective integration mode now covers these decisions. Use `evospec integrate --approval manual` for explicit confirmation in one project or `evospec integrate --global --approval manual` for projects that inherit the default. Review existing auto settings before upgrading.
+- Core binds the preview to the project, session, revision and content. Automatic decisions and explicit replies relayed by the agent have distinct receipts. Feature grants retain their limits and an independent reviewer is still required for delegated review.
+- Upgrade all readers before recording new decisions. Older versions may reject the new history. Refresh owned actions with `evospec integrate update` and reopen both clients.
+
 ## 0.24.0 - Automatic approval with an independent reviewer
 
 - New projects inherit automatic delegation in Codex and OpenCode. A separate reviewer can review eligible evidence, accept the Feature and close it. Self-review and human-only decisions remain blocked.
