@@ -69,16 +69,20 @@ Core preserves the provenance of historical receipts.
 See [migration](migration.md) for reader compatibility.
 
 `WorkflowService` is the single application facade. It resolves the repository
-root and forwards each operation, including injected `FileOperations`, to
-`continuity.execute`. The continuity module retains dispatch and persistence
+root and passes injected `FileOperations` to `continuity.execute` or
+`continuity.chat_decision`. The registered CLI adapter checks the client and thread or handle.
+For chat writes, Core rebuilds the preview under its writer lock and checks the effective
+integration policy, revision, input, target documents and session. The public protocol
+cannot set this decision source. Automatic and agent-relayed decisions have distinct
+provenance. Stack uses the existing file journal and returns the receipt to the client. The continuity module retains dispatch and persistence
 orchestration; `continuity_status.py` owns read-side status, document diagnostics
 and mandate projections; `continuity_documents.py` owns Markdown codecs;
 `lifecycle.py` owns lifecycle rules and shared scope checks for status and
 generated Task checklists. Scope receipts retained for history are not extra
 human approval steps.
 
-Explicit `specify`, the first permission-gated [Project Constitution](agent-protocol.md#project-constitution),
-or [project adoption](opencode.md#adopt-an-existing-project) initializes Composed state
+Explicit `specify`, the first Stack, the first approved [Project Constitution](agent-protocol.md#project-constitution),
+or [project adoption](standalone-cli.md#chat-decisions) initializes Composed state
 for a fresh root. Read-only `status`, `tasks`, empty `use`, and Constitution
 and adoption reads do not initialize or recovery-write.
 Corrupt, mixed, diverged, cross-root or ambiguous authority

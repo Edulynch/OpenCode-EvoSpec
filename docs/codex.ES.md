@@ -28,6 +28,10 @@ en la raíz o `evospec integrate --global --approval manual` para los proyectos 
 la preferencia. Para volver al modo global usa `evospec integrate --approval inherit`.
 Consulta [precedencia y migración](standalone-cli.md#delegation).
 
+Pide a `$evospec-adopt` que adopte los archivos seleccionados antes de crear una Feature.
+La versión de desarrollo aplica el [modo del proyecto](standalone-cli.md#chat-decisions).
+Mantén el mismo hilo para revisar y publicar. En modo manual confirma el contenido exacto.
+
 ## 🎯 Prueba el recorrido
 
 - 📋 `$evospec-list` · Revisa las funcionalidades antes de crear otra.

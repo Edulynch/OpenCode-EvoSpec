@@ -68,8 +68,9 @@ Un permiso de ejecución no aprueba informes. Si se pierde la sesión, detente y
 ## 📥 Examina el trabajo existente
 
 Usa `/evospec.adopt` con archivos autorizados para revisar su alcance y limitaciones.
-Los comandos actuales no permiten aprobar la adopción. Conserva los originales y deja pendiente
-la propuesta.
+Completa la adopción antes de crear la primera Feature. Mantén la sesión durante la
+[publicación](standalone-cli.md#chat-decisions). En modo manual revisa el contenido y confirma
+en el chat. En automático comprueba el recibo y el historial.
 
 ## 🔄 Retoma el trabajo
 

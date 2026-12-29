@@ -68,7 +68,9 @@ A shell permission grants no approval. If the conversation loses its handle, sto
 ## 📥 Inspect existing work
 
 Use `/evospec.adopt` with specific authorized files to preview their scope and limitations.
-The current commands cannot approve adoption. Preserve originals and leave the proposal pending.
+Complete adoption before the first Feature. Use the same handle for discovery, preview and
+[publication](standalone-cli.md#chat-decisions). In manual mode inspect the text and reply in
+the same conversation. In auto mode check the receipt and history.
 
 ## 🔄 Resume
 

@@ -28,10 +28,14 @@ Las versiones anteriores rechazan el historial nuevo incluso después de revocar
 Los lectores que solo admiten firmas tampoco pueden leer permisos concedidos por chat.
 Para volver a las decisiones humanas, revoca el permiso en la versión actual y conserva el historial.
 
+En desarrollo después de v0.24.0, actualiza todos los lectores y ejecuta
+`evospec integrate --refresh` antes de guardar decisiones de chat. Los lectores anteriores
+pueden rechazar el nuevo historial. Para conservar la aprobación humana elige
+`evospec integrate --approval manual` antes de actualizar. Esto también pausa la delegación.
+
 La versión v0.21.0 retiró el plugin, MCP, Direct, la confirmación privada y
 `direct --ordinary`. El [paquete v0.20.0][release] aún usa los adaptadores anteriores.
-Carece de `init`, de las skills individuales y de la revisión en terminal. La adopción, las
-decisiones de gobierno, los cambios de política y `NO_GO` quedan fuera de la
+Carece de `init`, de las skills individuales y de la revisión en terminal. `NO_GO` queda fuera de la
 [revisión en el chat](standalone-cli.md#chat-review).
 
 En el chat confías en el agente para transmitir tu respuesta. Core comprueba la propuesta

@@ -75,7 +75,7 @@ class AcceptanceTests(unittest.TestCase):
                 name for name in vars(workflow.WorkflowService)
                 if not name.startswith("_")
             },
-            {"open", "continuity"},
+            {"open", "continuity", "chat_decision"},
         )
 
     def test_workflow_facade_preserves_root_operations_and_per_call_data(self) -> None:

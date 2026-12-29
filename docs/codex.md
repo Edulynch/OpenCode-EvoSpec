@@ -28,6 +28,10 @@ For human confirmation use `evospec integrate --approval manual` at the root or
 Run `evospec integrate --approval inherit` to return to the user default.
 See [precedence and migration](standalone-cli.md#delegation).
 
+Ask `$evospec-adopt` to adopt selected files before creating a Feature. In this development
+build, [chat decisions](standalone-cli.md#chat-decisions) follow the project mode. Keep the
+same thread for preview and publication. In manual mode inspect the text before confirming.
+
 ## 🎯 Try the workflow
 
 - 📋 `$evospec-list` · Check existing Features before creating another.

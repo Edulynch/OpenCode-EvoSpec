@@ -18,29 +18,29 @@ manifest digest. A version label alone cannot identify a development wheel.
 
 | Action | OpenCode bytes | Codex bytes | Source capability and limit |
 | --- | ---: | ---: | --- |
-| constitution | 1628 | 1410 | Consult or preview. Apply unavailable. |
-| stack | 1623 | 1398 | Consult or preview at the current basis. Apply unavailable. |
-| adopt | 1660 | 1435 | Discover selected sources and preview. No adoption commit. |
-| specify | 1605 | 1382 | Explicit creation with scoped criteria and revision. |
-| clarify | 1697 | 1474 | Working notes and previews only. No binding decision. |
+| constitution | 2012 | 1794 | Consult, preview and apply amendments in chat. |
+| stack | 2007 | 1782 | Consult and publish against the exact basis. |
+| adopt | 2044 | 1819 | Discover, preview and publish before initialization. |
+| specify | 1712 | 1489 | Explicit creation with scoped criteria and revision. |
+| clarify | 2080 | 1857 | Record notes or apply a scoped decision. |
 | plan | 1623 | 1397 | Initial plan. Amend through change. |
 | delegation | 2868 | 2648 | Enroll auto or manage explicit grants. Require independent review. |
 | review | 2673 | 2449 | Route eligible reports to a reviewer or ask for human approval. |
 | implement | 2079 | 1858 | Inspect scope, mandate, begin, report and bounded evidence. |
 | test | 1747 | 1521 | Host observation only. CLI test is a separate Python check. |
 | converge | 1664 | 1442 | Scoped corrections with criterion links. No new dependencies. |
-| policy | 1649 | 1425 | Explain the request. Changes remain pending. |
-| discontinue | 2404 | 2185 | Cancel an unused correction after explicit chat confirmation. NO_GO remains pending. |
+| policy | 2037 | 1813 | Change working notes policy under current authority. |
+| discontinue | 2460 | 2241 | Cancel an unused correction under the effective chat mode. NO_GO remains pending. |
 | complete | 2678 | 2303 | Route acceptance and closure according to the active authority. |
 | list | 1513 | 1287 | Read available Features without initializing. |
 | status | 1559 | 1335 | Read compact progress. Fetch pages at the same revision. |
 | use | 1621 | 1394 | Inspect or explicitly select in one session. |
-| change | 1587 | 1363 | Revise authorized scope while retaining history. |
+| change | 1656 | 1432 | Revise authorized scope while retaining history. |
 
 This table describes catalog intent and the shared CLI boundary. Run
 `python -B -m tests.test_action_catalog` to measure each UTF-8 Markdown entry including metadata.
-The 18 commands total 34,116 bytes. The 18 skills including their invocation policies total
-30,718 bytes. The synthesized name/help index is 1,007 bytes per host. These are source sizes.
+The 18 commands total 36,033 bytes. The 18 skills including their invocation policies total
+32,635 bytes. The synthesized name/help index is 1,007 bytes per host. These are source sizes.
 Discovery checks the Codex initial prompt for zero EvoSpec action names and bodies using visible
 and hidden controls. OpenCode reports invocation metadata only. Its initial prompt size, actual
 model behavior, billed tokens, native permission UI and personal approval remain unverified.
@@ -126,7 +126,7 @@ desktop behavior, comparative performance or qualification of a new release arti
 ## v0.20.0 candidate checks
 
 The eight changes in [#236](https://github.com/Edulynch/OpenCode-EvoSpec/issues/236)
-landed in PRs #245–#252. The Windows checks below used disposable profiles and the candidate
+landed in PRs #245â€“#252. The Windows checks below used disposable profiles and the candidate
 source based on `9ece846`. No model turn or real approval was used.
 
 - [Codex CLI 0.180.0](https://github.com/openai/codex/commit/cc8ab2ea5654c15673ca3095fee461c88429a0c3)
@@ -366,7 +366,7 @@ is historical candidate-input evidence only. Neither that run nor the
 reference below qualifies v0.7.0; its exact-release qualification is recorded above.
 
 The frozen [#93](https://github.com/Edulynch/OpenCode-EvoSpec/pull/93)
-snapshot `dbeea3dfâ€¦` had G1â€“G3 PASS and a controlled G4 pass. Those historical
+snapshot `dbeea3dfÃ¢â‚¬Â¦` had G1Ã¢â‚¬â€œG3 PASS and a controlled G4 pass. Those historical
 results do not transfer to the #69 candidate.
 
 Reference snapshot: master [`00875503b881b1d7c5f834e44d2406b809546ec7`](https://github.com/Edulynch/OpenCode-EvoSpec/commit/00875503b881b1d7c5f834e44d2406b809546ec7),

@@ -647,6 +647,40 @@ class ExplicitWorkflowTests(unittest.TestCase):
         self.assertIn("constitution_history", self.call(CODEX, "constitution", "--history", "--revision", "1"))
         self.call(CODEX, *args[:-1], "1", error="ADOPTION_EXISTING_AUTHORITY")
 
+    def test_chat_mode_change_and_stack_recovery(self) -> None:
+        self.send(CODEX, "specify", 0, spec("First"))
+        data = {"stack_basis": self.call(CODEX, "stack")["stack_basis"], "stack_markdown": "# Python\n"}
+        args = ("stack", "--preview", json.dumps(data), "--revision", "1")
+        preview = self.call(CODEX, *args)
+        self.assertEqual(main(("integrate", "--global", "--approval", "manual"), StringIO()), 0)
+        self.call(CODEX, *args, "--auto", preview["proposal_id"], error="DECISION_AGREEMENT_REQUIRED")
+        self.call(CODEX, *args, "--relay", preview["proposal_id"], error="STALE_PROPOSAL")
+        token = self.call(CODEX, *args)["proposal_id"]
+        publish = os.replace
+
+        def interrupt(source: Path, target: Path) -> None:
+            if target == self.root / "specs/stack.md":
+                raise PermissionError("interrupted")
+            publish(source, target)
+
+        with patch.object(os, "replace", side_effect=interrupt):
+            self.call(CODEX, *args, "--relay", token, error="RECOVERY_INCOMPLETE")
+        self.send(self.oc, "resume", 1, {})
+        self.assertEqual(self.call(self.oc, "stack")["stack_markdown"], data["stack_markdown"])
+        self.call(CODEX, *args, "--relay", token, error="STALE_REVISION")
+        self.assertEqual(self.call(CODEX, "list")["revision"], 2)
+
+    def test_chat_restricted_grants(self) -> None:
+        fid = self.send(CODEX, "specify", 0, spec("First"))["feature"]["id"]
+        for rev, scope in enumerate(("review", "revoke"), 1):
+            grant = ("delegation", "--propose", scope, "--revision", str(rev))
+            token = self.call(CODEX, *grant)["proposal_id"]
+            self.call(CODEX, *grant, "--relay", token)
+            args = ("policy", "--preview", json.dumps({"feature_id": fid, "mode": "GROUPED"}), "--revision", str(rev + 1))
+            preview = self.call(CODEX, *args)
+            self.assertEqual(preview["approval"], "manual")
+            self.call(CODEX, *args, "--auto", preview["proposal_id"], error="DECISION_AGREEMENT_REQUIRED")
+
     def test_chat_governance(self) -> None:
         charter = {"constitution_markdown": "# Initial\n"}
         first = self.decide(self.oc, "constitution", 0, charter, "auto")

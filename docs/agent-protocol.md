@@ -109,7 +109,7 @@ Safe Unicode path spellings are retained exactly. Case and Unicode
 normalization are used only for conservative alias checks, not to rewrite the supplied path.
 
 Historical adoption receipts preserve the original sources, mappings, limitations and impact
-holds. The current integrations cannot confirm an adoption. Leave the proposal pending.
+holds. Registered clients use [chat decisions](standalone-cli.md#chat-decisions) to apply adoption. The public protocol cannot supply an observation or a chat receipt.
 
 ### Project Constitution
 
@@ -132,7 +132,7 @@ subsequent pages; each page includes `constitution_total`. History is not
 part of ordinary current status or the generic decision pages. Historical
 versions retain the admitted `constitution_markdown` or legacy `terms`.
 
-Constitution changes can be previewed. A supported host approval channel is unavailable.
+Registered clients can commit the exact preview in the same session through the chat decision boundary.
 
 ### Technology Stack operation
 
