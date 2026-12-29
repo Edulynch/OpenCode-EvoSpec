@@ -612,6 +612,101 @@ class ExplicitWorkflowTests(unittest.TestCase):
         })
         return str(result["default_feature_id"])
 
+    def decide(self, client: tuple[str, ...], action: str, revision: int, data: dict[str, Any], mode: str) -> dict[str, Any]:
+        args = (action, "--preview", json.dumps(data), "--revision", str(revision))
+        before = snapshot(self.root)
+        preview = self.call(client, *args)
+        self.assertEqual(preview["approval"], mode)
+        token = preview["proposal_id"]
+        flag = "--auto" if mode == "auto" else "--relay"
+        self.call(client, *args, "--relay" if mode == "auto" else "--auto", token, error="DECISION_AGREEMENT_REQUIRED")
+        self.call(client, *args, flag, "0" * 64, error="STALE_PROPOSAL")
+        self.assertEqual(snapshot(self.root), before)
+        result = self.call(client, *args, flag, token)
+        self.assertEqual(result["receipt"]["source"], "INTEGRATION_AUTO" if mode == "auto" else "AGENT_RELAYED")
+        self.assertEqual(result["revision"], revision + 1)
+        self.call(client, *args, flag, token, error="STALE_REVISION")
+        validate_continuity_state(json.loads(self.ledger.read_bytes()))
+        return result
+
+    def test_chat_adoption(self) -> None:
+        (self.root / "history.md").write_bytes(b"original")
+        inventory = self.call(CODEX, "adopt", "--discover", '{"sources":["history.md"]}')["adoption_inventory"]
+        draft = {"constitution_markdown": "# Project\n", "rationale": "Keep history.", "adoption": {
+            "sources": ["history.md"], "snapshot_id": inventory["id"], "limitations": ["Only README."]}}
+        args = ("adopt", "--preview", json.dumps(draft), "--revision", "0")
+        token = self.call(CODEX, *args)["proposal_id"]
+        self.call(self.oc, *args, "--auto", token, error="STALE_PROPOSAL")
+        self.call(CODEX, *args, "--auto", token, thread="12345678-1234-1234-1234-123456789abc", error="STALE_PROPOSAL")
+        draft.update(stack_basis=self.call(CODEX, "stack")["stack_basis"], stack_markdown="# Python\n")
+        self.call(CODEX, "adopt", "--preview", json.dumps(draft), "--revision", "0", "--auto", token, error="STALE_PROPOSAL")
+        self.assertFalse(self.ledger.exists())
+        self.decide(CODEX, "adopt", 0, draft, "auto")
+        self.assertEqual((self.root / "history.md").read_bytes(), b"original")
+        self.assertIn("adoption_history", self.call(self.oc, "adopt", "--history", "--revision", "1"))
+        self.assertIn("constitution_history", self.call(CODEX, "constitution", "--history", "--revision", "1"))
+        self.call(CODEX, *args[:-1], "1", error="ADOPTION_EXISTING_AUTHORITY")
+
+    def test_chat_mode_change_and_stack_recovery(self) -> None:
+        self.send(CODEX, "specify", 0, spec("First"))
+        data = {"stack_basis": self.call(CODEX, "stack")["stack_basis"], "stack_markdown": "# Python\n"}
+        args = ("stack", "--preview", json.dumps(data), "--revision", "1")
+        preview = self.call(CODEX, *args)
+        self.assertEqual(main(("integrate", "--global", "--approval", "manual"), StringIO()), 0)
+        self.call(CODEX, *args, "--auto", preview["proposal_id"], error="DECISION_AGREEMENT_REQUIRED")
+        self.call(CODEX, *args, "--relay", preview["proposal_id"], error="STALE_PROPOSAL")
+        token = self.call(CODEX, *args)["proposal_id"]
+        publish = os.replace
+
+        def interrupt(source: Path, target: Path) -> None:
+            if target == self.root / "specs/stack.md":
+                raise PermissionError("interrupted")
+            publish(source, target)
+
+        with patch.object(os, "replace", side_effect=interrupt):
+            self.call(CODEX, *args, "--relay", token, error="RECOVERY_INCOMPLETE")
+        self.send(self.oc, "resume", 1, {})
+        self.assertEqual(self.call(self.oc, "stack")["stack_markdown"], data["stack_markdown"])
+        self.call(CODEX, *args, "--relay", token, error="STALE_REVISION")
+        self.assertEqual(self.call(CODEX, "list")["revision"], 2)
+
+    def test_chat_restricted_grants(self) -> None:
+        fid = self.send(CODEX, "specify", 0, spec("First"))["feature"]["id"]
+        for rev, scope in enumerate(("review", "revoke"), 1):
+            grant = ("delegation", "--propose", scope, "--revision", str(rev))
+            token = self.call(CODEX, *grant)["proposal_id"]
+            self.call(CODEX, *grant, "--relay", token)
+            args = ("policy", "--preview", json.dumps({"feature_id": fid, "mode": "GROUPED"}), "--revision", str(rev + 1))
+            preview = self.call(CODEX, *args)
+            self.assertEqual(preview["approval"], "manual")
+            self.call(CODEX, *args, "--auto", preview["proposal_id"], error="DECISION_AGREEMENT_REQUIRED")
+
+    def test_chat_governance(self) -> None:
+        charter = {"constitution_markdown": "# Initial\n"}
+        first = self.decide(self.oc, "constitution", 0, charter, "auto")
+        self.assertEqual(main(("integrate", "--approval", "manual"), StringIO()), 0)
+        self.decide(CODEX, "constitution", 1, {"constitution_markdown": "# New\n", "supersedes": first["constitution_id"]}, "manual")
+        for n, client in enumerate((self.oc, CODEX), 2):
+            self.decide(client, "stack", n, {"stack_basis": self.call(client, "stack")["stack_basis"],
+                        "stack_markdown": f"# Python {n}\n"}, "manual")
+
+    def test_chat_feature_decisions(self) -> None:
+        fid = self.send(CODEX, "specify", 0, spec("Original"))["feature"]["id"]
+        self.decide(CODEX, "policy", 1, {"feature_id": fid, "mode": "GROUPED"}, "auto")
+        answer = {"feature_id": fid, "question": "Format?", "decision": "CSV"}
+        self.decide(self.oc, "clarify", 2, answer, "auto")
+        self.decide(CODEX, "policy", 3, {"feature_id": fid, "mode": "EXPLICIT"}, "auto")
+        self.decide(self.oc, "clarify", 4, {**answer, "question": "Delimiter?", "decision": "Comma"}, "manual")
+        self.decide(CODEX, "policy", 5, {"feature_id": fid, "mode": "STANDARD"}, "manual")
+        for n, client in enumerate((self.oc, CODEX)):
+            if n:
+                self.assertEqual(main(("integrate", "--approval", "manual"), StringIO()), 0)
+            rev = 6 + n * 3
+            correction = self.correction(rev)
+            self.call(client, "use", correction, "--revision", str(rev + 1))
+            self.decide(client, "discontinue", rev + 2, {"feature_id": correction, "reason": "Duplicate"},
+                        "manual" if n else "auto")
+
     def test_cancel_correction(self) -> None:
         original = self.send(CODEX, "specify", 0, spec("Original"))["feature"]["id"]
         revision = 1
@@ -698,9 +793,9 @@ class ExplicitWorkflowTests(unittest.TestCase):
                 guide = output.getvalue()
                 self.assertIn(action.effect, guide)
                 if action.name == "policy":
-                    self.assertIn("Blocked in the CLI", guide)
+                    self.assertIn("policy --preview", guide)
                 elif action.name == "discontinue":
-                    self.assertIn("review FEATURE --propose cancel --reason", guide)
+                    self.assertIn("discontinue --preview", guide)
                     self.assertIn("Verify CANCELED", guide)
                 elif action.name == "complete":
                     self.assertIn("--propose close", guide)

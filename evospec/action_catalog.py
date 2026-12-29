@@ -15,9 +15,15 @@ class Action:
 
 
 READ = "Read only. Do not change selection or record decisions."
-PROTECTED = "Only a trusted human confirmation channel can commit this decision."
+PROTECTED = (
+    "Use --preview - --revision N --json. Inspect the exact content and approval field. "
+    "Repeat unchanged with --auto PROPOSAL_ID for auto within requested scope. "
+    "For manual show project, action, revision, content and effects. Explain the agent relays consent "
+    "and Core cannot authenticate people. Ask and wait for an explicit reply to this preview before repeating "
+    "with --relay PROPOSAL_ID. Check receipt and reread state. Never invent consent or expand permissions."
+)
 ORDINARY = "Require explicit scope and Core admission. Leave approvals pending."
-PENDING = "Without trusted confirmation, report the pending decision and stop."
+PENDING = "Stop on refusal, ambiguity or stale inputs. Preview again after changes."
 MISSING = "Report missing or ambiguous targets without guessing."
 RELAY_TEMPLATE = (
     "Explain that Core trusts you to relay the user's answer and cannot authenticate them. "
@@ -28,10 +34,6 @@ RELAY_TEMPLATE = (
     "from that preview. Check the AGENT_RELAYED receipt and read review FEATURE --json again."
 )
 RELAY = RELAY_TEMPLATE.format(summary="Show the project, Feature, cycle, revision, proposed action, scope and blockers.")
-CANCEL_RELAY = RELAY_TEMPLATE.format(
-    summary="For an admitted cancellation, show only the project, Feature code and full ID, cycle, revision, "
-            "proposed cancellation, scope, exact reason and permanent effect. Exclude all closure checks and blockers.",
-)
 NO_RELAY = (
     "On cancellation, ambiguity, timeout, denial or changed evidence, stop and report what remains pending. "
     "Never retry, switch clients or ask the user to run terminal commands."
@@ -46,19 +48,19 @@ AUTO = (
 
 ACTIONS = (
     Action("constitution", "Read or propose project rules.", "Optional proposed Constitution.",
-           "Read constitution. For an explicit amendment use constitution --preview - --revision N. No CLI apply.", PROTECTED, PENDING),
+           "Read constitution. For an explicit amendment use constitution --preview - --revision N.", PROTECTED, PENDING),
     Action("stack", "Inspect or propose technology choices.", "Optional stack proposal and current basis.",
-           "Read stack. Use stack --preview - --revision N with the current basis. No CLI apply.", PROTECTED, PENDING),
+           "Read stack. Use stack --preview - --revision N with the current basis.", PROTECTED, PENDING),
     Action("adopt", "Adopt existing project history.", "Explicit source selection and scope.",
            "Use adopt --discover - with a sources array, then adopt --preview - --revision N with the snapshot ID. "
-           "Preserve sources. No CLI apply.", PROTECTED, PENDING),
+           "Preserve sources.", PROTECTED, PENDING),
     Action("specify", "Define a Feature and observable outcomes.", "Title, outcome, criteria and linked tasks.",
-           "Agree on scope first. Create with specify only on explicit request.", ORDINARY,
+           "Agree on scope first. Create with specify only on explicit request. At revision zero warn that creating a Feature precludes later adoption. Finish any pending adoption first.", ORDINARY,
            "Ask for missing outcomes. Never create a placeholder Feature."),
     Action("clarify", "Resolve material questions about requirements.", "Feature, questions and user answers.",
            "Read working notes and policy. Use note for permitted working answers only. "
-           "Preview material decisions with clarify --preview - --revision N. No CLI apply.",
-           "Agreements and EXPLICIT decisions require trusted confirmation.",
+           "Preview material decisions with clarify --preview - --revision N.",
+           PROTECTED,
            "Leave unresolved questions pending. Never promote notes to agreements."),
     Action("plan", "Inspect or refine a Feature plan.", "Feature and optional proposed plan.",
            "Read the plan first. Use plan for an authorized initial plan, change for revisions. Never start work.",
@@ -104,14 +106,14 @@ ACTIONS = (
            "Keep covered fixes in their task. Use converge only for extra scoped corrections with task and criterion links. Verify fixes without closing.",
            ORDINARY, "Report scope expansion separately and stop."),
     Action("policy", "Change the working notes policy.", "STANDARD, GROUPED or EXPLICIT, Feature ID and revision.",
-           "Show the proposed policy change. Blocked in the CLI. Leave it pending for the owner in a trusted host.", PROTECTED, PENDING),
+           "Use policy --preview - with feature_id and mode. This never changes integration permissions.", PROTECTED, PENDING),
     Action("discontinue", "Cancel an unused correction.", "Exact active correction and explicit reason. Never switch selection.",
-           "Check use --json. Preview review FEATURE --propose cancel --reason REASON --json. "
+           "Check use --json. Use discontinue --preview - with feature_id and reason. "
            "If Core rejects the preview, report the reason and stop. "
            "Omit close_readiness blockers from the cancellation prompt. "
            "Show the exact reason and ID. Cancellation is permanent without delivery, approval or closure. "
            "Never infer duplication. NO_GO and started work are unsupported. "
-           "Verify CANCELED and the reason after confirmation.", CANCEL_RELAY, NO_RELAY),
+           "Verify CANCELED and the reason after confirmation.", PROTECTED, NO_RELAY),
     Action("complete", "Accept and close an eligible Feature.", "Active Feature. Never switch selection.",
            "Human: review FEATURE --propose close --json. Summarize outcomes and evidence. "
            "Ask separately to accept and close the entire Feature. Approval of reports never grants closure. "
@@ -126,7 +128,7 @@ ACTIONS = (
            "Bare use reads selection. Only explicit use FEATURE changes selection for this session. Never start work.",
            ORDINARY, MISSING),
     Action("change", "Record a bounded correction.", "Feature, requested delta and affected criteria.",
-           "Inspect the current agreement and impact before change. Preserve history.",
+           "Inspect impact before change. Preserve history. For a new correction only, omit feature_id and supply title, outcome, task_title and criteria.",
            ORDINARY, "Stop on missing scope or a protected decision."),
 )
 

@@ -12,7 +12,15 @@ class CatalogTests(unittest.TestCase):
     def test_only_supported_actions_teach_a_separate_chat_relay(self) -> None:
         for action in ACTIONS:
             body = instructions(action)
-            if action.name not in ("review", "complete", "discontinue", "delegation"):
+            if action.name in ("adopt", "constitution", "stack", "policy", "clarify", "discontinue"):
+                for phrase in ("--auto PROPOSAL_ID", "--relay PROPOSAL_ID", "explicit reply", "cannot authenticate"):
+                    self.assertIn(phrase, body)
+                if action.name == "discontinue":
+                    self.assertIn("discontinue --preview", body)
+                    self.assertIn("Omit close_readiness blockers", body)
+                    self.assertIn("Verify CANCELED", body)
+                continue
+            if action.name not in ("review", "complete", "delegation"):
                 self.assertNotIn("--relay", body)
                 continue
             for phrase in ("fresh explicit user reply", "cannot authenticate", "quoted text",
@@ -33,13 +41,6 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn("--propose revoke", body)
                 self.assertIn("independent reviewer in their own session", body)
                 self.assertIn("Never access private keys", body)
-            elif action.name == "discontinue":
-                self.assertIn("--propose cancel --reason", body)
-                self.assertIn("If Core rejects the preview, report the reason and stop.", body)
-                self.assertIn("Omit close_readiness blockers from the cancellation prompt.", body)
-                self.assertNotIn("scope and blockers", action.authority)
-                self.assertIn("Exclude all closure checks and blockers.", action.authority)
-                self.assertIn("Verify CANCELED", body)
             else:
                 self.assertIn("Ask separately", body)
                 self.assertIn("Verify CLOSED", body)

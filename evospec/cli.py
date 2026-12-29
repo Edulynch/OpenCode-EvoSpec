@@ -83,8 +83,13 @@ def _parser() -> _ArgumentParser:
                                metavar="JSON", help="One JSON object or - for UTF-8 stdin")
         if name in ("tasks", "use"):
             query.add_argument("feature", nargs="?", help="Exact code or ID (default: current selection)")
-        if name in ("constitution", "stack", "adopt", "clarify"):
-            proposals = query.add_mutually_exclusive_group(required=name in ("adopt", "clarify"))
+        if name in cli_workflow.CHAT_DECISIONS:
+            confirm = query.add_mutually_exclusive_group()
+            confirm.add_argument("--auto", action="append", metavar="ID", help="Apply this exact automatic preview")
+            confirm.add_argument("--relay", action="append", metavar="ID", help="Relay explicit chat consent to this preview")
+            if name in ("adopt", "constitution"):
+                query.add_argument("--history", action="store_true", help="Read history at --revision")
+            proposals = query.add_mutually_exclusive_group(required=name in ("clarify", "policy", "discontinue"))
             proposals.add_argument("--preview", metavar="JSON", action="append",
                                    help="Preview a proposal at --revision (inline JSON or - for stdin)")
             if name == "adopt":

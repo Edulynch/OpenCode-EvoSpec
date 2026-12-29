@@ -71,7 +71,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(set(action.choices), {"help", "init", "status", "doctor", "integrate", "version", "update", "review",
                                                "list", "tasks", "constitution", "stack", "adopt", "clarify", "verify", "session",
                                                "use", "specify", "plan", "implement", "test", "note",
-                                               "change", "resume", "converge", "upgrade-docs", "delegation"})
+                                               "change", "resume", "converge", "upgrade-docs", "delegation", "policy", "discontinue"})
 
         with TemporaryDirectory(prefix="evospec-retired-cli-") as temporary:
             root = Path(temporary)

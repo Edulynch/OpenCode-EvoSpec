@@ -13,6 +13,11 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
 
+**Development after v0.24.0** Upgrade all readers and run `evospec integrate --refresh`
+before recording [chat decisions](standalone-cli.md#chat-decisions). Earlier builds can reject
+new decision sources and cancellation receipts. To keep governance manual choose
+`evospec integrate --approval manual` before upgrading. This also pauses delegated Feature decisions.
+
 **v0.24.0** New projects inherit `auto`. Existing integrations keep their grants.
 Update both hosts before [choosing an approval mode](standalone-cli.md#delegation).
 
@@ -28,8 +33,7 @@ Revoke the grant in the current build to return to human decisions. Keep the aud
 
 v0.21.0 removed the plugin, MCP, Direct, private confirmation and `direct --ordinary`.
 The [v0.20.0 package][release] still uses the earlier adapters. It lacks `init`, individual
-skills and terminal review. Adoption, governance decisions, policy changes and `NO_GO`
-remain outside the [chat review](standalone-cli.md#chat-review) flow.
+skills and terminal review. `NO_GO` remains outside the [chat review](standalone-cli.md#chat-review) flow.
 
 In chat you trust the agent to relay your reply. Core checks the exact proposal and records
 the intermediary. It cannot verify who replied. Check the selected count before approving.

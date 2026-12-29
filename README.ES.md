@@ -48,7 +48,7 @@ evospec doctor
 Busca `Readiness: READY` y vuelve a abrir el cliente en esa raíz. La instalación añade solo las
 acciones elegidas. Conserva el historial sin crear funcionalidades. Para incorporar trabajo previo,
 pide a `/evospec.adopt` o `$evospec-adopt` que examine archivos concretos. Revisa la propuesta
-y deja pendiente la adopción. Esta versión solo permite previsualizarla.
+y terminá la adopción antes de crear la primera Feature en la versión de desarrollo.
 
 <a id="your-first-task"></a>
 
@@ -123,9 +123,10 @@ Elige la columna de tu cliente. Las guías de [OpenCode](docs/opencode.ES.md) y
 | 📍 `/evospec.use` | `$evospec-use` | Consulta o elige una funcionalidad en esta sesión. |
 | ✏️ `/evospec.change` | `$evospec-change` | Ajusta el alcance y conserva el historial. |
 
-Las acciones explícitas permiten previsualizar cambios de reglas y tecnologías, la adopción y
-las aclaraciones de requisitos. Aplicar esas decisiones, cambiar la política o detener la entrega
-queda pendiente. La CLI actual carece de ese canal. La [matriz de compatibilidad][matrix]
+La versión de desarrollo permite aplicar la adopción, la Constitución, el Stack, las aclaraciones,
+la política de notas y la cancelación de correcciones elegibles desde ambos chats. Sigue el
+[modo de aprobación](docs/standalone-cli.md#chat-decisions) del proyecto. Actualiza todos los
+lectores y ambas integraciones antes de registrar decisiones. La [matriz de compatibilidad][matrix]
 distingue la detección de acciones, las pruebas por CLI y la validación en sesiones reales.
 
 <a id="evospec-cli"></a>
