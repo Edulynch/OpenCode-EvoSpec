@@ -726,8 +726,80 @@ class ChatDelegationTests(unittest.TestCase):
         self.assertIn("owner_only", detail)
         self.assertNotIn("Prepare a kit", detail)
 
-    def test_chat_grant_review_accept_close_and_revoke_without_keys(self) -> None:
+    def test_auto_enrollment_and_manual_pause_through_both_clients(self) -> None:
+        activate = {"phase": "activate"}
+        self.assertEqual(self.cli(self.cx, "delegation")["delegation"]["state"], "AUTO_AVAILABLE")
+        result = self.write(self.cx, "delegation", activate)
+        self.assertEqual(result["receipt"]["source"], "INTEGRATION_AUTO")
+        self.assertEqual(result["delegation"]["state"], "ACTIVE")
+        self.write(self.oc, "delegation", activate, "DELEGATION_REQUIRED")
+        self.prepare()
+        self.write(self.cx, "delegation", self.decision("review"), "SELF_REVIEW")
+        self.apply_decision("review")
+        pending = self.write(self.oc, "delegation", self.decision("accept"))
+        self.assertEqual(main(("integrate", "--approval", "manual"), StringIO()), 0)
+        self.assertEqual(self.cli(self.oc, "delegation")["delegation"]["state"], "HUMAN_ONLY")
+        self.write(self.oc, "delegation", {**self.decision("accept"), "phase": "apply",
+                                          "proposal_id": pending["proposal_id"]}, "DELEGATION_REQUIRED")
+        self.assertEqual(main(("integrate", "--approval", "inherit"), StringIO()), 0)
+        self.apply_decision("accept")
+        self.assertEqual(self.apply_decision("close")["status"], "CLOSED")
+        self.assertEqual(self.grant("revoke")["delegation"]["state"], "REVOKED")
+        self.write(self.oc, "delegation", activate, "DELEGATION_REQUIRED")
+
+    def test_upgrade_preserves_existing_grant_and_global_manual_pauses_it(self) -> None:
+        prior = self.grant("review")
+        from evospec.persistence import load_integration_index
+
+        index = next(self.root.parent.rglob("projects.json"))
+        identity = load_integration_index()[self.root]
+        index.write_text(json.dumps({"schema": 1, "projects": {str(self.root): identity}}), encoding="utf8")
+        before = self.ledger.read_bytes()
+        status = self.cli(self.cx, "delegation")["delegation"]
+        self.assertEqual(status["approval_source"], "legacy")
+        self.assertEqual(status["state"], "ACTIVE")
+        self.assertEqual(status["permissions"], ["review"])
+        self.assertEqual(main(("integrate", "--global", "--approval", "manual"), StringIO()), 0)
+        self.assertEqual(self.cli(self.oc, "delegation")["delegation"]["state"], "HUMAN_ONLY")
+        self.assertEqual(main(("integrate", "--approval", "auto"), StringIO()), 0)
+        self.assertEqual(self.cli(self.cx, "delegation")["delegation"]["grant_id"], prior["receipt"]["id"])
+        self.write(self.oc, "delegation", {"phase": "activate"}, "DELEGATION_REQUIRED")
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_registration_change_or_invalid_index_blocks_auto(self) -> None:
+        index = next(self.root.parent.rglob("projects.json"))
+        original = index.read_bytes()
+        corrupt = json.loads(original)
+        corrupt["default_approval"] = "unexpected"
+        index.write_text(json.dumps(corrupt), encoding="utf8")
+        self.write(self.cx, "delegation", {"phase": "activate"}, "DELEGATION_REQUIRED")
+        index.write_bytes(original)
+        self.write(self.cx, "delegation", {"phase": "activate"})
+        with patch("evospec.integrations.project_directory_id", return_value=(1, 2)):
+            snapshot = WorkflowService.open(self.root).continuity("delegation", None, CODEX, {"phase": "inspect"})
+            summary = snapshot["delegation"]
+            assert isinstance(summary, dict)
+            self.assertEqual(summary["state"], "HUMAN_ONLY")
+
+    def test_global_manual_and_project_override(self) -> None:
+        def mode(*args: str) -> None:
+            self.assertEqual(main(("integrate", *args), StringIO()), 0)
+
+        mode("--global", "--approval", "manual")
+        self.write(self.cx, "delegation", {"phase": "activate"}, "DELEGATION_REQUIRED")
+        mode("--approval", "auto")
+        self.write(self.oc, "delegation", {"phase": "activate"})
+        listing = StringIO()
+        self.assertEqual(main(("integrate", "list"), listing), 0)
+        self.assertIn("Global approval: manual", listing.getvalue())
+        self.assertIn("approval: auto (project)", listing.getvalue())
+        mode("--approval", "inherit")
         self.assertEqual(self.cli(self.cx, "delegation")["delegation"]["state"], "HUMAN_ONLY")
+        mode("--global", "--approval", "auto")
+        self.assertEqual(self.cli(self.oc, "delegation")["delegation"]["state"], "ACTIVE")
+
+    def test_chat_grant_review_accept_close_and_revoke_without_keys(self) -> None:
+        self.assertEqual(self.cli(self.cx, "delegation")["delegation"]["state"], "AUTO_AVAILABLE")
         first = self.grant(self.all)
         status = self.cli(self.oc, "delegation")["delegation"]
         self.assertEqual(status["authorization"], "AGENT_RELAYED")
@@ -803,7 +875,7 @@ class ChatDelegationTests(unittest.TestCase):
         args = ("delegation", "--propose", self.all)
         proposal = self.cli(self.cx, *args)
         key = Path(self.cli(self.cx, "delegation")["owner_key_path"])
-        key.parent.mkdir()
+        key.parent.mkdir(exist_ok=True)
         key.write_bytes(b"not even a valid key")
         self.cli(self.cx, *args, "--revision", str(self.rev), "--relay", proposal["proposal_id"],
                  error="OWNER_KEY_REQUIRED")

@@ -20,6 +20,7 @@ from .persistence import (
     RecoveryError,
     _atomic_replace,
     integration_registry_content,
+    load_approval_index,
     load_integration_providers,
     update_integration_index,
 )
@@ -274,7 +275,8 @@ def _registration_id(root: Path) -> tuple[int, int, int] | None:
     return info.st_dev, info.st_ino, info.st_ctime_ns
 
 
-def record_integration_project(root: Path, directory_id: tuple[int, int], *, remove: bool) -> None:
+def record_integration_project(root: Path, directory_id: tuple[int, int], *, remove: bool,
+                               new_project: bool = False) -> None:
     """Record successful explicit CLI operations, not dry runs or batch refreshes."""
     if project_directory_id(root) != directory_id:
         raise IntegrationRegistryError("project root was replaced")
@@ -283,7 +285,20 @@ def record_integration_project(root: Path, directory_id: tuple[int, int], *, rem
         if remove:
             update_integration_index(root, directory_id, None)
         return
-    update_integration_index(root, directory_id, (*directory_id, *registration))
+    update_integration_index(root, directory_id, (*directory_id, *registration), new_project=new_project)
+
+
+def approval_mode(root: Path) -> tuple[str, str]:
+    """An absent or stale enrollment must never inherit automatic authority."""
+    try:
+        index = load_approval_index()
+        identity = index.projects.get(root)
+        if identity is None:
+            return "manual", "unregistered"
+        check_indexed_project(root, identity)
+        return index.approval(root)
+    except (IntegrationRegistryError, OSError, RecoveryError, RuntimeError):
+        return "manual", "unverified"
 
 
 def check_indexed_project(root: Path, identity: ProjectIdentity) -> None:

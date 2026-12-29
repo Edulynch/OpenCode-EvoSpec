@@ -61,17 +61,17 @@ Agree on the result. Ask for `plan` if you need a breakdown, then request `imple
 Try reopening the app offline. Use `review` to compare what happened with the agreed checks.
 A report can be ready for your review while the Feature is still open.
 
-**Decide in chat.** Use `/evospec.review 001` or `$evospec-review 001` to inspect and select
+**Manual approval in chat.** Use `/evospec.review 001` or `$evospec-review 001` to inspect and select
 reports. Confirm the displayed selection. To accept and close the active Feature, invoke
 `/evospec.complete` or `$evospec-complete` and confirm separately. Cancelling keeps prior approvals.
 In [chat review](docs/standalone-cli.md#chat-review), you trust the agent to relay your answer.
 Core cannot verify who replied. [Terminal review](docs/standalone-cli.md#terminal-review)
 remains available for direct confirmation.
 
-**Delegate decisions.** Use `/evospec.delegation` or `$evospec-delegation` to grant project
-permissions once. An independent reviewer can then approve eligible reports, accept the Feature
-and close it within that scope. See the [Kael example](docs/opencode.md#delegation)
-and [delegation limits](docs/standalone-cli.md#delegation).
+**Automatic approval.** New projects use `auto`. An independent reviewer can approve eligible
+reports, accept the Feature and close it. To decide yourself, run `evospec integrate --approval manual`
+in the project or `evospec integrate --global --approval manual` for your account.
+See [configuration and limits](docs/standalone-cli.md#delegation).
 
 <a id="resume"></a>
 

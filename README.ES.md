@@ -63,17 +63,17 @@ Acuerda el resultado. Pide `plan` si necesitas dividir el trabajo y luego solici
 Vuelve a abrir la aplicación sin conexión. Usa `review` para comparar lo ocurrido con los criterios.
 Un informe puede estar listo para revisión mientras la funcionalidad sigue abierta.
 
-**Decide en el chat.** Usa `/evospec.review 001` o `$evospec-review 001` para examinar y elegir
+**Aprobación manual en el chat.** Usa `/evospec.review 001` o `$evospec-review 001` para examinar y elegir
 los informes. Confirma la selección que se muestra. Para aceptar y cerrar la funcionalidad activa,
 invoca `/evospec.complete` o `$evospec-complete` y confirma por separado. Cancelar conserva lo aprobado.
 En la [revisión por chat](docs/standalone-cli.md#chat-review) confías en que el agente transmita
 tu respuesta. Core no puede comprobar quién respondió. Para confirmar directamente sigue disponible
 la [revisión en terminal](docs/standalone-cli.md#terminal-review).
 
-**Delega decisiones.** Con `/evospec.delegation` o `$evospec-delegation` puedes conceder permisos
-una sola vez por proyecto. Dentro de ese alcance, un revisor independiente puede aprobar los
-informes que cumplan los requisitos, aceptar la funcionalidad y cerrarla. Consulta el
-[ejemplo con Kael](docs/opencode.ES.md#delegation) y los [límites de la delegación](docs/standalone-cli.md#delegation).
+**Aprobación automática.** Los proyectos nuevos usan `auto`. Un revisor independiente puede
+aprobar informes, aceptar la funcionalidad y cerrarla. Para decidir tú, ejecuta
+`evospec integrate --approval manual` en el proyecto o `evospec integrate --global --approval manual`
+para tu usuario. Consulta la [configuración y los límites](docs/standalone-cli.md#delegation).
 
 <a id="resume"></a>
 

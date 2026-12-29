@@ -8,6 +8,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import dataclass, field
 from collections.abc import Callable, Iterator
 from hashlib import sha256
 from pathlib import Path
@@ -1173,22 +1174,59 @@ def _assert_index_handle(fd: int, before: os.stat_result) -> None:
         raise IntegrationRegistryError("integration index handle is not privately writable")
 
 
-def _read_project_index(path: Path) -> dict[Path, ProjectIdentity]:
+@dataclass
+class IntegrationIndex:
+    projects: dict[Path, ProjectIdentity] = field(default_factory=dict)
+    overrides: dict[Path, str] = field(default_factory=dict)
+    default_approval: str = "auto"
+
+    def approval(self, root: Path) -> tuple[str, str]:
+        override = self.overrides.get(root)
+        if override == "legacy":
+            return "manual", "global" if self.default_approval == "manual" else "legacy"
+        return (override, "project") if override else (self.default_approval, "global")
+
+    def serialize(self) -> bytes:
+        entries: dict[str, JsonValue] = {}
+        for root, identity in self.projects.items():
+            entry: dict[str, JsonValue] = {"identity": list(identity)}
+            if root in self.overrides:
+                entry["approval"] = self.overrides[root]
+            entries[str(root)] = entry
+        return encode_json({"schema": 2, "default_approval": self.default_approval, "projects": entries})
+
+
+def _read_project_index(path: Path) -> IntegrationIndex:
     try:
         before = _index_file_info(path)
     except FileNotFoundError:
-        return {}
+        return IntegrationIndex()
     with path.open("rb") as handle:
         _assert_index_handle(handle.fileno(), before)
         raw = decode_json(handle.read().decode("utf-8"))
-    if (
-        not isinstance(raw, dict) or set(raw) != {"schema", "projects"}
-        or type(raw["schema"]) is not int or raw["schema"] != 1
-        or not isinstance(raw["projects"], dict)
-    ):
+    if (not isinstance(raw, dict) or type(raw.get("schema")) is not int
+            or raw["schema"] not in (1, 2) or "projects" not in raw or not isinstance(raw["projects"], dict)):
         raise DecodeError("invalid integration index schema")
-    projects: dict[Path, ProjectIdentity] = {}
-    for location, identity in raw["projects"].items():
+    legacy = raw["schema"] == 1
+    expected = {"schema", "projects"} if legacy else {"schema", "projects", "default_approval"}
+    default = raw.get("default_approval", "auto")
+    if set(raw) != expected or not isinstance(default, str) or default not in ("auto", "manual"):
+        raise DecodeError("invalid integration approval default")
+    index = IntegrationIndex(default_approval=default)
+    projects = index.projects
+    for location, entry in cast(dict[str, JsonValue], raw["projects"]).items():
+        if legacy:
+            identity = entry
+            index.overrides[Path(location)] = "legacy"
+        else:
+            if not isinstance(entry, dict) or set(entry) not in ({"identity"}, {"identity", "approval"}):
+                raise DecodeError("invalid integration project")
+            identity = entry["identity"]
+            if "approval" in entry:
+                mode = entry["approval"]
+                if not isinstance(mode, str) or mode not in ("auto", "manual", "legacy"):
+                    raise DecodeError("invalid integration approval")
+                index.overrides[Path(location)] = mode
         root = Path(location)
         if (
             not root.is_absolute() or root == Path(root.anchor) or root.drive.startswith("\\\\")
@@ -1199,10 +1237,10 @@ def _read_project_index(path: Path) -> dict[Path, ProjectIdentity]:
         ):
             raise DecodeError("invalid integration index entry")
         projects[root] = cast(ProjectIdentity, tuple(identity))
-    return projects
+    return index
 
 
-def load_integration_index() -> dict[Path, ProjectIdentity]:
+def load_approval_index() -> IntegrationIndex:
     """Read the last published locator snapshot without creating a lock or directory."""
     try:
         return _read_project_index(_project_index_path())
@@ -1210,6 +1248,10 @@ def load_integration_index() -> dict[Path, ProjectIdentity]:
         raise IntegrationRegistryError(f"integration index cannot be read: {error.strerror or error}") from error
     except (OSError, UnicodeError, DecodeError) as error:
         raise IntegrationRegistryError("integration index cannot be read") from error
+
+
+def load_integration_index() -> dict[Path, ProjectIdentity]:
+    return load_approval_index().projects
 
 
 @contextmanager
@@ -1246,29 +1288,13 @@ def _project_index_lock(path: Path) -> Iterator[None]:
                 yield  # Closing the descriptor releases the lock, without unlinking it.
 
 
-def update_integration_index(
-    root: Path, directory_id: tuple[int, int], identity: ProjectIdentity | None,
-) -> None:
-    """Publish one physical root's locator entry without replacing unrelated entries."""
+def _edit_index(edit: Callable[[IntegrationIndex], bool]) -> None:
     try:
         path = _project_index_path()
-        if identity is None and root not in _read_project_index(path):
-            return
         with _project_index_lock(path.with_name("projects.lock")):
-            projects = _read_project_index(path)
-            prior = projects.get(root)
-            if identity is None:
-                if prior is None or prior[:2] != directory_id:
-                    return
-                del projects[root]
-            elif prior == identity:
-                return
-            else:
-                projects[root] = identity
-            serialized: dict[str, JsonValue] = {
-                str(location): list(current) for location, current in projects.items()
-            }
-            _atomic_replace(path, encode_json({"schema": 1, "projects": serialized}), FileOperations())
+            index = _read_project_index(path)
+            if edit(index):
+                _atomic_replace(path, index.serialize(), FileOperations())
     except (OSError, UnicodeError, DecodeError, AtomicFailure) as error:
         cause = error.__cause__ if isinstance(error, AtomicFailure) else error
         if isinstance(cause, PermissionError):
@@ -1276,6 +1302,52 @@ def update_integration_index(
                 f"integration index could not be updated: {cause.strerror or cause}",
             ) from error
         raise IntegrationRegistryError("integration index could not be updated") from error
+
+
+def update_integration_index(
+    root: Path, directory_id: tuple[int, int], identity: ProjectIdentity | None, *, new_project: bool = False,
+) -> None:
+    """Only an explicit first installation can enroll an inheriting project."""
+    def edit(index: IntegrationIndex) -> bool:
+        prior = index.projects.get(root)
+        if identity is None:
+            if prior is None or prior[:2] != directory_id:
+                return False
+            del index.projects[root]
+            index.overrides.pop(root, None)
+        elif prior == identity:
+            return False
+        else:
+            if prior is None or prior[:2] != directory_id:
+                if new_project and prior is None:
+                    index.overrides.pop(root, None)
+                else:
+                    index.overrides[root] = "legacy"
+            index.projects[root] = identity
+        return True
+
+    if identity is None and root not in load_integration_index():
+        return
+    _edit_index(edit)
+
+
+def set_approval(mode: str, root: Path | None = None, identity: ProjectIdentity | None = None) -> None:
+    """Publish a per-user default or a verified physical project's override."""
+    if mode not in ("auto", "manual") and not (root is not None and mode == "inherit"):
+        raise IntegrationRegistryError("invalid approval mode")
+
+    def edit(index: IntegrationIndex) -> bool:
+        if root is None:
+            index.default_approval = mode
+        elif identity is None or index.projects.get(root) != identity:
+            raise IntegrationRegistryError("project registration changed or missing")
+        elif mode == "inherit":
+            index.overrides.pop(root, None)
+        else:
+            index.overrides[root] = mode
+        return True
+
+    _edit_index(edit)
 
 
 __all__ = (

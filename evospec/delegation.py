@@ -1,4 +1,4 @@
-"""Project-scoped delegation with signed grants or explicit chat confirmation."""
+"""Project-scoped delegation from integration policy, explicit chat or signed authority."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import cast
 
 from .delegation_signatures import owner_key, owner_path, public_key, signature_text, signing_text, verify_signature
 from .domain import ContinuityError, ContinuityStateData, DelegationEvent, relay_client
-from .integrations import project_directory_id
+from .integrations import approval_mode, project_directory_id
 
 ATTESTATION = (
     "The actor attests to implementing the referenced work. The independent reviewer did not implement it, "
@@ -82,7 +82,7 @@ def _directory(root: Path) -> str:
 
 def _head(state: ContinuityStateData) -> DelegationEvent | None:
     return next((event for event in reversed(state.get("delegation_history", []))
-                 if event["source"] in ("OWNER_SIGNED", "AGENT_RELAYED")), None)
+                 if event["source"] != "DELEGATED"), None)
 
 
 def _allow_chat(repository_id: str) -> None:
@@ -108,7 +108,16 @@ def _check_anchor(root: Path, statement: dict[str, object]) -> None:
 def grant_status(root: Path, state: ContinuityStateData, feature_id: object = None) -> dict[str, object]:
     head = _head(state)
     summary: dict[str, object] = {"project": str(root), "state": "HUMAN_ONLY"}
+    mode, origin = approval_mode(root)
+    if origin != "unregistered":
+        summary.update(approval=mode, approval_source=origin)
     if head is None:
+        if mode == "auto":
+            try:
+                _allow_chat(state["repository_id"])
+            except ContinuityError as error:
+                return {**summary, "state": "BLOCKED", "reason": error.code}
+            return {**summary, "state": "AUTO_AVAILABLE", "permissions": list(ACTIONS)}
         return summary
     statement = head["statement"]
     summary.update(grant_version=statement["grant_version"], event_id=head["id"], authorization=head["source"])
@@ -116,6 +125,9 @@ def grant_status(root: Path, state: ContinuityStateData, feature_id: object = No
         return {**summary, "state": "REVOKED"}
     summary.update({k: statement[k] for k in _GRANT})
     summary["grant_id"] = head["id"]
+    # Legacy workflows retain their explicit grants until the user chooses a policy.
+    if mode == "manual" and (origin not in ("legacy", "unregistered") or head["source"] == "INTEGRATION_AUTO"):
+        return {**summary, "state": "HUMAN_ONLY"}
     if _expired(statement):
         return {**summary, "state": "EXPIRED"}
     try:
@@ -151,6 +163,20 @@ def common(root: Path, state: ContinuityStateData, session: str, data: dict[str,
         "schema": 1, "project": str(root), "repository_id": state["repository_id"], "directory_id": _directory(root),
         "session_id": session, "basis_revision": state["revision"], "action": data["action"], "reason": _reason(data.get("reason")),
     }
+
+
+def automatic_grant(root: Path, state: ContinuityStateData, session: str) -> DelegationEvent:
+    """Record policy enrollment independently of chat confirmation, once per project."""
+    if _head(state) or approval_mode(root)[0] != "auto":
+        raise ContinuityError("DELEGATION_REQUIRED", "automatic enrollment requires auto mode and no previous grant")
+    _allow_chat(state["repository_id"])
+    fields: dict[str, object] = {"action": "grant", "reason": "Automatic delegation from the integration policy."}
+    statement: dict[str, object] = {
+        **common(root, state, session, fields), "schema": 2, "owner": "INTEGRATION_AUTO",
+        "previous": None, "grant_version": state["revision"] + 1, **_CHAT_SCOPE, "permissions": list(ACTIONS),
+    }
+    return {"source": "INTEGRATION_AUTO", "id": _identifier(statement), "revision": state["revision"] + 1,
+            "statement": statement, "signatures": {}}
 
 
 def chat_statement(
@@ -203,6 +229,8 @@ def owner_statement(
 
 def guard_owner(root: Path, statement: dict[str, object]) -> None:
     _check_anchor(root, statement)
+    if statement["schema"] == 2 and statement["owner"] == "INTEGRATION_AUTO" and approval_mode(root)[0] != "auto":
+        raise ContinuityError("DELEGATION_REQUIRED", "automatic approval was disabled before commit")
     if statement["action"] == "grant" and _expired(statement):
         raise ContinuityError("DELEGATION_EXPIRED", "the grant expired before publication")
 
@@ -281,11 +309,16 @@ def validate_history(state: ContinuityStateData) -> None:
         chat = s["schema"] == 2
         if s["action"] in OWNER_ACTIONS:
             fields = _COMMON | _OWNER | (_GRANT if s["action"] == "grant" else set())
-            _require(event["source"] == ("AGENT_RELAYED" if chat else "OWNER_SIGNED") and set(s) == fields
+            automatic = event["source"] == "INTEGRATION_AUTO"
+            if automatic:
+                _require(chat and head is None and s["action"] == "grant" and s["permissions"] == list(ACTIONS)
+                         and s["features"] == "*" and s["expires_at"] is None, "invalid automatic enrollment")
+            expected_source = "INTEGRATION_AUTO" if automatic else "AGENT_RELAYED" if chat else "OWNER_SIGNED"
+            _require(event["source"] == expected_source and set(s) == fields
                      and type(s["grant_version"]) is int and s["grant_version"] == revision
                      and s["previous"] == (head["id"] if head else None), "invalid grant succession")
             if chat:
-                _require(s["owner"] == "AGENT_RELAYED" and (head is None or head["source"] == "AGENT_RELAYED"),
+                _require(s["owner"] == event["source"] and (head is None or head["source"] != "OWNER_SIGNED"),
                          "invalid chat owner or signed project downgrade")
             else:
                 _ = public_key(s["owner"])
@@ -322,6 +355,8 @@ def guard_grant(root: Path, state: ContinuityStateData, statement: dict[str, obj
     head = _head(state)
     if head is None or head["id"] != statement["grant_id"]:
         raise ContinuityError("DELEGATION_REQUIRED", "the grant changed")
+    if grant_status(root, state, statement["feature_id"])["state"] != "ACTIVE":
+        raise ContinuityError("DELEGATION_REQUIRED", "approval changed before commit")
     guard_owner(root, head["statement"])
 
 

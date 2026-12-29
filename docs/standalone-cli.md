@@ -28,14 +28,64 @@ Retired registrations require removal with their original executable.
 
 ## Delegation
 
-**v0.23.2.** Human review is the default. The owner can delegate review,
-acceptance and closure separately. A grant never authorizes release, deployment, cancellation,
-destructive operations or governance changes. Upgrade all readers and refresh both clients
-before the first grant. Older readers reject unfamiliar history even after revocation.
+### Choose automatic or human approval
+
+New projects initialized with `evospec init` inherit **auto**. This applies to both Codex and
+OpenCode. To require your own decisions, set `manual` before starting work. The user default
+applies to existing projects that inherit it as well as new installations. A project override wins.
+
+```sh
+evospec integrate --global --approval manual
+evospec integrate --approval auto
+evospec integrate --approval manual
+evospec integrate --approval inherit
+evospec integrate --global --approval auto
+evospec integrate list
+```
+
+Choose one command at a time. Run project commands from the registered root or use
+`evospec --project PATH integrate --approval manual`. `inherit` removes the project override.
+`list` shows the preference and its source. `delegation --json` shows the effective authority.
+Refresh installed actions with `evospec integrate --refresh` and reopen the host after upgrading.
+
+On a new project you can set the global preference before `init`. For example, to require owner
+decisions everywhere except a single project, set the global mode to `manual`, initialize both
+hosts there and then run `evospec integrate --approval auto` at that root.
+
+The per-user index lives at `~/.evospec-integrations/projects.json` on Windows and
+`~/.local/share/evospec-integrations/projects.json` on Unix. Schema 2 stores `default_approval`
+and maps each physical project path to its identity and optional approval override. Use the CLI
+to update it. A missing or unverifiable registration cannot enroll automatically. Readers of
+schema 1 cannot use schema 2. Upgrade all clients before changing the index.
+
+Older entries retain human review and existing explicit grants (shown as `legacy`).
+The initial integration of a project with an existing workflow also uses the legacy policy.
+Use `--approval inherit` to opt them into the default. An explicit global manual setting also
+pauses legacy grants. Switching to manual pauses delegated decisions, including outstanding
+proposals, while preserving history. Switching back resumes only valid grants. An expired,
+revoked, scoped or signed authorization keeps its limits. Automatic enrollment never replaces it.
+
+After creating the first Feature, the host reads `delegation --json`. For `AUTO_AVAILABLE`
+it sends `{"phase":"activate"}` on stdin to `delegation --revision N --data - --json` with
+the registered host prefix. Core records one `INTEGRATION_AUTO` receipt covering review, acceptance
+and closure of current and future Features. It advances the revision. Refresh status before work.
+An independent reviewer checks the evidence in their own registered session. For each eligible
+action they preview and apply the exact proposal, then check the `DELEGATED` receipt. The actor
+cannot review their own changes. If review is unavailable or human judgment is required, leave
+the decision pending for the owner. A grant never authorizes release, deployment, cancellation,
+destructive operations or governance changes.
+
+Use `manual` to suspend decisions while retaining the grant. To end authority permanently,
+revoke it. A revoked grant requires an explicit replacement, even after switching back to `auto`.
+For a provisioned owner key, follow the signed procedure.
+
+In `manual`, use [chat review](#chat-review) or [terminal review](#terminal-review).
+Approve the reports and confirm Feature acceptance and closure separately. To change the permissions
+of an existing delegation or revoke it, use the explicit flow below.
 
 ### Delegate in chat
 
-In a trusted project, ask `$evospec-delegation` or `/evospec.delegation` to delegate review,
+In a trusted project using `auto`, ask `$evospec-delegation` or `/evospec.delegation` to delegate review,
 acceptance and closure. Confirm the proposed permissions once. No key setup is needed.
 The permission covers current and future Features in this project until revoked.
 Ask the same action to inspect the grant, replace it with fewer permissions or revoke it.

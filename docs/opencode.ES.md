@@ -32,10 +32,13 @@ Las skills compartidas de Codex tienen la invocación automática desactivada.
 
 ## Delega la revisión, la aceptación y el cierre
 
-Consulta primero `/evospec.delegation`. Si la delegación figura como `ACTIVE` e incluye
-`review`, `accept` y `close`, ya puedes usarla. Si faltan permisos, pide que se deleguen
-los tres y comprueba el proyecto y el alcance antes de confirmar una sola vez. La delegación
-por chat cubre las funcionalidades actuales y futuras hasta que la revoques o la sustituyas.
+Los proyectos nuevos heredan `auto`. Con `/evospec.delegation` consulta el modo y los permisos.
+Si aparece `AUTO_AVAILABLE`, el cliente activa la delegación antes de implementar. Un revisor
+independiente puede aprobar la evidencia, aceptar la Feature y cerrarla. Si falta ese revisor,
+la decisión queda pendiente. Para decidir en el chat, usa `evospec integrate --approval manual`
+en la raíz o `evospec integrate --global --approval manual` para los proyectos que heredan
+la preferencia. Para volver al modo global usa `evospec integrate --approval inherit`.
+Consulta [precedencia y migración](standalone-cli.md#delegation).
 
 Si usas Kael en OpenCode, sustituye `001` por el código de tu funcionalidad y escribe en el chat:
 

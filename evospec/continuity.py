@@ -436,6 +436,10 @@ def _execute_operation(
             expected_revision, session_id, data, observation_source,
         )
     if state is None:
+        if operation == "delegation" and data == {"phase": "inspect"}:
+            if expected_revision is not None:
+                _expect_revision(expected_revision, 0)
+            return delegation.inspect_history(root, _empty_state(root), data)
         if operation == "list":
             _keys(data, {"feature_selector"})
             if "feature_selector" in data:
@@ -490,9 +494,12 @@ def _execute_operation(
                 _expect_revision(expected_revision, state["revision"])
             return delegation.inspect_history(root, state, data)
         _expect_revision(expected_revision, state["revision"])
-        if data.get("phase") not in ("preview", "apply"):
+        if data == {"phase": "activate"}:
+            event = delegation.automatic_grant(root, state, session_id)
+            statement = event["statement"]
+        elif data.get("phase") not in ("preview", "apply"):
             raise ContinuityError("INVALID_REQUEST", "use inspect, preview or apply")
-        if data.get("action") in delegation.ACTIONS:
+        elif data.get("action") in delegation.ACTIONS:
             from .delegation_evidence import decision_statement
 
             statement = decision_statement(store, state, session_id, data)
@@ -513,14 +520,15 @@ def _execute_operation(
             )
             return {"mode": "COMPOSED", "revision": written["revision"], "feature_id": statement["feature_id"],
                     "status": "CLOSED" if operation_name == "close" else "OPEN", "receipt": event}
-        chat = "scope" in data
-        if chat and data["phase"] == "apply" and agent_relay is None:
-            raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "relay an explicit reply to the current grant proposal")
-        statement = (delegation.chat_statement if chat else delegation.owner_statement)(root, state, session_id, data)
-        if data["phase"] == "preview":
-            return delegation.preview(statement)
-        event = (delegation.chat_event(statement, agent_relay) if chat
-                 else delegation.signed_event(statement, data.get("signatures")))
+        else:
+            chat = "scope" in data
+            if chat and data["phase"] == "apply" and agent_relay is None:
+                raise ContinuityError("DECISION_AGREEMENT_REQUIRED", "relay an explicit reply to the current grant proposal")
+            statement = (delegation.chat_statement if chat else delegation.owner_statement)(root, state, session_id, data)
+            if data["phase"] == "preview":
+                return delegation.preview(statement)
+            event = (delegation.chat_event(statement, agent_relay) if chat
+                     else delegation.signed_event(statement, data.get("signatures")))
         candidate = _copy_state(state)
         candidate.setdefault("delegation_history", []).append(event)
         candidate["revision"] = event["revision"]
@@ -2328,8 +2336,7 @@ def _mutate(
         elif report is not None:
             check["report"] = report
             # A descriptive or unavailable target remains reviewable by a person.
-            if ("delegation_history" in state
-                    and delegation.grant_status(root, state, feature_id)["state"] == "ACTIVE"):
+            if delegation.grant_status(root, state, feature_id)["state"] in ("ACTIVE", "AUTO_AVAILABLE"):
                 try:
                     digest = store.artifact_hash(criterion["check_target"])
                 except ContinuityError:

@@ -15,7 +15,7 @@ from .integrations import (
     EXPLICIT, IntegrationRegistry, IntegrationInspection, check_indexed_project, project_directory_id,
     record_integration_project,
 )
-from .persistence import IntegrationRegistryError, RecoveryError, load_integration_index
+from .persistence import IntegrationRegistryError, RecoveryError, load_integration_index, load_approval_index, set_approval
 from .update import check_update
 from .version import runtime_version as _version
 from .workflow import WorkflowService
@@ -110,6 +110,10 @@ def _parser() -> _ArgumentParser:
         help="Refresh, list, update or remove installed actions",
         description="Use init to install. Use integrate AGENT --remove to disconnect.")
     integration.add_argument("target", choices=("opencode", "codex", "list", "update"), nargs="?")
+    integration.add_argument("--approval", choices=("auto", "manual", "inherit"),
+                             help="Set project approval or inherit the user default")
+    integration.add_argument("--global", dest="user_default", action="store_true",
+                             help="Set the default for this user with --approval auto or manual")
     integration.add_argument("--dry-run", action="store_true")
     integration.add_argument("--remove", action="store_true")
     integration.add_argument("--refresh", action="store_true")
@@ -255,6 +259,7 @@ def _run_init(parser: _ArgumentParser, arguments: argparse.Namespace, output: Te
         root = Path(arguments.root or ".").expanduser().absolute()
         directory_id = project_directory_id(root)
         registry = IntegrationRegistry(ExplicitProvider(agent) for agent in EXPLICIT)
+        new_project = not any((root / ".evospec" / name).exists() for name in ("integrations.json", "continuity.json"))
         result = registry.initialize(root, set(agents), dry_run=arguments.dry_run)
     except (IntegrationRegistryError, OSError, RecoveryError, RuntimeError) as error:
         print(f"ERROR {error}", file=output)
@@ -265,12 +270,34 @@ def _run_init(parser: _ArgumentParser, arguments: argparse.Namespace, output: Te
     changes = result.changed
     if changes and not arguments.dry_run:
         changes = tuple(f"{name}: explicit actions installed" for name in sorted(set(agents)))
-    return _finish_integration(root, directory_id, changes, arguments.dry_run, False, output)
+    return _finish_integration(root, directory_id, changes, arguments.dry_run, False, output, new_project=new_project)
 
 
 def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, output: TextIO) -> int:
     listing = arguments.target == "list"
     batch = arguments.target == "update"
+    if arguments.user_default or arguments.approval:
+        if arguments.target or arguments.refresh or arguments.remove or arguments.dry_run:
+            parser.error("set approval separately from integration operations")
+        if arguments.user_default and (arguments.root is not None or arguments.approval not in ("auto", "manual")):
+            parser.error("use --global --approval auto|manual without --project")
+        try:
+            if arguments.user_default:
+                set_approval(arguments.approval)
+                print(f"Global approval: {arguments.approval}", file=output)
+            else:
+                project = Path(arguments.root or ".").expanduser().resolve(strict=True)
+                identity = load_integration_index().get(project)
+                if identity is None:
+                    raise IntegrationRegistryError("initialize the project before setting approval")
+                check_indexed_project(project, identity)
+                set_approval(arguments.approval, project, identity)
+                mode, origin = load_approval_index().approval(project)
+                print(f"{project}: approval {mode} ({origin})", file=output)
+            return 0
+        except (IntegrationRegistryError, OSError, RecoveryError, RuntimeError) as error:
+            print(f"ERROR {error}", file=output)
+            return 2
     if arguments.refresh and arguments.target is not None:
         parser.error("--refresh cannot be combined with an integration target")
     if arguments.refresh and arguments.remove:
@@ -305,10 +332,10 @@ def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, out
 
 
 def _finish_integration(root: Path, directory_id: tuple[int, int], changed: tuple[str, ...],
-                        dry_run: bool, remove: bool, output: TextIO) -> int:
+                        dry_run: bool, remove: bool, output: TextIO, *, new_project: bool = False) -> int:
     if not dry_run:
         try:
-            record_integration_project(root, directory_id, remove=remove)
+            record_integration_project(root, directory_id, remove=remove, new_project=new_project)
         except (IntegrationRegistryError, OSError, RecoveryError) as error:
             print(f"WARNING project operation completed; inventory not confirmed: {error}", file=output)
     print(" | ".join(changed) if changed else "CURRENT", file=output)
@@ -316,7 +343,10 @@ def _finish_integration(root: Path, directory_id: tuple[int, int], changed: tupl
 
 
 def _indexed_integrations(output: TextIO, *, listing: bool, dry_run: bool) -> int:
-    entries = load_integration_index()
+    index = load_approval_index()
+    entries = index.projects
+    if listing:
+        print(f"Global approval: {index.default_approval}", file=output)
     if not entries:
         print("No indexed integrations.", file=output)
     skipped = False
@@ -324,8 +354,10 @@ def _indexed_integrations(output: TextIO, *, listing: bool, dry_run: bool) -> in
         try:
             if listing:
                 check_indexed_project(root, identity)
+                mode, origin = index.approval(root)
                 hosts = _inspect_hosts(root, output, indexed=True)
                 label = " | ".join(f"{name}: {inspection.label}" for name, inspection in hosts.items())
+                label += f" | approval: {mode} ({origin})"
             else:
                 result = IntegrationRegistry(_hosts().values()).refresh(root, dry_run=dry_run, indexed=identity)
                 if result.conflicts:

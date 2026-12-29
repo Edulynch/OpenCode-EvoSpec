@@ -103,7 +103,7 @@ def decision_statement(
     common = delegation.common(root, state, session, data)
     head = delegation.active_grant(root, state, action, fid)
     grant = head["statement"]
-    chat = head["source"] == "AGENT_RELAYED"
+    chat = head["source"] != "OWNER_SIGNED"
     if data["phase"] == "apply":
         fields.add("proposal_id" if chat else "signatures")
     if set(data) != fields:

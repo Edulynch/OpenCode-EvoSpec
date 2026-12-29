@@ -20,11 +20,13 @@ Las skills de `.agents/skills/` requieren una llamada explícita. Abre un hilo n
 El cliente debe proporcionar su propio identificador de hilo. Nunca lo definas a mano.
 La instalación deja intacta la configuración de MCP y los hooks.
 
-En v0.23.2, `$evospec-delegation` muestra los permisos vigentes.
-Puedes pedir «Delega la revisión, aceptación y cierre de las Features de este proyecto».
-Confirma el alcance una vez. Se mantiene hasta que pidas revocarlo. El cliente transmite
-tu decisión y debe asignar un revisor independiente. Sin revisor, decides tú.
-Consulta los [límites de la delegación por chat y la opción con firmas](standalone-cli.md#delegation).
+Los proyectos nuevos heredan `auto`. Con `$evospec-delegation` consulta el modo y los permisos.
+Si aparece `AUTO_AVAILABLE`, el cliente activa la delegación antes de implementar. Un revisor
+independiente puede aprobar la evidencia, aceptar la Feature y cerrarla. Si falta ese revisor,
+la decisión queda pendiente. Para decidir en el chat, usa `evospec integrate --approval manual`
+en la raíz o `evospec integrate --global --approval manual` para los proyectos que heredan
+la preferencia. Para volver al modo global usa `evospec integrate --approval inherit`.
+Consulta [precedencia y migración](standalone-cli.md#delegation).
 
 ## 🎯 Prueba el recorrido
 

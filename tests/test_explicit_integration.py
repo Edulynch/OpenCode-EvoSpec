@@ -41,6 +41,22 @@ class ExplicitTests(unittest.TestCase):
         self.assertEqual(main((*prefix, *args), output), code, output.getvalue())
         return output.getvalue()
 
+    def test_approval_defaults_only_for_new_installations(self) -> None:
+        self.cli(*BOTH)
+        self.assertIn("approval: auto (global)", self.cli("integrate", "list"))
+        self.cli("integrate", "--approval", "manual")
+        self.cli("integrate", "--refresh")
+        self.cli("init", "--agent", "codex")
+        self.assertIn("approval: manual (project)", self.cli("integrate", "list"))
+        existing = self.root.parent / "existing"
+        (existing / ".evospec").mkdir(parents=True)
+        (existing / ".evospec/continuity.json").write_bytes(b"existing")
+        self.cli(*BOTH, root=existing)
+        self.assertIn("approval: manual (legacy)", self.cli("integrate", "list"))
+        self.assertEqual((existing / ".evospec/continuity.json").read_bytes(), b"existing")
+        self.cli("integrate", "--approval", "inherit", root=existing)
+        self.assertIn("approval: auto (global)", self.cli("integrate", "list"))
+
     def test_init_refresh_update_and_selective_removal(self) -> None:
         config = self.root / ".codex/config.toml"
         config.parent.mkdir()
