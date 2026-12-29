@@ -13,7 +13,7 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
 
-**Development after v0.24.0** Upgrade all readers and run `evospec integrate --refresh`
+**v0.25.0** Upgrade all readers and run `evospec integrate --refresh`
 before recording [chat decisions](standalone-cli.md#chat-decisions). Earlier builds can reject
 new decision sources and cancellation receipts. To keep governance manual choose
 `evospec integrate --approval manual` before upgrading. This also pauses delegated Feature decisions.

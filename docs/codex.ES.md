@@ -6,7 +6,7 @@
 ## ⚡ Conecta el proyecto
 
 Los archivos de las skills individuales están en el [código fuente](standalone-cli.md#install-from-source)
-de v0.24.0. Si ya usas MCP o Direct, sigue la [migración](migration.ES.md#switch).
+de v0.25.0. Si ya usas MCP o Direct, sigue la [migración](migration.ES.md#switch).
 En una carpeta nueva o existente, comprueba primero los archivos que se instalarán.
 
 ```sh
@@ -29,7 +29,7 @@ la preferencia. Para volver al modo global usa `evospec integrate --approval inh
 Consulta [precedencia y migración](standalone-cli.md#delegation).
 
 Pide a `$evospec-adopt` que adopte los archivos seleccionados antes de crear una Feature.
-La versión de desarrollo aplica el [modo del proyecto](standalone-cli.md#chat-decisions).
+EvoSpec v0.25.0 aplica el [modo del proyecto](standalone-cli.md#chat-decisions).
 Mantén el mismo hilo para revisar y publicar. En modo manual confirma el contenido exacto.
 
 ## 🎯 Prueba el recorrido

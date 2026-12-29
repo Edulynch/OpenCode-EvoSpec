@@ -30,7 +30,7 @@ cuando el uso en proyectos reales demuestra una necesidad concreta.
 
 Elige la guía que corresponde a tu versión. Necesitas [uv][uv], Git y Python 3.11 o posterior.
 
-- 📦 **v0.24.0.**
+- 📦 **v0.25.0.**
   Los proyectos nuevos heredan `auto`. Usa `evospec integrate --approval manual` para decidir personalmente.
   Sigue la [guía de instalación][source] para usar las acciones de esta página.
   Comprueba `evospec init --help` antes de conectar el proyecto.
@@ -48,7 +48,7 @@ evospec doctor
 Busca `Readiness: READY` y vuelve a abrir el cliente en esa raíz. La instalación añade solo las
 acciones elegidas. Conserva el historial sin crear funcionalidades. Para incorporar trabajo previo,
 pide a `/evospec.adopt` o `$evospec-adopt` que examine archivos concretos. Revisa la propuesta
-y terminá la adopción antes de crear la primera Feature en la versión de desarrollo.
+y completa la adopción antes de crear la primera Feature.
 
 <a id="your-first-task"></a>
 
@@ -123,7 +123,7 @@ Elige la columna de tu cliente. Las guías de [OpenCode](docs/opencode.ES.md) y
 | 📍 `/evospec.use` | `$evospec-use` | Consulta o elige una funcionalidad en esta sesión. |
 | ✏️ `/evospec.change` | `$evospec-change` | Ajusta el alcance y conserva el historial. |
 
-La versión de desarrollo permite aplicar la adopción, la Constitución, el Stack, las aclaraciones,
+EvoSpec v0.25.0 permite aplicar la adopción, la Constitución, el Stack, las aclaraciones,
 la política de notas y la cancelación de correcciones elegibles desde ambos chats. Sigue el
 [modo de aprobación](docs/standalone-cli.md#chat-decisions) del proyecto. Actualiza todos los
 lectores y ambas integraciones antes de registrar decisiones. La [matriz de compatibilidad][matrix]

@@ -5,7 +5,7 @@
 
 ## ⚡ Connect the project
 
-The explicit skills are in [source](standalone-cli.md#install-from-source) for v0.24.0.
+The explicit skills are in [source](standalone-cli.md#install-from-source) for v0.25.0.
 If you use MCP or Direct, follow the [migration steps](migration.md#switch) first.
 In an empty or existing directory, preview the files before installing.
 
@@ -28,8 +28,8 @@ For human confirmation use `evospec integrate --approval manual` at the root or
 Run `evospec integrate --approval inherit` to return to the user default.
 See [precedence and migration](standalone-cli.md#delegation).
 
-Ask `$evospec-adopt` to adopt selected files before creating a Feature. In this development
-build, [chat decisions](standalone-cli.md#chat-decisions) follow the project mode. Keep the
+Ask `$evospec-adopt` to adopt selected files before creating a Feature. In v0.25.0,
+[chat decisions](standalone-cli.md#chat-decisions) follow the project mode. Keep the
 same thread for preview and publication. In manual mode inspect the text before confirming.
 
 ## 🎯 Try the workflow
