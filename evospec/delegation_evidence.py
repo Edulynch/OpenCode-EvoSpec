@@ -174,6 +174,7 @@ def review_packet(store: ContinuityPersistence, state: ContinuityStateData, stat
     feature = cast(ContinuityFeatureDocument, parsed["spec"])
     refs = cast(list[str], statement["evidence_refs"])
     return {
+        **({"opencode_sibling": "olympus-v1"} if str(statement["session_id"]).startswith("cli:opencode:") else {}),
         "outcome": feature["outcome"], "criteria": feature["criteria"],
         "tasks": [{"title": t["title"], "criteria_ids": t["criteria_ids"]}
                   for t in cast(list[ContinuityTaskDocument], parsed["tasks"])],

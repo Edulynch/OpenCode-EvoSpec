@@ -789,6 +789,78 @@ class ChatDelegationTests(unittest.TestCase):
             db.commit()
             blocked()
 
+    def test_opencode_private_advisor_requires_bound_executor_and_isolated_sibling(self) -> None:
+        from hashlib import sha256
+
+        from evospec.advisor import verify
+
+        folder = Path.home() / ".local/share/opencode"
+        folder.mkdir(parents=True)
+        proposal = "a" * 64
+        nonce = OPENCODE.split(":")[-1]
+        digest = sha256(f"olympus-v1:ses_root:ses_worker:{nonce}:{proposal}".encode()).hexdigest()
+        preview = {"revision": 7, "proposal_id": proposal, "olympus_binding": digest,
+                   "advisor_request": {"opencode_sibling": "olympus-v1"},
+                   "statement": {"session_id": OPENCODE, "reviewer": "INDEPENDENT_ADVISOR"}}
+        command = """'{"phase":"preview","advisor":true}' | evospec --client opencode """ \
+                  "--session OLYMPUS_SESSION delegation --revision 7 --data - --json"
+        tool = {"name": "shell", "state": {"status": "completed", "input": {"command": command},
+                "metadata": {"exit": 0, "truncated": False},
+                "content": [{"type": "text", "text": json.dumps({"continuity": preview})}]}}
+        with closing(sqlite3.connect(folder / "opencode.db")) as db:
+            db.executescript("""
+                CREATE TABLE session_v2(id,parent_id,directory,agent,fork_session_id,idle_outcome,
+                                        metadata,permission,time_created);
+                CREATE TABLE session_message(session_id,id,seq,type,data);
+                CREATE TABLE session_part(session_id,type,message_id,data,time_created);
+            """)
+            for agent, sid, meta, rules in (
+                ("kael", "ses_root", {}, None),
+                ("kovan", "ses_worker", {"olympusScopedKovan": "ses_worker", "olympusEvoOpened": True}, None),
+                ("vera", "ses_child", {"olympusAnalysisOnly": True},
+                 json.dumps([{"action": "*", "resource": "*", "effect": "deny"}])),
+            ):
+                db.execute("INSERT INTO session_v2 VALUES(?,?,?,?,NULL,'succeeded',?,?,8)",
+                           (sid, None if agent == "kael" else "ses_root", str(self.root), agent, json.dumps(meta), rules))
+            prompt = "You are a subagent spawned by another session.\nANALYSIS_ONLY\nEVOSPEC_REVIEW\n" + proposal
+            for i, (kind, data) in enumerate((
+                ("user", {"text": prompt}), ("assistant", {"agent": "vera", "finish": "stop"}), ("idle", {}),
+            )):
+                db.execute("INSERT INTO session_message VALUES('ses_child',?,?,?,?)", (i, i, kind, json.dumps(data)))
+            db.execute("INSERT INTO session_part VALUES('ses_child','text',1,?,9)",
+                       (json.dumps({"text": "EVOSPEC FAVORABLE " + proposal}),))
+            db.execute("INSERT INTO session_part VALUES('ses_worker','tool',0,?,7)", (json.dumps(tool),))
+            db.commit()
+            self.assertEqual(verify(self.root, OPENCODE, proposal), {
+                "parent": "ses_root", "executor": "ses_worker", "child": "ses_child",
+                "role": "vera", "proposal_id": proposal,
+            })
+            baseline = self.enterContext(closing(sqlite3.connect(":memory:")))
+            db.backup(baseline)
+            for sql in (
+                "UPDATE session_v2 SET permission='[]' WHERE agent='vera'",
+                "UPDATE session_v2 SET metadata='{}' WHERE agent='kovan'",
+                "UPDATE session_v2 SET metadata='{}' WHERE agent='vera'",
+                "UPDATE session_v2 SET parent_id='ses_other' WHERE agent='kovan'",
+                "UPDATE session_v2 SET agent='build' WHERE agent='kael'",
+                "UPDATE session_v2 SET fork_session_id='ses_other'",
+                "UPDATE session_part SET time_created=10",
+                "UPDATE session_part SET data=replace(data,'olympus-v1','unsupported')",
+                "UPDATE session_part SET data=replace(data,'false','true')",
+                "UPDATE session_part SET data=replace(data,'exit\": 0','exit\": 1')",
+                "UPDATE session_part SET data=replace(data,'{0}','other')".format(nonce),
+                "UPDATE session_part SET data=replace(data,'olympus_binding','unbound')",
+                "UPDATE session_message SET data=replace(data,'ANALYSIS_ONLY','SCOPED_WORK')",
+                "INSERT INTO session_part VALUES('ses_child','tool',2,'{}',9)",
+            ):
+                with self.subTest(sql=sql):
+                    db.execute(sql)
+                    db.commit()
+                    with self.assertRaises(ContinuityError) as blocked:
+                        verify(self.root, OPENCODE, proposal)
+                    self.assertEqual(blocked.exception.code, "ADVISOR_UNAVAILABLE")
+                    baseline.backup(db)
+
     def test_advisor_fork_excludes_only_proven_parent_history(self) -> None:
         from evospec.advisor import verify
 
