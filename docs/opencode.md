@@ -32,6 +32,10 @@ disabled.
 
 ## Delegate review, acceptance and closure
 
+In development, `INDEPENDENT_ADVISOR` lets one thread finish with a fresh advisor for each action.
+To require a separate session, run `evospec integrate --reviewer INDEPENDENT_SESSION`.
+Add `--global` for the user default. [Review guide](standalone-cli.md#independent-review).
+
 New projects inherit `auto`. Inspect `/evospec.delegation` for the effective policy.
 On `AUTO_AVAILABLE` the host activates delegation before implementation. An independent reviewer can
 approve eligible evidence, accept the Feature and close it. Without a reviewer the owner decides.

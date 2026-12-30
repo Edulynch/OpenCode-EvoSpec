@@ -20,7 +20,7 @@ from .persistence import (
     RecoveryError,
     _atomic_replace,
     integration_registry_content,
-    load_approval_index,
+    load_approval_index, SESSION,
     load_integration_providers,
     update_integration_index,
 )
@@ -289,16 +289,20 @@ def record_integration_project(root: Path, directory_id: tuple[int, int], *, rem
 
 
 def approval_mode(root: Path) -> tuple[str, str]:
+    return integration_policy(root)[:2]
+
+
+def integration_policy(root: Path) -> tuple[str, str, str, str]:
     """An absent or stale enrollment must never inherit automatic authority."""
     try:
         index = load_approval_index()
         identity = index.projects.get(root)
         if identity is None:
-            return "manual", "unregistered"
+            return "manual", "unregistered", SESSION, "unregistered"
         check_indexed_project(root, identity)
-        return index.approval(root)
+        return (*index.approval(root), *index.reviewer(root))
     except (IntegrationRegistryError, OSError, RecoveryError, RuntimeError):
-        return "manual", "unverified"
+        return "manual", "unverified", SESSION, "unverified"
 
 
 def check_indexed_project(root: Path, identity: ProjectIdentity) -> None:

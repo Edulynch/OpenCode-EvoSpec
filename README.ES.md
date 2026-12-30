@@ -70,6 +70,10 @@ En la [revisión por chat](docs/standalone-cli.md#chat-review) confías en que e
 tu respuesta. Core no puede comprobar quién respondió. Para confirmar directamente sigue disponible
 la [revisión en terminal](docs/standalone-cli.md#terminal-review).
 
+En la versión de desarrollo, `INDEPENDENT_ADVISOR` permite terminar en el mismo hilo con un asesor por acción.
+Para exigir otra sesión usá `evospec integrate --reviewer INDEPENDENT_SESSION`.
+Para aplicarlo globalmente agregá `--global`. [Guía de revisión](docs/standalone-cli.md#independent-review).
+
 **Aprobación automática.** Los proyectos nuevos usan `auto`. Un revisor independiente puede
 aprobar informes, aceptar la funcionalidad y cerrarla. Para decidir tú, ejecuta
 `evospec integrate --approval manual` en el proyecto o `evospec integrate --global --approval manual`

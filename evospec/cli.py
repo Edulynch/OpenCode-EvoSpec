@@ -15,7 +15,7 @@ from .integrations import (
     EXPLICIT, IntegrationRegistry, IntegrationInspection, check_indexed_project, project_directory_id,
     record_integration_project,
 )
-from .persistence import IntegrationRegistryError, RecoveryError, load_integration_index, load_approval_index, set_approval
+from .persistence import IntegrationRegistryError, RecoveryError, load_integration_index, load_approval_index, set_approval, set_reviewer, REVIEWERS
 from .update import check_update
 from .version import runtime_version as _version
 from .workflow import WorkflowService
@@ -115,10 +115,12 @@ def _parser() -> _ArgumentParser:
         help="Refresh, list, update or remove installed actions",
         description="Use init to install. Use integrate AGENT --remove to disconnect.")
     integration.add_argument("target", choices=("opencode", "codex", "list", "update"), nargs="?")
-    integration.add_argument("--approval", choices=("auto", "manual", "inherit"),
+    policy = integration.add_mutually_exclusive_group()
+    policy.add_argument("--reviewer", choices=(*REVIEWERS, "inherit"), help="Set independent review policy")
+    policy.add_argument("--approval", choices=("auto", "manual", "inherit"),
                              help="Set project approval or inherit the user default")
     integration.add_argument("--global", dest="user_default", action="store_true",
-                             help="Set the default for this user with --approval auto or manual")
+                             help="Set the default approval or reviewer for this user")
     integration.add_argument("--dry-run", action="store_true")
     integration.add_argument("--remove", action="store_true")
     integration.add_argument("--refresh", action="store_true")
@@ -281,24 +283,28 @@ def _run_init(parser: _ArgumentParser, arguments: argparse.Namespace, output: Te
 def _run_integration(parser: _ArgumentParser, arguments: argparse.Namespace, output: TextIO) -> int:
     listing = arguments.target == "list"
     batch = arguments.target == "update"
-    if arguments.user_default or arguments.approval:
+    if arguments.user_default or arguments.approval or arguments.reviewer:
+        label = "reviewer" if arguments.reviewer else "approval"
+        choice = arguments.reviewer or arguments.approval
+        configure = set_reviewer if arguments.reviewer else set_approval
         if arguments.target or arguments.refresh or arguments.remove or arguments.dry_run:
-            parser.error("set approval separately from integration operations")
-        if arguments.user_default and (arguments.root is not None or arguments.approval not in ("auto", "manual")):
-            parser.error("use --global --approval auto|manual without --project")
+            parser.error("set policy separately from integration operations")
+        if arguments.user_default and (arguments.root is not None or choice in (None, "inherit")):
+            parser.error("use --global --approval auto|manual or --reviewer POLICY without --project")
         try:
             if arguments.user_default:
-                set_approval(arguments.approval)
-                print(f"Global approval: {arguments.approval}", file=output)
+                configure(choice)
+                print(f"Global {label}: {choice}", file=output)
             else:
                 project = Path(arguments.root or ".").expanduser().resolve(strict=True)
                 identity = load_integration_index().get(project)
                 if identity is None:
-                    raise IntegrationRegistryError("initialize the project before setting approval")
+                    raise IntegrationRegistryError("initialize the project before setting policy")
                 check_indexed_project(project, identity)
-                set_approval(arguments.approval, project, identity)
-                mode, origin = load_approval_index().approval(project)
-                print(f"{project}: approval {mode} ({origin})", file=output)
+                configure(choice, project, identity)
+                index = load_approval_index()
+                mode, origin = index.reviewer(project) if arguments.reviewer else index.approval(project)
+                print(f"{project}: {label} {mode} ({origin})", file=output)
             return 0
         except (IntegrationRegistryError, OSError, RecoveryError, RuntimeError) as error:
             print(f"ERROR {error}", file=output)
@@ -352,6 +358,7 @@ def _indexed_integrations(output: TextIO, *, listing: bool, dry_run: bool) -> in
     entries = index.projects
     if listing:
         print(f"Global approval: {index.default_approval}", file=output)
+        print(f"Global reviewer: {index.default_reviewer}", file=output)
     if not entries:
         print("No indexed integrations.", file=output)
     skipped = False
@@ -363,6 +370,8 @@ def _indexed_integrations(output: TextIO, *, listing: bool, dry_run: bool) -> in
                 hosts = _inspect_hosts(root, output, indexed=True)
                 label = " | ".join(f"{name}: {inspection.label}" for name, inspection in hosts.items())
                 label += f" | approval: {mode} ({origin})"
+                policy, source = index.reviewer(root)
+                label += f" | reviewer: {policy} ({source})"
             else:
                 result = IntegrationRegistry(_hosts().values()).refresh(root, dry_run=dry_run, indexed=identity)
                 if result.conflicts:

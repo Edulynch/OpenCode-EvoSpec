@@ -41,6 +41,9 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn("--propose revoke", body)
                 self.assertIn("independent reviewer in their own session", body)
                 self.assertIn("Never access private keys", body)
+                for rule in ("INDEPENDENT_ADVISOR", "INDEPENDENT_SESSION", "advisor=true", "advisor_request",
+                             "EVOSPEC FAVORABLE", "EVOSPEC REJECTED", "fresh tool-free child"):
+                    self.assertIn(rule, body)
             else:
                 self.assertIn("Ask separately", body)
                 self.assertIn("Verify CLOSED", body)

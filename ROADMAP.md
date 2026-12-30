@@ -4,7 +4,8 @@
 
 **Stable maintenance and on-demand evolution.** [v0.25.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.25.0)
 is the stable baseline. We prioritize reproducible defects, security fixes and compatibility with Codex and OpenCode.
-No new Feature or release is scheduled.
+Development includes [independent advisor review](docs/standalone-cli.md#independent-review) (#303).
+No release is scheduled.
 
 - Propose a feature when a real project exposes a gap. Describe the workflow, what happened and what you needed.
 - Keep changes small and test the affected behavior. Automate a task only when repetition justifies it.

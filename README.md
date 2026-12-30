@@ -69,6 +69,10 @@ In [chat review](docs/standalone-cli.md#chat-review), you trust the agent to rel
 Core cannot verify who replied. [Terminal review](docs/standalone-cli.md#terminal-review)
 remains available for direct confirmation.
 
+In development, `INDEPENDENT_ADVISOR` lets one thread finish with a fresh advisor for each action.
+To require a separate session, run `evospec integrate --reviewer INDEPENDENT_SESSION`.
+Add `--global` for the user default. [Review guide](docs/standalone-cli.md#independent-review).
+
 **Automatic approval.** New projects use `auto`. An independent reviewer can approve eligible
 reports, accept the Feature and close it. To decide yourself, run `evospec integrate --approval manual`
 in the project or `evospec integrate --global --approval manual` for your account.

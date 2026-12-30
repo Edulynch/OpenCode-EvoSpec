@@ -1976,7 +1976,10 @@ def compact_continuity_result(
             and readiness["status"] == "COMPLETE" and action in cast(list[str], authority["permissions"])
             and not pending_detour and not cast(dict[str, object], feature["close_readiness"]).get("reconfirm")):
         if authority.get("authorization") in ("AGENT_RELAYED", "INTEGRATION_AUTO"):
-            next_action = f"Have an independent reviewer preview {action} in their own session or request human review."
+            if authority.get("review_policy") == "INDEPENDENT_ADVISOR" and authority.get("approval") == "auto":
+                next_action = f"Preview {action} with advisor=true and send evidence to an independent reviewer."
+            else:
+                next_action = f"Have an independent reviewer preview {action} in their own session or request human review."
         else:
             next_action = f"Inspect the signed delegation preview for {action}. Require current independent proofs."
     if historical_outcome_unknown:

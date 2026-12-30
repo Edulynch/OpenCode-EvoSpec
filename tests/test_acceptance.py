@@ -24,6 +24,7 @@ class AcceptanceTests(unittest.TestCase):
                 "__init__.py",
                 "action_catalog.py",
                 "adoption.py",
+                "advisor.py",
                 "agent_protocol.py",
                 "agent_protocol_schema.py",
                 "bounded_check.py",
