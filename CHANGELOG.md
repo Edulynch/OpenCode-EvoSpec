@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.27.0 - Independent review across native and optional hosts
+
+- Separate decision rules from host history readers and optional private execution receipts. Include current report decisions and acceptance evidence where applicable.
+- Accept one fenced verdict or surrounding whitespace. Preserve rejection reasons and block extra prose, mismatched identifiers and repeated decisions.
+- Pass JSON directly to avoid shell pipelines. Refresh commands and skills with `evospec integrate update`. Existing grants and independent sessions remain valid.
+
 ## 0.26.2 - Verify isolated OpenCode advisors in the active profile
 
 - Support private OlympusAgents reviews with Kovan and a fresh, tool-free Vera under the same Kael. Core checks the recorded preview and the exact proposal before each decision.

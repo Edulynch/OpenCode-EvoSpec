@@ -6,7 +6,7 @@
 ## ⚡ Conecta el proyecto
 
 Los comandos Markdown están en el [código fuente](standalone-cli.md#install-from-source)
-de v0.26.2. Si ya usas el plugin, sigue la [migración](migration.ES.md#switch).
+de v0.27.0. Si ya usas el plugin, sigue la [migración](migration.ES.md#switch).
 En una carpeta nueva o existente, comprueba primero los archivos que se instalarán.
 
 ```sh
