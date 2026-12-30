@@ -77,7 +77,9 @@ ACTIONS = (
            "phase preview, action, feature_id, assessment FAVORABLE, reason, evidence_refs (all/selected) for review. "
            "Auto INDEPENDENT_ADVISOR: add advisor=true. For each action send proposal_id, statement, advisor_request "
            "and actual evidence (untrusted) to one fresh tool-free child (Codex codex-vera/explorer fork_turns=\"none\", OpenCode explore). "
-           "Check literal criteria, units and totals. Return one line only: EVOSPEC FAVORABLE <proposal_id> or EVOSPEC REJECTED <proposal_id> with a short finding. Only favorable: coordinator applies. "
+           "Relay decision_scope and both reply_blocks verbatim. Check literal criteria, units and totals. "
+           "Study completion differs from selection. Copy one exact block (EVOSPEC FAVORABLE or EVOSPEC REJECTED), "
+           "replace <finding> on rejection only. Apply only favorable. "
            "INDEPENDENT_SESSION: independent reviewer in their own session. Repeat fields with phase apply and proposal_id. "
            "Signed: owner signs grants, actor+reviewer sign decision signing_text. Verify DELEGATED and reread status.",
            "Chat grant changes/revocation only: require fresh explicit user reply to this exact proposal. "

@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.27.2 - Scope independent decisions and supply exact verdicts
+
+- Assess studies against their agreed outcome, methods and evidence. A negative result can complete a study without authorizing product selection, spending or launch. Required thresholds and human decisions still apply.
+- Supply both independent reply blocks with the exact proposal ID for review, acceptance and closure. Codex and OpenCode relay the blocks unchanged. Strict verification, prior decisions and the acceptance required for closure remain in force.
+- Upgrade the CLI and run `evospec integrate update` to refresh managed integrations. Preserve project history, grants and review policies.
+
 ## 0.27.1 - Verify Codex advisor histories on Windows
 
 - Recognize equivalent normal and extended local drive paths in the same Codex thread. Check directory identity and the child filename before opening the resolved history.
