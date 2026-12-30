@@ -6,6 +6,7 @@ These records share the desktop user's trust boundary. They are not signatures.
 from __future__ import annotations
 
 from contextlib import closing
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -20,7 +21,12 @@ _BLOCK = "Cannot confirm one tool-free independent child verdict. Stop and repor
 
 
 def valid(proof: object, session: str, proposal: str, reviewer: object) -> bool:
-    if not isinstance(proof, dict) or set(proof) != {"parent", "child", "proposal_id", "role"}:
+    if not isinstance(proof, dict):
+        return False
+    fields = {"parent", "child", "proposal_id", "role"}
+    if proof.get("role") == "vera":
+        fields.add("executor")
+    if set(proof) != fields:
         return False
     parent, child = proof["parent"], proof["child"]
     host = relay_client(session)
@@ -30,6 +36,10 @@ def valid(proof: object, session: str, proposal: str, reviewer: object) -> bool:
         return False
     if host == "codex":
         return session == "codex:" + parent and bool(re.fullmatch(_UUID, child)) and proof["role"] in ("codex-vera", "explorer")
+    if proof["role"] == "vera":
+        executor = proof["executor"]
+        return (host == "opencode" and isinstance(executor, str) and executor not in (child, parent)
+                and all(re.fullmatch(_OC, value) for value in (executor, parent, child)))
     return (host == "opencode" and bool(re.fullmatch(_OC, parent)) and bool(re.fullmatch(_OC, child))
             and proof["role"] == "explore")
 
@@ -95,7 +105,7 @@ def _codex_answer(stream: TextIO, parent: str, child: str, role: str, proposal: 
     return answer if clean and completed and answer else ""
 
 
-def _codex(parent: str, proposal: str) -> Iterator[tuple[str, str, str, str]]:
+def _codex(parent: str, proposal: str) -> Iterator[tuple[str, str, str, str, str | None]]:
     home = Path.home() / ".codex"
     with closing(sqlite3.connect((home / "state_5.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute(
@@ -109,7 +119,7 @@ def _codex(parent: str, proposal: str) -> Iterator[tuple[str, str, str, str]]:
             with path.open(encoding="utf-8") as stream:
                 answer = _codex_answer(stream, parent, child, role, proposal)
                 if answer is not None:
-                    yield parent, child, role, answer
+                    yield parent, child, role, answer, None
 
 
 def _opened_here(raw: str, nonce: str) -> bool:
@@ -127,24 +137,79 @@ def _opened_here(raw: str, nonce: str) -> bool:
                for part in state["content"])
 
 
-def _opencode(root: Path, nonce: str, proposal: str) -> Iterator[tuple[str, str, str, str]]:
+def _olympus_executor(db: sqlite3.Connection, parent: str, child: str, nonce: str, proposal: str) -> str | None:
+    """Match a private Kovan preview to a fresh, isolated sibling under the same Kael."""
+    rows = db.execute(
+        "SELECT k.id,k.metadata,v.metadata,v.permission,t.data FROM session_v2 v "
+        "JOIN session_v2 p ON p.id=v.parent_id JOIN session_v2 k ON k.parent_id=p.id "
+        "JOIN session_part t ON t.session_id=k.id "
+        "WHERE v.id=? AND p.id=? AND p.agent='kael' AND p.parent_id IS NULL "
+        "AND p.fork_session_id IS NULL AND k.fork_session_id IS NULL AND k.agent='kovan' "
+        "AND k.directory=p.directory AND k.permission IS p.permission "
+        "AND t.type='tool' AND instr(t.data,?)>0 AND t.time_created<=v.time_created",
+        (child, parent, proposal),
+    )
+    matches: set[str] = set()
+    for executor, metadata, isolation, permission, raw in rows:
+        worker = json.loads(metadata or "{}")
+        if (worker.get("olympusScopedKovan") != executor or worker.get("olympusEvoOpened") is not True
+                or worker.get("olympusAnalysisOnly") or worker.get("olympusStep")
+                or json.loads(isolation or "{}").get("olympusAnalysisOnly") is not True
+                or json.loads(permission or "[]") != [{"action": "*", "resource": "*", "effect": "deny"}]):
+            continue
+        tool = json.loads(raw)
+        state = tool["state"]
+        if tool["name"] != "shell" or state["status"] != "completed":
+            continue
+        result = state.get("metadata", {})
+        if result.get("exit") != 0 or result.get("truncated"):
+            continue
+        command = state["input"]["command"].strip()
+        request = re.fullmatch(
+            r"'([^'\r\n]+)' *\| *evospec --client opencode --session OLYMPUS_SESSION "
+            r"delegation --revision (\d+) --data - --json", command,
+        )
+        if not request:
+            continue
+        data = json.loads(request[1])
+        if data.get("phase") != "preview" or data.get("advisor") is not True:
+            continue
+        preview = json.loads(state["content"][0]["text"])["continuity"]
+        expected = sha256(f"olympus-v1:{parent}:{executor}:{nonce}:{proposal}".encode()).hexdigest()
+        if (preview.get("olympus_binding") == expected and preview.get("proposal_id") == proposal
+                and preview.get("advisor_request", {}).get("opencode_sibling") == "olympus-v1"
+                and preview["revision"] == int(request[2])
+                and preview["statement"]["session_id"] == "cli:opencode:" + nonce
+                and preview["statement"]["reviewer"] == "INDEPENDENT_ADVISOR"):
+            matches.add(executor)
+    if len(matches) != 1:
+        return None
+    return matches.pop()
+
+
+def _opencode(root: Path, nonce: str, proposal: str) -> Iterator[tuple[str, str, str, str, str | None]]:
     path = Path.home() / ".local/share/opencode/opencode.db"
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         _ = db.execute("BEGIN")
         rows = db.execute(
-            "SELECT c.parent_id,c.id,c.directory,c.idle_outcome FROM session_v2 c "
+            "SELECT c.parent_id,c.id,c.directory,c.idle_outcome,c.agent FROM session_v2 c "
             "JOIN session_v2 p ON p.id=c.parent_id JOIN session_message m ON m.session_id=c.id "
-            "WHERE c.agent='explore' AND c.fork_session_id IS NULL AND p.directory=c.directory "
+            "WHERE c.agent IN ('explore','vera') AND c.fork_session_id IS NULL AND p.directory=c.directory "
             "AND m.type='user' AND instr(m.data,?)>0", (proposal,),
         )
-        for parent, child, directory, outcome in rows:
+        for parent, child, directory, outcome, role in rows:
             if Path(directory) != root:
                 continue
             tools = db.execute(
                 "SELECT data FROM session_part WHERE session_id=? AND type='tool' AND instr(data,?)>0",
                 (parent, "oc1." + nonce + "."),
             )
-            if not any(_opened_here(row[0], nonce) for row in tools):
+            executor = None
+            if role == "vera":
+                executor = _olympus_executor(db, parent, child, nonce, proposal)
+                if executor is None:
+                    continue
+            elif not any(_opened_here(row[0], nonce) for row in tools):
                 continue
             messages = list(db.execute(
                 "SELECT type,data,id FROM session_message WHERE session_id=? ORDER BY seq", (child,),
@@ -154,9 +219,11 @@ def _opencode(root: Path, nonce: str, proposal: str) -> Iterator[tuple[str, str,
             ))
             clean = (outcome == "succeeded" and [m[0] for m in messages] == ["user", "assistant", "idle"]
                      and json.loads(messages[1][1])["finish"] == "stop"
-                     and json.loads(messages[1][1])["agent"] == "explore"
+                     and json.loads(messages[1][1])["agent"] == role
+                     and (role != "vera" or json.loads(messages[0][1])["text"].startswith(
+                         "You are a subagent spawned by another session.\nANALYSIS_ONLY\nEVOSPEC_REVIEW\n"))
                      and len(parts) == 1 and parts[0][0] == "text" and parts[0][2] == messages[1][2])
-            yield parent, child, "explore", json.loads(parts[0][1])["text"] if clean else ""
+            yield parent, child, role, json.loads(parts[0][1])["text"] if clean else "", executor
 
 
 def verify(root: Path, session: str, proposal: str) -> dict[str, str]:
@@ -168,8 +235,10 @@ def verify(root: Path, session: str, proposal: str) -> dict[str, str]:
         raise ContinuityError("ADVISOR_UNAVAILABLE", _BLOCK) from exc
     if len(matches) != 1:
         raise ContinuityError("ADVISOR_UNAVAILABLE", _BLOCK)
-    parent, child, role, answer = matches[0]
+    parent, child, role, answer, executor = matches[0]
     proof = {"parent": parent, "child": child, "role": role, "proposal_id": proposal}
+    if executor:
+        proof["executor"] = executor
     if not valid(proof, session, proposal, f"{host}:{child}"):
         raise ContinuityError("ADVISOR_UNAVAILABLE", _BLOCK)
     if answer == "EVOSPEC REJECTED " + proposal:

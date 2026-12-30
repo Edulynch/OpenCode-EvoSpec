@@ -175,11 +175,23 @@ prefix only after these checks. In an ordinary rollout the entire child history 
 A second turn, tool use or a mismatch between the final answer and completion prevents approval.
 
 Codex Desktop uses a direct `codex-vera` or `explorer` child and matching final and completion
-messages in the local rollout. OpenCode uses a direct `explore` child and the parent's successful
+messages in the local rollout. Stock OpenCode uses a direct `explore` child and the parent's successful
 `evospec --client opencode session open --json` shell record. Use that command by itself.
 Unsupported host layouts or inaccessible history can block verification. An independent reviewer
 may still operate through the separate session route. Omit `advisor` for that route. The
 implementer cannot execute it. With `INDEPENDENT_SESSION`, advisor requests are disabled.
+
+With a compatible OlympusAgents launcher, an OpenCode advisor preview advertises
+`advisor_request.opencode_sibling = olympus-v1`. Kovan keeps its private session locator.
+The launcher adds `olympus_binding`, the SHA-256 hex digest of the UTF-8 string
+`olympus-v1:<Kael ID>:<Kovan ID>:<session nonce>:<proposal ID>`. This correlates the
+successful preview with the executor. It grants no authority by itself. Kael dispatches a
+fresh, tool-free Vera sibling with all tools denied. Core checks the common root, scoped
+executor, preview, isolation and unique verdict against local OpenCode history. Apply the
+exact proposal from the same Kovan after checking the effective policy again. Stop if
+verification fails. Never switch to manual acceptance to work around missing evidence.
+Upgrade every reader before recording Vera receipts. EvoSpec 0.26.1 lacks this capability
+and cannot validate the additional `executor` field in those receipts.
 
 The host records establish a child response to a specific proposal. They cannot prove how thoroughly
 the advisor reviewed the material or authenticate a person. Codex may encrypt the assignment.
