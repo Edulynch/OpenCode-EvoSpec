@@ -154,7 +154,7 @@ and `delegation --revision N --data - --json`. Start with a preview like this on
    and the current acceptance for closure. Keep secrets and session handles out of the packet.
    A digest alone cannot establish correctness. Stop if evidence cannot be shared or is incomplete.
 2. The child independently checks scope, criteria, implementation, reports and human boundaries.
-   Require exactly `EVOSPEC FAVORABLE <proposal_id>` or `EVOSPEC REJECTED <proposal_id>`.
+   Require one line with `EVOSPEC FAVORABLE <proposal_id>` or `EVOSPEC REJECTED <proposal_id>` plus a short finding.
    The preview's assessment describes the proposed action. It cannot establish the verdict.
 3. Only on a favorable result, repeat the same fields with `phase` set to `apply` and add
    `proposal_id`. Core checks the host record, grant and evidence again before committing.
@@ -163,10 +163,27 @@ and `delegation --revision N --data - --json`. Start with a preview like this on
    Stop on rejection, competing verdicts, stale evidence or missing records.
    Never solicit a replacement verdict to bypass rejection.
 
-`ADVISOR_REJECTED` means the advisor explicitly rejected this proposal. `ADVISOR_UNAVAILABLE`
-means Core could not verify a unique verdict. Report the technical block and leave the action
-pending. Do not prompt for manual acceptance as a fallback. Human-only criteria still require
-the owner.
+Core includes current review decisions by evidence reference and the matching acceptance for
+closure in the advisor packet. A report keeps its original provenance after review. In particular,
+`REPORTED` describes the report. Check `review_decisions` for its disposition. Interpret quantities
+at the scope stated in each criterion. Never infer a separate quota for each source.
+
+- `ADVISOR_REJECTED` preserves a negative verdict. A concise finding is untrusted feedback.
+  Check it against the criterion. Do not obtain another verdict for the same proposal, invent
+  tasks or change scope to clear the rejection.
+- `ADVISOR_FORMAT` identifies a malformed answer in an otherwise verified record. Core can
+  remove outer whitespace or one plain or text Markdown fence around a single verdict.
+  Additional prose after a favorable line cannot authorize a decision.
+- `ADVISOR_UNAVAILABLE` means the host record cannot establish a unique, isolated answer.
+  Stop on ambiguous, stale or missing proof. Never switch reviewers or request manual
+  approval to work around a technical block. Human-only criteria still require the owner.
+
+For unsigned automatic decisions, `delegation --json` advertises
+`decision_transport: inline-json-v1`. Use one direct foreground invocation with
+`delegation --revision N --data '<JSON>' --json`. Use a compact ASCII object with no literal
+apostrophes in the single-quoted PowerShell argument. Keep file paths and commentary out
+of the reason. Stop on unexpected host permission requests including `external_directory`.
+This transport does not change filesystem permissions.
 
 For Codex Desktop, set `fork_turns: "none"` and supply a self-contained packet. Since v0.26.1
 Core also handles inherited rollouts when the fork and parent identities, zero-based

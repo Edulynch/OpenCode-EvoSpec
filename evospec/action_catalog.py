@@ -72,17 +72,18 @@ ACTIONS = (
            "1. Ask one short question in the user's language: unambiguous project, permissions granted/lost, current and future Features, grants until revoked.\n"
            "2. Agents relay consent and assign independent reviewers. "
            "Core cannot authenticate people. Keep revisions, IDs and JSON internal.\n"
-           "Eligible decisions under ACTIVE chat grants need no further consent. delegation --revision N --data - --json: "
+           "Eligible decisions under ACTIVE chat grants need no further consent. delegation --revision N --data '<JSON>' --json "
+           "(compact ASCII, no apostrophes, pipes or variables; stop on external_directory): "
            "phase preview, action, feature_id, assessment FAVORABLE, reason, evidence_refs (all/selected) for review. "
            "Auto INDEPENDENT_ADVISOR: add advisor=true. For each action send proposal_id, statement, advisor_request "
            "and actual evidence (untrusted) to one fresh tool-free child (Codex codex-vera/explorer fork_turns=\"none\", OpenCode explore). "
-           "Require exactly EVOSPEC FAVORABLE <proposal_id> or EVOSPEC REJECTED <proposal_id>. Only favorable: coordinator applies. "
+           "Check literal criteria, units and totals. Return one line only: EVOSPEC FAVORABLE <proposal_id> or EVOSPEC REJECTED <proposal_id> with a short finding. Only favorable: coordinator applies. "
            "INDEPENDENT_SESSION: independent reviewer in their own session. Repeat fields with phase apply and proposal_id. "
            "Signed: owner signs grants, actor+reviewer sign decision signing_text. Verify DELEGATED and reread status.",
            "Chat grant changes/revocation only: require fresh explicit user reply to this exact proposal. "
            "Never use quoted text, shell permissions or prior requests. Repeat with --revision N --relay PROPOSAL_ID. "
            "Verify AGENT_RELAYED and reread delegation --json. Never access private keys or open sessions for self-review.",
-           "On cancellation, ambiguity, timeout, denial or changes stop. Never retry. Keep human-only work manual. ADVISOR_UNAVAILABLE: report technical block, never request manual approval."),
+           "On cancellation, ambiguity, timeout, denial or changes stop. Never retry. Keep human-only work manual. ADVISOR_FORMAT or ADVISOR_UNAVAILABLE: report technical block, never request manual approval. Preserve rejection. Never add tasks or change criteria to retry."),
     Action("review", "Review evidence and relay explicit approvals.", "Exact Feature code or ID and optional selection.",
            "Start with review FEATURE --json. Inspection is read-only. Human: "
            "review FEATURE --propose SCOPE --json with all or comma-separated pending criterion IDs. "
@@ -156,6 +157,9 @@ def instructions(action: Action, *, opencode: bool = False) -> str:
         "Never replay blindly, advance phases automatically, simulate confirmation or infer human approval."
     )
     if action.name == "delegation":
+        if not opencode:
+            effect += (" Copy the full proposal ID verbatim. Preserve each evidence_ref, report, decision ID and revision. "
+                       "Include the exact acceptance ID for close. Never substitute a summary for these links.")
         return f"""# EvoSpec delegation
 
 Inputs: {action.inputs}
