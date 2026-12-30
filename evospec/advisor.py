@@ -10,13 +10,13 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-from typing import Iterator
+from typing import Iterator, TextIO
 
 from .domain import ContinuityError, relay_client
 
 _UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _OC = r"ses_[a-zA-Z0-9]+"
-_BLOCK = "Cannot confirm one tool-free independent child verdict. Use an independent session or human review."
+_BLOCK = "Cannot confirm one tool-free independent child verdict. Stop and report the technical block. Do not request manual approval."
 
 
 def valid(proof: object, session: str, proposal: str, reviewer: object) -> bool:
@@ -34,6 +34,67 @@ def valid(proof: object, session: str, proposal: str, reviewer: object) -> bool:
             and proof["role"] == "explore")
 
 
+def _codex_answer(stream: TextIO, parent: str, child: str, role: str, proposal: str) -> str | None:
+    """Read one child turn. A paginated fork can embed the parent's entire rollout."""
+    header = json.loads(next(stream, "{}"))
+    meta = header["payload"]
+    if (header["type"] != "session_meta" or meta["id"] != child or meta["parent_thread_id"] != parent
+            or meta["agent_role"] != role):
+        raise ValueError
+    boundary = meta.get("subagent_history_start_ordinal")
+    if boundary is not None or meta.get("forked_from_id") is not None:
+        if type(boundary) is not int or boundary < 2 or meta.get("forked_from_id") != parent:
+            raise ValueError
+        # The ordinal is zero-based, including the child's session_meta at row zero.
+        for index in range(1, boundary + 1):
+            row = json.loads(next(stream, "{}"))
+            item = row["payload"]
+            if index == 1 and (row["type"] != "session_meta" or item["id"] != parent):
+                raise ValueError
+            if index == boundary:
+                if (row["type"] != "event_msg" or item.get("type") != "thread_settings_applied"
+                        or item.get("thread_id") != child):
+                    raise ValueError
+            elif item.get("thread_id") == child:
+                raise ValueError
+
+    turn: str | None = None
+    answer: str | None = None
+    completed = False
+    clean = True
+    relevant = False
+    for line in stream:
+        row = json.loads(line)
+        item = row["payload"]
+        kind = item.get("type")
+        if row["type"] == "session_meta" or item.get("thread_id", child) != child:
+            clean = False
+        if row["type"] == "event_msg":
+            if kind == "task_started":
+                if turn is not None or not isinstance(item.get("turn_id"), str):
+                    clean = False
+                turn = item.get("turn_id")
+            elif kind == "task_complete":
+                text = item.get("last_agent_message") or ""
+                relevant |= proposal in text
+                if completed or not turn or item.get("turn_id") != turn or answer != text:
+                    clean = False
+                completed = True
+            elif kind == "turn_aborted":
+                clean = False
+        if row["type"] == "response_item":
+            if kind == "message" and item["role"] == "assistant" and item.get("phase") == "final_answer":
+                if not turn or answer is not None or completed:
+                    clean = False
+                answer = "".join(part["text"] for part in item["content"])
+                relevant |= proposal in answer
+            elif kind not in ("additional_tools", "message", "reasoning", "agent_message"):
+                clean = False
+    if not relevant:
+        return None
+    return answer if clean and completed and answer else ""
+
+
 def _codex(parent: str, proposal: str) -> Iterator[tuple[str, str, str, str]]:
     home = Path.home() / ".codex"
     with closing(sqlite3.connect((home / "state_5.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
@@ -46,25 +107,8 @@ def _codex(parent: str, proposal: str) -> Iterator[tuple[str, str, str, str]]:
             if not path.is_relative_to(home / "sessions") or not path.name.endswith(f"-{child}.jsonl"):
                 raise ValueError
             with path.open(encoding="utf-8") as stream:
-                meta = json.loads(next(stream, "{}"))["payload"]
-                clean = (meta["id"] == child and meta["parent_thread_id"] == parent
-                         and meta["agent_role"] == role)
-                answers: list[str] = []
-                completed: list[str] = []
-                for line in stream:
-                    row = json.loads(line)
-                    item = row["payload"]
-                    kind = item.get("type")
-                    if row["type"] == "response_item":
-                        if kind == "message" and item["role"] == "assistant":
-                            if item.get("phase") == "final_answer":
-                                answers.append("".join(part["text"] for part in item["content"]))
-                        elif kind not in ("additional_tools", "message", "reasoning", "agent_message"):
-                            clean = False
-                    if row["type"] == "event_msg" and kind == "task_complete":
-                        completed.append(item.get("last_agent_message") or "")
-                if any(proposal in text for text in answers + completed):
-                    answer = answers[0] if clean and len(answers) == 1 and answers == completed else ""
+                answer = _codex_answer(stream, parent, child, role, proposal)
+                if answer is not None:
                     yield parent, child, role, answer
 
 
@@ -126,6 +170,10 @@ def verify(root: Path, session: str, proposal: str) -> dict[str, str]:
         raise ContinuityError("ADVISOR_UNAVAILABLE", _BLOCK)
     parent, child, role, answer = matches[0]
     proof = {"parent": parent, "child": child, "role": role, "proposal_id": proposal}
-    if answer != "EVOSPEC FAVORABLE " + proposal or not valid(proof, session, proposal, f"{host}:{child}"):
-        raise ContinuityError("ADVISOR_REJECTED", "No exact favorable verdict. Stop and resolve the review.")
+    if not valid(proof, session, proposal, f"{host}:{child}"):
+        raise ContinuityError("ADVISOR_UNAVAILABLE", _BLOCK)
+    if answer == "EVOSPEC REJECTED " + proposal:
+        raise ContinuityError("ADVISOR_REJECTED", "The independent advisor rejected this proposal. Stop.")
+    if answer != "EVOSPEC FAVORABLE " + proposal:
+        raise ContinuityError("ADVISOR_UNAVAILABLE", _BLOCK)
     return proof

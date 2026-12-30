@@ -42,7 +42,8 @@ class CatalogTests(unittest.TestCase):
                 self.assertIn("independent reviewer in their own session", body)
                 self.assertIn("Never access private keys", body)
                 for rule in ("INDEPENDENT_ADVISOR", "INDEPENDENT_SESSION", "advisor=true", "advisor_request",
-                             "EVOSPEC FAVORABLE", "EVOSPEC REJECTED", "fresh tool-free child"):
+                             "EVOSPEC FAVORABLE", "EVOSPEC REJECTED", "fresh tool-free child", 'fork_turns="none"',
+                             "ADVISOR_UNAVAILABLE", "never request manual approval"):
                     self.assertIn(rule, body)
             else:
                 self.assertIn("Ask separately", body)

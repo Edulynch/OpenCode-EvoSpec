@@ -2,9 +2,9 @@
 
 ## Current focus
 
-**Stable maintenance and on-demand evolution.** [v0.26.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.26.0)
+**Stable maintenance and on-demand evolution.** [v0.26.1](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.26.1)
 is the stable baseline. We prioritize reproducible defects, security fixes and compatibility with Codex and OpenCode.
-This release includes [independent advisor review](docs/standalone-cli.md#independent-review) (#303).
+This patch fixes inherited Codex history in [independent advisor review](docs/standalone-cli.md#independent-review) (#303).
 No additional release is scheduled.
 
 - Propose a feature when a real project exposes a gap. Describe the workflow, what happened and what you needed.
