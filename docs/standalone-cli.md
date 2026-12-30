@@ -175,6 +175,12 @@ at the scope stated in each criterion. Never infer a separate quota for each sou
   remove outer whitespace or one plain or text Markdown fence around a single verdict.
   Additional prose after a favorable line cannot authorize a decision.
 - `ADVISOR_UNAVAILABLE` means the host record cannot establish a unique, isolated answer.
+  Codex checks all eligible child histories. On Windows, ordinary and extended local drive paths
+  can identify the same sessions directory. Network and device namespaces are unsupported.
+  Core checks the resolved location, directory identity
+  and child filename before reading. An unverifiable path blocks the decision because a skipped
+  history could hide a conflicting verdict. Diagnostics distinguish path failures, missing matches
+  and multiple matches without printing private paths.
   Stop on ambiguous, stale or missing proof. Never switch reviewers or request manual
   approval to work around a technical block. Human-only criteria still require the owner.
 
