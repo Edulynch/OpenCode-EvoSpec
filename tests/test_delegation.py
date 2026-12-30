@@ -896,6 +896,67 @@ class ChatDelegationTests(unittest.TestCase):
                     self.assertEqual(blocked.exception.code, "ADVISOR_UNAVAILABLE")
                     baseline.backup(db)
 
+    def test_codex_mixed_rollout_paths_and_duplicate_verdicts(self) -> None:
+        from evospec.advisor import verify
+
+        parent = CODEX[6:]
+        child, other = parent[:-1] + "0", parent[:-1] + "1"
+        home = Path.home() / ".codex"
+        sessions = home / "sessions"
+        sessions.mkdir(parents=True)
+        proposal = "a" * 64
+
+        def write(uid: str, token: str) -> Path:
+            text = "EVOSPEC FAVORABLE " + token
+            rows = [
+                ("session_meta", {"id": uid, "parent_thread_id": parent, "agent_role": "explorer"}),
+                ("event_msg", {"type": "task_started", "turn_id": "t"}),
+                ("response_item", {"type": "message", "role": "assistant", "phase": "final_answer",
+                                   "content": [{"text": text}]}),
+                ("event_msg", {"type": "task_complete", "turn_id": "t", "last_agent_message": text}),
+            ]
+            path = sessions / f"rollout-{uid}.jsonl"
+            path.write_text("".join(json.dumps({"type": k, "payload": v}) + "\n" for k, v in rows), encoding="utf-8")
+            return path
+
+        def extended(path: Path) -> str:
+            return "\\\\?\\" + str(path) if os.name == "nt" else str(path)
+
+        with closing(sqlite3.connect(home / "state_5.sqlite")) as db:
+            db.executescript("CREATE TABLE threads(id,rollout_path,agent_role);"
+                             "CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id);")
+            old = write(other, "b" * 64)
+            current = write(child, proposal)
+            for uid, location in ((other, extended(old)), (child, str(current))):
+                db.execute("INSERT INTO threads VALUES(?,?,'explorer')", (uid, location))
+                db.execute("INSERT INTO thread_spawn_edges VALUES(?,?)", (parent, uid))
+            db.commit()
+            self.assertEqual(verify(self.root, CODEX, proposal)["child"], child)
+            db.execute("UPDATE threads SET rollout_path=? WHERE id=?", (extended(current), child))
+            db.commit()
+            self.assertEqual(verify(self.root, CODEX, proposal)["child"], child)
+
+            def blocked(detail: str) -> None:
+                with self.assertRaises(ContinuityError) as caught:
+                    verify(self.root, CODEX, proposal)
+                self.assertEqual(caught.exception.code, "ADVISOR_UNAVAILABLE")
+                self.assertIn(detail, str(caught.exception))
+                self.assertNotIn(str(home), str(caught.exception))
+
+            _ = write(other, proposal)
+            blocked("Multiple matching")
+            _ = write(other, "b" * 64)
+            _ = write(child, "c" * 64)
+            blocked("No matching")
+            _ = write(child, proposal)
+            outside = home / "sessions-other" / old.name
+            outside.parent.mkdir()
+            outside.write_bytes(old.read_bytes())
+            for bad in (outside, sessions / "missing" / old.name, current):
+                db.execute("UPDATE threads SET rollout_path=? WHERE id=?", (extended(bad), other))
+                db.commit()
+                blocked("Codex session path")
+
     def test_advisor_fork_excludes_only_proven_parent_history(self) -> None:
         from evospec.advisor import verify
 

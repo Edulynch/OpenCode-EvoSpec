@@ -106,21 +106,46 @@ def _codex_answer(stream: TextIO, parent: str, child: str, role: str, proposal: 
     return answer if clean and completed and answer else ""
 
 
+class HistoryPathError(ValueError):
+    """A Codex rollout could not be bound to the local sessions directory."""
+
+
+def _rollout(location: str, sessions: Path, child: str) -> Path:
+    try:
+        path = Path(location).resolve(strict=True)
+        if not path.name.endswith(f"-{child}.jsonl"):
+            raise HistoryPathError
+        if os.name == "nt":
+            # Windows may retain the extended drive prefix on only some rows.
+            # Compare the namespace without changing the path used for I/O.
+            local = re.compile(r"(?:\\\\\?\\)?[a-zA-Z]:")
+            if not local.fullmatch(path.drive) or not local.fullmatch(sessions.drive):
+                raise HistoryPathError
+            relative = Path(str(path).removeprefix("\\\\?\\")).relative_to(
+                Path(str(sessions).removeprefix("\\\\?\\"))
+            )
+            if not relative.parts or not path.parents[len(relative.parts) - 1].samefile(sessions):
+                raise HistoryPathError
+        elif not path.is_relative_to(sessions):
+            raise HistoryPathError
+        return path
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HistoryPathError from exc
+
+
 def _codex(parent: str, proposal: str) -> Iterator[tuple[str, str, str, str, str | None]]:
     home = Path.home() / ".codex"
     with closing(sqlite3.connect((home / "state_5.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
-        rows = db.execute(
+        with closing(db.execute(
             "SELECT id, rollout_path, agent_role FROM threads JOIN thread_spawn_edges ON child_thread_id=id "
             "WHERE parent_thread_id=? AND agent_role IN ('codex-vera','explorer')", (parent,),
-        )
-        for child, location, role in rows:
-            path = Path(location).resolve(strict=True)
-            if not path.is_relative_to(home / "sessions") or not path.name.endswith(f"-{child}.jsonl"):
-                raise ValueError
-            with path.open(encoding="utf-8") as stream:
-                answer = _codex_answer(stream, parent, child, role, proposal)
-                if answer is not None:
-                    yield parent, child, role, answer, None
+        )) as rows:
+            for child, location, role in rows:
+                path = _rollout(location, home / "sessions", child)
+                with path.open(encoding="utf-8") as stream:
+                    answer = _codex_answer(stream, parent, child, role, proposal)
+                    if answer is not None:
+                        yield parent, child, role, answer, None
 
 
 def _opened_here(raw: str, nonce: str) -> bool:

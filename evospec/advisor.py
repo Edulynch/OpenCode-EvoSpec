@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from .advisor_hosts import capabilities as capabilities, records, valid as valid
+from .advisor_hosts import HistoryPathError, capabilities as capabilities, records, valid as valid
 from .domain import ContinuityError, relay_client
 
 _BLOCK = "Cannot confirm one tool-free independent child verdict. Stop and report the technical block. Do not request manual approval."
@@ -33,10 +33,13 @@ def verify(root: Path, session: str, proposal: str) -> dict[str, str]:
     host = relay_client(session)
     try:
         matches = list(records(root, session, proposal))
+    except HistoryPathError as exc:
+        raise ContinuityError("ADVISOR_UNAVAILABLE", "Cannot verify the Codex session path. " + _BLOCK) from exc
     except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError, KeyError, IndexError) as exc:
         raise ContinuityError("ADVISOR_UNAVAILABLE", _BLOCK) from exc
     if len(matches) != 1:
-        raise ContinuityError("ADVISOR_UNAVAILABLE", _BLOCK)
+        detail = "Multiple matching advisor records. " if matches else "No matching advisor record. "
+        raise ContinuityError("ADVISOR_UNAVAILABLE", detail + _BLOCK)
     parent, child, role, answer, executor = matches[0]
     proof = {"parent": parent, "child": child, "role": role, "proposal_id": proposal}
     if executor:

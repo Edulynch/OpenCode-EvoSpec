@@ -45,6 +45,14 @@ Discovery checks the Codex initial prompt for zero EvoSpec action names and bodi
 and hidden controls. OpenCode reports invocation metadata only. Its initial prompt size, actual
 model behavior, billed tokens, native permission UI and personal approval remain unverified.
 
+The Windows Codex history hotfix was exercised with nine new CSV fixtures on
+Codex Desktop 26.1218.14179.0. All reached revision 12 with distinct real advisors
+for review, acceptance and closure. The same thread contained older mixed local
+drive paths. The original nine blocked fixtures stayed at revision 9. A separate
+OpenCode 2.6.7 trial (commit `e78283a2217c8c7501c5b45a4687ab1781f8e8c2`) lost
+its session handle before review. A fresh fixture with explicit session handling
+closed at revision 12 with three native advisors. Stable 2.7.0 was not tested live.
+
 During development of #310, isolated Windows trials reached review, acceptance and
 closure at revision 12 with real advisors in Codex Desktop 26.1218.14179.0 (native
 and Olympus advisor roles in one host) and OpenCode 2.6.7 (default and Olympus
