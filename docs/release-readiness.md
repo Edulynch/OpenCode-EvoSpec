@@ -24,7 +24,7 @@ manifest digest. A version label alone cannot identify a development wheel.
 | specify | 1712 | 1489 | Explicit creation with scoped criteria and revision. |
 | clarify | 2080 | 1857 | Record notes or apply a scoped decision. |
 | plan | 1623 | 1397 | Initial plan. Amend through change. |
-| delegation | 2744 | 2524 | Enroll auto or manage explicit grants. Require independent review. |
+| delegation | 2983 | 2948 | Enroll auto or manage explicit grants. Require independent review. |
 | review | 2673 | 2449 | Route eligible reports to a reviewer or ask for human approval. |
 | implement | 2079 | 1858 | Inspect scope, mandate, begin, report and bounded evidence. |
 | test | 1747 | 1521 | Host observation only. CLI test is a separate Python check. |
@@ -39,11 +39,18 @@ manifest digest. A version label alone cannot identify a development wheel.
 
 This table describes catalog intent and the shared CLI boundary. Run
 `python -B -m tests.test_action_catalog` to measure each UTF-8 Markdown entry including metadata.
-The 18 commands total 35,909 bytes. The 18 skills including their invocation policies total
-32,511 bytes. The synthesized name/help index is 1,007 bytes per host. These are source sizes.
+The 18 commands total 36,148 bytes. The 18 skills including their invocation policies total
+32,935 bytes. The synthesized name/help index is 1,007 bytes per host. These are source sizes.
 Discovery checks the Codex initial prompt for zero EvoSpec action names and bodies using visible
 and hidden controls. OpenCode reports invocation metadata only. Its initial prompt size, actual
 model behavior, billed tokens, native permission UI and personal approval remain unverified.
+
+During development of #310, isolated Windows trials reached review, acceptance and
+closure at revision 12 with real advisors in Codex Desktop 26.1218.14179.0 (native
+and Olympus advisor roles in one host) and OpenCode 2.6.7 (default and Olympus
+profiles, host commit `e78283a2217c8c7501c5b45a4687ab1781f8e8c2`). These trials
+used synthetic documentary evidence and automatic independent advisors. Earlier
+refusals remained unapplied in separate fixtures. OpenCode 2.7.0 was not tested live.
 
 On Windows, EvoSpec `42f2b2d` and OlympusAgents `22b3ddc` exercised live OpenCode
 2.6.7 (`e78283a2217c8c7501c5b45a4687ab1781f8e8c2`) in a disposable CSV project.

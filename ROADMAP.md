@@ -2,10 +2,10 @@
 
 ## Current focus
 
-**Stable maintenance and on-demand evolution.** [v0.26.2](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.26.2)
+**Stable maintenance and on-demand evolution.** [v0.27.0](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.27.0)
 is the stable baseline. We prioritize reproducible defects, security fixes and compatibility with Codex and OpenCode.
-This patch verifies [isolated OpenCode advisors](docs/standalone-cli.md#independent-review) in the active profile (#307, #308).
-Current work separates [host evidence and decision rules](docs/standalone-cli.md#independent-review) and checks direct JSON transport across both hosts.
+[Independent review](docs/standalone-cli.md#independent-review) separates host evidence from decision rules
+and supports direct JSON transport with optional orchestration (#310).
 
 - Propose a feature when a real project exposes a gap. Describe the workflow, what happened and what you needed.
 - Keep changes small and test the affected behavior. Automate a task only when repetition justifies it.

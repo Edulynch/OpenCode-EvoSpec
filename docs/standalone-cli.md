@@ -1,6 +1,6 @@
 # Standalone CLI
 
-This guide covers v0.26.2. The [release guide][published] covers v0.20.0.
+This guide covers v0.27.0. The [release guide][published] covers v0.20.0.
 Read [migration](migration.md) before switching versions.
 
 [published]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/standalone-cli.md
@@ -599,8 +599,8 @@ For a published build, download the wheel and `SHA256SUMS` from the same
 [GitHub release](https://github.com/Edulynch/OpenCode-EvoSpec/releases).
 Compare the wheel digest with the manifest using `Get-FileHash -Algorithm SHA256`
 or `sha256sum`. Stop on a mismatch. Install the verified local wheel with
-`uv tool install ./evospec-0.26.2-py3-none-any.whl` and check `evospec --version`.
-If v0.26.2 is unavailable, use the reviewed candidate revision below for testing.
+`uv tool install ./evospec-0.27.0-py3-none-any.whl` and check `evospec --version`.
+If v0.27.0 is unavailable, use the reviewed candidate revision below for testing.
 
 For a source build, start outside the target project with Git, uv and Python 3.11 or newer.
 Replace `REVIEWED_COMMIT` with the exact commit you inspected.
