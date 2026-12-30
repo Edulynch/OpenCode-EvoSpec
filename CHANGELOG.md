@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.26.2 - Verify isolated OpenCode advisors in the active profile
+
+- Support private OlympusAgents reviews with Kovan and a fresh, tool-free Vera under the same Kael. Core checks the recorded preview and the exact proposal before each decision.
+- Read the active OpenCode profile database. A conflicting override or missing history stops verification without searching another profile or requesting manual acceptance.
+- Upgrade all readers before recording Vera receipts. Refresh managed commands and skills with `evospec integrate update`. This patch preserves existing grants and independent-session reviews.
+
 ## 0.26.1 - Attribute Codex advisor verdicts to the child turn
 
 - Fix false rejections when a Codex child inherits prior answers and tool calls. EvoSpec validates the parent, child and recorded history boundary before checking the child's own turn. New Codex reviews request a fresh child without inherited turns.

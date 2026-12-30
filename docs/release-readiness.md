@@ -45,6 +45,14 @@ Discovery checks the Codex initial prompt for zero EvoSpec action names and bodi
 and hidden controls. OpenCode reports invocation metadata only. Its initial prompt size, actual
 model behavior, billed tokens, native permission UI and personal approval remain unverified.
 
+On Windows, EvoSpec `42f2b2d` and OlympusAgents `22b3ddc` exercised live OpenCode
+2.6.7 (`e78283a2217c8c7501c5b45a4687ab1781f8e8c2`) in a disposable CSV project.
+Kael used one Kovan and three distinct tool-free Vera sessions. Four reports at revision 9
+reached delegated review, acceptance and closure at revisions 10, 11 and 12. Each receipt
+matched its preview and native verdict. Separate negative verdicts in earlier fixtures
+left those Features open. This evidence covers the pinned launcher and CLI sources,
+not live Olympus execution on OpenCode 2.7.0.
+
 For the v0.26.1 fix on Windows, Codex Desktop 26.1218.14179.0 closed an isolated
 four-report Feature at revision 12. The acceptance advisor inherited the parent rollout
 with the child boundary at ordinal 675. A read-only replay of the original failure with
