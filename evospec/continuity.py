@@ -594,11 +594,14 @@ def _execute_operation(
         elif data.get("phase") not in ("preview", "apply"):
             raise ContinuityError("INVALID_REQUEST", "use inspect, preview or apply")
         elif data.get("action") in delegation.ACTIONS:
-            from .delegation_evidence import decision_statement
+            from .delegation_evidence import decision_statement, review_packet
 
             statement = decision_statement(store, state, session_id, data)
             if data["phase"] == "preview":
-                return delegation.preview(statement)
+                preview = delegation.preview(statement)
+                if data.get("advisor"):
+                    preview["advisor_request"] = review_packet(store, state, statement)
+                return preview
             event = (delegation.chat_event(statement, data.get("proposal_id")) if statement["schema"] == 2
                      else delegation.signed_event(statement, data.get("signatures")))
             operation_name, fields = delegation.mutation(state, event)

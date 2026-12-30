@@ -1174,11 +1174,24 @@ def _assert_index_handle(fd: int, before: os.stat_result) -> None:
         raise IntegrationRegistryError("integration index handle is not privately writable")
 
 
+ADVISOR = "INDEPENDENT_ADVISOR"
+SESSION = "INDEPENDENT_SESSION"
+REVIEWERS = (ADVISOR, SESSION)
+
+
 @dataclass
 class IntegrationIndex:
     projects: dict[Path, ProjectIdentity] = field(default_factory=dict)
     overrides: dict[Path, str] = field(default_factory=dict)
     default_approval: str = "auto"
+
+    reviewers: dict[Path, str] = field(default_factory=dict)
+    default_reviewer: str = ADVISOR
+
+    def reviewer(self, root: Path) -> tuple[str, str]:
+        if root in self.reviewers:
+            return self.reviewers[root], "project"
+        return self.default_reviewer, "global"
 
     def approval(self, root: Path) -> tuple[str, str]:
         override = self.overrides.get(root)
@@ -1192,7 +1205,12 @@ class IntegrationIndex:
             entry: dict[str, JsonValue] = {"identity": list(identity)}
             if root in self.overrides:
                 entry["approval"] = self.overrides[root]
+            if root in self.reviewers:
+                entry["reviewer"] = self.reviewers[root]
             entries[str(root)] = entry
+        if self.reviewers or self.default_reviewer != ADVISOR:
+            return encode_json({"schema": 3, "default_approval": self.default_approval,
+                                "default_reviewer": self.default_reviewer, "projects": entries})
         return encode_json({"schema": 2, "default_approval": self.default_approval, "projects": entries})
 
 
@@ -1205,22 +1223,34 @@ def _read_project_index(path: Path) -> IntegrationIndex:
         _assert_index_handle(handle.fileno(), before)
         raw = decode_json(handle.read().decode("utf-8"))
     if (not isinstance(raw, dict) or type(raw.get("schema")) is not int
-            or raw["schema"] not in (1, 2) or "projects" not in raw or not isinstance(raw["projects"], dict)):
+            or raw["schema"] not in (1, 2, 3) or "projects" not in raw or not isinstance(raw["projects"], dict)):
         raise DecodeError("invalid integration index schema")
     legacy = raw["schema"] == 1
     expected = {"schema", "projects"} if legacy else {"schema", "projects", "default_approval"}
+    modern = raw["schema"] == 3
+    if modern:
+        expected.add("default_reviewer")
+    reviewer = raw.get("default_reviewer", ADVISOR)
+    if not isinstance(reviewer, str) or reviewer not in REVIEWERS:
+        raise DecodeError("invalid reviewer default")
     default = raw.get("default_approval", "auto")
     if set(raw) != expected or not isinstance(default, str) or default not in ("auto", "manual"):
         raise DecodeError("invalid integration approval default")
-    index = IntegrationIndex(default_approval=default)
+    index = IntegrationIndex(default_approval=default, default_reviewer=reviewer)
     projects = index.projects
     for location, entry in cast(dict[str, JsonValue], raw["projects"]).items():
         if legacy:
             identity = entry
             index.overrides[Path(location)] = "legacy"
         else:
-            if not isinstance(entry, dict) or set(entry) not in ({"identity"}, {"identity", "approval"}):
+            allowed = {"identity", "approval", "reviewer"} if modern else {"identity", "approval"}
+            if not isinstance(entry, dict) or "identity" not in entry or not set(entry) <= allowed:
                 raise DecodeError("invalid integration project")
+            if "reviewer" in entry:
+                policy = entry["reviewer"]
+                if not isinstance(policy, str) or policy not in REVIEWERS:
+                    raise DecodeError("invalid reviewer policy")
+                index.reviewers[Path(location)] = policy
             identity = entry["identity"]
             if "approval" in entry:
                 mode = entry["approval"]
@@ -1314,11 +1344,13 @@ def update_integration_index(
             if prior is None or prior[:2] != directory_id:
                 return False
             del index.projects[root]
+            index.reviewers.pop(root, None)
             index.overrides.pop(root, None)
         elif prior == identity:
             return False
         else:
             if prior is None or prior[:2] != directory_id:
+                index.reviewers.pop(root, None)
                 if new_project and prior is None:
                     index.overrides.pop(root, None)
                 else:
@@ -1328,6 +1360,24 @@ def update_integration_index(
 
     if identity is None and root not in load_integration_index():
         return
+    _edit_index(edit)
+
+
+def set_reviewer(mode: str, root: Path | None = None, identity: ProjectIdentity | None = None) -> None:
+    if mode not in REVIEWERS and not (root is not None and mode == "inherit"):
+        raise IntegrationRegistryError("invalid reviewer policy")
+
+    def edit(index: IntegrationIndex) -> bool:
+        if root is None:
+            index.default_reviewer = mode
+        elif identity is None or index.projects.get(root) != identity:
+            raise IntegrationRegistryError("project registration changed or missing")
+        elif mode == "inherit":
+            index.reviewers.pop(root, None)
+        else:
+            index.reviewers[root] = mode
+        return True
+
     _edit_index(edit)
 
 

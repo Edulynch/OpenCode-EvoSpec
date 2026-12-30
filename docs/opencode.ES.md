@@ -32,6 +32,10 @@ Las skills compartidas de Codex tienen la invocación automática desactivada.
 
 ## Delega la revisión, la aceptación y el cierre
 
+En la versión de desarrollo, `INDEPENDENT_ADVISOR` permite terminar en el mismo hilo con un asesor por acción.
+Para exigir otra sesión usá `evospec integrate --reviewer INDEPENDENT_SESSION`.
+Para aplicarlo globalmente agregá `--global`. [Guía de revisión](standalone-cli.md#independent-review).
+
 Los proyectos nuevos heredan `auto`. Con `/evospec.delegation` consulta el modo y los permisos.
 Si aparece `AUTO_AVAILABLE`, el cliente activa la delegación antes de implementar. Un revisor
 independiente puede aprobar la evidencia, aceptar la Feature y cerrarla. Si falta ese revisor,

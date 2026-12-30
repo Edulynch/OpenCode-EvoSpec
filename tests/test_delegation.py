@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import chdir
+from contextlib import chdir, closing
+import sqlite3
 from io import StringIO
 import json
 import os
@@ -703,6 +704,135 @@ class ChatDelegationTests(unittest.TestCase):
                 self.apply_decision("accept")
                 self.assertEqual(self.apply_decision("close")["status"], "CLOSED")
 
+    def test_advisor_policy_and_evidence_guards(self) -> None:
+        self.write(self.cx, "delegation", {"phase": "activate"})
+        self.prepare()
+        request = {**self.decision("review"), "advisor": True}
+        preview = self.write(self.cx, "delegation", request)
+        self.assertEqual(preview["advisor_request"]["criteria"][0]["description"], "CSV header")
+        self.assertEqual(len(preview["advisor_request"]["reports"]), 1)
+        apply = {**request, "phase": "apply", "proposal_id": preview["proposal_id"]}
+        self.write(self.cx, "delegation", apply, "ADVISOR_UNAVAILABLE")
+        self.write(self.cx, "delegation", {**apply, "advisor": "FAVORABLE"}, "ADVISOR_DISABLED")
+        self.write(self.cx, "delegation", {**apply, "reason": "Different."}, "STALE_PROPOSAL")
+
+        def policy(value: str, *args: str) -> dict[str, Any]:
+            self.assertEqual(main(("integrate", *args, "--reviewer", value), StringIO()), 0)
+            return self.cli(self.cx, "delegation")["delegation"]
+
+        strict = "INDEPENDENT_SESSION"
+        default = "INDEPENDENT_ADVISOR"
+        self.assertEqual(self.cli(self.cx, "delegation")["delegation"]["reviewer"], default)
+        self.assertEqual(policy(strict, "--global")["reviewer"], strict)
+        self.write(self.cx, "delegation", apply, "ADVISOR_DISABLED")
+        self.assertEqual(policy(default)["review_policy_source"], "project")
+        self.write(self.cx, "delegation", apply, "ADVISOR_UNAVAILABLE")
+        self.assertEqual(policy("inherit")["reviewer"], strict)
+        self.assertEqual(policy(default, "--global")["reviewer"], default)
+        self.assertEqual(policy(strict)["reviewer"], strict)
+        self.write(self.cx, "delegation", request, "ADVISOR_DISABLED")
+        self.write(self.cx, "delegation", self.decision("review"), "SELF_REVIEW")
+        self.assertEqual(policy("inherit")["review_policy_source"], "global")
+        (self.root / "README.md").write_bytes(b"Changed")
+        self.write(self.cx, "delegation", apply, "REVIEW_EVIDENCE_STALE")
+        self.grant("revoke")
+        self.write(self.cx, "delegation", request, "DELEGATION_REQUIRED")
+
+    def test_opencode_advisor_requires_parent_session_and_unique_verdict(self) -> None:
+        from evospec.advisor import verify
+
+        folder = Path.home() / ".local/share/opencode"
+        folder.mkdir(parents=True)
+        proposal = "a" * 64
+        child = "ses_child"
+        parent = "ses_parent"
+        with closing(sqlite3.connect(folder / "opencode.db")) as db:
+            db.executescript("""
+                CREATE TABLE session_v2(id,parent_id,directory,agent,fork_session_id,idle_outcome);
+                CREATE TABLE session_message(session_id,id,seq,type,data);
+                CREATE TABLE session_part(session_id,type,message_id,data);
+            """)
+            db.execute("INSERT INTO session_v2 VALUES(?,NULL,?,NULL,NULL,NULL)", (parent, str(self.root)))
+            db.execute("INSERT INTO session_v2 VALUES(?,?,?,'explore',NULL,'succeeded')",
+                       (child, parent, str(self.root)))
+            for i, (kind, data) in enumerate((
+                ("user", {"text": proposal}), ("assistant", {"agent": "explore", "finish": "stop"}), ("idle", {}),
+            )):
+                db.execute("INSERT INTO session_message VALUES(?,?,?,?,?)", (child, i, i, kind, json.dumps(data)))
+            db.execute("INSERT INTO session_part VALUES(?,'text',1,?)",
+                       (child, json.dumps({"text": "EVOSPEC FAVORABLE " + proposal})))
+            db.commit()
+
+            def blocked() -> None:
+                with self.assertRaises(ContinuityError):
+                    verify(self.root, OPENCODE, proposal)
+
+            blocked()
+            tool = {"name": "shell", "state": {"status": "completed",
+                    "input": {"command": "evospec --client opencode session open --json"},
+                    "content": [{"type": "text", "text": "oc1." + "1" * 32 + "." + "2" * 64}]}}
+            db.execute("INSERT INTO session_part VALUES(?,'tool',0,?)", (parent, json.dumps(tool)))
+            db.commit()
+            self.assertEqual(verify(self.root, OPENCODE, proposal)["child"], child)
+            with self.assertRaises(ContinuityError):
+                verify(self.root, "cli:opencode:" + "3" * 32, proposal)
+            with self.assertRaises(ContinuityError):
+                verify(self.root.parent, OPENCODE, proposal)
+            db.execute("INSERT INTO session_part VALUES(?,'tool',2,'{}')", (child,))
+            db.commit()
+            blocked()
+            db.execute("DELETE FROM session_part WHERE session_id=? AND type='tool'", (child,))
+            db.execute("INSERT INTO session_v2 VALUES('ses_other',?,?,'explore',NULL,'succeeded')",
+                       (parent, str(self.root)))
+            db.execute("INSERT INTO session_message VALUES('ses_other',0,0,'user',?)",
+                       (json.dumps({"text": proposal}),))
+            db.commit()
+            blocked()
+
+    def test_advisor_native_receipts(self) -> None:
+        self.write(self.cx, "delegation", {"phase": "activate"})
+        self.prepare()
+        home = Path.home() / ".codex"
+        (home / "sessions").mkdir(parents=True)
+        with closing(sqlite3.connect(home / "state_5.sqlite")) as db:
+            db.executescript("CREATE TABLE threads(id,rollout_path,agent_role);"
+                             "CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id);")
+            for i, action in enumerate(("review", "accept", "close")):
+                request = {**self.decision(action), "advisor": True}
+                proposal = self.write(self.cx, "delegation", request)["proposal_id"]
+                apply = {**request, "phase": "apply", "proposal_id": proposal}
+                child = CODEX[6:-1] + str(i)
+                path = home / "sessions" / f"rollout-{child}.jsonl"
+                db.execute("INSERT INTO threads VALUES(?,?,?)", (child, str(path), "codex-vera"))
+                db.execute("INSERT INTO thread_spawn_edges VALUES(?,?)", (CODEX[6:], child))
+                db.commit()
+
+                def verdict(result: str, *, tool: bool = False) -> None:
+                    text = "EVOSPEC " + result + " " + proposal
+                    rows = [
+                        ("session_meta", {"id": child, "parent_thread_id": CODEX[6:], "agent_role": "codex-vera"}),
+                        ("response_item", {"type": "function_call" if tool else "reasoning"}),
+                        ("response_item", {"type": "message", "role": "assistant", "phase": "final_answer",
+                                           "content": [{"text": text}]}),
+                        ("event_msg", {"type": "task_complete", "last_agent_message": text}),
+                    ]
+                    path.write_text("".join(json.dumps({"type": kind, "payload": data}) + "\n"
+                                            for kind, data in rows), encoding="utf-8")
+
+                verdict("REJECTED")
+                self.write(self.cx, "delegation", apply, "ADVISOR_REJECTED")
+                verdict("FAVORABLE", tool=True)
+                self.write(self.cx, "delegation", apply, "ADVISOR_REJECTED")
+                verdict("FAVORABLE")
+                result = self.write(self.cx, "delegation", apply)
+                s = result["receipt"]["statement"]
+                self.assertEqual(s["advisor"]["proposal_id"], proposal)
+                self.assertEqual(s["actor"], [CODEX])
+                self.assertEqual(s["session_id"], CODEX)
+                self.assertEqual(s["reviewer"], "codex:" + child)
+                self.assertEqual(result["status"], "CLOSED" if action == "close" else "OPEN")
+        self.assertEqual(self.cli(self.cx, "delegation")["revision"], self.rev)
+
     def test_mixed_kit_keeps_participant_results_protected(self) -> None:
         self.grant(self.all)
         self.prepare_kit("Prepare a kit for five real participants", mixed=True)
@@ -712,6 +842,7 @@ class ChatDelegationTests(unittest.TestCase):
         preview = self.write(self.oc, "delegation", request)
         self.write(self.oc, "delegation", {**request, "phase": "apply", "proposal_id": preview["proposal_id"]})
         detail = self.write(self.oc, "delegation", self.decision("review"), "HUMAN_REQUIRED")["detail"]
+        self.write(self.cx, "delegation", {**self.decision("review"), "advisor": True}, "HUMAN_REQUIRED")
         self.assertIn("criterion.description", detail)
         self.assertIn("real_participant", detail)
         self.assertNotIn("Score results", detail)

@@ -130,6 +130,11 @@ are historical, not Composed authority.
 
 ## Chat confirmation boundary
 
+[Independent advisor review](standalone-cli.md#independent-review) uses read-only local
+host evidence in `advisor.py`. The decision builder binds the live host result to the
+preview. History validation reconstructs the proposal from the receipt without contacting
+the host. The host records and the project share the local user's trust boundary.
+
 Chat review trusts the agent to relay an explicit answer to the displayed
 proposal. Core checks the project, client session, Feature, cycle, revision,
 action and selected reports. Closure requires a separate decision after a fresh

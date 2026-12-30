@@ -13,6 +13,11 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Approve selected reports. Confirm closure in `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Separate interactive review and closure prompts. |
 
+**Development (#303).** Upgrade all readers and refresh both integrations before using
+[advisor review](standalone-cli.md#independent-review). Existing auto projects inherit the
+advisor default. To keep the previous workflow set `evospec integrate --global --reviewer INDEPENDENT_SESSION`.
+Older clients cannot read schema 3 preferences or advisor receipts. Changing policy preserves history.
+
 **v0.25.0** Upgrade all readers and run `evospec integrate --refresh`
 before recording [chat decisions](standalone-cli.md#chat-decisions). Earlier builds can reject
 new decision sources and cancellation receipts. To keep governance manual choose

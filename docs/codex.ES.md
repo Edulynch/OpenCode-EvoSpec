@@ -20,6 +20,10 @@ Las skills de `.agents/skills/` requieren una llamada explícita. Abre un hilo n
 El cliente debe proporcionar su propio identificador de hilo. Nunca lo definas a mano.
 La instalación deja intacta la configuración de MCP y los hooks.
 
+En la versión de desarrollo, `INDEPENDENT_ADVISOR` permite terminar en el mismo hilo con un asesor por acción.
+Para exigir otra sesión usá `evospec integrate --reviewer INDEPENDENT_SESSION`.
+Para aplicarlo globalmente agregá `--global`. [Guía de revisión](standalone-cli.md#independent-review).
+
 Los proyectos nuevos heredan `auto`. Con `$evospec-delegation` consulta el modo y los permisos.
 Si aparece `AUTO_AVAILABLE`, el cliente activa la delegación antes de implementar. Un revisor
 independiente puede aprobar la evidencia, aceptar la Feature y cerrarla. Si falta ese revisor,

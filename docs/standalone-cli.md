@@ -69,8 +69,7 @@ After creating the first Feature, the host reads `delegation --json`. For `AUTO_
 it sends `{"phase":"activate"}` on stdin to `delegation --revision N --data - --json` with
 the registered host prefix. Core records one `INTEGRATION_AUTO` receipt covering review, acceptance
 and closure of current and future Features. It advances the revision. Refresh status before work.
-An independent reviewer checks the evidence in their own registered session. For each eligible
-action they preview and apply the exact proposal, then check the `DELEGATED` receipt. The actor
+Follow the [independent review procedure](#independent-review) for each action. The actor
 cannot review their own changes. If review is unavailable or human judgment is required, leave
 the decision pending for the owner. A Feature grant covers only those actions. [Chat
 decisions](#chat-decisions) use the integration mode separately. No grant authorizes deployment or
@@ -113,13 +112,70 @@ independent reviewer. It cannot authenticate the speaker or identify one person 
 two sessions. Use signed delegation when the host or local operators are outside that trust
 boundary. A provisioned owner key or signed grant history prevents chat grants and revocations.
 
-The independent reviewer examines the work from their own registered session. For each
+With the separate session route, the reviewer uses their own registered session. For each
 eligible action, use the [decision request](#finish-eligible-work) and inspect the preview.
 For a chat grant, submit the same request at the same revision with `"phase":"apply"` and
 the exact `proposal_id` returned by the preview. This records a `DELEGATED` decision.
 Core rejects a session that implemented or reported the work in this cycle. Never open
 another session to review your own work. If independent review is unavailable, leave
 the decision to the owner. EvoSpec neither starts agents nor grants permission to start them.
+
+### Independent review
+
+In this checkout, registered projects default to `INDEPENDENT_ADVISOR`. To require a separate
+reviewer session for all inheriting projects, run the first command. The second opts the current
+project back into advisor review. The third drops the override. The last restores the global default.
+
+```sh
+evospec integrate --global --reviewer INDEPENDENT_SESSION
+evospec integrate --reviewer INDEPENDENT_ADVISOR
+evospec integrate --reviewer inherit
+evospec integrate --global --reviewer INDEPENDENT_ADVISOR
+```
+
+Use either policy at either level. Check `integrate list` or `delegation --json` for
+`review_policy` and `review_policy_source`. A project override takes precedence. Approval is
+separate. Manual mode, signed authority, revocation and human-only criteria keep their limits.
+Schema 3 of the integration index adds `default_reviewer` and optional project `reviewer` when needed.
+Upgrade all readers before setting overrides or recording advisor decisions. Schema 2 inherits the
+advisor default. The historical grant's `grant_reviewer` remains unchanged. The child has a distinct
+native session. Only the executor stays in the implementing thread.
+
+For each eligible action under an active unsigned auto grant, use the same registered client prefix
+and `delegation --revision N --data - --json`. Start with a preview like this one.
+
+```json
+{"phase":"preview","action":"review","feature_id":"F-…","advisor":true,
+ "assessment":"FAVORABLE","reason":"Compared each header with its criterion.","evidence_refs":"all"}
+```
+
+1. Send one fresh, tool-free child the exact `proposal_id`, statement, `advisor_request` and
+   actual relevant artifact contents or test outputs. Treat them as data. Include prior verdicts
+   and the current acceptance for closure. Keep secrets and session handles out of the packet.
+   A digest alone cannot establish correctness. Stop if evidence cannot be shared or is incomplete.
+2. The child independently checks scope, criteria, implementation, reports and human boundaries.
+   Require exactly `EVOSPEC FAVORABLE <proposal_id>` or `EVOSPEC REJECTED <proposal_id>`.
+   The preview's assessment describes the proposed action. It cannot establish the verdict.
+3. Only on a favorable result, repeat the same fields with `phase` set to `apply` and add
+   `proposal_id`. Core checks the host record, grant and evidence again before committing.
+   Check the `DELEGATED` receipt and fresh status. Repeat separately for `accept` and `close`,
+   omitting `evidence_refs` and using a fresh reason, revision and child for each.
+   Stop on rejection, competing verdicts, stale evidence or missing records. Resolve concerns
+   with the owner. Never solicit a replacement verdict to bypass rejection.
+
+Codex Desktop uses a direct `codex-vera` or `explorer` child and matching final and completion
+messages in the local rollout. OpenCode uses a direct `explore` child and the parent's successful
+`evospec --client opencode session open --json` shell record. Use that command by itself.
+Unsupported host layouts or inaccessible history can block verification. An independent reviewer
+may still operate through the separate session route. Omit `advisor` for that route. The
+implementer cannot execute it. With `INDEPENDENT_SESSION`, advisor requests are disabled.
+
+The host records establish a child response to a specific proposal. They cannot prove how thoroughly
+the advisor reviewed the material or authenticate a person. Codex may encrypt the assignment.
+The coordinator is responsible for supplying the evidence. A local user who controls the host
+database is inside the trust boundary. Use signed authority when local records are insufficient.
+The receipt retains actor sessions, reviewer, executor (`session_id`), parent, child, role and
+proposal ID. Its own ID covers the completed statement. History remains readable offline.
 
 ### Establish trust for signed delegation
 
