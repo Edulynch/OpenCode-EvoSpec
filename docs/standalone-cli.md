@@ -181,6 +181,12 @@ Unsupported host layouts or inaccessible history can block verification. An inde
 may still operate through the separate session route. Omit `advisor` for that route. The
 implementer cannot execute it. With `INDEPENDENT_SESSION`, advisor requests are disabled.
 
+OpenCode history is read only from `$XDG_DATA_HOME/opencode/opencode.db` (default
+`~/.local/share/opencode/opencode.db`). Olympus sets the data home to its own profile.
+When set, `OPENCODE_DB` must identify that same absolute database. A missing database,
+a conflicting override or an unsupported location blocks verification. Core never
+searches other profiles for a favorable answer.
+
 With a compatible OlympusAgents launcher, an OpenCode advisor preview advertises
 `advisor_request.opencode_sibling = olympus-v1`. Kovan keeps its private session locator.
 The launcher adds `olympus_binding`, the SHA-256 hex digest of the UTF-8 string

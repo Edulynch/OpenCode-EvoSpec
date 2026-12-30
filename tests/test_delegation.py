@@ -741,6 +741,8 @@ class ChatDelegationTests(unittest.TestCase):
     def test_opencode_advisor_requires_parent_session_and_unique_verdict(self) -> None:
         from evospec.advisor import verify
 
+        os.environ.pop("XDG_DATA_HOME", None)
+        os.environ.pop("OPENCODE_DB", None)
         folder = Path.home() / ".local/share/opencode"
         folder.mkdir(parents=True)
         proposal = "a" * 64
@@ -794,8 +796,10 @@ class ChatDelegationTests(unittest.TestCase):
 
         from evospec.advisor import verify
 
-        folder = Path.home() / ".local/share/opencode"
+        base = Path.home() / ".local/share/olympus"
+        folder = base / "opencode"
         folder.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, XDG_DATA_HOME=str(base), OPENCODE_DB=str(folder / "opencode.db")))
         proposal = "a" * 64
         nonce = OPENCODE.split(":")[-1]
         digest = sha256(f"olympus-v1:ses_root:ses_worker:{nonce}:{proposal}".encode()).hexdigest()
@@ -835,6 +839,23 @@ class ChatDelegationTests(unittest.TestCase):
                 "parent": "ses_root", "executor": "ses_worker", "child": "ses_child",
                 "role": "vera", "proposal_id": proposal,
             })
+            with patch("evospec.advisor._opencode_history", side_effect=[
+                (folder / "opencode.db", 1, 1), (folder / "opencode.db", 1, 2),
+            ]), self.assertRaises(ContinuityError) as changed:
+                verify(self.root, OPENCODE, proposal)
+            self.assertEqual(changed.exception.code, "ADVISOR_UNAVAILABLE")
+            for override in (":memory:", "opencode.db", str(Path.home() / "other.db")):
+                with patch.dict(os.environ, OPENCODE_DB=override), self.assertRaises(ContinuityError) as missing:
+                    verify(self.root, OPENCODE, proposal)
+                self.assertEqual(missing.exception.code, "ADVISOR_UNAVAILABLE")
+            with patch.dict(os.environ):
+                del os.environ["OPENCODE_DB"]
+                self.assertEqual(verify(self.root, OPENCODE, proposal)["executor"], "ses_worker")
+                os.environ["XDG_DATA_HOME"] = str(base.parent)
+                with self.assertRaises(ContinuityError) as unavailable:
+                    verify(self.root, OPENCODE, proposal)
+                self.assertEqual(unavailable.exception.code, "ADVISOR_UNAVAILABLE")
+                self.assertFalse((base.parent / "opencode/opencode.db").exists())
             baseline = self.enterContext(closing(sqlite3.connect(":memory:")))
             db.backup(baseline)
             for sql in (
