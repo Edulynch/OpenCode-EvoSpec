@@ -2,10 +2,10 @@
 
 ## Current focus
 
-**Stable maintenance and on-demand evolution.** [v0.27.1](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.27.1)
+**Stable maintenance and on-demand evolution.** [v0.27.2](https://github.com/Edulynch/OpenCode-EvoSpec/releases/tag/v0.27.2)
 is the stable baseline. We prioritize reproducible defects, security fixes and compatibility with Codex and OpenCode.
-[Independent review](docs/standalone-cli.md#independent-review) now recognizes equivalent Windows drive paths
-for Codex histories and reports why a decision could not be verified (#312).
+[Independent review](docs/standalone-cli.md#independent-review) now separates study completion from product selection
+and supplies exact verdict blocks for review, acceptance and closure (#314).
 
 - Propose a feature when a real project exposes a gap. Describe the workflow, what happened and what you needed.
 - Keep changes small and test the affected behavior. Automate a task only when repetition justifies it.

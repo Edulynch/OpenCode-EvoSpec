@@ -5,7 +5,7 @@
 
 ## ⚡ Connect the project
 
-The explicit commands are in [source](standalone-cli.md#install-from-source) for v0.27.1.
+The explicit commands are in [source](standalone-cli.md#install-from-source) for v0.27.2.
 If you use the plugin, follow the [migration steps](migration.md#switch) first.
 In an empty or existing directory, preview the files before installing.
 

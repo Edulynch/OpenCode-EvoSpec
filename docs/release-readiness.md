@@ -24,7 +24,7 @@ manifest digest. A version label alone cannot identify a development wheel.
 | specify | 1712 | 1489 | Explicit creation with scoped criteria and revision. |
 | clarify | 2080 | 1857 | Record notes or apply a scoped decision. |
 | plan | 1623 | 1397 | Initial plan. Amend through change. |
-| delegation | 2983 | 2948 | Enroll auto or manage explicit grants. Require independent review. |
+| delegation | 3051 | 3016 | Enroll auto or manage explicit grants. Require independent review. |
 | review | 2673 | 2449 | Route eligible reports to a reviewer or ask for human approval. |
 | implement | 2079 | 1858 | Inspect scope, mandate, begin, report and bounded evidence. |
 | test | 1747 | 1521 | Host observation only. CLI test is a separate Python check. |
@@ -39,8 +39,8 @@ manifest digest. A version label alone cannot identify a development wheel.
 
 This table describes catalog intent and the shared CLI boundary. Run
 `python -B -m tests.test_action_catalog` to measure each UTF-8 Markdown entry including metadata.
-The 18 commands total 36,148 bytes. The 18 skills including their invocation policies total
-32,935 bytes. The synthesized name/help index is 1,007 bytes per host. These are source sizes.
+The 18 commands total 36,216 bytes. The 18 skills including their invocation policies total
+33,003 bytes. The synthesized name/help index is 1,007 bytes per host. These are source sizes.
 Discovery checks the Codex initial prompt for zero EvoSpec action names and bodies using visible
 and hidden controls. OpenCode reports invocation metadata only. Its initial prompt size, actual
 model behavior, billed tokens, native permission UI and personal approval remain unverified.

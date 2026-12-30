@@ -1037,6 +1037,13 @@ class ChatDelegationTests(unittest.TestCase):
                 preview = self.write(self.cx, "delegation", request)
                 proposal = preview["proposal_id"]
                 packet = preview["advisor_request"]
+                self.assertIn("negative or inconclusive", packet["decision_scope"])
+                self.assertIn("unmet required outcomes", packet["decision_scope"])
+                self.assertIn("needed for this action", packet["decision_scope"])
+                self.assertEqual(packet["reply_blocks"], {
+                    "favorable": f"```text\nEVOSPEC FAVORABLE {proposal}\n```",
+                    "rejected": f"```text\nEVOSPEC REJECTED {proposal} <finding>\n```",
+                })
                 if action == "review":
                     self.assertEqual(packet["review_decisions"], [])
                 else:
@@ -1073,17 +1080,23 @@ class ChatDelegationTests(unittest.TestCase):
                 rejected = "EVOSPEC REJECTED " + proposal
                 for answer, expected in (
                     (rejected + " Missing source", "ADVISOR_REJECTED"),
-                    ("EVOSPEC FAVORABLE " + proposal + "\\n\\nExtra paragraph", "ADVISOR_FORMAT"),
+                    ("EVOSPEC FAVORABLE " + proposal + "\u3011\u3010\uff1a", "ADVISOR_FORMAT"),
+                    (packet["reply_blocks"]["favorable"] + " extra", "ADVISOR_FORMAT"),
+                    (packet["reply_blocks"]["favorable"] + "\\n" + packet["reply_blocks"]["rejected"], "ADVISOR_FORMAT"),
+                    (packet["reply_blocks"]["favorable"].replace(proposal, proposal[1:] + proposal[:1]), "ADVISOR_UNAVAILABLE"),
+                    ("```text\n" + packet["reply_blocks"]["favorable"] + "\n```", "ADVISOR_FORMAT"),
+                    (packet["reply_blocks"]["rejected"].replace("<finding>", "Missing data"), "ADVISOR_REJECTED"),
+                    ("EVOSPEC FAVORABLE " + proposal + "\n\nExtra paragraph", "ADVISOR_FORMAT"),
                     ("EVOSPEC FAVORABLE " + proposal + " " + rejected, "ADVISOR_FORMAT"),
                 ):
-                    path.write_text(raw.replace(rejected, answer), encoding="utf-8")
+                    path.write_text(raw.replace(rejected, json.dumps(answer)[1:-1]), encoding="utf-8")
                     self.write(self.cx, "delegation", apply, expected)
                 verdict("FAVORABLE", tool=True)
                 self.write(self.cx, "delegation", apply, "ADVISOR_UNAVAILABLE")
                 verdict("FAVORABLE")
                 if action == "close":
                     exact = "EVOSPEC FAVORABLE " + proposal
-                    fenced = "```text\n" + exact + "\n```"
+                    fenced = packet["reply_blocks"]["favorable"]
                     path.write_text(path.read_text(encoding="utf-8").replace(exact, json.dumps(fenced)[1:-1]),
                                     encoding="utf-8")
                 result = self.write(self.cx, "delegation", apply)

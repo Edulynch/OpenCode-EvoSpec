@@ -1,6 +1,6 @@
 # Standalone CLI
 
-This guide covers v0.27.1. The [release guide][published] covers v0.20.0.
+This guide covers v0.27.2. The [release guide][published] covers v0.20.0.
 Read [migration](migration.md) before switching versions.
 
 [published]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/standalone-cli.md
@@ -154,7 +154,14 @@ and `delegation --revision N --data - --json`. Start with a preview like this on
    and the current acceptance for closure. Keep secrets and session handles out of the packet.
    A digest alone cannot establish correctness. Stop if evidence cannot be shared or is incomplete.
 2. The child independently checks scope, criteria, implementation, reports and human boundaries.
-   Require one line with `EVOSPEC FAVORABLE <proposal_id>` or `EVOSPEC REJECTED <proposal_id>` plus a short finding.
+   State the actual deliverable and limits in the proposal reason. Relay Core's `decision_scope`
+   and both `reply_blocks` verbatim. The child copies exactly one block, substituting a short
+   finding only for rejection. Core supplies the full identifier in each block. Extra punctuation,
+   a second verdict, commentary or a different identifier cannot establish approval.
+   For a study, assess execution, evidence and reporting against the agreed outcome and criteria.
+   Failure to meet a recommendation threshold may rule out a product choice while completing the study.
+   If the Feature requires an achieved threshold or a decision, that obligation remains binding.
+   Never delegate a human decision or infer commercial authorization from study acceptance.
    The preview's assessment describes the proposed action. It cannot establish the verdict.
 3. Only on a favorable result, repeat the same fields with `phase` set to `apply` and add
    `proposal_id`. Core checks the host record, grant and evidence again before committing.
@@ -605,8 +612,8 @@ For a published build, download the wheel and `SHA256SUMS` from the same
 [GitHub release](https://github.com/Edulynch/OpenCode-EvoSpec/releases).
 Compare the wheel digest with the manifest using `Get-FileHash -Algorithm SHA256`
 or `sha256sum`. Stop on a mismatch. Install the verified local wheel with
-`uv tool install ./evospec-0.27.1-py3-none-any.whl` and check `evospec --version`.
-If v0.27.1 is unavailable, use the reviewed candidate revision below for testing.
+`uv tool install ./evospec-0.27.2-py3-none-any.whl` and check `evospec --version`.
+If v0.27.2 is unavailable, use the reviewed candidate revision below for testing.
 
 For a source build, start outside the target project with Git, uv and Python 3.11 or newer.
 Replace `REVIEWED_COMMIT` with the exact commit you inspected.
