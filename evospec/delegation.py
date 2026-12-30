@@ -127,7 +127,7 @@ def grant_status(root: Path, state: ContinuityStateData, feature_id: object = No
         return {**summary, "state": "REVOKED"}
     summary.update({k: statement[k] for k in _GRANT})
     if head["source"] != "OWNER_SIGNED" and mode == "auto":
-        summary.update(grant_reviewer=statement["reviewer"], reviewer=policy)
+        summary.update(grant_reviewer=statement["reviewer"], reviewer=policy, decision_transport="inline-json-v1")
     summary["grant_id"] = head["id"]
     # Legacy workflows retain their explicit grants until the user chooses a policy.
     if mode == "manual" and (origin not in ("legacy", "unregistered") or head["source"] == "INTEGRATION_AUTO"):

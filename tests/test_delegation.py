@@ -839,7 +839,21 @@ class ChatDelegationTests(unittest.TestCase):
                 "parent": "ses_root", "executor": "ses_worker", "child": "ses_child",
                 "role": "vera", "proposal_id": proposal,
             })
-            with patch("evospec.advisor._opencode_history", side_effect=[
+            direct = ("evospec --client opencode --session OLYMPUS_SESSION delegation --revision 7 "
+                      """--data '{"phase":"preview","advisor":true}' --json""")
+            for variant in (direct, direct + "; echo x", direct.replace("revision 7", "revision 8")):
+                replaced = json.loads(json.dumps(tool))
+                replaced["state"]["input"]["command"] = variant
+                db.execute("UPDATE session_part SET data=? WHERE type='tool'", (json.dumps(replaced),))
+                db.commit()
+                if variant == direct:
+                    self.assertEqual(verify(self.root, OPENCODE, proposal)["executor"], "ses_worker")
+                else:
+                    with self.assertRaises(ContinuityError):
+                        verify(self.root, OPENCODE, proposal)
+            db.execute("UPDATE session_part SET data=? WHERE type='tool'", (json.dumps(tool),))
+            db.commit()
+            with patch("evospec.advisor_hosts._opencode_history", side_effect=[
                 (folder / "opencode.db", 1, 1), (folder / "opencode.db", 1, 2),
             ]), self.assertRaises(ContinuityError) as changed:
                 verify(self.root, OPENCODE, proposal)
@@ -928,7 +942,6 @@ class ChatDelegationTests(unittest.TestCase):
             [row("session_meta", id="other"), *prefix[1:], *own],
             [*prefix, settings, start],  # Only the parent answered.
             [*prefix, *(line.replace(proposal, "b" * 64) for line in own)],
-            [*prefix, *(line.replace(text, "Quoted " + text) for line in own)],
             [*prefix, settings.replace(child, parent), start, final, complete],
             [*prefix, settings, start, tool, final, complete],
             [*prefix, *own, tool],
@@ -943,6 +956,9 @@ class ChatDelegationTests(unittest.TestCase):
             self.assertEqual(blocked.exception.code, "ADVISOR_UNAVAILABLE")
         with self.assertRaises(ContinuityError):
             check(prefix + [*own, tool, *own], subagent_history_start_ordinal=139)
+        with self.assertRaises(ContinuityError) as malformed:
+            check(prefix + [line.replace(text, "Quoted " + text) for line in own])
+        self.assertEqual(malformed.exception.code, "ADVISOR_FORMAT")
         with self.assertRaises(ContinuityError) as negative:
             check(prefix + [line.replace("FAVORABLE", "REJECTED") for line in own])
         self.assertEqual(negative.exception.code, "ADVISOR_REJECTED")
@@ -957,7 +973,19 @@ class ChatDelegationTests(unittest.TestCase):
                              "CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id);")
             for i, action in enumerate(("review", "accept", "close")):
                 request = {**self.decision(action), "advisor": True}
-                proposal = self.write(self.cx, "delegation", request)["proposal_id"]
+                preview = self.write(self.cx, "delegation", request)
+                proposal = preview["proposal_id"]
+                packet = preview["advisor_request"]
+                if action == "review":
+                    self.assertEqual(packet["review_decisions"], [])
+                else:
+                    decision, = packet["review_decisions"]
+                    self.assertEqual(decision["decision"], "ACCEPTED")
+                    self.assertEqual(decision["evidence_ref"], packet["reports"][0]["evidence_ref"])
+                if action == "close":
+                    self.assertEqual(packet["acceptance"]["id"], preview["statement"]["acceptance_id"])
+                else:
+                    self.assertIsNone(packet["acceptance"])
                 apply = {**request, "phase": "apply", "proposal_id": proposal}
                 child = CODEX[6:-1] + str(i)
                 path = home / "sessions" / f"rollout-{child}.jsonl"
@@ -980,9 +1008,23 @@ class ChatDelegationTests(unittest.TestCase):
 
                 verdict("REJECTED")
                 self.write(self.cx, "delegation", apply, "ADVISOR_REJECTED")
+                raw = path.read_text(encoding="utf-8")
+                rejected = "EVOSPEC REJECTED " + proposal
+                for answer, expected in (
+                    (rejected + " Missing source", "ADVISOR_REJECTED"),
+                    ("EVOSPEC FAVORABLE " + proposal + "\\n\\nExtra paragraph", "ADVISOR_FORMAT"),
+                    ("EVOSPEC FAVORABLE " + proposal + " " + rejected, "ADVISOR_FORMAT"),
+                ):
+                    path.write_text(raw.replace(rejected, answer), encoding="utf-8")
+                    self.write(self.cx, "delegation", apply, expected)
                 verdict("FAVORABLE", tool=True)
                 self.write(self.cx, "delegation", apply, "ADVISOR_UNAVAILABLE")
                 verdict("FAVORABLE")
+                if action == "close":
+                    exact = "EVOSPEC FAVORABLE " + proposal
+                    fenced = "```text\n" + exact + "\n```"
+                    path.write_text(path.read_text(encoding="utf-8").replace(exact, json.dumps(fenced)[1:-1]),
+                                    encoding="utf-8")
                 result = self.write(self.cx, "delegation", apply)
                 s = result["receipt"]["statement"]
                 self.assertEqual(s["advisor"]["proposal_id"], proposal)
