@@ -28,7 +28,7 @@ security fixes and compatibility with Codex and OpenCode. We add features when r
 
 Choose the instructions that match your build. You need [uv][uv], Git and Python 3.11 or newer.
 
-- 📦 **v0.26.0.**
+- 📦 **v0.26.1.**
   New projects inherit `auto`. Run `evospec integrate --approval manual` to decide in person.
   Follow the [installation guide][source] for the explicit actions below.
   Check `evospec init --help` before connecting a project.

@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.26.1 - Attribute Codex advisor verdicts to the child turn
+
+- Fix false rejections when a Codex child inherits prior answers and tool calls. EvoSpec validates the parent, child and recorded history boundary before checking the child's own turn. New Codex reviews request a fresh child without inherited turns.
+- Only an explicit negative verdict for the current proposal returns ADVISOR_REJECTED. Missing, ambiguous or invalid evidence returns ADVISOR_UNAVAILABLE. Stop and report the technical block without asking for manual acceptance. Human-only work and separate-session review keep their existing requirements.
+- Refresh managed actions with `evospec integrate update`. Existing preferences, grants and decision history need no migration.
+
 ## 0.26.0 - Independent advisor review in the implementing thread
 
 - Codex Desktop and OpenCode can use a fresh independent advisor for each delegated review, acceptance and closure. The coordinator applies the proposal. Core checks the native child verdict against the exact evidence and records the actor, reviewer and executor separately.

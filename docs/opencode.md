@@ -5,7 +5,7 @@
 
 ## ⚡ Connect the project
 
-The explicit commands are in [source](standalone-cli.md#install-from-source) for v0.26.0.
+The explicit commands are in [source](standalone-cli.md#install-from-source) for v0.26.1.
 If you use the plugin, follow the [migration steps](migration.md#switch) first.
 In an empty or existing directory, preview the files before installing.
 
@@ -38,7 +38,8 @@ Add `--global` for the user default. [Review guide](standalone-cli.md#independen
 
 New projects inherit `auto`. Inspect `/evospec.delegation` for the effective policy.
 On `AUTO_AVAILABLE` the host activates delegation before implementation. An independent reviewer can
-approve eligible evidence, accept the Feature and close it. Without a reviewer the owner decides.
+approve eligible evidence, accept the Feature and close it. Without a reviewer the decision stays pending.
+On `ADVISOR_UNAVAILABLE`, report the technical block without requesting manual acceptance.
 For human confirmation use `evospec integrate --approval manual` at the root or
 `evospec integrate --global --approval manual` for all inheriting projects.
 Run `evospec integrate --approval inherit` to return to the user default.
@@ -54,7 +55,7 @@ All three delegated decisions can proceed without further confirmation from you.
 Expect a `DELEGATED` receipt for each action, zero pending reports and `CLOSED`. If the agent
 asks for confirmation after a preview, check the active permissions and which workflow it
 selected before proceeding. A preview alone leaves the decision pending. If the work requires
-human judgment or no independent reviewer is available, decide in chat.
+human judgment, decide in chat. A technical failure leaves the decision pending.
 
 See the [Kael CLI trial](release-readiness.md#global-validation) and
 [delegation limits](standalone-cli.md#delegation).

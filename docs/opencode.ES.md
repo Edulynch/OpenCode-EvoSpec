@@ -6,7 +6,7 @@
 ## ⚡ Conecta el proyecto
 
 Los comandos Markdown están en el [código fuente](standalone-cli.md#install-from-source)
-de v0.26.0. Si ya usas el plugin, sigue la [migración](migration.ES.md#switch).
+de v0.26.1. Si ya usas el plugin, sigue la [migración](migration.ES.md#switch).
 En una carpeta nueva o existente, comprueba primero los archivos que se instalarán.
 
 ```sh
@@ -42,6 +42,7 @@ independiente puede aprobar la evidencia, aceptar la Feature y cerrarla. Si falt
 la decisión queda pendiente. Para decidir en el chat, usa `evospec integrate --approval manual`
 en la raíz o `evospec integrate --global --approval manual` para los proyectos que heredan
 la preferencia. Para volver al modo global usa `evospec integrate --approval inherit`.
+Si aparece `ADVISOR_UNAVAILABLE`, el agente informa el bloqueo técnico sin pedir aceptación manual.
 Consulta [precedencia y migración](standalone-cli.md#delegation).
 
 Si usas Kael en OpenCode, sustituye `001` por el código de tu funcionalidad y escribe en el chat:
@@ -54,7 +55,7 @@ Las tres decisiones delegadas se pueden completar sin pedirte otra confirmación
 Comprueba que haya un recibo `DELEGATED` por cada acción, cero informes pendientes y estado
 `CLOSED`. Si el agente pide confirmación tras mostrar una propuesta, comprueba los permisos
 activos y qué flujo eligió antes de continuar. La propuesta por sí sola deja la decisión
-pendiente. Si el trabajo exige una decisión humana o falta un revisor independiente, decides tú.
+pendiente. Si el trabajo exige una decisión humana, decides tú.
 
 Consulta la [prueba de Kael en la CLI](release-readiness.md#global-validation) y los
 [límites de la delegación](standalone-cli.md#delegation).

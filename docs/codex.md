@@ -5,7 +5,7 @@
 
 ## ⚡ Connect the project
 
-The explicit skills are in [source](standalone-cli.md#install-from-source) for v0.26.0.
+The explicit skills are in [source](standalone-cli.md#install-from-source) for v0.26.1.
 If you use MCP or Direct, follow the [migration steps](migration.md#switch) first.
 In an empty or existing directory, preview the files before installing.
 
@@ -26,7 +26,8 @@ Add `--global` for the user default. [Review guide](standalone-cli.md#independen
 
 New projects inherit `auto`. Inspect `$evospec-delegation` for the effective policy.
 On `AUTO_AVAILABLE` the host activates delegation before implementation. An independent reviewer can
-approve eligible evidence, accept the Feature and close it. Without a reviewer the owner decides.
+approve eligible evidence, accept the Feature and close it. Without a reviewer the decision stays pending.
+On `ADVISOR_UNAVAILABLE`, report the technical block without requesting manual acceptance.
 For human confirmation use `evospec integrate --approval manual` at the root or
 `evospec integrate --global --approval manual` for all inheriting projects.
 Run `evospec integrate --approval inherit` to return to the user default.

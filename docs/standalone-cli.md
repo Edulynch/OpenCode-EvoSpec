@@ -1,6 +1,6 @@
 # Standalone CLI
 
-This guide covers v0.26.0. The [release guide][published] covers v0.20.0.
+This guide covers v0.26.1. The [release guide][published] covers v0.20.0.
 Read [migration](migration.md) before switching versions.
 
 [published]: https://github.com/Edulynch/OpenCode-EvoSpec/blob/v0.20.0/docs/standalone-cli.md
@@ -160,8 +160,19 @@ and `delegation --revision N --data - --json`. Start with a preview like this on
    `proposal_id`. Core checks the host record, grant and evidence again before committing.
    Check the `DELEGATED` receipt and fresh status. Repeat separately for `accept` and `close`,
    omitting `evidence_refs` and using a fresh reason, revision and child for each.
-   Stop on rejection, competing verdicts, stale evidence or missing records. Resolve concerns
-   with the owner. Never solicit a replacement verdict to bypass rejection.
+   Stop on rejection, competing verdicts, stale evidence or missing records.
+   Never solicit a replacement verdict to bypass rejection.
+
+`ADVISOR_REJECTED` means the advisor explicitly rejected this proposal. `ADVISOR_UNAVAILABLE`
+means Core could not verify a unique verdict. Report the technical block and leave the action
+pending. Do not prompt for manual acceptance as a fallback. Human-only criteria still require
+the owner.
+
+For Codex Desktop, set `fork_turns: "none"` and supply a self-contained packet. Since v0.26.1
+Core also handles inherited rollouts when the fork and parent identities, zero-based
+`subagent_history_start_ordinal` and child settings event agree. It excludes the inherited
+prefix only after these checks. In an ordinary rollout the entire child history is checked.
+A second turn, tool use or a mismatch between the final answer and completion prevents approval.
 
 Codex Desktop uses a direct `codex-vera` or `explorer` child and matching final and completion
 messages in the local rollout. OpenCode uses a direct `explore` child and the parent's successful
@@ -553,8 +564,8 @@ For a published build, download the wheel and `SHA256SUMS` from the same
 [GitHub release](https://github.com/Edulynch/OpenCode-EvoSpec/releases).
 Compare the wheel digest with the manifest using `Get-FileHash -Algorithm SHA256`
 or `sha256sum`. Stop on a mismatch. Install the verified local wheel with
-`uv tool install ./evospec-0.26.0-py3-none-any.whl` and check `evospec --version`.
-If v0.26.0 is unavailable, use the reviewed candidate revision below for testing.
+`uv tool install ./evospec-0.26.1-py3-none-any.whl` and check `evospec --version`.
+If v0.26.1 is unavailable, use the reviewed candidate revision below for testing.
 
 For a source build, start outside the target project with Git, uv and Python 3.11 or newer.
 Replace `REVIEWED_COMMIT` with the exact commit you inspected.

@@ -789,6 +789,71 @@ class ChatDelegationTests(unittest.TestCase):
             db.commit()
             blocked()
 
+    def test_advisor_fork_excludes_only_proven_parent_history(self) -> None:
+        from evospec.advisor import verify
+
+        parent = CODEX[6:]
+        child = parent[:-1] + "0"
+        home = Path.home() / ".codex"
+        (home / "sessions").mkdir(parents=True)
+        path = home / "sessions" / f"rollout-{child}.jsonl"
+        with closing(sqlite3.connect(home / "state_5.sqlite")) as db:
+            db.executescript("CREATE TABLE threads(id,rollout_path,agent_role);"
+                             "CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id);")
+            db.execute("INSERT INTO threads VALUES(?,?,?)", (child, str(path), "codex-vera"))
+            db.execute("INSERT INTO thread_spawn_edges VALUES(?,?)", (parent, child))
+            db.commit()
+
+        def row(kind: str, **payload: object) -> str:
+            return json.dumps({"type": kind, "payload": payload}) + "\n"
+
+        proposal = "a" * 64
+        text = "EVOSPEC FAVORABLE " + proposal
+        final = row("response_item", type="message", role="assistant", phase="final_answer", content=[{"text": text}])
+        complete = row("event_msg", type="task_complete", turn_id="t", last_agent_message=text)
+        tool = row("response_item", type="custom_tool_call")
+        settings = row("event_msg", type="thread_settings_applied", thread_id=child)
+        start = row("event_msg", type="task_started", turn_id="t")
+        prefix = [row("session_meta", id=parent), tool, final, complete, final, complete]
+        prefix.extend([row("response_item", type="reasoning")] * (133 - len(prefix)))
+        own = [settings, start, final, complete]
+        meta: dict[str, object] = dict(id=child, parent_thread_id=parent, agent_role="codex-vera",
+                                       forked_from_id=parent, subagent_history_start_ordinal=134)
+
+        def check(history: list[str], **changes: object) -> dict[str, str]:
+            header = row("session_meta", **{**meta, **changes})
+            path.write_bytes((header + "".join(history)).encode())
+            return verify(self.root, CODEX, proposal)
+
+        self.assertEqual(check(prefix + own)["child"], child)
+        for ordinal in (None, True, -1, 133, 135, 200):
+            with self.subTest(ordinal=ordinal), self.assertRaises(ContinuityError):
+                check(prefix + own, subagent_history_start_ordinal=ordinal)
+        with self.assertRaises(ContinuityError):
+            check(prefix + own, forked_from_id="other")
+        for history in (
+            [row("session_meta", id="other"), *prefix[1:], *own],
+            [*prefix, settings, start],  # Only the parent answered.
+            [*prefix, *(line.replace(proposal, "b" * 64) for line in own)],
+            [*prefix, *(line.replace(text, "Quoted " + text) for line in own)],
+            [*prefix, settings.replace(child, parent), start, final, complete],
+            [*prefix, settings, start, tool, final, complete],
+            [*prefix, *own, tool],
+            [*prefix, *own, start],
+            [*prefix, settings, start, final, final, complete],
+            [*prefix, settings, start, final, complete.replace('"t"', '"wrong"')],
+            [*prefix, settings, start, final, complete.replace("FAVORABLE", "REJECTED")],
+            [*prefix, settings, start, final, complete, settings, start, final, complete],
+        ):
+            with self.assertRaises(ContinuityError) as blocked:
+                check(history)
+            self.assertEqual(blocked.exception.code, "ADVISOR_UNAVAILABLE")
+        with self.assertRaises(ContinuityError):
+            check(prefix + [*own, tool, *own], subagent_history_start_ordinal=139)
+        with self.assertRaises(ContinuityError) as negative:
+            check(prefix + [line.replace("FAVORABLE", "REJECTED") for line in own])
+        self.assertEqual(negative.exception.code, "ADVISOR_REJECTED")
+
     def test_advisor_native_receipts(self) -> None:
         self.write(self.cx, "delegation", {"phase": "activate"})
         self.prepare()
@@ -811,10 +876,11 @@ class ChatDelegationTests(unittest.TestCase):
                     text = "EVOSPEC " + result + " " + proposal
                     rows = [
                         ("session_meta", {"id": child, "parent_thread_id": CODEX[6:], "agent_role": "codex-vera"}),
+                        ("event_msg", {"type": "task_started", "turn_id": "turn"}),
                         ("response_item", {"type": "function_call" if tool else "reasoning"}),
                         ("response_item", {"type": "message", "role": "assistant", "phase": "final_answer",
                                            "content": [{"text": text}]}),
-                        ("event_msg", {"type": "task_complete", "last_agent_message": text}),
+                        ("event_msg", {"type": "task_complete", "turn_id": "turn", "last_agent_message": text}),
                     ]
                     path.write_text("".join(json.dumps({"type": kind, "payload": data}) + "\n"
                                             for kind, data in rows), encoding="utf-8")
@@ -822,7 +888,7 @@ class ChatDelegationTests(unittest.TestCase):
                 verdict("REJECTED")
                 self.write(self.cx, "delegation", apply, "ADVISOR_REJECTED")
                 verdict("FAVORABLE", tool=True)
-                self.write(self.cx, "delegation", apply, "ADVISOR_REJECTED")
+                self.write(self.cx, "delegation", apply, "ADVISOR_UNAVAILABLE")
                 verdict("FAVORABLE")
                 result = self.write(self.cx, "delegation", apply)
                 s = result["receipt"]["statement"]

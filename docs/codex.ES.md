@@ -6,7 +6,7 @@
 ## ⚡ Conecta el proyecto
 
 Los archivos de las skills individuales están en el [código fuente](standalone-cli.md#install-from-source)
-de v0.26.0. Si ya usas MCP o Direct, sigue la [migración](migration.ES.md#switch).
+de v0.26.1. Si ya usas MCP o Direct, sigue la [migración](migration.ES.md#switch).
 En una carpeta nueva o existente, comprueba primero los archivos que se instalarán.
 
 ```sh
@@ -30,6 +30,7 @@ independiente puede aprobar la evidencia, aceptar la Feature y cerrarla. Si falt
 la decisión queda pendiente. Para decidir en el chat, usa `evospec integrate --approval manual`
 en la raíz o `evospec integrate --global --approval manual` para los proyectos que heredan
 la preferencia. Para volver al modo global usa `evospec integrate --approval inherit`.
+Si aparece `ADVISOR_UNAVAILABLE`, el agente informa el bloqueo técnico sin pedir aceptación manual.
 Consulta [precedencia y migración](standalone-cli.md#delegation).
 
 Pide a `$evospec-adopt` que adopte los archivos seleccionados antes de crear una Feature.
