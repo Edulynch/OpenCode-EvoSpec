@@ -8,9 +8,11 @@ from __future__ import annotations
 from contextlib import closing
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 from typing import Iterator, TextIO
 
 from .domain import ContinuityError, relay_client
@@ -187,9 +189,27 @@ def _olympus_executor(db: sqlite3.Connection, parent: str, child: str, nonce: st
     return matches.pop()
 
 
+def _opencode_history() -> tuple[Path, int, int]:
+    """Use the active profile only. Never search other databases for a verdict."""
+    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    path = base / "opencode/opencode.db"
+    override = os.environ.get("OPENCODE_DB")
+    if (not base.is_absolute() or base.drive.startswith("\\\\") or ".." in base.parts
+            or (override is not None and Path(override) != path)):
+        raise ValueError("Unsupported OpenCode history location")
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path.resolve(strict=True) != path
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError("Unsafe OpenCode history")
+    return path, info.st_dev, info.st_ino
+
+
 def _opencode(root: Path, nonce: str, proposal: str) -> Iterator[tuple[str, str, str, str, str | None]]:
-    path = Path.home() / ".local/share/opencode/opencode.db"
+    history = _opencode_history()
+    path = history[0]
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        if _opencode_history() != history:
+            raise ValueError("OpenCode history changed while opening")
         _ = db.execute("BEGIN")
         rows = db.execute(
             "SELECT c.parent_id,c.id,c.directory,c.idle_outcome,c.agent FROM session_v2 c "
