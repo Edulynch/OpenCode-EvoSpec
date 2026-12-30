@@ -6,7 +6,7 @@
 ## ⚡ Conecta el proyecto
 
 Los archivos de las skills individuales están en el [código fuente](standalone-cli.md#install-from-source)
-de v0.25.0. Si ya usas MCP o Direct, sigue la [migración](migration.ES.md#switch).
+de v0.26.0. Si ya usas MCP o Direct, sigue la [migración](migration.ES.md#switch).
 En una carpeta nueva o existente, comprueba primero los archivos que se instalarán.
 
 ```sh
@@ -20,7 +20,7 @@ Las skills de `.agents/skills/` requieren una llamada explícita. Abre un hilo n
 El cliente debe proporcionar su propio identificador de hilo. Nunca lo definas a mano.
 La instalación deja intacta la configuración de MCP y los hooks.
 
-En la versión de desarrollo, `INDEPENDENT_ADVISOR` permite terminar en el mismo hilo con un asesor por acción.
+En v0.26.0, `INDEPENDENT_ADVISOR` permite terminar en el mismo hilo con un asesor por acción.
 Para exigir otra sesión usá `evospec integrate --reviewer INDEPENDENT_SESSION`.
 Para aplicarlo globalmente agregá `--global`. [Guía de revisión](standalone-cli.md#independent-review).
 

@@ -6,7 +6,7 @@
 ## ⚡ Conecta el proyecto
 
 Los comandos Markdown están en el [código fuente](standalone-cli.md#install-from-source)
-de v0.25.0. Si ya usas el plugin, sigue la [migración](migration.ES.md#switch).
+de v0.26.0. Si ya usas el plugin, sigue la [migración](migration.ES.md#switch).
 En una carpeta nueva o existente, comprueba primero los archivos que se instalarán.
 
 ```sh
@@ -32,7 +32,7 @@ Las skills compartidas de Codex tienen la invocación automática desactivada.
 
 ## Delega la revisión, la aceptación y el cierre
 
-En la versión de desarrollo, `INDEPENDENT_ADVISOR` permite terminar en el mismo hilo con un asesor por acción.
+En v0.26.0, `INDEPENDENT_ADVISOR` permite terminar en el mismo hilo con un asesor por acción.
 Para exigir otra sesión usá `evospec integrate --reviewer INDEPENDENT_SESSION`.
 Para aplicarlo globalmente agregá `--global`. [Guía de revisión](standalone-cli.md#independent-review).
 

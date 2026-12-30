@@ -30,7 +30,7 @@ cuando el uso en proyectos reales demuestra una necesidad concreta.
 
 Elige la guía que corresponde a tu versión. Necesitas [uv][uv], Git y Python 3.11 o posterior.
 
-- 📦 **v0.25.0.**
+- 📦 **v0.26.0.**
   Los proyectos nuevos heredan `auto`. Usa `evospec integrate --approval manual` para decidir personalmente.
   Sigue la [guía de instalación][source] para usar las acciones de esta página.
   Comprueba `evospec init --help` antes de conectar el proyecto.
@@ -70,7 +70,7 @@ En la [revisión por chat](docs/standalone-cli.md#chat-review) confías en que e
 tu respuesta. Core no puede comprobar quién respondió. Para confirmar directamente sigue disponible
 la [revisión en terminal](docs/standalone-cli.md#terminal-review).
 
-En la versión de desarrollo, `INDEPENDENT_ADVISOR` permite terminar en el mismo hilo con un asesor por acción.
+En v0.26.0, `INDEPENDENT_ADVISOR` permite terminar en el mismo hilo con un asesor por acción.
 Para exigir otra sesión usá `evospec integrate --reviewer INDEPENDENT_SESSION`.
 Para aplicarlo globalmente agregá `--global`. [Guía de revisión](docs/standalone-cli.md#independent-review).
 

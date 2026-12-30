@@ -5,7 +5,7 @@
 
 ## ⚡ Connect the project
 
-The explicit skills are in [source](standalone-cli.md#install-from-source) for v0.25.0.
+The explicit skills are in [source](standalone-cli.md#install-from-source) for v0.26.0.
 If you use MCP or Direct, follow the [migration steps](migration.md#switch) first.
 In an empty or existing directory, preview the files before installing.
 
@@ -20,7 +20,7 @@ The skills in `.agents/skills/` require explicit invocation. Start a fresh threa
 Codex must supply its own thread ID. Never set it manually. Setup leaves MCP settings and hooks
 untouched.
 
-In development, `INDEPENDENT_ADVISOR` lets one thread finish with a fresh advisor for each action.
+In v0.26.0, `INDEPENDENT_ADVISOR` lets one thread finish with a fresh advisor for each action.
 To require a separate session, run `evospec integrate --reviewer INDEPENDENT_SESSION`.
 Add `--global` for the user default. [Review guide](standalone-cli.md#independent-review).
 

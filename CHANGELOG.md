@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.26.0 - Independent advisor review in the implementing thread
+
+- Codex Desktop and OpenCode can use a fresh independent advisor for each delegated review, acceptance and closure. The coordinator applies the proposal. Core checks the native child verdict against the exact evidence and records the actor, reviewer and executor separately.
+- Registered auto projects default to INDEPENDENT_ADVISOR. Use `evospec integrate --reviewer INDEPENDENT_SESSION` for separate-session review, add `--global` for the user default or use `--reviewer inherit` to remove a project override. Manual decisions, signed grants and human-only criteria retain their safeguards.
+- Upgrade all readers and run `evospec integrate update` before using advisor review. Older readers cannot read schema 3 preferences or advisor receipts. Verification depends on accessible local host records and trusts the local account. Missing or ambiguous proof blocks the advisor route.
+
 ## 0.25.0 - Automatic and manual project decisions in chat
 
 - Codex and OpenCode can now apply adoption, Constitution and Stack changes, material clarifications, working notes policy and cancellation of eligible unused corrections. Finish adoption before creating the first Feature. Original files and history are preserved.

@@ -13,7 +13,7 @@
 | v0.22.0 · Codex | `$evospec-review 001` | Aprueba la selección. Confirma el cierre en `$evospec-complete`. |
 | v0.22.0 · terminal | `evospec review 001` | Confirmaciones separadas para revisión y cierre. |
 
-**En desarrollo (#303).** Actualizá todos los lectores y ambas integraciones antes de usar la
+**v0.26.0 (#303).** Actualizá todos los lectores y ambas integraciones antes de usar la
 [revisión con asesor](standalone-cli.md#independent-review). Los proyectos en auto heredan esa modalidad.
 Para conservar el flujo anterior usá `evospec integrate --global --reviewer INDEPENDENT_SESSION`.
 Los clientes anteriores no leen el índice de esquema 3 ni los recibos de asesor.

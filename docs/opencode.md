@@ -5,7 +5,7 @@
 
 ## ⚡ Connect the project
 
-The explicit commands are in [source](standalone-cli.md#install-from-source) for v0.25.0.
+The explicit commands are in [source](standalone-cli.md#install-from-source) for v0.26.0.
 If you use the plugin, follow the [migration steps](migration.md#switch) first.
 In an empty or existing directory, preview the files before installing.
 
@@ -32,7 +32,7 @@ disabled.
 
 ## Delegate review, acceptance and closure
 
-In development, `INDEPENDENT_ADVISOR` lets one thread finish with a fresh advisor for each action.
+In v0.26.0, `INDEPENDENT_ADVISOR` lets one thread finish with a fresh advisor for each action.
 To require a separate session, run `evospec integrate --reviewer INDEPENDENT_SESSION`.
 Add `--global` for the user default. [Review guide](standalone-cli.md#independent-review).
 
