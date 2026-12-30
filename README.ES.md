@@ -30,7 +30,7 @@ cuando el uso en proyectos reales demuestra una necesidad concreta.
 
 Elige la guía que corresponde a tu versión. Necesitas [uv][uv], Git y Python 3.11 o posterior.
 
-- 📦 **v0.27.0.**
+- 📦 **v0.27.1.**
   Los proyectos nuevos heredan `auto`. Usa `evospec integrate --approval manual` para decidir personalmente.
   Sigue la [guía de instalación][source] para usar las acciones de esta página.
   Comprueba `evospec init --help` antes de conectar el proyecto.
