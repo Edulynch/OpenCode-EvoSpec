@@ -16,7 +16,8 @@
 **En desarrollo (#303).** Actualizá todos los lectores y ambas integraciones antes de usar la
 [revisión con asesor](standalone-cli.md#independent-review). Los proyectos en auto heredan esa modalidad.
 Para conservar el flujo anterior usá `evospec integrate --global --reviewer INDEPENDENT_SESSION`.
-Los clientes anteriores no leen el índice de esquema 3 ni los recibos de asesor. Cambiar de política conserva el historial.
+Los clientes anteriores no leen el índice de esquema 3 ni los recibos de asesor.
+Cambiar de política conserva el historial.
 
 **v0.24.0** Los proyectos nuevos heredan `auto`. Los existentes conservan los permisos vigentes.
 Actualiza ambos clientes antes de [elegir el modo de aprobación](standalone-cli.md#delegation).
