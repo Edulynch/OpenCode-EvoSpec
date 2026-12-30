@@ -2,6 +2,12 @@
 
 This changelog records EvoSpec source changes. Previous-repository tags, release assets, CI records, and commit references are not imported or claimed here.
 
+## 0.27.1 - Verify Codex advisor histories on Windows
+
+- Recognize equivalent normal and extended local drive paths in the same Codex thread. Check directory identity and the child filename before opening the resolved history.
+- Distinguish an unreadable or invalid path from missing or duplicate verdicts. Preserve rejection, strict verdict parsing and independent review. An unverifiable history still blocks a decision.
+- Upgrade the CLI and refresh managed integrations with `evospec integrate update`. Existing grants, review policies and Feature history are preserved.
+
 ## 0.27.0 - Independent review across native and optional hosts
 
 - Separate decision rules from host history readers and optional private execution receipts. Include current report decisions and acceptance evidence where applicable.
